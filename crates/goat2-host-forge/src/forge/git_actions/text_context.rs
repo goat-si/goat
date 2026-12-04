@@ -1,5 +1,5 @@
 //! Read generation context without changing the real Git index or object database.
-use super::{map_git_error, non_interactive_env, GitActionError};
+use super::{GitActionError, map_git_error, non_interactive_env};
 use crate::worktree::git::{Git, GitOptions};
 use std::path::Path;
 
@@ -272,4 +272,189 @@ pub(super) async fn read_range_context(
         stat,
         patch,
     })
+}
+
+// v1 packages/source-control-github/src/server/gitHubChangeRequestTemplate.ts:8-32, 35-208
+// @ 064e2b2814d: inspect committed regular blobs, never follow worktree symlinks.
+pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Option<String> {
+    let paths = [
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/pull_request_template.txt",
+        ".github/PULL_REQUEST_TEMPLATE.txt",
+        "pull_request_template.md",
+        "PULL_REQUEST_TEMPLATE.md",
+        "pull_request_template.txt",
+        "PULL_REQUEST_TEMPLATE.txt",
+        "docs/pull_request_template.md",
+        "docs/PULL_REQUEST_TEMPLATE.md",
+        "docs/pull_request_template.txt",
+        "docs/PULL_REQUEST_TEMPLATE.txt",
+    ];
+    let dirs = [
+        ".github/PULL_REQUEST_TEMPLATE",
+        ".github/pull_request_template",
+        "PULL_REQUEST_TEMPLATE",
+        "pull_request_template",
+        "docs/PULL_REQUEST_TEMPLATE",
+        "docs/pull_request_template",
+    ];
+    let mut grep = args(&[
+        "grep",
+        "-G",
+        "--no-color",
+        "-l",
+        "-z",
+        "--full-name",
+        "--no-recurse-submodules",
+        "-e",
+        "^",
+        base,
+        "--",
+    ]);
+    grep.extend(
+        paths
+            .iter()
+            .map(|path| format!(":(top,icase,literal){path}")),
+    );
+    let found = git
+        .run(
+            "git_actions.pr_template_paths",
+            cwd,
+            &grep,
+            GitOptions {
+                allow_non_zero_exit: true,
+                max_stdout: Some(100_000),
+                env: non_interactive_env(),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok();
+    let extra: Vec<String> = found
+        .as_ref()
+        .filter(|output| output.success() && !output.stdout_truncated && !output.stdout_unfinished)
+        .map(|output| {
+            output
+                .stdout
+                .split('\0')
+                .filter_map(|entry| entry.strip_prefix(&format!("{base}:")))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut command = args(&["ls-tree", "-r", "-z", "--full-tree", base, "--"]);
+    command.extend(paths.iter().map(|s| (*s).to_owned()));
+    command.extend(extra);
+    command.extend(dirs.iter().map(|s| (*s).to_owned()));
+    let tree = run_limited(git, cwd, &command, &[], 100_000, false)
+        .await
+        .ok()?;
+    let entries: Vec<(&str, &str)> = tree
+        .split('\0')
+        .filter_map(|record| {
+            let (meta, path) = record.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            let mode = fields.next()?;
+            let kind = fields.next()?;
+            let oid = fields.next()?;
+            if !matches!(mode, "100644" | "100755")
+                || kind != "blob"
+                || !(40..=64).contains(&oid.len())
+                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some((path, oid))
+        })
+        .collect();
+    for group in paths.chunks(4) {
+        let mut candidates: Vec<_> = group
+            .iter()
+            .flat_map(|path| entries.iter().filter(move |(entry, _)| entry == path))
+            .collect();
+        candidates.extend(entries.iter().filter(|(entry, _)| {
+            !group.iter().any(|path| entry == path)
+                && group.iter().any(|path| entry.eq_ignore_ascii_case(path))
+        }));
+        for (_, oid) in candidates {
+            let content = run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true)
+                .await
+                .ok()?;
+            if !content.trim().is_empty() {
+                return Some(content.trim().to_owned());
+            }
+        }
+    }
+    for dir in dirs {
+        let prefix = format!("{dir}/");
+        let mut found = None;
+        for (path, oid) in &entries {
+            let Some(rest) = path.strip_prefix(&prefix) else {
+                continue;
+            };
+            let lower = rest.to_ascii_lowercase();
+            if rest.contains('/') || !(lower.ends_with(".md") || lower.ends_with(".txt")) {
+                continue;
+            }
+            let content = run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true)
+                .await
+                .ok()?;
+            if !content.trim().is_empty() {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(content.trim().to_owned());
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+// v1 apps/server/src/git/GitManager.ts:441-473,491-521 @ 064e2b2814d.
+// CLAUDE.md depends on the selected provider, which the W2 adapter must supply.
+pub(super) async fn read_style_examples(git: &Git, cwd: &Path) -> String {
+    let subjects = run(
+        git,
+        cwd,
+        &args(&[
+            "log",
+            "-n",
+            "20",
+            "--no-merges",
+            "--no-show-signature",
+            "--pretty=format:%s",
+        ]),
+        &[],
+    )
+    .await
+    .unwrap_or_default();
+    let subjects: Vec<_> = subjects
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut parts = Vec::new();
+    if !subjects.is_empty() {
+        parts.push(format!(
+            "Recent commit subjects from this repository:\n{}",
+            subjects.join("\n")
+        ));
+    }
+    if let Ok(root) = std::fs::canonicalize(cwd)
+        && let Ok(path) = std::fs::canonicalize(root.join("AGENTS.md"))
+        && path != root
+        && path.starts_with(&root)
+        && let Ok(metadata) = std::fs::metadata(&path)
+        && metadata.is_file()
+        && metadata.len() <= 20_000
+        && let Ok(content) = std::fs::read_to_string(path)
+        && !content.trim().is_empty()
+    {
+        parts.push(format!("Local AGENTS.md:\n{}", content.trim()));
+    }
+    parts.join("\n\n")
 }

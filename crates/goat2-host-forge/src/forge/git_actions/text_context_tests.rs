@@ -49,6 +49,7 @@ async fn selected_commit_context_preserves_real_index() {
     std::fs::write(cwd.join("other"), "staged\n").unwrap();
     git(cwd, &["add", "other"]);
     let index_before = git(cwd, &["diff", "--cached"]);
+    let objects_before = git(cwd, &["count-objects", "-v"]);
     let context = prepare_commit_context(&Git::default(), cwd, Some(&["selected".to_owned()]))
         .await
         .unwrap()
@@ -57,6 +58,7 @@ async fn selected_commit_context_preserves_real_index() {
     assert!(!context.summary.contains("other"));
     assert!(context.patch.contains("+after"));
     assert_eq!(git(cwd, &["diff", "--cached"]), index_before);
+    assert_eq!(git(cwd, &["count-objects", "-v"]), objects_before);
 }
 
 #[tokio::test]
@@ -87,4 +89,39 @@ async fn commit_patch_is_bounded_with_v1_marker() {
         .unwrap();
     assert!(context.patch.len() < 50_000);
     assert!(context.patch.contains("[truncated]"));
+}
+
+#[tokio::test]
+async fn pr_template_finds_mixed_case_committed_file() {
+    let (_dir, cwd) = repo();
+    std::fs::create_dir_all(cwd.join(".github")).unwrap();
+    std::fs::write(
+        cwd.join(".github/Pull_Request_Template.md"),
+        "## Mixed Case\n",
+    )
+    .unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "template"]);
+    assert_eq!(
+        read_pr_template(&Git::default(), &cwd, "HEAD")
+            .await
+            .as_deref(),
+        Some("## Mixed Case")
+    );
+}
+
+#[tokio::test]
+async fn pr_template_prefers_exact_name_before_mixed_case() {
+    let (_dir, cwd) = repo();
+    std::fs::create_dir_all(cwd.join(".github")).unwrap();
+    std::fs::write(cwd.join(".github/Pull_Request_Template.md"), "mixed").unwrap();
+    std::fs::write(cwd.join(".github/pull_request_template.md"), "exact").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    assert_eq!(
+        read_pr_template(&Git::default(), &cwd, "HEAD")
+            .await
+            .as_deref(),
+        Some("exact")
+    );
 }

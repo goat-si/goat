@@ -1,7 +1,7 @@
 //! Source-control text generation port and v1 prompt helpers.
 use super::GitActionError;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 
@@ -279,4 +279,136 @@ pub fn branch_prompt(message: &str) -> (String, Value) {
         limit_context(message, 8000),
     ];
     (lines.join("\n"), schema(&["branch"]))
+}
+
+pub(super) struct CommitSuggestion {
+    pub subject: String,
+    pub body: String,
+    pub branch: Option<String>,
+}
+
+// v1 packages/provider-core/src/server/textGenerationOperations.ts:263-305 and
+// apps/server/src/git/GitManager.ts:1801-1821 @ 064e2b2814d.
+pub(super) async fn generate_commit(
+    generator: &dyn GitTextGenerator,
+    cwd: &Path,
+    branch: Option<&str>,
+    summary: &str,
+    patch: &str,
+    include_branch: bool,
+    examples: &str,
+) -> Result<CommitSuggestion, GitActionError> {
+    let (mut prompt, schema) = commit_prompt(
+        branch,
+        &limit_context(summary, 8000),
+        &limit_context(patch, 50000),
+        include_branch,
+    );
+    let policy = repository_policy(
+        "Follow the repository's established commit message style when examples are available.",
+        examples,
+    );
+    insert_policy(&mut prompt, &["\n\nBranch:"], &policy);
+    let result = generator
+        .generate(cwd, &prompt, schema)
+        .await
+        .map_err(|_| GitActionError::Unavailable("Commit message generation failed.".into()))?;
+    let object = result
+        .as_object()
+        .filter(|object| object.len() == if include_branch { 3 } else { 2 })
+        .ok_or_else(|| {
+            GitActionError::Unavailable("Commit message generation returned invalid output.".into())
+        })?;
+    let invalid =
+        || GitActionError::Unavailable("Commit message generation returned invalid output.".into());
+    let subject = object
+        .get("subject")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
+    let body = object
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
+    let branch = if include_branch {
+        Some(sanitize_feature_branch_name(
+            object
+                .get("branch")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?,
+        ))
+    } else {
+        None
+    };
+    let (subject, body) = sanitize_commit_message(subject, body);
+    Ok(CommitSuggestion {
+        subject,
+        body,
+        branch,
+    })
+}
+
+// v1 TextGenerationPresets.ts:16-22 and textGenerationPrompts.ts:11-15 @ 064e2b2814d.
+pub(super) fn repository_policy(instruction: &str, examples: &str) -> String {
+    if examples.is_empty() {
+        instruction.to_owned()
+    } else {
+        format!("{instruction}\n\n{examples}")
+    }
+}
+
+pub(super) fn insert_policy(prompt: &mut String, boundaries: &[&str], policy: &str) {
+    if let Some(index) = boundaries
+        .iter()
+        .filter_map(|boundary| prompt.find(boundary))
+        .min()
+    {
+        prompt.insert_str(
+            index,
+            &format!(
+                "\n\nAdditional instructions:\n{}",
+                limit_context(policy, 20_000)
+            ),
+        );
+    }
+}
+
+pub(super) async fn generate_pr(
+    generator: &dyn GitTextGenerator,
+    cwd: &Path,
+    prompt: String,
+    schema: Value,
+) -> Result<(String, String), GitActionError> {
+    let result = generator
+        .generate(cwd, &prompt, schema)
+        .await
+        .map_err(|_| GitActionError::Unavailable("Pull request generation failed.".into()))?;
+    let invalid =
+        || GitActionError::Unavailable("Pull request generation returned invalid output.".into());
+    let object = result
+        .as_object()
+        .filter(|object| object.len() == 2)
+        .ok_or_else(invalid)?;
+    let title = object
+        .get("title")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    let body = object
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?
+        .trim();
+    Ok((
+        if title.is_empty() {
+            "Update project changes"
+        } else {
+            title
+        }
+        .into(),
+        body.into(),
+    ))
 }
