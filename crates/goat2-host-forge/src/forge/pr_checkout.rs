@@ -419,6 +419,9 @@ async fn checkout_local(
     .await?;
     let branch = &branch_name;
     validate_branch(git, cwd, branch).await?;
+    if branch_exists(git, cwd, branch).await? && !branch_matches_pr(git, cwd, branch, info).await? {
+        return Err(ForgeHostError::Precondition("The local branch is not tracking this pull request's head; choose another branch before checking it out here.".into()));
+    }
     let expected_ref = format!("refs/pull/{}/head", info.number);
     let gitlab_ref = format!("refs/merge-requests/{}/head", info.number);
     if info.head_ref != expected_ref && info.head_ref != gitlab_ref {
@@ -582,6 +585,102 @@ async fn choose_branch(
     ))
 }
 
+async fn branch_exists(git: &Git, cwd: &Path, branch: &str) -> Result<bool, ForgeHostError> {
+    let reference = format!("refs/heads/{branch}");
+    let value = git
+        .lenient(
+            "prCheckout.branch",
+            cwd,
+            &["rev-parse", "--verify", "--quiet", &reference],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    Ok(!value.is_empty())
+}
+
+/// An existing branch is reusable only if its upstream is the PR head repository and branch.
+async fn branch_matches_pr(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+    info: &CheckoutInfo,
+) -> Result<bool, ForgeHostError> {
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let remote = git
+        .lenient(
+            "prCheckout.branchRemote",
+            cwd,
+            &["config", "--get", &remote_key],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let merge = git
+        .lenient(
+            "prCheckout.branchMerge",
+            cwd,
+            &["config", "--get", &merge_key],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if remote.is_empty() || merge != format!("refs/heads/{}", info.head_branch) {
+        return Ok(false);
+    }
+    if !info.is_cross_repository {
+        return Ok(remote == primary_remote(git, cwd).await?);
+    }
+    let Some(expected_repo) = info.head_repository_name_with_owner.as_deref() else {
+        return Ok(false);
+    };
+    let remote_url = remote_config_url(git, cwd, &remote).await?;
+    let Some((host, repo)) = parse_checkout_origin(&remote_url) else {
+        return Ok(false);
+    };
+    let url = url::Url::parse(&info.url)
+        .map_err(|_| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
+    Ok(url_matches_host(&url, &host) && repo.eq_ignore_ascii_case(expected_repo))
+}
+
+async fn unrelated_branch_alternative(
+    git: &Git,
+    cwd: &Path,
+    info: &CheckoutInfo,
+) -> Result<String, ForgeHostError> {
+    let suffix = sanitize_branch_fragment(&info.head_branch);
+    let flat = format!("goat-pr-{}-{}", info.number, suffix.replace('/', "-"));
+    for n in 1u64.. {
+        let candidate = if n == 1 {
+            flat.clone()
+        } else {
+            format!("{flat}-{n}")
+        };
+        if branch_exists(git, cwd, &candidate).await? {
+            if branch_matches_pr(git, cwd, &candidate, info).await? {
+                return Ok(candidate);
+            }
+            continue;
+        }
+        let refs = git
+            .stdout(
+                "prCheckout.branches",
+                cwd,
+                &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+            )
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        if !refs.lines().any(|other| {
+            (candidate.starts_with(other) && candidate.as_bytes().get(other.len()) == Some(&b'/'))
+                || (other.starts_with(&candidate)
+                    && other.as_bytes().get(candidate.len()) == Some(&b'/'))
+        }) {
+            return Ok(candidate);
+        }
+    }
+    Err(ForgeHostError::Failed(
+        "Cannot select a PR branch name.".into(),
+    ))
+}
+
 // v1 packages/shared/src/git.ts:27-43 and packages/shared/src/path.ts:118-155.
 fn sanitize_branch_fragment(head: &str) -> String {
     let folded: String = head
@@ -641,7 +740,13 @@ async fn checkout_worktree(
 ) -> Result<(String, PathBuf, bool), ForgeHostError> {
     let head = &info.head_branch;
     validate_branch(git, cwd, head).await?;
-    let branch = choose_branch(git, cwd, info.number.get(), head, info.is_cross_repository).await?;
+    let mut branch =
+        choose_branch(git, cwd, info.number.get(), head, info.is_cross_repository).await?;
+    if branch_exists(git, cwd, &branch).await?
+        && !branch_matches_pr(git, cwd, &branch, info).await?
+    {
+        branch = unrelated_branch_alternative(git, cwd, info).await?;
+    }
     let expected = format!("refs/pull/{}/head", info.number);
     let gitlab = format!("refs/merge-requests/{}/head", info.number);
     if info.head_ref != expected && info.head_ref != gitlab {
