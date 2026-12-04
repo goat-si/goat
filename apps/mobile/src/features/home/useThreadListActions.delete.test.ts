@@ -27,7 +27,13 @@ const state = vi.hoisted(() => ({
     environmentId: string;
     input: { threadId: string; orderKey?: string; snoozedUntil?: string; reason?: string };
   }[],
-  dialogs: [] as { onConfirm: () => Promise<boolean> }[],
+  dialogs: [] as {
+    title: string;
+    message: string;
+    confirmText: string;
+    destructive?: boolean;
+    onConfirm: () => Promise<boolean>;
+  }[],
   alerts: [] as {
     title: string;
     buttons?: { text: string; onPress?: () => void }[];
@@ -60,7 +66,7 @@ vi.mock("expo-haptics", () => ({
 vi.mock("../../components/ui/Dialog", () => ({
   alert: (title: string, _message: string, buttons?: { text: string; onPress?: () => void }[]) =>
     state.alerts.push({ title, buttons }),
-  confirm: (dialog: { onConfirm: () => Promise<boolean> }) => state.dialogs.push(dialog),
+  confirm: (dialog: (typeof state.dialogs)[number]) => state.dialogs.push(dialog),
 }));
 vi.mock("../archive/useArchivedThreadSnapshots", () => ({
   refreshArchivedThreadsForEnvironment: (environmentId: string) => {
@@ -222,6 +228,20 @@ afterEach(() => {
   dismissThreadUndoNotice();
   vi.useRealTimers();
   vi.unstubAllEnvs();
+});
+
+// iOS shows Dialog.confirm as Alert.alert(title, message), so these strings are what the person reads.
+it("says a deleted thread can be restored for 7 days instead of promising permanent deletion", () => {
+  useThreadListActions().confirmDeleteThread(makeThread({ title: "Fix login" }));
+  expect(state.dialogs).toHaveLength(1);
+  const dialog = state.dialogs[0]!;
+  expect(dialog.title).toBe("Delete thread?");
+  expect(dialog.message).toBe(
+    "“Fix login” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on your computer.",
+  );
+  expect(dialog.message).not.toMatch(/permanent/i);
+  expect(dialog.confirmText).toBe("Delete");
+  expect(dialog.destructive).toBe(true);
 });
 
 it("clears only the scoped draft after a successful delete", async () => {
