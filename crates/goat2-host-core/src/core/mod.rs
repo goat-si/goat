@@ -1981,6 +1981,7 @@ impl Host {
             let _ = self.inner.secret_events.send(None);
             sessions.drain().collect()
         };
+        self.inner.scheduled_tasks.notify_shutdown();
         #[cfg(test)]
         self.inner.merge_shutdown.notify_waiters();
         // Workspace preparations stop with the host: their git and setup children are killed

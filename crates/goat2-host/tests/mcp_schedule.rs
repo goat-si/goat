@@ -1895,3 +1895,119 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
 
     env.shutdown().await;
 }
+
+#[tokio::test]
+async fn mcp_schedule_run_returns_coalesced_firing_id_even_when_last_run_is_newer() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Arc::new(AtomicI64::new(1_764_616_800_000));
+    let clock_ref = now.clone();
+    let clock: ScheduleClock = Arc::new(move || clock_ref.load(Ordering::SeqCst));
+
+    let env = TestEnv::start(dir.path(), clock, false).await;
+    let tid = start_thread(
+        &env.host,
+        "sched-coalesce-mcp",
+        Some(RuntimeMode::FullAccess),
+    )
+    .await;
+    let token = live_token(&env.host, &env.fake, &tid).await;
+
+    // Create a bound interval task on the currently busy thread with prompt A.
+    let created = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.create",
+        json!({
+            "title": "Inbox routine",
+            "prompt": "PROMPT_A",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "bindToCurrentThread": true
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let task_id = created["value"]["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. Run prompt A -> queues firing A behind the active busy turn.
+    let run_a1 = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.run",
+        json!({ "taskId": task_id, "clientRequestId": "mcp-coal-a1" }),
+    )
+    .await;
+    assert_eq!(run_a1["status"], "ok", "{run_a1}");
+    let firing_a = run_a1["value"]["firingId"]
+        .as_str()
+        .expect("MCP schedule.run must return firingId")
+        .to_owned();
+    assert_eq!(run_a1["value"]["lastRun"]["firingId"], firing_a);
+
+    // 2. Repeat prompt A -> coalesces and returns firing_a without incrementing runCount.
+    let run_a2 = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.run",
+        json!({ "taskId": task_id, "clientRequestId": "mcp-coal-a2" }),
+    )
+    .await;
+    assert_eq!(run_a2["status"], "ok", "{run_a2}");
+    assert_eq!(run_a2["value"]["firingId"], firing_a);
+    assert_eq!(run_a2["value"]["runCount"], 1);
+
+    // 3. Edit task to prompt B and fire -> queues firing B, so lastRun now identifies firing B.
+    let upd_b = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.update",
+        json!({ "scheduledTaskId": task_id, "prompt": "PROMPT_B", "clientRequestId": "mcp-upd-b" }),
+    )
+    .await;
+    assert_eq!(upd_b["status"], "ok", "{upd_b}");
+    let run_b = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.run",
+        json!({ "taskId": task_id, "clientRequestId": "mcp-coal-b" }),
+    )
+    .await;
+    assert_eq!(run_b["status"], "ok", "{run_b}");
+    let firing_b = run_b["value"]["firingId"]
+        .as_str()
+        .expect("firingId B")
+        .to_owned();
+    assert_ne!(firing_b, firing_a);
+    assert_eq!(run_b["value"]["lastRun"]["firingId"], firing_b);
+    assert_eq!(run_b["value"]["runCount"], 2);
+
+    // 4. Restore prompt A and run again -> must coalesce into older queued firing A and return
+    // firing_a in `firingId` even though `lastRun.firingId` still identifies newer firing B.
+    let upd_a = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.update",
+        json!({ "scheduledTaskId": task_id, "prompt": "PROMPT_A", "clientRequestId": "mcp-upd-a" }),
+    )
+    .await;
+    assert_eq!(upd_a["status"], "ok", "{upd_a}");
+    let run_a3 = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.run",
+        json!({ "taskId": task_id, "clientRequestId": "mcp-coal-a3" }),
+    )
+    .await;
+    assert_eq!(run_a3["status"], "ok", "{run_a3}");
+    assert_eq!(run_a3["value"]["firingId"], firing_a);
+    assert_eq!(run_a3["value"]["lastRun"]["firingId"], firing_b);
+    assert_eq!(run_a3["value"]["runCount"], 2);
+    assert_eq!(
+        env.host.inner.store.fold(&tid).unwrap().queued_inputs.len(),
+        2
+    );
+
+    env.shutdown().await;
+}

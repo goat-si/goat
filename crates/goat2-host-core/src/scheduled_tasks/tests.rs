@@ -1411,3 +1411,517 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
     assert!(last_run.completed_at.is_some());
     host2.shutdown().await;
 }
+
+#[tokio::test]
+async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{ClientFrame, LogEvent, ThreadKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir.path().display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    // Start a bound thread with an active initial turn so it is busy.
+    let bound_tid = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "start-busy".into(),
+            client_request_id: "start-busy".into(),
+            kind: ThreadKind::User,
+            title: Some("Coordinator inbox".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("Initial busy turn".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    let count_started_runs = || {
+        host.inner
+            .store
+            .read_after(&bound_tid, 0)
+            .unwrap()
+            .iter()
+            .filter(|l| matches!(l.event, LogEvent::RunStarted(_)))
+            .count()
+    };
+    let wait_for_active_turn = |expected_turn_count: usize| {
+        let fake = fake.clone();
+        let store = host.inner.store.clone();
+        let tid = bound_tid.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let started = store
+                    .read_after(&tid, 0)
+                    .unwrap()
+                    .iter()
+                    .filter(|l| matches!(l.event, LogEvent::RunStarted(_)))
+                    .count();
+                if fake.active_turn(&tid).is_some() && started >= expected_turn_count {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected turn {expected_turn_count} to start"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    wait_for_active_turn(1).await;
+
+    let mut req = base_interval_request("default", "Inbox check");
+    req.prompt = "Check inbox for new lane reports".to_owned();
+    req.bound_thread_id = Some(bound_tid.as_str().to_owned());
+    let task_a = host.scheduled_tasks().create_task(req).unwrap();
+
+    // Fire run_now three times sequentially against the busy bound thread -> coalesces into one.
+    let first = host
+        .scheduled_tasks()
+        .run_now(&host, &task_a.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let second = host
+        .scheduled_tasks()
+        .run_now(&host, &task_a.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let third = host
+        .scheduled_tasks()
+        .run_now(&host, &task_a.scheduled_task_id, None)
+        .await
+        .unwrap();
+
+    assert_eq!(first.dispatch_status, "accepted");
+    assert_eq!(second.dispatch_status, "accepted");
+    assert_eq!(third.dispatch_status, "accepted");
+    assert_eq!(second.firing_id, first.firing_id);
+    assert_eq!(third.firing_id, first.firing_id);
+    assert_eq!(first.run_id, None);
+    assert_eq!(second.run_id, None);
+    assert_eq!(third.run_id, None);
+    assert_eq!(third.task.run_count, 1);
+    assert_eq!(third.task.recent_runs.len(), 1);
+    let fold = host.inner.store.fold(&bound_tid).unwrap();
+    assert_eq!(fold.queued_inputs.len(), 1);
+
+    // Different task bound to the same busy thread must NOT coalesce into task_a.
+    let mut req_b = base_interval_request("default", "Other check");
+    req_b.prompt = "Check inbox for new lane reports".to_owned();
+    req_b.bound_thread_id = Some(bound_tid.as_str().to_owned());
+    let task_b = host.scheduled_tasks().create_task(req_b).unwrap();
+    let other = host
+        .scheduled_tasks()
+        .run_now(&host, &task_b.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_ne!(other.firing_id, first.firing_id);
+    let fold = host.inner.store.fold(&bound_tid).unwrap();
+    assert_eq!(fold.queued_inputs.len(), 2);
+
+    // Cancel task_b's queued input so only task_a's single coalesced firing runs next.
+    let task_b_input_id = fold.queued_inputs[1].input_id.clone();
+    host.command(ClientFrame::CancelQueued {
+        req_id: "cancel-b".into(),
+        client_request_id: "cancel-b".into(),
+        machine: None,
+        thread_id: bound_tid.clone(),
+        input_id: task_b_input_id,
+    })
+    .await
+    .unwrap();
+
+    // Finish the initial busy turn -> task_a's single coalesced firing starts.
+    assert!(fake.finish_turn(&bound_tid, "initial done"));
+    wait_for_active_turn(2).await;
+
+    // Now that first firing is actively running (not unstarted), a new run_now must queue a fresh
+    // firing behind it, and a repeat while that second firing is still queued coalesces into it.
+    let fourth = host
+        .scheduled_tasks()
+        .run_now(&host, &task_a.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let fifth = host
+        .scheduled_tasks()
+        .run_now(&host, &task_a.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_ne!(fourth.firing_id, first.firing_id);
+    assert_eq!(fifth.firing_id, fourth.firing_id);
+    assert_eq!(fifth.task.run_count, 2);
+
+    // Editing task_a's prompt while fourth is queued must NOT coalesce into the outdated prompt.
+    host.scheduled_tasks()
+        .update_task(UpdateTaskRequest {
+            id: task_a.scheduled_task_id.clone(),
+            prompt: Some("Updated inbox prompt".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    let sixth = host
+        .scheduled_tasks()
+        .run_now(&host, &task_a.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_ne!(sixth.firing_id, fourth.firing_id);
+    assert_eq!(sixth.task.run_count, 3);
+
+    // Finish firing #1 (turn 2), firing #2 (turn 3), and firing #3 (turn 4).
+    assert!(fake.finish_turn(&bound_tid, "run 1 done"));
+    wait_for_active_turn(3).await;
+    assert!(fake.finish_turn(&bound_tid, "run 2 done"));
+    wait_for_active_turn(4).await;
+    assert!(fake.finish_turn(&bound_tid, "run 3 done"));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let view = host
+            .scheduled_tasks()
+            .get_task_view(&task_a.scheduled_task_id)
+            .unwrap()
+            .unwrap();
+        if view.last_run_status == LastRunStatus::Succeeded
+            && fake.active_turn(&bound_tid).is_none()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "scheduled runs did not settle");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let lines = host.inner.store.read_after(&bound_tid, 0).unwrap();
+    let accepted_task_a: Vec<String> = lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            LogEvent::InputAccepted(i)
+                if i.client_request_id == first.firing_id
+                    || i.client_request_id == fourth.firing_id
+                    || i.client_request_id == sixth.firing_id =>
+            {
+                Some(i.client_request_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        accepted_task_a,
+        vec![first.firing_id, fourth.firing_id, sixth.firing_id]
+    );
+    assert_eq!(count_started_runs(), 4);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{ClientFrame, LogEvent, ThreadKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir.path().display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    let bound_tid = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "start-concurrent".into(),
+            client_request_id: "start-concurrent".into(),
+            kind: ThreadKind::User,
+            title: Some("Concurrent inbox".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("Busy".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fake.active_turn(&bound_tid).is_none() {
+        assert!(Instant::now() < deadline, "busy turn did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut req = base_interval_request("default", "Concurrent inbox check");
+    req.bound_thread_id = Some(bound_tid.as_str().to_owned());
+    let task = host.scheduled_tasks().create_task(req).unwrap();
+
+    let svc = host.scheduled_tasks();
+    let (r1, r2, r3) = tokio::join!(
+        svc.run_now(&host, &task.scheduled_task_id, None),
+        svc.run_now(&host, &task.scheduled_task_id, None),
+        svc.run_now(&host, &task.scheduled_task_id, None),
+    );
+    let o1 = r1.unwrap();
+    let o2 = r2.unwrap();
+    let o3 = r3.unwrap();
+    assert_eq!(o1.firing_id, o2.firing_id);
+    assert_eq!(o1.firing_id, o3.firing_id);
+    assert_eq!(
+        host.inner
+            .store
+            .fold(&bound_tid)
+            .unwrap()
+            .queued_inputs
+            .len(),
+        1
+    );
+    let view = svc.get_task_view(&task.scheduled_task_id).unwrap().unwrap();
+    assert_eq!(view.run_count, 1);
+
+    // Finish busy turn, then confirm exactly one scheduled turn runs.
+    assert!(fake.finish_turn(&bound_tid, "busy done"));
+    let count_runs = || {
+        host.inner
+            .store
+            .read_after(&bound_tid, 0)
+            .unwrap()
+            .iter()
+            .filter(|l| matches!(l.event, LogEvent::RunStarted(_)))
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count_runs() < 2 || fake.active_turn(&bound_tid).is_none() {
+        assert!(Instant::now() < deadline, "coalesced turn did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake.finish_turn(&bound_tid, "scheduled done"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fake.active_turn(&bound_tid).is_some() {
+        assert!(Instant::now() < deadline, "scheduled turn did not finish");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(count_runs(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutdown() {
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{ClientFrame, ThreadKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir.path().display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    let bound_tid = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "start-edge".into(),
+            client_request_id: "start-edge".into(),
+            kind: ThreadKind::User,
+            title: Some("Edge cases".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("Busy".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fake.active_turn(&bound_tid).is_none() {
+        assert!(Instant::now() < deadline, "busy turn did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut req = base_interval_request("default", "Edge check");
+    req.prompt = "Check edge queue".to_owned();
+    req.bound_thread_id = Some(bound_tid.as_str().to_owned());
+    let task = host.scheduled_tasks().create_task(req).unwrap();
+
+    // 1. Queue firing #1, cancel it for the SAME task, then run_now -> must dispatch firing #2.
+    let f1 = host
+        .scheduled_tasks()
+        .run_now(&host, &task.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let in1 = host.inner.store.fold(&bound_tid).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    host.command(ClientFrame::CancelQueued {
+        req_id: "cancel-self".into(),
+        client_request_id: "cancel-self".into(),
+        machine: None,
+        thread_id: bound_tid.clone(),
+        input_id: in1,
+    })
+    .await
+    .unwrap();
+    let f2 = host
+        .scheduled_tasks()
+        .run_now(&host, &task.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_ne!(f2.firing_id, f1.firing_id);
+
+    // 2. Edit the queued input's text in place -> next run_now must NOT coalesce into edited text.
+    let in2 = host.inner.store.fold(&bound_tid).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    host.command(ClientFrame::EditQueued {
+        req_id: "edit-self".into(),
+        client_request_id: "edit-self".into(),
+        machine: None,
+        thread_id: bound_tid.clone(),
+        input_id: in2,
+        text: "Edited queued text".into(),
+    })
+    .await
+    .unwrap();
+    let f3 = host
+        .scheduled_tasks()
+        .run_now(&host, &task.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_ne!(f3.firing_id, f2.firing_id);
+    assert_eq!(
+        host.inner
+            .store
+            .fold(&bound_tid)
+            .unwrap()
+            .queued_inputs
+            .len(),
+        2
+    );
+
+    // 3. Stalled dispatch guard + host.shutdown(): waiter must wake immediately on shutdown
+    // WITHOUT waiting for the stalled guard to drop.
+    let stalled_guard = host
+        .scheduled_tasks()
+        .acquire_dispatch_guard_for_test(&task.scheduled_task_id);
+    let waiter_host = host.clone();
+    let waiter_task_id = task.scheduled_task_id.clone();
+    let waiter = tokio::spawn(async move {
+        waiter_host
+            .scheduled_tasks()
+            .run_now(&waiter_host, &waiter_task_id, None)
+            .await
+    });
+    // Let the waiter enter the wait state on `dispatch_done`.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    host.shutdown().await;
+    let err = tokio::time::timeout(Duration::from_secs(3), waiter)
+        .await
+        .expect("run_now waiter must wake promptly on shutdown even while guard is held")
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, ScheduleError::Internal(_)), "{err:?}");
+    drop(stalled_guard);
+}

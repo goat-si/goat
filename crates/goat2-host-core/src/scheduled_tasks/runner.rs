@@ -35,9 +35,10 @@ const MAX_TICK_SLEEP: Duration = Duration::from_secs(5);
 /// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
 const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;
 
-/// In-flight scheduled task firing tracked for recursive-create prevention.
+/// In-flight scheduled task firing tracked for recursive-create prevention and manual coalescing.
 #[derive(Debug, Clone)]
 struct ActiveScheduledRun {
+    task_id: String,
     thread_id: ThreadId,
     input_id: Option<InputId>,
     run_id: Option<RunId>,
@@ -50,6 +51,7 @@ pub struct ScheduledTaskService {
     clock: ScheduleClock,
     wake: Arc<Notify>,
     dispatching: Arc<Mutex<HashSet<String>>>,
+    dispatch_done: Arc<Notify>,
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
@@ -66,6 +68,7 @@ impl ScheduledTaskService {
             clock,
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
+            dispatch_done: Arc::new(Notify::new()),
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
@@ -80,6 +83,7 @@ impl ScheduledTaskService {
             clock: clock.unwrap_or_else(system_clock),
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
+            dispatch_done: Arc::new(Notify::new()),
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
@@ -89,6 +93,18 @@ impl ScheduledTaskService {
     /// Whether the background ticker loop is currently running.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Wake any waiters (ticker loop or serialized `run_now` callers) when the host shuts down.
+    pub(crate) fn notify_shutdown(&self) {
+        self.dispatch_done.notify_waiters();
+        self.wake.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acquire_dispatch_guard_for_test(&self, task_id: &str) -> DispatchGuard {
+        DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
+            .expect("dispatch guard should be available in test")
     }
 
     /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
@@ -823,33 +839,114 @@ impl ScheduledTaskService {
     }
 
     /// Trigger a non-webhook scheduled task immediately without waiting for the agent turn to finish.
+    ///
+    /// When the task targets a bound thread that already has a dispatched but unstarted firing for
+    /// this same task and prompt queued behind a busy turn, coalesces into that pending firing and
+    /// returns its existing `firing_id` instead of queueing duplicate prompts.
     pub async fn run_now(
         &self,
         host: &Host,
         task_id: &str,
         caller_project_id: Option<&str>,
     ) -> Result<RunNowOutcome, ScheduleError> {
-        let task = {
-            let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            let task = store.get_task(task_id)?.ok_or_else(|| {
-                ScheduleError::NotFound(format!("scheduled task '{task_id}' not found"))
-            })?;
-            if let Some(caller_pid) = caller_project_id
-                && task.project_id != caller_pid
-            {
-                return Err(ScheduleError::PermissionDenied(format!(
-                    "scheduled task '{task_id}' belongs to a different project"
-                )));
-            }
-            if task.schedule.is_webhook() {
-                return Err(ScheduleError::InvalidRequest(
-                    "webhook-triggered scheduled tasks cannot be run manually".to_owned(),
-                ));
-            }
-            task
-        };
+        // Validate upfront so missing, unauthorized, or webhook tasks fail fast without waiting.
+        self.load_manual_task(task_id, caller_project_id)?;
 
-        self.dispatch_task(host, task, self.now_ms()).await
+        loop {
+            // Register wakeup interest BEFORE checking `is_shutting_down()` or trying to acquire
+            // `DispatchGuard` so neither host shutdown nor a concurrent guard drop can slip
+            // between the check and awaiting.
+            let notified = self.dispatch_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            if host.is_shutting_down() {
+                return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+            }
+
+            let Some(guard) =
+                DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
+            else {
+                notified.await;
+                continue;
+            };
+
+            let task = self.load_manual_task(task_id, caller_project_id)?;
+            if let Some(coalesced) = self.find_pending_bound_firing(host, &task) {
+                return Ok(coalesced);
+            }
+
+            return self
+                .dispatch_task_with_guard(host, task, self.now_ms(), None, guard)
+                .await;
+        }
+    }
+
+    fn load_manual_task(
+        &self,
+        task_id: &str,
+        caller_project_id: Option<&str>,
+    ) -> Result<TaskRecord, ScheduleError> {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let task = store.get_task(task_id)?.ok_or_else(|| {
+            ScheduleError::NotFound(format!("scheduled task '{task_id}' not found"))
+        })?;
+        if let Some(caller_pid) = caller_project_id
+            && task.project_id != caller_pid
+        {
+            return Err(ScheduleError::PermissionDenied(format!(
+                "scheduled task '{task_id}' belongs to a different project"
+            )));
+        }
+        if task.schedule.is_webhook() {
+            return Err(ScheduleError::InvalidRequest(
+                "webhook-triggered scheduled tasks cannot be run manually".to_owned(),
+            ));
+        }
+        Ok(task)
+    }
+
+    /// Return the existing firing if `task` already has a dispatched, unstarted firing for the
+    /// same bound thread and prompt sitting in the thread's input queue.
+    fn find_pending_bound_firing(&self, host: &Host, task: &TaskRecord) -> Option<RunNowOutcome> {
+        let bound_id = task.bound_thread_id.as_deref()?;
+        let bound_tid = ThreadId::new(bound_id.to_owned());
+        let card = host.inner.store.card(&bound_tid)?;
+        if crate::bot::registry::bot_of_thread(host, &bound_tid)
+            .is_some_and(|b| b.archived_at.is_some())
+        {
+            return None;
+        }
+        let fold = host.inner.store.fold(&bound_tid)?;
+
+        let existing_firing_id = {
+            let active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
+            fold.queued_inputs.iter().find_map(|queued| {
+                if queued.text != task.prompt
+                    || fold.active_run_input_ids.contains(&queued.input_id)
+                {
+                    return None;
+                }
+                active.iter().find_map(|(firing_id, entry)| {
+                    (entry.task_id == task.id
+                        && entry.thread_id == bound_tid
+                        && entry.run_id.is_none()
+                        && entry.input_id.as_ref() == Some(&queued.input_id))
+                    .then(|| firing_id.clone())
+                })
+            })
+        }?;
+
+        let link = Some(format!("[{}](goat-thread://v1/{})", card.title, card.id));
+        Some(RunNowOutcome {
+            scheduled_task_id: task.id.clone(),
+            firing_id: existing_firing_id,
+            thread_id: bound_id.to_owned(),
+            link,
+            run_id: None,
+            dispatch_status: "accepted".to_owned(),
+            task: task.to_view(),
+        })
     }
 
     /// Spawn the background ticker loop tracked by `host.track(...)`.
@@ -1162,12 +1259,29 @@ impl ScheduledTaskService {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
 
-        let _guard = DispatchGuard::acquire(&self.dispatching, &task.id).ok_or_else(|| {
-            ScheduleError::Conflict(format!(
-                "scheduled task '{}' is already dispatching",
-                task.id
-            ))
-        })?;
+        let guard = DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, &task.id)
+            .ok_or_else(|| {
+                ScheduleError::Conflict(format!(
+                    "scheduled task '{}' is already dispatching",
+                    task.id
+                ))
+            })?;
+
+        self.dispatch_task_with_guard(host, task, now_ms, webhook_id, guard)
+            .await
+    }
+
+    async fn dispatch_task_with_guard(
+        &self,
+        host: &Host,
+        task: TaskRecord,
+        now_ms: i64,
+        webhook_id: Option<&str>,
+        _guard: DispatchGuard,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        if host.is_shutting_down() {
+            return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+        }
 
         let firing_id = webhook_id
             .map(str::to_owned)
@@ -1305,6 +1419,7 @@ impl ScheduledTaskService {
         // scheduled thread is immediately recognized as a scheduled task run.
         let active_run_guard = ActiveRunGuard::register(
             &self.active_runs,
+            task.id.clone(),
             firing_id.clone(),
             target_tid.clone(),
             is_fresh_thread,
@@ -2029,6 +2144,7 @@ struct ActiveRunGuard {
 impl ActiveRunGuard {
     fn register(
         map: &Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
+        task_id: String,
         firing_id: String,
         thread_id: ThreadId,
         fresh_thread: bool,
@@ -2037,6 +2153,7 @@ impl ActiveRunGuard {
         guard.insert(
             firing_id.clone(),
             ActiveScheduledRun {
+                task_id,
                 thread_id,
                 input_id: None,
                 run_id: None,
@@ -2075,17 +2192,23 @@ impl Drop for ActiveRunGuard {
 }
 
 /// RAII guard preventing concurrent dispatches of the same scheduled task ID.
-struct DispatchGuard {
+pub(crate) struct DispatchGuard {
     set: Arc<Mutex<HashSet<String>>>,
+    done: Arc<Notify>,
     task_id: String,
 }
 
 impl DispatchGuard {
-    fn acquire(set: &Arc<Mutex<HashSet<String>>>, task_id: &str) -> Option<Self> {
+    fn acquire(
+        set: &Arc<Mutex<HashSet<String>>>,
+        done: &Arc<Notify>,
+        task_id: &str,
+    ) -> Option<Self> {
         let mut guard = set.lock().unwrap_or_else(|p| p.into_inner());
         if guard.insert(task_id.to_owned()) {
             Some(Self {
                 set: Arc::clone(set),
+                done: Arc::clone(done),
                 task_id: task_id.to_owned(),
             })
         } else {
@@ -2096,7 +2219,10 @@ impl DispatchGuard {
 
 impl Drop for DispatchGuard {
     fn drop(&mut self) {
-        let mut guard = self.set.lock().unwrap_or_else(|p| p.into_inner());
-        guard.remove(&self.task_id);
+        {
+            let mut guard = self.set.lock().unwrap_or_else(|p| p.into_inner());
+            guard.remove(&self.task_id);
+        }
+        self.done.notify_waiters();
     }
 }

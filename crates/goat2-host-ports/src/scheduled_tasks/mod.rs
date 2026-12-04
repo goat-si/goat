@@ -479,10 +479,11 @@ pub struct RunNowOutcome {
 }
 
 impl RunNowOutcome {
-    /// Exact GOAT 1 `schedule.run` MCP output shape.
+    /// GOAT 2 `schedule.run` MCP output shape (adds `firingId` for coalesced runs).
     pub fn to_mcp_json(&self) -> serde_json::Value {
         serde_json::json!({
             "taskId": self.scheduled_task_id,
+            "firingId": self.firing_id,
             "threadId": self.thread_id,
             "link": self.link,
             "lastRunStatus": self.task.last_run_status,
