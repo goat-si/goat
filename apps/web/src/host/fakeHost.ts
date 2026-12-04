@@ -938,6 +938,26 @@ export class FakeHost implements Transport {
     }
   }
 
+  /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
+  private dropSubscription(subId: string) {
+    this.cleanupSubs.delete(subId);
+    this.cardSubs.delete(subId);
+    this.threadSubs.delete(subId);
+    this.terminals.unsubscribe(subId);
+    this.providerSubs.get(subId)?.();
+    this.providerSubs.delete(subId);
+    this.providerSubEmitters.delete(subId);
+    this.settingsSubs.delete(subId);
+    this.projectSubs.delete(subId);
+    this.projectCloneSubs.delete(subId);
+    this.hostStatusSubs.delete(subId);
+    this.fleetSubs.delete(subId);
+    this.phoneSubs.delete(subId);
+    this.usageSubs.delete(subId);
+    this.previewFrameSubs.delete(subId);
+    this.memory?.unsubscribe(subId);
+  }
+
   send(frame: ClientFrame) {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
@@ -1021,22 +1041,7 @@ export class FakeHost implements Transport {
         return;
       }
       case "unsubscribe":
-        this.cleanupSubs.delete(frame.subId);
-        this.cardSubs.delete(frame.subId);
-        this.threadSubs.delete(frame.subId);
-        this.terminals.unsubscribe(frame.subId);
-        this.providerSubs.get(frame.subId)?.();
-        this.providerSubs.delete(frame.subId);
-        this.providerSubEmitters.delete(frame.subId);
-        this.settingsSubs.delete(frame.subId);
-        this.projectSubs.delete(frame.subId);
-        this.projectCloneSubs.delete(frame.subId);
-        this.hostStatusSubs.delete(frame.subId);
-        this.fleetSubs.delete(frame.subId);
-        this.phoneSubs.delete(frame.subId);
-        this.usageSubs.delete(frame.subId);
-        this.previewFrameSubs.delete(frame.subId);
-        this.memory?.unsubscribe(frame.subId);
+        this.dropSubscription(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -1154,6 +1159,8 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+        // As the host: a refused subscription still ends the stream its reused subId named.
+        this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
         return;
       case "resync_item":
