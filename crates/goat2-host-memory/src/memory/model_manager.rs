@@ -520,11 +520,15 @@ impl BekkoModelManager {
         }
         self.touch_used();
         let guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.is_ready() {
+        let out = if guard.is_ready() {
             f(Some(&*guard as &dyn Embedder))
         } else {
             f(None)
-        }
+        };
+        // Stamp the end of the use too, before the lock is released: an embedding longer than
+        // the idle timeout is not idle the moment it finishes.
+        self.touch_used();
+        out
     }
 
     /// Returns `<data_dir>/models/bekko-embedding-v1-a8m/<rev>/`.
@@ -1037,6 +1041,15 @@ impl BekkoModelManager {
         let Ok(mut guard) = self.embedder.try_lock() else {
             return false;
         };
+        // An embedding may have run and finished between the check above and the lock.
+        let elapsed = self
+            .last_used_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elapsed();
+        if elapsed < self.idle_unload_after {
+            return false;
+        }
         self.loaded.store(false, Ordering::SeqCst);
         guard.unload();
         drop(guard);
@@ -1945,6 +1958,32 @@ mod tests {
         }
     }
 
+    /// Fake backend whose embeddings take `delay` (a long index batch).
+    #[derive(Default)]
+    struct SlowInferenceBackend {
+        inner: FakeInferenceBackend,
+        delay: Duration,
+    }
+
+    impl BekkoInferenceBackend for SlowInferenceBackend {
+        fn load(&self, model: &Path, tokenizer: &Path) -> Result<u64, goat2_memory::MemoryError> {
+            self.inner.load(model, tokenizer)
+        }
+        fn unload(&self) {
+            self.inner.unload();
+        }
+        fn is_loaded(&self) -> bool {
+            self.inner.is_loaded()
+        }
+        fn embed_batch(
+            &self,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, goat2_memory::MemoryError> {
+            std::thread::sleep(self.delay);
+            self.inner.embed_batch(texts)
+        }
+    }
+
     fn build_test_manifest(
         model_bytes: &[u8],
         tok_bytes: &[u8],
@@ -2374,6 +2413,65 @@ mod tests {
         assert!(mgr.maybe_unload_if_idle_nonblocking());
         assert!(!mgr.is_vector_ready());
         assert_eq!(mgr.active_sessions(), 1);
+    }
+
+    /// An embedding that outlasts the idle timeout counts as a use until it ends: the reaper must
+    /// not unload the model the moment it finishes (review round 1, P2).
+    #[tokio::test]
+    async fn embedding_longer_than_the_idle_timeout_is_not_idle_when_it_ends() {
+        let dir = tempdir().unwrap();
+        let model_bytes = b"onnx-weights".to_vec();
+        let tok_bytes = b"tokenizer".to_vec();
+        let notice_bytes = b"MIT".to_vec();
+        let manifest = build_test_manifest(&model_bytes, &tok_bytes, &notice_bytes);
+
+        let mut files = HashMap::new();
+        files.insert(
+            manifest.artifacts[0].url.clone(),
+            MockArtifactData {
+                bytes: model_bytes,
+                fail_after_first_open: None,
+            },
+        );
+        files.insert(
+            manifest.artifacts[1].url.clone(),
+            MockArtifactData {
+                bytes: tok_bytes,
+                fail_after_first_open: None,
+            },
+        );
+        files.insert(
+            manifest.artifacts[2].url.clone(),
+            MockArtifactData {
+                bytes: notice_bytes,
+                fail_after_first_open: None,
+            },
+        );
+
+        let mgr = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            Arc::new(MockByteSource::new(files)),
+            Duration::from_millis(200),
+        );
+        mgr.download().await.unwrap();
+        mgr.set_inference_backend(Arc::new(SlowInferenceBackend {
+            delay: Duration::from_millis(400),
+            ..Default::default()
+        }));
+        mgr.prewarm();
+        assert!(mgr.is_vector_ready());
+        mgr.with_ready_embedder(|emb| {
+            emb.expect("warm embedder")
+                .embed(&["a long index batch".to_owned()])
+                .expect("embed")
+        });
+        assert!(
+            !mgr.maybe_unload_if_idle_nonblocking(),
+            "a use that just ended is not idle"
+        );
+        assert!(mgr.is_vector_ready());
     }
 
     #[tokio::test(start_paused = true)]

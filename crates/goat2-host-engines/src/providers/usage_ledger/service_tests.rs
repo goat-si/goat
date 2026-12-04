@@ -316,21 +316,29 @@ async fn idle_ledger_is_released_without_subscribers_and_reopens_from_the_cursor
     svc.shutdown();
 }
 
-/// A ledger without a cursor file holds the only copy of its events: it is never released.
+/// A ledger that holds the only copy of its events (no cursor file) or of its prices (no pricing
+/// cache or overrides file) is never released.
 #[tokio::test]
-async fn ledger_without_a_cursor_file_is_never_released() {
+async fn ledger_without_its_files_on_disk_is_never_released() {
     let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
     let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
 
-    let cfg = UsageLedgerConfig::new(home.path(), None);
-    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(200));
-    svc.set_release_after(Duration::from_millis(50));
-    svc.start_background();
-    assert_eq!(svc.query(true).await.all.totals.event_count, 1);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(svc.ledger_resident());
-    svc.shutdown();
+    let no_cursor = UsageLedgerConfig::new(home.path(), None);
+    let mut no_cache = UsageLedgerConfig::new(home.path(), Some(data.path().join("a")));
+    no_cache.pricing_cache_path = None;
+    let mut no_overrides = UsageLedgerConfig::new(home.path(), Some(data.path().join("b")));
+    no_overrides.pricing_overrides_path = None;
+    for cfg in [no_cursor, no_cache, no_overrides] {
+        let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(200));
+        svc.set_release_after(Duration::from_millis(50));
+        svc.start_background();
+        assert_eq!(svc.query(true).await.all.totals.event_count, 1);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(svc.ledger_resident());
+        svc.shutdown();
+    }
 }
 
 /// A ledger whose cursor file cannot be written keeps its events in memory instead of losing them.

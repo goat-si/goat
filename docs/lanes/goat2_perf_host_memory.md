@@ -75,6 +75,11 @@ Test: `idle_unload_follows_the_last_embedding_use_even_while_sessions_run` (`mod
 old rule (`model_manager.rs:2364`: still loaded with a session running) and passes now. It replaces
 `ten_minute_idle_auto_unload_respects_active_sessions`, which asserted the old rule.
 
+Review round 1 (gpt-6.1-terra, APPROVE at 42de58ac2, no P0/P1) found two P2s, both fixed red-first. The reaper now
+checks the idle time again after it takes the embedder lock, and an embedding marks its end as a use as well, so a batch
+longer than the idle timeout is not idle the moment it ends. Test:
+`embedding_longer_than_the_idle_timeout_is_not_idle_when_it_ends` (failed at model_manager.rs:2458 without the fix).
+
 GOAT 1 has no local embedder at `916b5ccc1b2` (no ONNX or Bekko code), so there was nothing to lift.
 
 ## PERF-P0-02 · Usage ledger events
@@ -111,6 +116,10 @@ day and session rollups. With the release, the events exist only while the Usage
 after a peer query or a pricing change. Folding would change how history is priced (context-tier prices are per event;
 pricing overrides re-price history) and how resumed Claude transcripts are deduplicated across files (that needs
 every message id). Take it up only if the open-screen footprint (47 MB live for 128,000 events) matters.
+
+Review round 1, P2, fixed red-first: a ledger is released only when its cursor file, pricing cache and overrides file
+are all configured, so fetched prices or overrides held only in memory are never dropped. The guard test
+`ledger_without_its_files_on_disk_is_never_released` covers all three cases (failed at service_tests.rs:339 without the fix).
 
 GOAT 1 has no usage ledger at `916b5ccc1b2`.
 

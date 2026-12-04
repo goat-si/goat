@@ -99,6 +99,14 @@ impl Inner {
         }
     }
 
+    /// Everything a released ledger holds must be on disk to reopen: its events (cursor file),
+    /// fetched prices (pricing cache) and price overrides. Without any of the three it stays.
+    fn releasable(&self) -> bool {
+        self.config.cursor_path.is_some()
+            && self.config.pricing_cache_path.is_some()
+            && self.config.pricing_overrides_path.is_some()
+    }
+
     fn release_after(&self) -> Duration {
         Duration::from_millis(self.release_after_ms.load(Ordering::Acquire))
     }
@@ -114,7 +122,9 @@ impl Inner {
     /// `None` when there is nothing it may release. A ledger already idle past the delay (a
     /// release was refused) waits a full delay again, so a refusal never spins.
     fn release_delay(&self) -> Option<Duration> {
-        self.config.cursor_path.as_ref()?;
+        if !self.releasable() {
+            return None;
+        }
         let resident = match self.ledger.try_lock() {
             Ok(guard) => guard.is_some(),
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_some(),
@@ -137,7 +147,7 @@ impl Inner {
     /// delay; the next scan reopens it from the cursor file. A ledger without a cursor file, or
     /// holding state the cursor file lacks and cannot take, stays. Blocking: run off the runtime.
     fn release_if_idle(&self) -> bool {
-        if self.config.cursor_path.is_none() {
+        if !self.releasable() {
             return false;
         }
         let mut guard = match self.ledger.try_lock() {
