@@ -19,10 +19,13 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 12] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 15] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
+    "sourceControlWritingStyle",
+    "sourceControlCustomInstructions",
+    "followChangeRequestTemplates",
     "threadTitleInstructions",
     "disabledGlobalSkills",
     "disabledBuiltInSkills",
@@ -50,10 +53,13 @@ pub const PERSON_ONLY_KEYS: [&str; 13] = [
     "memorySemanticEnabled",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 25] = [
+pub const ALL_KNOWN_KEYS: [&str; 28] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
+    "sourceControlWritingStyle",
+    "sourceControlCustomInstructions",
+    "followChangeRequestTemplates",
     "threadTitleInstructions",
     "disabledGlobalSkills",
     "disabledBuiltInSkills",
@@ -88,7 +94,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 25] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 28] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -106,6 +112,24 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 25] = [
         value_type: "object",
         agent_writable: true,
         description: "Model selection used for background text generation such as thread titles.",
+    },
+    SettingDescriptor {
+        key: "sourceControlWritingStyle",
+        value_type: "enum",
+        agent_writable: true,
+        description: "Writing style for generated source-control text.",
+    },
+    SettingDescriptor {
+        key: "sourceControlCustomInstructions",
+        value_type: "string",
+        agent_writable: true,
+        description: "Custom source-control writing instructions.",
+    },
+    SettingDescriptor {
+        key: "followChangeRequestTemplates",
+        value_type: "boolean",
+        agent_writable: true,
+        description: "Follow repository change-request templates.",
     },
     SettingDescriptor {
         key: "threadTitleInstructions",
@@ -251,7 +275,7 @@ pub fn is_known_key(key: &str) -> bool {
     AGENT_WRITABLE_KEYS.contains(&key) || PERSON_ONLY_KEYS.contains(&key)
 }
 
-/// Returns `true` if `key` is in the 12-key agent-writable allowlist.
+/// Returns `true` if `key` is in the agent-writable allowlist.
 pub fn is_agent_writable(key: &str) -> bool {
     AGENT_WRITABLE_KEYS.contains(&key)
 }
@@ -562,6 +586,16 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
         | "autoResumeLimitedThreads" => {
             parse_bool_value(key, value)?;
         }
+        "sourceControlWritingStyle" => {
+            serde_json::from_value::<goat2_contracts::SourceControlWritingStyle>(value.clone())
+                .map_err(|_| invalid_value_error(key))?;
+        }
+        "sourceControlCustomInstructions" => {
+            value.as_str().ok_or_else(|| invalid_value_error(key))?;
+        }
+        "followChangeRequestTemplates" => {
+            parse_bool_value(key, value)?;
+        }
         "threadTitleInstructions" => {
             parse_title_instructions(key, value)?;
         }
@@ -647,7 +681,7 @@ pub fn validate_patch(patch: &Map<String, Value>) -> Result<(), Box<SurfaceError
     Ok(())
 }
 
-/// Validates `patch` and builds a `ClientFrame::UpdateSettings` containing only the 12
+/// Validates `patch` and builds a `ClientFrame::UpdateSettings` containing only the
 /// agent-writable fields.
 pub fn build_update_frame(
     req_id: String,
@@ -659,6 +693,9 @@ pub fn build_update_frame(
     let mut computer_use_enabled = None;
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
+    let mut source_control_writing_style = None;
+    let mut source_control_custom_instructions = None;
+    let mut follow_change_request_templates = None;
     let mut thread_title_instructions = None;
     let mut disabled_global_skills = None;
     let mut disabled_built_in_skills = None;
@@ -679,6 +716,23 @@ pub fn build_update_frame(
             }
             "textGenerationModelSelection" => {
                 text_generation_model_selection = Some(parse_model_selection(key, value)?);
+            }
+            "sourceControlWritingStyle" => {
+                source_control_writing_style = Some(
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
+                );
+            }
+            "sourceControlCustomInstructions" => {
+                source_control_custom_instructions = Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| invalid_value_error(key))?
+                        .trim_matches(is_ecmascript_whitespace)
+                        .to_owned(),
+                );
+            }
+            "followChangeRequestTemplates" => {
+                follow_change_request_templates = Some(parse_bool_value(key, value)?);
             }
             "threadTitleInstructions" => {
                 thread_title_instructions = Some(parse_title_instructions(key, value)?);
@@ -727,6 +781,9 @@ pub fn build_update_frame(
         cursor_window_border: None,
         new_worktrees_start_from_origin,
         text_generation_model_selection,
+        source_control_writing_style,
+        source_control_custom_instructions,
+        follow_change_request_templates,
         thread_title_instructions,
         disabled_global_skills,
         agent_tool_listing,
@@ -769,12 +826,16 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         "computerUseEnabled"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
-        | "autoResumeLimitedThreads" => match raw.trim().to_ascii_lowercase().as_str() {
+        | "autoResumeLimitedThreads"
+        | "followChangeRequestTemplates" => match raw.trim().to_ascii_lowercase().as_str() {
             "true" | "on" | "1" => Value::Bool(true),
             "false" | "off" | "0" => Value::Bool(false),
             _ => return Err(invalid_value_error(key)),
         },
-        "threadTitleInstructions" | "agentToolListing" => Value::String(raw.to_owned()),
+        "threadTitleInstructions"
+        | "agentToolListing"
+        | "sourceControlWritingStyle"
+        | "sourceControlCustomInstructions" => Value::String(raw.to_owned()),
         "textGenerationModelSelection"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
@@ -797,6 +858,9 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
         | "threadTitleInstructions"
+        | "sourceControlWritingStyle"
+        | "sourceControlCustomInstructions"
+        | "followChangeRequestTemplates"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
         | "textGenerationModelSelection"
@@ -909,6 +973,9 @@ pub fn build_human_update_frame(
     let mut memory_semantic_enabled = None;
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
+    let mut source_control_writing_style = None;
+    let mut source_control_custom_instructions = None;
+    let mut follow_change_request_templates = None;
     let mut thread_title_instructions = None;
     let mut disabled_global_skills = None;
     let mut agent_tool_listing = None;
@@ -974,6 +1041,23 @@ pub fn build_human_update_frame(
             "textGenerationModelSelection" => {
                 text_generation_model_selection = Some(parse_model_selection(key, value)?);
             }
+            "sourceControlWritingStyle" => {
+                source_control_writing_style = Some(
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
+                );
+            }
+            "sourceControlCustomInstructions" => {
+                source_control_custom_instructions = Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| invalid_value_error(key))?
+                        .trim_matches(is_ecmascript_whitespace)
+                        .to_owned(),
+                );
+            }
+            "followChangeRequestTemplates" => {
+                follow_change_request_templates = Some(parse_bool_value(key, value)?);
+            }
             "threadTitleInstructions" => {
                 thread_title_instructions = Some(parse_title_instructions(key, value)?);
             }
@@ -1017,6 +1101,9 @@ pub fn build_human_update_frame(
         memory_semantic_enabled,
         new_worktrees_start_from_origin,
         text_generation_model_selection,
+        source_control_writing_style,
+        source_control_custom_instructions,
+        follow_change_request_templates,
         thread_title_instructions,
         disabled_global_skills,
         agent_tool_listing,
@@ -1172,12 +1259,15 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "memorySyncEnabled"
             | "memoryDreamEnabled"
             | "memoryDreamRequireL1Approval"
-            | "memorySemanticEnabled" => match raw.trim().to_ascii_lowercase().as_str() {
+            | "memorySemanticEnabled"
+            | "followChangeRequestTemplates" => match raw.trim().to_ascii_lowercase().as_str() {
                 "true" | "on" | "1" => Value::Bool(true),
                 "false" | "off" | "0" => Value::Bool(false),
                 _ => return Err(invalid_value_error(key)),
             },
             "threadTitleInstructions"
+            | "sourceControlWritingStyle"
+            | "sourceControlCustomInstructions"
             | "agentToolListing"
             | "goatBotAlerts"
             | "cursorNameLabel"
@@ -1204,6 +1294,11 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "computerUseEnabled" => Some(json!(settings.computer_use_enabled)),
         "newWorktreesStartFromOrigin" => Some(json!(settings.new_worktrees_start_from_origin)),
         "textGenerationModelSelection" => Some(json!(settings.text_generation_model_selection)),
+        "sourceControlWritingStyle" => Some(json!(settings.source_control_writing_style)),
+        "sourceControlCustomInstructions" => {
+            Some(json!(settings.source_control_custom_instructions))
+        }
+        "followChangeRequestTemplates" => Some(json!(settings.follow_change_request_templates)),
         "threadTitleInstructions" => Some(json!(settings.thread_title_instructions)),
         "disabledGlobalSkills" => Some(json!(settings.disabled_global_skills)),
         "disabledBuiltInSkills" => Some(json!(settings.disabled_built_in_skills)),

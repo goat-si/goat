@@ -2513,6 +2513,15 @@
       ],
       "type": "string"
     },
+    "SourceControlWritingStyle": {
+      "description": "Source-control writing style (v1 settings.ts:887-902).",
+      "enum": [
+        "repo_conventions",
+        "conventional_commits",
+        "custom"
+      ],
+      "type": "string"
+    },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
       "enum": [
@@ -3984,6 +3993,9 @@
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"
         },
+        "followChangeRequestTemplates": {
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "anyOf": [
             {
@@ -4046,6 +4058,12 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "sourceControlCustomInstructions": {
+          "type": "string"
+        },
+        "sourceControlWritingStyle": {
+          "$ref": "#/$defs/SourceControlWritingStyle"
         },
         "storageCleanup": {
           "$ref": "#/$defs/StorageCleanupSettingsPatch",

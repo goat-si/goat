@@ -6210,6 +6210,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             goat_bot_alerts,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
+            source_control_writing_style,
+            source_control_custom_instructions,
+            follow_change_request_templates,
             thread_title_instructions,
             disabled_global_skills,
             agent_tool_listing,
@@ -6245,6 +6248,15 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(style) = source_control_writing_style {
+                        s.source_control_writing_style = style;
+                    }
+                    if let Some(instructions) = source_control_custom_instructions {
+                        s.source_control_custom_instructions = instructions;
+                    }
+                    if let Some(follow) = follow_change_request_templates {
+                        s.follow_change_request_templates = follow;
                     }
                     if let Some(text) = thread_title_instructions {
                         s.thread_title_instructions = text;
