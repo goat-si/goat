@@ -841,6 +841,19 @@ pub async fn create_worktree(
     input: &CreateWorktreeInput,
     log: LineSink<'_>,
 ) -> Result<CreatedWorktree, GitCommandError> {
+    create_worktree_cancellable(git, input, log, None).await
+}
+
+/// [`create_worktree`] that a Stop can cut short where it may run without limit: once `cancel`
+/// reads true, a running submodule update is killed with its process group (dropping its run)
+/// and reported as not done. Everything else finishes, so the checkout is complete enough to be
+/// recorded and unlocked by the caller, which then settles the stop.
+pub async fn create_worktree_cancellable(
+    git: &Git,
+    input: &CreateWorktreeInput,
+    log: LineSink<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<CreatedWorktree, GitCommandError> {
     let cwd = input.cwd.as_path();
     refuse_option_like_ref(OP, cwd, Some(&input.ref_name))?;
     refuse_option_like_ref(OP, cwd, input.new_branch.as_deref())?;
@@ -1280,7 +1293,7 @@ pub async fn create_worktree(
         let mode = input
             .submodules
             .unwrap_or_else(|| project_file_submodules(&path));
-        created.submodules = Some(update_submodules(git, &path, mode, log).await);
+        created.submodules = Some(update_submodules(git, &path, mode, log, cancel).await);
     }
 
     if existing != Some(ExistingBranch::Reused) {
@@ -1369,12 +1382,14 @@ pub async fn create_worktree(
 
 /// `GitVcsDriverCore.ts:4198-4315`: `worktree add` leaves submodules empty, which can omit a
 /// project's skills, tools or source. No time limit, as v1 (`timeoutMs: null`). A failure is
-/// reported, not fatal.
+/// reported, not fatal. A stop (`cancel` set) ends it at once: the run is dropped, which kills
+/// git's process group.
 async fn update_submodules(
     git: &Git,
     worktree: &Path,
     mode: SubmoduleMode,
     log: LineSink<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> SubmoduleOutcome {
     if mode == SubmoduleMode::None {
         return SubmoduleOutcome {
@@ -1393,7 +1408,30 @@ async fn update_submodules(
         git.run(OP, worktree, &args, submodule_update_options(log))
             .await
     };
-    match run.await {
+    let stopped = async move {
+        match cancel {
+            // A dropped sender cannot stop it any more.
+            Some(mut c) => {
+                if c.wait_for(|stop| *stop).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        () = stopped => {
+            log("Submodule update stopped.");
+            return SubmoduleOutcome {
+                mode,
+                ok: false,
+                detail: Some("Submodule update stopped.".into()),
+            };
+        }
+        result = run => result,
+    };
+    match result {
         Ok(_) => SubmoduleOutcome {
             mode,
             ok: true,

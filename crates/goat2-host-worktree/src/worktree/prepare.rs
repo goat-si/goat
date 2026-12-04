@@ -21,7 +21,7 @@ use goat2_contracts::{
 
 use super::attach::check_worktree_path;
 use super::create::{
-    CreateWorktreeInput, SubmoduleMode, create_worktree, fetch_worktree_base_commit,
+    CreateWorktreeInput, SubmoduleMode, create_worktree_cancellable, fetch_worktree_base_commit,
     inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
 };
 use super::directory::{managed_worktrees_directories, resolve_worktree_scratch_dir};
@@ -630,10 +630,12 @@ async fn prepare_with_approval_inner(
             if stop_requested(&cancel) {
                 return Err(stopped(&log, PreparationFailureReason::Add));
             }
-            let created = create_worktree(git, &input, &sink).await.map_err(|e| {
-                let (reason, can_retry) = git_reason(e.reason);
-                fail(&log, reason, can_retry, e.detail)
-            })?;
+            let created = create_worktree_cancellable(git, &input, &sink, cancel.clone())
+                .await
+                .map_err(|e| {
+                    let (reason, can_retry) = git_reason(e.reason);
+                    fail(&log, reason, can_retry, e.detail)
+                })?;
             let checkout = CreatedCheckout {
                 path: created.path.to_string_lossy().into_owned(),
                 branch: branch.clone(),
