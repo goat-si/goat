@@ -99,13 +99,23 @@ impl std::fmt::Display for PromptNotSent {
 
 /// A gated prompt whose answer failed before the writer's verdict: what the writer said by
 /// then (`try_recv` on its verdict). None when it was written (the failed answer settles it).
+/// Only a writer that ended without writing it (its verdict dropped) or refused it proves that
+/// nothing reached the agent; with no verdict yet the writer may be mid-write, and a write that
+/// failed part way may have reached the agent: both are Unknown.
 fn failed_before_verdict(
     verdict: Result<crate::send_gate::Sent, tokio::sync::oneshot::error::TryRecvError>,
 ) -> Option<PromptNotSent> {
+    use tokio::sync::oneshot::error::TryRecvError;
     match verdict {
         Ok(crate::send_gate::Sent::Written) => None,
         Ok(crate::send_gate::Sent::Refused) => Some(PromptNotSent::Refused),
-        _ => Some(PromptNotSent::NotWritten),
+        Err(TryRecvError::Closed) => Some(PromptNotSent::NotWritten),
+        Ok(crate::send_gate::Sent::WriteFailed) => Some(PromptNotSent::Failed(
+            "the session/prompt write to the agent failed".into(),
+        )),
+        Err(TryRecvError::Empty) => Some(PromptNotSent::Failed(
+            "the agent connection failed while the session/prompt was being written".into(),
+        )),
     }
 }
 type ValueResponder = Responder<Value>;
