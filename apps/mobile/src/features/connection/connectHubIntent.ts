@@ -53,6 +53,10 @@ export async function finishHubPairing(input: {
   readonly removeEnvironment: (
     id: EnvironmentId,
   ) => Promise<AsyncResult.AsyncResult<unknown, unknown>>;
+  /** Asked before the old hub is removed; false keeps it saved. */
+  readonly confirmRemoval?: (id: EnvironmentId) => Promise<boolean>;
+  /** False once the pairing attempt ended (screen left or replaced); nothing is removed after that. */
+  readonly isCurrent?: () => boolean;
 }): Promise<{ readonly removed: boolean; readonly removalFailed: boolean }> {
   if (
     input.intent !== "change-hub" ||
@@ -62,6 +66,12 @@ export async function finishHubPairing(input: {
     return { removed: false, removalFailed: false };
   }
   try {
+    if (input.confirmRemoval && !(await input.confirmRemoval(input.replaceEnvironmentId))) {
+      return { removed: false, removalFailed: false };
+    }
+    if (input.isCurrent && !input.isCurrent()) {
+      return { removed: false, removalFailed: false };
+    }
     const result = await input.removeEnvironment(input.replaceEnvironmentId);
     const removed = AsyncResult.isSuccess(result);
     return { removed, removalFailed: !removed };

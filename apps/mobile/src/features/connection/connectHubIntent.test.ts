@@ -87,6 +87,57 @@ describe("finishHubPairing", () => {
     expect(removeEnvironment.mock.calls).toEqual([[oldHub]]);
   });
 
+  // P0-02.2 (GOAT 1 #3633): Change hub removed the old hub, and every computer reached only through it, without asking.
+  it("keeps the old hub when the person declines removing it", async () => {
+    const removeEnvironment = vi.fn(async () => AsyncResult.success(undefined));
+    const confirmRemoval = vi.fn(async () => false);
+    await expect(
+      finishHubPairing({
+        pairedEnvironmentId: newHub,
+        intent: "change-hub",
+        replaceEnvironmentId: oldHub,
+        removeEnvironment,
+        confirmRemoval,
+      }),
+    ).resolves.toEqual({ removed: false, removalFailed: false });
+    expect(confirmRemoval.mock.calls).toEqual([[oldHub]]);
+    expect(removeEnvironment).not.toHaveBeenCalled();
+  });
+
+  it("removes the old hub once the person confirms", async () => {
+    const removeEnvironment = vi.fn(async () => AsyncResult.success(undefined));
+    await expect(
+      finishHubPairing({
+        pairedEnvironmentId: newHub,
+        intent: "change-hub",
+        replaceEnvironmentId: oldHub,
+        removeEnvironment,
+        confirmRemoval: async () => true,
+      }),
+    ).resolves.toEqual({ removed: true, removalFailed: false });
+    expect(removeEnvironment.mock.calls).toEqual([[oldHub]]);
+  });
+
+  it("does not remove the old hub when the pairing attempt ended while the question was open", async () => {
+    const removeEnvironment = vi.fn(async () => AsyncResult.success(undefined));
+    let current = true;
+    await expect(
+      finishHubPairing({
+        pairedEnvironmentId: newHub,
+        intent: "change-hub",
+        replaceEnvironmentId: oldHub,
+        removeEnvironment,
+        confirmRemoval: async () => {
+          // The screen left (route replaced or unmounted) before the person answered.
+          current = false;
+          return true;
+        },
+        isCurrent: () => current,
+      }),
+    ).resolves.toEqual({ removed: false, removalFailed: false });
+    expect(removeEnvironment).not.toHaveBeenCalled();
+  });
+
   it("waits for removal to finish", async () => {
     let finishRemoval = (_result: AsyncResult.AsyncResult<unknown, unknown>) => {};
     const pending = new Promise<AsyncResult.AsyncResult<unknown, unknown>>((resolve) => {

@@ -8,8 +8,8 @@ Rows are listed in the order the lane works them (rows outside the bot coordinat
 |---|---|---|---|
 | R1 | `docs/prd/catchup/P0.md:42` P0-03.1, GOAT 1 #3302 | FIXED, LANDED goat2 `83298b56dfe` | see R1 |
 | R2 | `docs/prd/catchup/P0.md:29` P0-02.1, GOAT 1 #3585 | N/A | see R2 |
-| R3 | `docs/prd/catchup/P0.md:30` P0-02.2, GOAT 1 #3633 | OPEN (tracing) | |
-| R4 | `docs/backlog/P1.md:116` composer banners: goal, interrupt, start hold | TS part FIXED (landing); goal feed, start hold and Stop hold state need host + contract work | see R4 |
+| R3 | `docs/prd/catchup/P0.md:30` P0-02.2, GOAT 1 #3633 | FIXED on mobile (landing); web N/A | see R3 |
+| R4 | `docs/backlog/P1.md:116` composer banners: goal, interrupt, start hold | TS part FIXED, LANDED goat2 `6d0c6dd1f85`; goal feed, start hold and Stop hold state need host + contract work | see R4 |
 | R5 | `docs/prd/catchup/P1.md:61` P1-04.3 desktop updater UX | DEFERRED until `goat2_update_auto` lands on origin/goat2 | see R5 |
 | R6 | `docs/prd/catchup/P1.md:62` P1-04.4 item 4 | Already on GOAT 2 / N/A | see R6 |
 
@@ -48,6 +48,37 @@ N/A on GOAT 2. GOAT 1 #3585 describes iOS installs that ran the pre-#3582 build,
   `si.goat.mobile` (`packages/shared/src/mobileAppIdentity.ts:24-39` @ `916b5ccc1b2`). Different bundle ids and
   Android packages get separate app containers, so no GOAT 2 install holds a GOAT 1 `t3code-client.db` with an empty
   `goat-client.db` beside it.
+
+## R3 · Hub removal and Change hub drop the machines behind the hub (P0-02.2)
+
+Defect present on GOAT 2 mobile; N/A on GOAT 2 web.
+
+- Mobile runs GOAT 1's connection layer (`apps/mobile/src/connection/runtime.ts:617` `Connection.layerWithOptions`),
+  which starts `watchRemovedHubProxyRoutes`. When a hub leaves the registry it drops every route through it
+  (`packages/v1/client-runtime/src/connection/hubProxyDiscovery.ts`), the registry forgets an environment whose last
+  route went (`registry.ts` `removeRoute` -> `removeLocked`), and that clears the thread outbox and composer drafts
+  for it (`apps/mobile/src/connection/environment-owned-data-cleanup.ts:32-33`). The Remove dialog only said
+  "Forget <hub> and its cached threads on this device" (`apps/mobile/src/state/use-remote-environment-registry.ts`),
+  and Change hub removed the old hub right after pairing with no question (`connectHubIntent.ts` `finishHubPairing`).
+- Fix: `environmentsReachableOnlyThroughHub` (client-runtime `hubProxyDiscovery.ts`, the same route test the watcher
+  uses) feeds `hubDependentsNotice` (`apps/mobile/src/state/hub-dependents.ts`). The Remove dialog adds "Studio and Lab
+  are reached only through Home hub, so they go too, with their drafts and unsent messages." Change hub asks
+  "Remove <old hub>?" with "Keep <old hub>" before removing an old hub that machines depend on
+  (`apps/mobile/src/features/connection/confirmHubRemoval.ts`, `finishHubPairing` `confirmRemoval`); declining keeps it
+  saved. A hub nothing depends on keeps the old wording and is removed without a question, as before.
+  The removal also stops when the pairing attempt ended while the question was open (`finishHubPairing` `isCurrent`,
+  light check round 1 P1).
+- Tests, red before the fix: `use-remote-environment-registry.removal.test.tsx` (dialog names Studio and Lab, not Laptop
+  which has a direct route), `connectHubIntent.test.ts` "keeps the old hub when the person declines removing it",
+  `ConnectionsNewRouteScreen.test.tsx` "asks before removing an old hub …" (also red with only the screen wiring
+  removed). `connectHubIntent.test.ts` "does not remove the old hub when the pairing attempt ended while the question was
+  open" (red before the guard). Helper test in `hubProxyDiscovery.test.ts`. No edit under `apps/mobile/src/connection/**`
+  (goat2_mobile_1hop_s2d); the fix only reads `environmentCatalog.catalogValueAtom`.
+- Web N/A: GOAT 2 web's connection catalog is a seam over its own host (`apps/web/src/v1/seam/connection/catalog.ts:6`);
+  `apps/web/src` has no hub removal UI, no `ConnectionEnvironmentsSection` and no `watchRemovedHubProxyRoutes`
+  (`rg` 2026-12-04, translations only).
+- Not changed: keeping a machine's drafts when the new hub reaches it too. The new hub's routes arrive by discovery after
+  pairing, so a machine both hubs reach may still be listed and removed if the person confirms right away.
 
 ## R4 · composer banners: goal, interrupt and start hold (backlog P1:116)
 

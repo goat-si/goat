@@ -15,6 +15,7 @@ import { appAtomRegistry } from "./atom-registry";
 import type { ConnectedEnvironmentSummary, EnvironmentRuntimeState } from "./remote-runtime-types";
 import { environmentSession } from "./session";
 import { environmentCatalog } from "../connection/catalog";
+import { hubDependentsNotice } from "./hub-dependents";
 import { createRemoteEnvironmentProjectionAtoms } from "./remote-environment-projections";
 import { serverEnvironment } from "./server";
 
@@ -171,6 +172,13 @@ export function useRemoteConnections() {
       if (!environment) {
         return;
       }
+      // Removing a hub also removes the machines reached only through it (GOAT 1 #3633).
+      const dependents = hubDependentsNotice(
+        appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries,
+        environmentId,
+        environment.environmentLabel,
+      );
+      const dependentsParagraph = dependents === null ? "" : `\n\n${dependents}`;
       const remove = {
         text: "Remove",
         style: "destructive",
@@ -181,7 +189,7 @@ export function useRemoteConnections() {
       if (environment.isRelayManaged && isGoatConnectEnabled()) {
         Dialog.alert(
           "Remove from this device?",
-          `Forget ${environment.environmentLabel} and its cached threads on this device.\n\nIt stays on your GOAT Connect account and keeps its host space. Deregister it under GOAT Account → GOAT Connect to free it.`,
+          `Forget ${environment.environmentLabel} and its cached threads on this device.${dependentsParagraph}\n\nIt stays on your GOAT Connect account and keeps its host space. Deregister it under GOAT Account → GOAT Connect to free it.`,
           [
             { text: "Cancel", style: "cancel" },
             // SettingsAuth renders nothing in builds without cloud config.
@@ -200,7 +208,7 @@ export function useRemoteConnections() {
       }
       Dialog.alert(
         "Remove from this device?",
-        `Forget ${environment.environmentLabel} and its cached threads on this device. Switch it off instead to keep it saved.`,
+        `Forget ${environment.environmentLabel} and its cached threads on this device. Switch it off instead to keep it saved.${dependentsParagraph}`,
         [{ text: "Cancel", style: "cancel" }, remove],
       );
     },

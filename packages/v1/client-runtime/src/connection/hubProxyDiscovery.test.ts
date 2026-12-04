@@ -43,6 +43,7 @@ import {
 import { EnvironmentRegistry } from "./registry.ts";
 import { ConnectionCredentialStore } from "./credentialStore.ts";
 import {
+  environmentsReachableOnlyThroughHub,
   watchConnectedHubProxyDiscovery,
   watchHubProxyDiscovery,
   watchRemovedHubProxyRoutes,
@@ -929,3 +930,28 @@ it.effect.each([
       expect(yield* Deferred.isDone(h.removed)).toBe(false);
     }).pipe(Effect.scoped),
 );
+
+describe("environmentsReachableOnlyThroughHub", () => {
+  it("lists environments whose every route goes through the hub, and nothing with another route", () => {
+    const other = EnvironmentId.make("other");
+    const both: ConnectionCatalogEntry = {
+      ...node,
+      target: new HubProxyConnectionTarget({ environmentId: other, label: "Other", connectionId: "hub:hub:other" }),
+      alternateRoutes: [
+        {
+          target: new BearerConnectionTarget({ environmentId: other, label: "Other", connectionId: "direct" }),
+          profile: Option.none(),
+        },
+      ],
+    };
+    const entries = new Map<EnvironmentId, ConnectionCatalogEntry>([
+      [HUB, hub],
+      [NODE, node],
+      [other, both],
+    ]);
+    expect(environmentsReachableOnlyThroughHub(entries, HUB).map((entry) => entry.target.environmentId)).toEqual([
+      NODE,
+    ]);
+    expect(environmentsReachableOnlyThroughHub(entries, EnvironmentId.make("another-hub"))).toEqual([]);
+  });
+});

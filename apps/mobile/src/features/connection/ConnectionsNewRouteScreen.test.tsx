@@ -22,6 +22,7 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       remove: vi.fn(),
       leave: vi.fn(),
       alert: vi.fn(),
+      confirm: vi.fn(),
       setOptions: vi.fn(),
       createMobilePenPairing: vi.fn(),
       getMobilePenMachines: vi.fn(),
@@ -92,7 +93,7 @@ vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: harness.alert }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: harness.alert, confirm: harness.confirm }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: Children,
@@ -177,7 +178,12 @@ vi.mock("../../state/remote-environment-projections", () => ({
 }));
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { environmentCatalog: { networkStatusValueAtom: Atom.make("online") } };
+  return {
+    environmentCatalog: {
+      networkStatusValueAtom: Atom.make("online"),
+      catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }).pipe(Atom.keepAlive),
+    },
+  };
 });
 vi.mock("../../connection/penPairingPlatform", () => ({
   PenPairingBusyError: MockPenPairingBusyError,
@@ -506,6 +512,64 @@ it("persists a newly paired hub before removing the old hub and leaving", async 
   });
   expect(harness.remove).toHaveBeenCalledWith("old-hub");
   expect(harness.leave).toHaveBeenCalledOnce();
+});
+
+// P0-02.2 (GOAT 1 #3633): removing the old hub also removes machines reached only through it, with their drafts and
+// unsent messages, so Change hub asks first and keeps the old hub when the person declines.
+it("asks before removing an old hub that a machine is reached only through, and keeps it when declined", async () => {
+  const { environmentCatalog } = await import("../../connection/catalog");
+  const { appAtomRegistry } = await import("../../state/atom-registry");
+  const { HubProxyConnectionProfile, HubProxyConnectionTarget, RelayConnectionTarget } = await import(
+    "@goat/client-runtime/connection"
+  );
+  const Option = await import("effect/Option");
+  const oldHub = EnvironmentId.make("old-hub");
+  const studio = EnvironmentId.make("studio");
+  // The mocked catalog atom is a writable Atom.make; the real type only exposes reads.
+  const catalogAtom = environmentCatalog.catalogValueAtom as never;
+  const empty = appAtomRegistry.get(catalogAtom);
+  appAtomRegistry.set(catalogAtom, {
+    isReady: true,
+    entries: new Map([
+      [oldHub, { target: new RelayConnectionTarget({ environmentId: oldHub, label: "Old hub" }), profile: Option.none(), enabled: true }],
+      [
+        studio,
+        {
+          target: new HubProxyConnectionTarget({ environmentId: studio, label: "Studio", connectionId: "hub:old-hub:studio" }),
+          profile: Option.some(
+            new HubProxyConnectionProfile({
+              connectionId: "hub:old-hub:studio",
+              environmentId: studio,
+              label: "Studio",
+              hubEnvironmentId: oldHub,
+              hubConnectionId: "primary",
+              nodeId: "studio",
+            }),
+          ),
+          enabled: true,
+        },
+      ],
+    ]),
+  } as never);
+  harness.confirm.mockImplementationOnce((request: { onCancel?: () => void }) => request.onCancel?.());
+  try {
+    using screen = setup();
+    harness.connect.mockResolvedValueOnce(AsyncResult.success(EnvironmentId.make("new-hub")));
+    harness.remember.mockResolvedValueOnce(undefined);
+    screen.edit("Address", "https://pairing.invalid");
+    await screen.submit();
+    await act(async () => {});
+    expect(harness.confirm).toHaveBeenCalledOnce();
+    const request = harness.confirm.mock.calls[0]?.[0] as { title: string; message: string; cancelText: string };
+    expect(request.title).toBe("Remove Old hub?");
+    expect(request.message).toContain("Studio is reached only through Old hub");
+    expect(request.message).toContain("drafts and unsent messages");
+    expect(request.cancelText).toBe("Keep Old hub");
+    expect(harness.remove).not.toHaveBeenCalled();
+    expect(harness.leave).toHaveBeenCalledOnce();
+  } finally {
+    appAtomRegistry.set(catalogAtom, empty as never);
+  }
 });
 
 it("keeps the form open with a completion error when the old hub cannot be removed", async () => {
