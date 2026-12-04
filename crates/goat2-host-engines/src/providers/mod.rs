@@ -2646,6 +2646,7 @@ impl Providers {
             let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
             self.routes.lock().expect("routes").record(
                 instance,
+                &(host, port),
                 result,
                 &crate::util::now_rfc3339(),
             );
@@ -2659,18 +2660,16 @@ impl Providers {
         let targets = self.routes.lock().expect("routes").targets();
         let results = futures_util::future::join_all(targets.into_iter().map(
             |(id, host, port)| async move {
-                (
-                    id,
-                    routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await,
-                )
+                let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
+                (id, (host, port), result)
             },
         ))
         .await;
         {
             let now = crate::util::now_rfc3339();
             let mut table = self.routes.lock().expect("routes");
-            for (id, result) in results {
-                table.record(&id, result, &now);
+            for (id, checked, result) in results {
+                table.record(&id, &checked, result, &now);
             }
         }
         self.publish_routes();

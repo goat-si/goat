@@ -128,11 +128,21 @@ impl RouteTable {
             .collect()
     }
 
-    /// Record one check of `instance`'s route (ignored when the route was forgotten meanwhile).
-    pub fn record(&mut self, instance: &str, result: Result<(), String>, now: &str) {
+    /// Record one check of `instance`'s route at `checked` (host, port). Ignored when the route
+    /// was forgotten or now names another endpoint (a check in flight across a route change).
+    pub fn record(
+        &mut self,
+        instance: &str,
+        checked: &(String, u16),
+        result: Result<(), String>,
+        now: &str,
+    ) {
         let Some(route) = self.routes.get_mut(instance) else {
             return;
         };
+        if route.endpoint.as_ref() != Ok(checked) {
+            return;
+        }
         let (state, reason) = match result {
             Ok(()) => (ProviderRouteState::Ok, None),
             Err(why) => (ProviderRouteState::Unreachable, Some(why)),

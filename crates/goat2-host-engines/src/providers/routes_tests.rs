@@ -56,13 +56,14 @@ fn the_version_moves_only_when_what_is_shown_changes() {
     let v = t.version();
     t.set("codex", Some("http://127.0.0.1:8317/other"), NOW);
     assert_eq!(t.version(), v, "same endpoint, same route");
-    t.record("codex", Err("down".into()), NOW);
+    let at = ("127.0.0.1".to_owned(), 8317);
+    t.record("codex", &at, Err("down".into()), NOW);
     let down = t.version();
     assert!(down > v);
-    t.record("codex", Err("down".into()), LATER);
+    t.record("codex", &at, Err("down".into()), LATER);
     assert_eq!(t.version(), down, "the same finding again wakes nobody");
     assert_eq!(t.health()[0].checked_at, LATER);
-    t.record("codex", Ok(()), LATER);
+    t.record("codex", &at, Ok(()), LATER);
     assert!(t.version() > down);
     assert_eq!(t.health()[0].state, ProviderRouteState::Ok);
     assert_eq!(t.health()[0].reason, None);
@@ -115,4 +116,21 @@ async fn a_listening_endpoint_is_reachable_and_a_closed_one_refuses() {
         format!("the model endpoint at 127.0.0.1:{closed} refused the connection")
     );
     drop(listener);
+}
+
+/// Review: a check that was in flight when the route changed must not land on the new route.
+#[test]
+fn a_result_for_an_endpoint_the_route_no_longer_names_is_dropped() {
+    let mut t = RouteTable::default();
+    t.set("codex", Some("http://127.0.0.1:8317/v1"), NOW);
+    let old = ("127.0.0.1".to_owned(), 8317);
+    t.set("codex", Some("http://127.0.0.1:9000/v1"), NOW);
+    let v = t.version();
+    t.record("codex", &old, Ok(()), LATER);
+    assert_eq!(t.version(), v);
+    assert_eq!(t.health()[0].state, ProviderRouteState::Undetermined);
+    assert_eq!(
+        t.health()[0].reason.as_deref(),
+        Some("not checked yet: 127.0.0.1:9000")
+    );
 }

@@ -2536,4 +2536,50 @@ mod route_health_tests {
             .expect("host status subscribers wake for the route change")
             .unwrap();
     }
+
+    /// Review P1: a rebooted worker that nobody opens (no UI, no provider.list) still reports its
+    /// routes: the route monitor's tick starts the initial provider probes when nothing has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_headless_host_learns_its_routes_from_the_route_monitor() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(RouteFactory {
+            route: Mutex::new(Some(format!("http://127.0.0.1:{port}/v1"))),
+        });
+        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        assert!(
+            host.current_providers().is_none(),
+            "nothing subscribed, so no probe ran yet"
+        );
+        assert!(codex_route(&host).is_none());
+        host.route_monitor_tick().await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let route = loop {
+            if let Some(r) =
+                codex_route(&host).filter(|r| r.state != ProviderRouteState::Undetermined)
+            {
+                break r;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the tick never brought the route: {:?}",
+                codex_route(&host)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(route.state, ProviderRouteState::Unreachable);
+    }
 }

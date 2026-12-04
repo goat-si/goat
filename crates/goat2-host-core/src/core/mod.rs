@@ -4130,7 +4130,7 @@ impl Host {
             tick.tick().await;
             loop {
                 tokio::select! {
-                    _ = tick.tick() => host.inner.providers.check_routes().await,
+                    _ = tick.tick() => host.route_monitor_tick().await,
                     res = changed.changed() => {
                         if res.is_err() {
                             return;
@@ -4141,6 +4141,14 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// One run of the route monitor: start the initial provider probes when nothing has (a
+    /// headless worker after a reboot: no UI or provider.list ever subscribes, and the probes are
+    /// what name the routes), then check every known route again.
+    pub async fn route_monitor_tick(&self) {
+        drop(self.providers_subscribe());
+        self.inner.providers.check_routes().await;
     }
 
     /// Feed one reading to the pressure monitor and admission.
