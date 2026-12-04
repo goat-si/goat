@@ -593,6 +593,16 @@ export async function packagePlatformRelease(
     await copyFile(hcSrc, hcDest);
     await assertPlatformBinaryArch(hcDest, platform, platform === "windows" ? "x64" : arch, `desktop resource ${hcRel}`);
     if (platform === "linux") await chmod(hcDest, 0o755);
+    // The Pen 2 node, in the folder of the goat2-host the app launches (apps/desktop/src/main.ts resolves
+    // <resources>/bin/goat2-host), where goat2-host looks for it first. scripts/release/build-pen.sh writes it into
+    // --bin-dir beside the Rust binaries. The NSIS uninstall list is built from this staged tree, so it is removed too.
+    const penName = `${rt.GOAT2_PEN_BINARY}${platform === "windows" ? ".exe" : ""}`;
+    const penSrc = join(binDir, penName);
+    await assertRegularFile(penSrc, `desktop resource ${penName}`);
+    const penDest = join(resBinDir, penName);
+    await copyFile(penSrc, penDest);
+    await assertPlatformBinaryArch(penDest, platform, arch, `desktop resource ${penName}`);
+    if (platform === "linux") await chmod(penDest, 0o755);
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");

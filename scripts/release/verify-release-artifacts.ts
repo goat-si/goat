@@ -11,7 +11,7 @@ import type {
   UpdateFeedArtifact, UpdateFeedManifest,
 } from "./release-types.ts";
 import {
-  assertCommonReportMatch, checkEntitlementsProblems, checkExpectedBundledKey,
+  assertCommonReportMatch, checkBundledPenVersion, checkEntitlementsProblems, checkExpectedBundledKey,
   checkInfoPlistProblems, extractReportBundledKeySha, inspectHostBinariesArch,
   inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
   isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
@@ -173,7 +173,8 @@ async function verifyAppBundle(
     const binFiles = (await readdir(resBinDir, { withFileTypes: true })).filter((e) => e.isFile() && !e.isSymbolicLink());
     const binNames = new Set(binFiles.map((e) => e.name));
     if (binFiles.length === 0) ctx.problems.push(`${label}: Contents/Resources/bin contains no binaries`);
-    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc"]) {
+    // Every file here is codesign-verified and Mach-O arm64 checked below, goat2-pen (the Pen 2 node) included.
+    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", rt.GOAT2_PEN_BINARY]) {
       if (!binNames.has(reqBin)) ctx.problems.push(`${label}: missing required binary Contents/Resources/bin/${reqBin}`);
     }
     for (const entry of binFiles) {
@@ -542,6 +543,7 @@ export async function verifyPlatformArtifacts(
               const hcVer = await runner(join(resBin, "hc"), ["--version"]);
               if (hcVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/hc --version failed (exit ${hcVer.exitCode})`);
               else checks.push(`${desktopName}: resources/bin/hc --version`);
+              if (tree.penOk) await checkBundledPenVersion({ runner, penPath: join(resBin, rt.GOAT2_PEN_BINARY), version, label: desktopName, problems, checks });
             }
           }
         } finally {

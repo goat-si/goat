@@ -12,6 +12,7 @@ import { copyLinkFreeHelperTree } from "./package-platform-release.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
+  GOAT2_PEN_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -452,6 +453,12 @@ export async function packageMacRelease(
 
   // Verify the built .app is already signed with the expected Apple Team ID.
   await verifyCodeSignature(appPath, teamId, { deep: true, requireRuntime: false }, runner);
+  // The Pen 2 node ships beside the goat2-host the app launches (apps/desktop/src/main.ts: <Resources>/bin/goat2-host),
+  // where goat2-host looks for it first. scripts/build-dev-app.sh copies it there before the app is signed; an app
+  // without it, or with a goat2-pen not signed by the team with hardened runtime, is refused before any notarization.
+  const appPen = join(appPath, "Contents", "Resources", "bin", GOAT2_PEN_BINARY);
+  await assertRegularFile(appPen, `desktop app Contents/Resources/bin/${GOAT2_PEN_BINARY}`);
+  await verifyCodeSignature(appPen, teamId, { deep: false, requireRuntime: true }, runner);
 
   await mkdir(outputDir, { recursive: true });
 

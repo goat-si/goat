@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_RELEASES_REPO, GOAT2_SERVER_HELPERS,
+  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_RELEASES_REPO, GOAT2_SERVER_HELPERS,
   cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
   macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName, requiredServerArchiveEntries,
   verifyEd25519Base64, verifyReportFileName,
@@ -84,6 +84,7 @@ interface MockVerifyConfig {
   readonly machOArch?: "arm64" | "x64" | "universal";
   readonly dmgPubKeyPem?: string;
   readonly zipPubKeyPem?: string;
+  readonly omitAppPen?: boolean;
 }
 
 async function seedMockAppTree(
@@ -91,6 +92,7 @@ async function seedMockAppTree(
   addDsym: boolean,
   machOArch: "arm64" | "x64" | "universal",
   pubKeyPem?: string,
+  omitPen = false,
 ): Promise<void> {
   const appDir = join(rootDir, "GOAT 2 (Nightly).app");
   await mkdir(join(appDir, "Contents", "Resources", "bin"), { recursive: true });
@@ -106,6 +108,7 @@ async function seedMockAppTree(
   for (const bin of [...GOAT2_CLI_BINARIES, "hc"]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
+  if (!omitPen) await writeFile(join(appDir, "Contents", "Resources", "bin", GOAT2_PEN_BINARY), machBuf);
   if (pubKeyPem !== undefined) {
     await writeFile(join(appDir, "Contents", "Resources", "release-public-key.pem"), pubKeyPem, "utf8");
   }
@@ -126,7 +129,7 @@ function createMockVerifyRunner(
   return async (program, args): Promise<CommandResult> => {
     if (program === "hdiutil" && args[0] === "attach") {
       const mp = args[args.indexOf("-mountpoint") + 1] ?? "";
-      await seedMockAppTree(mp, Boolean(cfg.addDsymInApp), machArch, cfg.dmgPubKeyPem);
+      await seedMockAppTree(mp, Boolean(cfg.addDsymInApp), machArch, cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen));
       state.attached = true;
       return { exitCode: 0, stdout: "", stderr: "" };
     }
@@ -136,7 +139,7 @@ function createMockVerifyRunner(
     }
     if (program === "ditto" && args[0] === "-x") {
       const dest = args[3] ?? "";
-      await seedMockAppTree(dest, false, machArch, cfg.zipPubKeyPem ?? cfg.dmgPubKeyPem);
+      await seedMockAppTree(dest, false, machArch, cfg.zipPubKeyPem ?? cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen));
       if (cfg.zipSymlinkEscape) {
         await symlink("/etc/passwd", join(dest, "GOAT 2 (Nightly).app", "escape-link"));
       }
@@ -315,6 +318,9 @@ function createMockPlatformRunner(params: {
     if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
       return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
     }
+    if (program.endsWith(`/resources/bin/${GOAT2_PEN_BINARY}`) && args[0] === "version") {
+      return { exitCode: 0, stdout: `pen ${params.version}\n`, stderr: "" };
+    }
     if (program === "tar" && args[0] === "-tzf") {
       const target = args[1] ?? "";
       if (target.includes("GOAT-2-")) {
@@ -358,6 +364,7 @@ function createMockPlatformRunner(params: {
         );
         await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
         for (const b of [...GOAT2_CLI_BINARIES, "hc", "libonnxruntime.so"]) await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
+        await writeFile(join(appRoot, "resources", "bin", GOAT2_PEN_BINARY), elfBytes, { mode: 0o755 });
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
         await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
         await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
@@ -424,6 +431,7 @@ async function seedWindowsStagedApp(
   for (const bin of GOAT2_CLI_BINARIES) {
     await writeFile(join(stagedDir, "resources", "bin", `${bin}.exe`), peBytes);
   }
+  await writeFile(join(stagedDir, "resources", "bin", `${GOAT2_PEN_BINARY}.exe`), peBytes);
   await writeFile(join(stagedDir, "resources", "bin", "onnxruntime.dll"), peBytes);
   await writeFile(join(stagedDir, "resources", "bin", "hc.exe"), buildMinimalPeBuffer("x64"));
   await mkdir(join(stagedDir, "resources", "bin", "conpty", "x64"), { recursive: true });
@@ -580,6 +588,8 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.equal(report.stapled, true);
       assert.equal(report.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
       assert.equal(report.inputs.length, 3);
+      assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
+      assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
       assert.equal(state.attached, true);
       assert.equal(state.detached, true);
       assert.equal(state.executedCliSmoke, true);
@@ -607,7 +617,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
               version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA,
               infoPlistXml: makeValidInfoPlistXml(STABLE_VERSION, TEST_SHA, "si.goat.goat2.nightly"),
               helperBundleId: "si.goat.goat2.nightly.computer-use",
-              zipSymlinkEscape: true, cliBadAuthority: true, machOArch: "x64",
+              zipSymlinkEscape: true, cliBadAuthority: true, machOArch: "x64", omitAppPen: true,
               dmgPubKeyPem: k2,
             },
             state,
@@ -625,6 +635,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.match(joined, /is not arm64/u);
       assert.match(joined, /bundled release-public-key\.pem mismatch/u);
       assert.match(joined, /skipped CLI smoke execution/u);
+      assert.match(joined, /missing required binary Contents\/Resources\/bin\/goat2-pen/u);
     } finally {
       await rm(work, { recursive: true, force: true });
     }
@@ -710,6 +721,7 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       );
       assert.equal(okReport.ok, true);
       assert.equal(okReport.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
+      assert.ok(okReport.checks.some((c) => c.endsWith(`resources/bin/goat2-pen version (pen ${STABLE_VERSION})`)), okReport.checks.join("\n"));
 
       // Reject bare Exec=goat2 %U, wrong ELF arch (arm64 in x64 package), and mismatched bundled public key.
       await assert.rejects(() =>

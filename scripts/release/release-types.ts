@@ -17,6 +17,7 @@ export const GOAT2_CLI_BINARIES = [
   "goat2-acp-mcp-bridge",
   "goat2-screen-cell",
 ] as const;
+export const GOAT2_PEN_BINARY = "goat2-pen";
 
 // Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
 export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper"] as const;

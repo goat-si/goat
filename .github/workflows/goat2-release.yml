@@ -483,6 +483,22 @@ jobs:
           flags="$flags --remap-path-prefix=${GITHUB_WORKSPACE}=/goat2-build"
           echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
 
+      # Pen 2: the Release Pen node goat2-pen ships in Contents/Resources/bin beside goat2-host, where goat2-host
+      # looks for it first. build-dev-app.sh copies GOAT2_PEN_BIN there before the app is signed and notarized.
+      - name: Set up Go for the Pen 2 node
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache: false
+
+      - name: Build Pen 2 node (goat2-pen darwin arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          bash scripts/release/build-pen.sh --goos darwin --goarch arm64 --version "$VERSION" --out target/release/goat2-pen
+          echo "GOAT2_PEN_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen" >> "$GITHUB_ENV"
+
       - name: Build signed macOS application
         shell: bash
         run: |
