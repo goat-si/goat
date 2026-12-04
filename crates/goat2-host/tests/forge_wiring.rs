@@ -665,7 +665,10 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 2);
     std::fs::write(work.join("change.txt"), "change\n").unwrap();
     send_json(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "commit-feature").await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "commit-feature"
+    })
+    .await;
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -820,7 +823,10 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     let before = host.store().last_seq(&id).unwrap();
     let mut frame = json!({"type":"git_run_action", "reqId":"partial", "clientRequestId":"partial-key", "cwd":work, "threadId":thread, "action":"commit", "commitMessage":"feature", "featureBranch":true, "branchName":"failed-feature"});
     send_json(&mut ws, frame.clone()).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "partial").await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "partial"
+    })
+    .await;
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
         result["error"]["details"]["completed"]["branch"]["status"], "created",
@@ -839,7 +845,10 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
     frame["reqId"] = json!("replay-partial");
     send_json(&mut ws, frame).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay-partial").await;
+    let replay = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "replay-partial"
+    })
+    .await;
     assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(replay["error"], result["error"]);
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
