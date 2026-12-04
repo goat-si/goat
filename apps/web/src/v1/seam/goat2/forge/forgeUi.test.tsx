@@ -80,6 +80,7 @@ async function flush() {
  * gitActionsLive.test.tsx. */
 const generationReadyClient = {
   setDocumentHidden: () => {},
+  getSnapshot: () => ({ state: { cards: {} } }),
   watchHostStatus: (callback: (status: { gitTextGeneration?: boolean } | null) => void) => {
     callback({ gitTextGeneration: true });
     return () => {};

@@ -117,7 +117,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
   it("offers automatic messages only while the host advertises readiness", async () => {
     installForgePort(makePort(async () => ({ ...baseGitStatus(), behindCount: 1 })));
     let listener: ((status: { gitTextGeneration?: boolean } | null) => void) | undefined;
-    const client = { setDocumentHidden: () => {}, watchHostStatus: (callback: typeof listener) => { listener = callback; return () => {}; } } as unknown as HostClient;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof listener) => { listener = callback; return () => {}; } } as unknown as HostClient;
     await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
     await flush();
     const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
@@ -166,7 +166,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const action = vi.fn<ForgePort["runGitAction"]>(() => new Promise((resolve) => { finish = resolve; }));
     installForgePort({ ...base, runGitAction: action });
     // Text generation ready: the Commit quick action runs directly (without it, it opens the message dialog).
-    const client = { setDocumentHidden: () => {}, watchHostStatus: (callback: (status: { gitTextGeneration?: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; } } as unknown as HostClient;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: (status: { gitTextGeneration?: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; } } as unknown as HostClient;
     await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
     await flush();
     const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
