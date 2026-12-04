@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use goat2_host::sandbox::{
     HostSandboxConfig, HostSandboxError, SandboxExecutionMode, build_workspace_policy,
-    confirm_launch, prepare_sandboxed_std_command, prepare_sandboxed_tokio_command,
+    prepare_sandboxed_std_command, prepare_sandboxed_tokio_command, wait_for_launch,
 };
 use goat2_sandbox::{NetworkPolicy, SandboxPolicy};
 
@@ -390,8 +390,13 @@ fn confirming_a_silent_launch_leaves_the_runtime_free() {
             }
         });
         let launch = prepared.into_launch_status();
-        let result = confirm_launch(&mut child, launch, Duration::from_millis(500)).await;
+        let result = wait_for_launch(launch, Duration::from_millis(500)).await;
         ticker.abort();
+        if let Some(pid) = child.id() {
+            // SAFETY: signals the group of this test's own unreaped child.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+        let _ = child.wait().await;
         let error = result.unwrap_err();
         assert!(
             error.contains("did not start the program in time"),

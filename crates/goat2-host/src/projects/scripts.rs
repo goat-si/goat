@@ -108,29 +108,36 @@ impl TrackedScriptProcess {
     }
 
     fn try_reap_if_exited(&self) -> bool {
-        if self.reaped.load(Ordering::SeqCst) {
-            return true;
-        }
-        let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(child) = guard.as_mut() else {
-            self.reaped.store(true, Ordering::SeqCst);
-            return true;
-        };
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                *guard = None;
-                self.reaped.store(true, Ordering::SeqCst);
-                true
-            }
-            Ok(None) => false,
-            Err(_) => {
-                *guard = None;
-                self.reaped.store(true, Ordering::SeqCst);
-                true
-            }
-        }
+        reap_if_exited(&self.child, &self.reaped).is_some()
     }
 }
+
+/// Reaps the child in `slot` if it has exited: `None` while it runs, else its exit code (`None`
+/// when another caller reaped it, or the code could not be read).
+fn reap_if_exited(
+    slot: &Mutex<Option<tokio::process::Child>>,
+    reaped: &AtomicBool,
+) -> Option<Option<i32>> {
+    if reaped.load(Ordering::SeqCst) {
+        return Some(None);
+    }
+    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+    let code = match guard.as_mut().map(tokio::process::Child::try_wait) {
+        Some(Ok(None)) => return None,
+        Some(Ok(Some(status))) => status.code(),
+        Some(Err(_)) | None => None,
+    };
+    *guard = None;
+    reaped.store(true, Ordering::SeqCst);
+    Some(code)
+}
+
+/// A tracked child taken out of the registry to be stopped: its slot, group id and reaped flag.
+type TrackedChildTarget = (
+    Arc<Mutex<Option<tokio::process::Child>>>,
+    u32,
+    Arc<AtomicBool>,
+);
 
 /// Handle returned by [`ProjectScripts::spawn_tracked_script`] for observing or stopping a
 /// tracked child process.
@@ -146,27 +153,7 @@ impl TrackedScriptHandle {
     /// Returns `true` if the child has already exited and been reaped (polling `try_wait` once
     /// if still held).
     pub fn is_reaped(&self) -> bool {
-        if self.reaped.load(Ordering::SeqCst) {
-            return true;
-        }
-        let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(child) = guard.as_mut() else {
-            self.reaped.store(true, Ordering::SeqCst);
-            return true;
-        };
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                *guard = None;
-                self.reaped.store(true, Ordering::SeqCst);
-                true
-            }
-            Ok(None) => false,
-            Err(_) => {
-                *guard = None;
-                self.reaped.store(true, Ordering::SeqCst);
-                true
-            }
-        }
+        reap_if_exited(&self.child, &self.reaped).is_some()
     }
 
     /// Terminates (if still alive) and reaps this child process safely without PID reuse risk.
@@ -178,28 +165,8 @@ impl TrackedScriptHandle {
     /// `stop_and_reap`), returning its exit code if observed before external reaping.
     pub async fn wait_exit(&self) -> Option<i32> {
         loop {
-            if self.reaped.load(Ordering::SeqCst) {
-                return None;
-            }
-            {
-                let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(child) = guard.as_mut() else {
-                    self.reaped.store(true, Ordering::SeqCst);
-                    return None;
-                };
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        *guard = None;
-                        self.reaped.store(true, Ordering::SeqCst);
-                        return status.code();
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        *guard = None;
-                        self.reaped.store(true, Ordering::SeqCst);
-                        return None;
-                    }
-                }
+            if let Some(code) = reap_if_exited(&self.child, &self.reaped) {
+                return code;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -341,6 +308,9 @@ pub struct ProjectScripts {
     settle_action_run_at: Mutex<HashMap<ThreadId, String>>,
     /// Owned live script child handles eligible for `stop_on_settle` termination.
     running_scripts: Mutex<Vec<TrackedScriptProcess>>,
+    /// How often each thread's scripts were stopped (stop, delete) or settled. Changed and read
+    /// under `running_scripts` (lock order: `running_scripts`, then this); kept after a delete.
+    script_epochs: Mutex<HashMap<ThreadId, ScriptEpochs>>,
     checks_path: PathBuf,
     checks: Mutex<ChecksState>,
     /// The sandbox for scripts; None reads it from the environment at each start.
@@ -393,6 +363,7 @@ impl ProjectScripts {
         let this = Self {
             settle_action_run_at: Mutex::new(HashMap::new()),
             running_scripts: Mutex::new(Vec::new()),
+            script_epochs: Mutex::new(HashMap::new()),
             checks_path,
             checks: Mutex::new(ChecksState {
                 file,
@@ -413,36 +384,31 @@ impl ProjectScripts {
         self
     }
 
+    /// The thread's [ScriptEpochs] now: read it before checking that a script may start (the
+    /// thread exists, is not archived) and pass it to [Self::spawn_tracked_script].
+    pub fn script_epochs(&self, thread_id: &ThreadId) -> ScriptEpochs {
+        let epochs = self.script_epochs.lock().unwrap_or_else(|p| p.into_inner());
+        epochs.get(thread_id).copied().unwrap_or_default()
+    }
+
+    /// Count a stop (`settle` false) or a settlement of the thread's scripts; called with
+    /// `running_scripts` held.
+    fn bump_script_epochs(&self, thread_id: &ThreadId, settle: bool) {
+        let mut epochs = self.script_epochs.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = epochs.entry(thread_id.clone()).or_default();
+        if settle {
+            entry.settles += 1;
+        } else {
+            entry.stops += 1;
+        }
+    }
+
     /// Terminates and reaps every tracked running script owned by `thread_id` (used during thread
     /// deletion so held [`TrackedScriptHandle`] waiters exit immediately and release worktree
     /// leases).
     pub async fn stop_all_for_thread(&self, thread_id: &ThreadId) -> usize {
-        type TrackedChildTarget = (
-            Arc<Mutex<Option<tokio::process::Child>>>,
-            u32,
-            Arc<AtomicBool>,
-        );
-        let doomed: Vec<TrackedChildTarget> = {
-            let mut guard = self
-                .running_scripts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let mut extracted = Vec::new();
-            let mut remaining = Vec::with_capacity(guard.len());
-            for entry in guard.drain(..) {
-                if &entry.thread_id == thread_id {
-                    entry.stopped.store(true, Ordering::SeqCst);
-                    extracted.push((entry.child, entry.pgid, entry.reaped));
-                } else if !entry.try_reap_if_exited() {
-                    remaining.push(entry);
-                }
-            }
-            *guard = remaining;
-            extracted
-        };
-
         let mut stopped = 0usize;
-        for (child, pgid, reaped) in doomed {
+        for (child, pgid, reaped) in self.take_thread_scripts(thread_id, false) {
             if stop_tracked_child(&child, pgid, &reaped).await {
                 stopped += 1;
             }
@@ -450,40 +416,44 @@ impl ProjectScripts {
         stopped
     }
 
+    /// Takes `thread_id`'s tracked scripts out of the registry, marked stopped (all of them, or
+    /// with `skip_exited` only those still running), reaps other exited ones and counts a stop.
+    fn take_thread_scripts(
+        &self,
+        thread_id: &ThreadId,
+        skip_exited: bool,
+    ) -> Vec<TrackedChildTarget> {
+        let mut guard = self
+            .running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.bump_script_epochs(thread_id, false);
+        let (mut taken, mut remaining) = (Vec::new(), Vec::with_capacity(guard.len()));
+        for entry in guard.drain(..) {
+            if &entry.thread_id != thread_id {
+                if !entry.try_reap_if_exited() {
+                    remaining.push(entry);
+                }
+                continue;
+            }
+            entry.stopped.store(true, Ordering::SeqCst);
+            if !(skip_exited && entry.try_reap_if_exited()) {
+                taken.push((entry.child, entry.pgid, entry.reaped));
+            }
+        }
+        *guard = remaining;
+        taken
+    }
+
     /// Clear in-memory settle dedupe and tracked script entries when a thread is deleted.
     /// Any remaining tracked child for `thread_id` is terminated so no untracked process or
     /// worktree lease outlives thread deletion.
     pub fn forget_thread(&self, thread_id: &ThreadId) {
-        type TrackedChildTarget = (
-            Arc<Mutex<Option<tokio::process::Child>>>,
-            u32,
-            Arc<AtomicBool>,
-        );
         self.settle_action_run_at
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(thread_id);
-        let doomed: Vec<TrackedChildTarget> = {
-            let mut guard = self
-                .running_scripts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let mut extracted = Vec::new();
-            let mut remaining = Vec::with_capacity(guard.len());
-            for entry in guard.drain(..) {
-                if &entry.thread_id == thread_id {
-                    entry.stopped.store(true, Ordering::SeqCst);
-                    if !entry.try_reap_if_exited() {
-                        extracted.push((entry.child, entry.pgid, entry.reaped));
-                    }
-                } else if !entry.try_reap_if_exited() {
-                    remaining.push(entry);
-                }
-            }
-            *guard = remaining;
-            extracted
-        };
-
+        let doomed = self.take_thread_scripts(thread_id, true);
         if doomed.is_empty() {
             return;
         }
@@ -510,10 +480,13 @@ impl ProjectScripts {
 
     /// Spawns a project script command in its own process group, stores its owned
     /// `tokio::process::Child` handle in the registry (preventing OS PID reuse while tracked),
-    /// and returns a [`TrackedScriptHandle`].
+    /// and returns a [`TrackedScriptHandle`]. `since` is [Self::script_epochs] from before the
+    /// caller checked the thread: a stop or delete of the thread since then (or a settlement, for a
+    /// `stop_on_settle` script) refuses the start.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_tracked_script(
         &self,
+        since: ScriptEpochs,
         thread_id: ThreadId,
         worktree_path: impl Into<String>,
         script_id: impl Into<String>,
@@ -605,16 +578,22 @@ impl ProjectScripts {
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
         // Spawned and registered under the registry lock, so a stop, delete or settle of the thread
-        // either comes before (and this start was ordered after it) or finds the script.
+        // either finds the script or comes before; then `since` is stale and the start is refused.
         #[cfg(unix)]
         let launch;
         #[cfg(unix)]
-        let registered;
-        let (child_arc, reaped, stopped, handle, pid, pgid) = {
+        let log_id = script_id.clone();
+        let (child_arc, reaped, stopped, handle, pgid) = {
             let mut guard = self
                 .running_scripts
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let now = self.script_epochs(&thread_id);
+            if now.stops != since.stops || (stop_on_settle && now.settles != since.settles) {
+                return Err(std::io::Error::other(
+                    "its thread was stopped, deleted or settled while it was starting",
+                ));
+            }
             let child = cmd.spawn()?;
             // The parent's copies of the launcher's descriptors close here (sandboxed scripts).
             #[cfg(unix)]
@@ -637,10 +616,6 @@ impl ProjectScripts {
                 child: child_arc.clone(),
                 reaped: reaped.clone(),
             };
-            #[cfg(unix)]
-            {
-                registered = (thread_id.clone(), script_id.clone());
-            }
             guard.retain(|entry| !entry.try_reap_if_exited());
             guard.push(TrackedScriptProcess {
                 thread_id,
@@ -653,32 +628,31 @@ impl ProjectScripts {
                 stopped: stopped.clone(),
                 _sandbox_temp_dir: sandbox_temp_dir,
             });
-            (child_arc, reaped, stopped, handle, pid, pgid)
+            (child_arc, reaped, stopped, handle, pgid)
         };
         #[cfg(unix)]
         if let Some(launch) = launch {
-            // Dropped un-disarmed (the start was cancelled while waiting): stop and forget it.
-            let pending = PendingStart {
+            // Dropped armed (start failed, stopped, or cancelled while waiting): killed if still
+            // unreaped, and forgotten.
+            let mut pending = PendingStart {
                 scripts: self,
-                pid,
+                child: child_arc.clone(),
+                reaped: reaped.clone(),
                 pgid,
                 armed: true,
             };
             let answer = crate::sandbox::wait_for_launch(launch, SANDBOX_LAUNCH_WAIT).await;
-            let mut pending = pending;
-            pending.armed = false;
             if answer.is_err() || stopped.load(Ordering::SeqCst) {
                 let reason = answer
                     .err()
                     .unwrap_or_else(|| "it was stopped while starting".to_owned());
-                stop_tracked_child(&child_arc, pgid, &reaped).await;
-                let (thread_id, script_id) = registered;
-                self.unregister_running_script(&thread_id, &script_id, pid);
-                tracing::warn!(script = %script_id, %reason, "sandboxed project script did not start");
+                drop(pending);
+                tracing::warn!(script = %log_id, %reason, "sandboxed project script did not start");
                 return Err(std::io::Error::other(format!(
                     "the sandbox did not start the script: {reason}"
                 )));
             }
+            pending.armed = false;
         }
         Ok(handle)
     }
@@ -760,6 +734,7 @@ impl ProjectScripts {
                 .unwrap_or_else(|p| p.into_inner());
             let mut matched = Vec::new();
             let mut remaining = Vec::with_capacity(guard.len());
+            self.bump_script_epochs(thread_id, true);
             for entry in guard.drain(..) {
                 let belongs = &entry.thread_id == thread_id
                     || paths::same_folder(&entry.worktree_path, worktree_path);
@@ -926,11 +901,13 @@ impl ProjectScripts {
     }
 }
 
-/// A sandboxed start waiting for its launcher; dropped armed (start cancelled), it kills and forgets it.
+/// A sandboxed start waiting for its launcher; dropped armed (the start failed, was stopped or was
+/// cancelled), it kills the script if it is still unreaped and forgets it.
 #[cfg(unix)]
 struct PendingStart<'a> {
     scripts: &'a ProjectScripts,
-    pid: u32,
+    child: Arc<Mutex<Option<tokio::process::Child>>>,
+    reaped: Arc<AtomicBool>,
     pgid: u32,
     armed: bool,
 }
@@ -941,16 +918,39 @@ impl Drop for PendingStart<'_> {
         if !self.armed {
             return;
         }
-        // SAFETY: the child is unreaped while its entry holds it, so the group id is still ours.
-        unsafe { libc::kill(-(self.pgid as libc::pid_t), libc::SIGKILL) };
-        // Dropping the entry drops the child (kill_on_drop); tokio reaps it in the background.
+        // Registry, then child slot (the order every reap takes). A stop, delete or natural exit may
+        // have taken or reaped the child already; then its group id may belong to someone else and
+        // nothing is signalled.
         let mut guard = self
             .scripts
             .running_scripts
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        guard.retain(|entry| entry.pgid != self.pid);
+        {
+            let mut slot = self.child.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(child) = slot.as_mut() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    // SAFETY: the leader is unreaped (still in its slot, try_wait saw it running)
+                    // and the slot stays locked, so the group id is still this script's.
+                    unsafe { libc::kill(-(self.pgid as libc::pid_t), libc::SIGKILL) };
+                    let _ = child.start_kill();
+                } else {
+                    *slot = None;
+                    self.reaped.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        // Dropping the entry drops the child (kill_on_drop); tokio reaps it in the background.
+        guard.retain(|entry| !Arc::ptr_eq(&entry.child, &self.child));
     }
+}
+
+/// How often a thread's scripts were stopped (stop, delete) and settled, so a start authorized
+/// before one of those can tell ([ProjectScripts::spawn_tracked_script]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScriptEpochs {
+    stops: u64,
+    settles: u64,
 }
 
 /// Safely stops and reaps an owned tracked child process without any PID-reuse risk.
@@ -1040,6 +1040,8 @@ impl Host {
         use crate::api::Reason;
         use crate::core::actor::Refusal;
 
+        // Before the checks below: a stop, delete or settle after them refuses the start.
+        let since = self.inner.project_scripts.script_epochs(thread_id);
         let card = self
             .inner
             .store
@@ -1105,6 +1107,7 @@ impl Host {
         self.inner
             .project_scripts
             .spawn_tracked_script(
+                since,
                 thread_id.clone(),
                 cwd,
                 script.id.as_str(),

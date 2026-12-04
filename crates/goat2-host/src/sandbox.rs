@@ -649,28 +649,6 @@ pub async fn wait_for_launch(
         .unwrap_or_else(|error| Err(format!("waiting for the sandbox launcher: {error}")))
 }
 
-/// [wait_for_launch], and on a failed start kill the child's process group and reap it. The error
-/// carries the reason and the launcher's exit.
-#[cfg(unix)]
-pub async fn confirm_launch(
-    child: &mut tokio::process::Child,
-    launch: goat2_sandbox::LaunchStatus,
-    wait: std::time::Duration,
-) -> Result<(), String> {
-    let Err(reason) = wait_for_launch(launch, wait).await else {
-        return Ok(());
-    };
-    if let Some(pid) = child.id() {
-        // SAFETY: signals the process group of our own unreaped child (spawned with process_group(0)).
-        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-    }
-    let exit = tokio::time::timeout(std::time::Duration::from_millis(500), child.wait())
-        .await
-        .ok()
-        .and_then(Result::ok);
-    Err(format!("{reason} (launcher exit: {exit:?})"))
-}
-
 #[cfg(unix)]
 fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSandboxError> {
     if payload.len() > MAX_POLICY_BYTES {

@@ -1557,6 +1557,8 @@ fn spawn_async_setup(
     project_root: PathBuf,
     worktree_path: PathBuf,
 ) {
+    // A stop, delete or settle of the thread from here on refuses the tracked start below.
+    let since = host.inner.project_scripts.script_epochs(&thread_id);
     let shell = host
         .inner
         .opts
@@ -1588,6 +1590,7 @@ fn spawn_async_setup(
                 .inner
                 .project_scripts
                 .spawn_tracked_script(
+                    since,
                     thread_id,
                     worktree_path.to_string_lossy().into_owned(),
                     script.id.clone(),

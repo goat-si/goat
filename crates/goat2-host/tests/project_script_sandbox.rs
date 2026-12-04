@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::ThreadId;
-use goat2_host::projects::scripts::{ProjectScripts, TrackedScriptHandle};
+use goat2_host::projects::scripts::{ProjectScripts, ScriptEpochs, TrackedScriptHandle};
 use goat2_host::sandbox::{HostSandboxConfig, SandboxExecutionMode};
 
 struct Fixture {
@@ -17,6 +17,8 @@ struct Fixture {
     worktree: PathBuf,
     ready: PathBuf,
     go: PathBuf,
+    /// Touched by a helper of the fake launcher's (`HELPER_DONE` in the body) when it ends normally.
+    done: PathBuf,
     scripts: Arc<ProjectScripts>,
 }
 
@@ -29,6 +31,7 @@ fn fixture(body: &str) -> Fixture {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&worktree).unwrap();
     let (ready, go) = (dir.path().join("ready"), dir.path().join("go"));
+    let done = dir.path().join("helper-done");
     let launcher = dir.path().join("fake-launcher");
     let wait_go = format!(
         "i=0; while [ ! -e '{g}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done",
@@ -36,7 +39,8 @@ fn fixture(body: &str) -> Fixture {
     );
     let script = format!(
         "#!/bin/sh\necho $$ > '{r}.tmp' && mv '{r}.tmp' '{r}'\n{}\n",
-        body.replace("WAIT_GO", &wait_go),
+        body.replace("WAIT_GO", &wait_go)
+            .replace("HELPER_DONE", &done.display().to_string()),
         r = ready.display()
     );
     std::fs::write(&launcher, script).unwrap();
@@ -51,24 +55,34 @@ fn fixture(body: &str) -> Fixture {
         worktree,
         ready,
         go,
+        done,
         scripts,
     }
 }
 
 impl Fixture {
     fn start(&self) -> tokio::task::JoinHandle<std::io::Result<TrackedScriptHandle>> {
+        self.start_since(self.scripts.script_epochs(&ThreadId::new("t1")), false)
+    }
+
+    fn start_since(
+        &self,
+        since: ScriptEpochs,
+        stop_on_settle: bool,
+    ) -> tokio::task::JoinHandle<std::io::Result<TrackedScriptHandle>> {
         let (scripts, worktree) = (self.scripts.clone(), self.worktree.clone());
         tokio::spawn(async move {
             let path = worktree.display().to_string();
             scripts
                 .spawn_tracked_script(
+                    since,
                     ThreadId::new("t1"),
                     path,
                     "dev",
                     Path::new("/bin/sh"),
                     "exit 0",
                     &worktree,
-                    false,
+                    stop_on_settle,
                 )
                 .await
         })
@@ -180,4 +194,84 @@ async fn a_script_that_ends_on_its_own_during_the_wait_is_a_start() {
         .unwrap()
         .expect("a script that ended on its own was not a start");
     assert!(handle.is_reaped());
+}
+
+/// A start whose thread was checked before a stop, delete or settle of that thread (the epochs
+/// read first, as Host::run_project_script reads them before the thread card) is refused when it
+/// reaches the registry, and its launcher never runs. A settlement refuses only a
+/// `stop_on_settle` script.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_authorized_before_a_stop_delete_or_settle_of_its_thread_is_refused() {
+    let cases = [
+        ("stop", false, true),
+        ("delete", false, true),
+        ("settle", true, true),
+        ("settle", false, false),
+    ];
+    for (stop, stop_on_settle, refused) in cases {
+        let f = fixture("printf 'exec\\n' >&4\nexec sleep 30 4>&-");
+        let thread = ThreadId::new("t1");
+        let since = f.scripts.script_epochs(&thread);
+        match stop {
+            "stop" => assert_eq!(f.scripts.stop_all_for_thread(&thread).await, 0),
+            "delete" => f.scripts.forget_thread(&thread),
+            _ => {
+                let path = f.worktree.display().to_string();
+                let none = HashSet::new();
+                assert_eq!(
+                    f.scripts
+                        .stop_scripts_on_settle(&thread, &path, &none)
+                        .await,
+                    0
+                );
+            }
+        }
+        let result = f.start_since(since, stop_on_settle).await.unwrap();
+        let case = format!("{stop} (stop_on_settle {stop_on_settle})");
+        if refused {
+            let Err(error) = result else {
+                panic!("{case}: a start authorized before it was started");
+            };
+            assert!(
+                error.to_string().contains("while it was starting"),
+                "{case}: {error}"
+            );
+            assert!(!f.ready.exists(), "{case}: the launcher ran");
+        } else {
+            let handle = result.unwrap_or_else(|e| panic!("{case}: refused: {e}"));
+            assert!(handle.stop_and_reap().await, "{case}");
+        }
+        assert!(f.scripts.running_scripts().is_empty(), "{case}");
+    }
+}
+
+/// The launcher ends on its own and another caller reaps it while a helper in its process group
+/// still holds the status descriptor; then the start is cancelled. The cancel must not signal the
+/// group (its leader is reaped, so the id may already belong to someone else): the helper lives on
+/// and ends normally when told to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_start_signals_no_group_after_its_child_was_reaped() {
+    let f = fixture("(WAIT_GO; touch 'HELPER_DONE') &\nprintf 'exec\\n' >&4\nexit 0");
+    let start = f.start();
+    f.started().await;
+    let since = std::time::Instant::now();
+    while f.scripts.reap_finished_scripts() == 0 {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "the launcher never exited"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    start.abort();
+    assert!(start.await.err().is_some_and(|e| e.is_cancelled()));
+    assert!(f.scripts.running_scripts().is_empty());
+    std::fs::write(&f.go, "").unwrap();
+    let since = std::time::Instant::now();
+    while !f.done.exists() {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "the cancelled start killed the group of a child that was already reaped"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

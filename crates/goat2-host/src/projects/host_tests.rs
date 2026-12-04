@@ -660,6 +660,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&t1),
             t1.clone(),
             wt_dir.display().to_string(),
             "dev-server",
@@ -674,6 +675,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&t1),
             t1.clone(),
             wt_dir.display().to_string(),
             "keep-alive",
@@ -745,6 +747,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&t2),
             t2.clone(),
             wt_dir.display().to_string(),
             "short-lived",
@@ -1131,6 +1134,7 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&tid),
             tid.clone(),
             wt_dir.display().to_string(),
             "dev-server",
