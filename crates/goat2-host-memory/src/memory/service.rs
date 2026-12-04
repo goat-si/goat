@@ -2623,6 +2623,174 @@ mod tests {
         assert_eq!(reopened.withdrawal_epoch(), e1);
     }
 
+    /// A Codex conversation of `thread` whose frozen L1 (built under the current policy) is
+    /// persisted in its session sidecar, as the actor does at an engine start.
+    async fn persisted_frozen_sidecar(
+        svc: &MemoryService,
+        thread: &ThreadId,
+        frozen: Option<crate::memory::context::FrozenL1Context>,
+    ) -> (
+        goat2_contracts::EngineRef,
+        crate::memory::context::FrozenL1Context,
+    ) {
+        let frozen = match frozen {
+            Some(frozen) => frozen,
+            None => {
+                let opts = crate::memory::context::SessionMemoryOptions::for_thread(
+                    svc.is_enabled(),
+                    ThreadKind::User,
+                    svc.thread_ceiling(thread),
+                );
+                crate::memory::context::build_frozen_session_l1(svc, &opts)
+                    .await
+                    .expect("frozen L1")
+            }
+        };
+        let engine_ref = goat2_contracts::EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "conv-1".into(),
+        };
+        let path = svc.memory_root().join(".sessions").join(format!(
+            "{}.json",
+            goat2_memory::paths::sanitize_slug(thread.as_str())
+        ));
+        let _ = std::fs::remove_file(&path);
+        crate::memory::context::persist_session_memory_state(
+            svc.memory_root().to_path_buf(),
+            thread.clone(),
+            crate::memory::context::PersistedSessionMemoryState {
+                engine_ref: engine_ref.clone(),
+                frozen_l1: Some(frozen.clone()),
+                provided_receipt_recorded: false,
+                recalled_chunks: Vec::new(),
+                recalled_turns_count: 0,
+                last_user_message: None,
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("sidecar written");
+        (engine_ref, frozen)
+    }
+
+    /// Whether a resumed session of `thread` would reuse its persisted frozen L1 now.
+    async fn frozen_reusable(
+        svc: &MemoryService,
+        thread: &ThreadId,
+        engine_ref: &goat2_contracts::EngineRef,
+    ) -> bool {
+        let effective = svc
+            .thread_ceiling(thread)
+            .resolve(svc.is_enabled(), &ThreadKind::User);
+        crate::memory::context::load_resumed_session_memory_state(
+            svc, thread, engine_ref, false, effective,
+        )
+        .await
+        .is_some_and(|state| state.frozen_l1.is_some())
+    }
+
+    fn open_with_user_md(dir: &Path) -> Arc<MemoryService> {
+        let svc =
+            MemoryService::open(dir.to_path_buf(), "dev-test", true, false).expect("open service");
+        std::fs::write(svc.memory_root().join("USER.md"), "- Prefers Rust.\n").unwrap();
+        svc
+    }
+
+    /// P0-01.8 (review R2 P1): turning memory off revokes every frozen block built before it,
+    /// durably and failing closed: after a restart the block is not reused when the revocation
+    /// record is missing, corrupt, or could not be written.
+    #[tokio::test]
+    async fn a_frozen_block_from_before_a_turn_off_is_never_reused_after_a_restart() {
+        for case in ["recorded", "missing", "corrupt", "write_failed"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let thread = ThreadId::new("restart-thread");
+            let svc = open_with_user_md(dir.path());
+            let (engine_ref, _) = persisted_frozen_sidecar(&svc, &thread, None).await;
+            assert!(
+                frozen_reusable(&svc, &thread, &engine_ref).await,
+                "{case}: baseline"
+            );
+            let record = dir.path().join(WITHDRAWAL_EPOCH_FILE);
+            if case == "write_failed" {
+                std::fs::create_dir_all(dir.path().join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp")))
+                    .unwrap();
+                std::fs::write(
+                    dir.path()
+                        .join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp"))
+                        .join("x"),
+                    "x",
+                )
+                .unwrap();
+            }
+            svc.update_settings(false, false);
+            svc.update_settings(true, false);
+            assert!(
+                !frozen_reusable(&svc, &thread, &engine_ref).await,
+                "{case}: in process"
+            );
+            drop(svc);
+            match case {
+                "missing" => {
+                    let _ = std::fs::remove_file(&record);
+                }
+                "corrupt" => std::fs::write(&record, "not a record").unwrap(),
+                _ => {}
+            }
+            let reopened = open_with_user_md(dir.path());
+            assert!(
+                !frozen_reusable(&reopened, &thread, &engine_ref).await,
+                "{case}: a block from before memory was turned off was reused after a restart"
+            );
+        }
+    }
+
+    /// P0-01.8 (review R2 P1): a ceiling that changes and comes back (Read -> None -> Read)
+    /// revokes the blocks built before, also one an old session writes late, and also after a
+    /// restart.
+    #[tokio::test]
+    async fn a_ceiling_that_changes_and_comes_back_revokes_older_frozen_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let thread = ThreadId::new("aba-thread");
+        let svc = open_with_user_md(dir.path());
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        let (engine_ref, old) = persisted_frozen_sidecar(&svc, &thread, None).await;
+        assert!(
+            frozen_reusable(&svc, &thread, &engine_ref).await,
+            "baseline"
+        );
+        for ceiling in [MemoryAccessCeiling::None, MemoryAccessCeiling::Read] {
+            svc.set_thread_ceiling(thread.clone(), ceiling)
+                .await
+                .unwrap();
+        }
+        assert!(
+            !frozen_reusable(&svc, &thread, &engine_ref).await,
+            "after A -> B -> A"
+        );
+        // The old session persists its block late (its write was queued before the change).
+        persisted_frozen_sidecar(&svc, &thread, Some(old)).await;
+        assert!(
+            !frozen_reusable(&svc, &thread, &engine_ref).await,
+            "late write"
+        );
+        drop(svc);
+        let reopened = open_with_user_md(dir.path());
+        reopened
+            .set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        assert!(
+            !frozen_reusable(&reopened, &thread, &engine_ref).await,
+            "after a restart"
+        );
+    }
+
     /// P0-01.8: a memory-off change waits for a provider write that holds the send fence, holds
     /// new writes until it is done, and never waits forever on a write that does not finish.
     #[tokio::test(start_paused = true)]
