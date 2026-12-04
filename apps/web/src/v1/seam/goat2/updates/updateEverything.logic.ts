@@ -99,10 +99,17 @@ const VERSION_UNKNOWN_REASONS = new Set([
   "latest_version_unknown",
   "unable to determine latest release version",
 ]);
+// Why the host could not learn a runtime's latest version (goat2-host fleet_updater reasons).
+const VERSION_REASON_NOTES = {
+  latest_version_no_feed: "no_feed",
+  latest_version_feed_unreachable: "feed_unreachable",
+  latest_version_platform_unknown: "platform_unknown",
+} as const;
 const INTERNAL_REASON_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/u;
 
 export type FleetRowNote =
   | { readonly kind: "version_unknown" }
+  | { readonly kind: (typeof VERSION_REASON_NOTES)[keyof typeof VERSION_REASON_NOTES] }
   | { readonly kind: "error"; readonly message: string | null };
 
 /** What a row says under its name; `message: null` means an internal code with no wording. */
@@ -110,6 +117,9 @@ export function describeFleetRowNote(error: string | null | undefined): FleetRow
   const raw = error?.trim() ?? "";
   if (raw.length === 0) return null;
   if (VERSION_UNKNOWN_REASONS.has(raw)) return { kind: "version_unknown" };
+  if (Object.hasOwn(VERSION_REASON_NOTES, raw)) {
+    return { kind: VERSION_REASON_NOTES[raw as keyof typeof VERSION_REASON_NOTES] };
+  }
   return { kind: "error", message: INTERNAL_REASON_CODE.test(raw) ? null : raw };
 }
 
@@ -172,6 +182,109 @@ export function sortRuntimeItemsForDisplay(
 
     return compareAlpha(a.id, b.id);
   });
+}
+
+/** One machine on the Runtimes tab: its runtimes and what is true of the machine as a whole. */
+export interface RuntimeMachineGroup {
+  /** The host the fleet check names the machine by (`local` for this machine). */
+  readonly key: string;
+  readonly name: string;
+  readonly isThisMachine: boolean;
+  readonly openCodexRole: "home" | "child" | null;
+  /** OpenCodex first, then by runtime name. */
+  readonly items: ReadonlyArray<FleetRuntimeUpdateItem>;
+  /** The machine did not answer the check in time. */
+  readonly offline: boolean;
+  /** Why the machine could not be checked, in the host's words. */
+  readonly status: string | null;
+  /** The machine's GOAT server is older than the release. */
+  readonly serverUpdate: { readonly currentVersion: string | null; readonly targetVersion: string } | null;
+}
+
+function openCodexRoleOf(item: FleetRuntimeUpdateItem): "home" | "child" | null {
+  if (!isOpenCodexRuntime(item)) return null;
+  if (item.openCodexRole !== undefined) return item.openCodexRole;
+  return item.isHome === true ? "home" : "child";
+}
+
+function machineRank(group: RuntimeMachineGroup): number {
+  if (group.isThisMachine) return 0;
+  return group.openCodexRole === "home" ? 1 : 2;
+}
+
+/**
+ * Groups runtime rows per machine, as GOAT 1 lists one row per machine on its Runtimes tab
+ * (apps/web/src/components/sidebar/updateEverything.logic.ts:283 @ origin/dev): this machine
+ * first, then an OpenCodex Home before the rest of the fleet, which is the order updates run in.
+ * A machine that could not be checked gets a section too, so its status shows once.
+ */
+export function groupRuntimeItemsByMachine(
+  check: FleetUpdateCheckResult | null,
+): ReadonlyArray<RuntimeMachineGroup> {
+  if (!check) return [];
+  const byHost = new Map<string, FleetRuntimeUpdateItem[]>();
+  for (const item of check.runtimes) {
+    const list = byHost.get(item.hostId);
+    if (list) list.push(item);
+    else byHost.set(item.hostId, [item]);
+  }
+  const timedOut = new Set(check.timedOutHosts ?? []);
+  const errorsByHost = new Map<string, string[]>();
+  for (const entry of check.errors ?? []) {
+    const list = errorsByHost.get(entry.host) ?? [];
+    if (!list.includes(entry.error)) list.push(entry.error);
+    errorsByHost.set(entry.host, list);
+  }
+  const hosts = new Set([...byHost.keys(), ...timedOut, ...errorsByHost.keys()]);
+
+  const groups: RuntimeMachineGroup[] = [];
+  for (const host of hosts) {
+    const items = [...(byHost.get(host) ?? [])].sort((a, b) => {
+      const ocx = Number(!isOpenCodexRuntime(a)) - Number(!isOpenCodexRuntime(b));
+      if (ocx !== 0) return ocx;
+      return compareAlpha(a.runtimeLabel, b.runtimeLabel) || compareAlpha(a.id, b.id);
+    });
+    const servers = check.appAndServers.filter((entry) => entry.hostId === host);
+    const first = items[0] ?? servers[0];
+    const name = first ? formatMachineDisplayName(first.hostName, first.hostSubtitle) : host;
+    const server = servers.find(
+      (entry) => entry.kind === "server" && entry.status === "update_available" && (entry.targetVersion?.trim() ?? "") !== "",
+    );
+    const role = items.map(openCodexRoleOf).find((value) => value !== null) ?? null;
+    groups.push({
+      key: host,
+      name,
+      isThisMachine: host === "local" || items.some((item) => item.targetId === "local"),
+      openCodexRole: role,
+      items,
+      offline: timedOut.has(host),
+      status: errorsByHost.get(host)?.join(" ") ?? null,
+      serverUpdate: server
+        ? { currentVersion: server.currentVersion ?? null, targetVersion: server.targetVersion ?? "" }
+        : null,
+    });
+  }
+  return groups.sort(
+    (a, b) => machineRank(a) - machineRank(b) || compareAlpha(a.name, b.name) || compareAlpha(a.key, b.key),
+  );
+}
+
+/** Runtime rows that can still be picked for an update, for the per-machine and global select-all. */
+export function selectableRuntimeIds(
+  items: ReadonlyArray<FleetRuntimeUpdateItem>,
+  rowProgress: RowProgressMap,
+): ReadonlyArray<string> {
+  return items.filter((item) => isSelectableRuntimeItem(item, rowProgress[item.id])).map((item) => item.id);
+}
+
+/** A select-all box: checked when every pickable row is picked, mixed when some are. */
+export function selectAllState(
+  ids: ReadonlyArray<string>,
+  selectedIds: ReadonlySet<string>,
+): "checked" | "unchecked" | "mixed" {
+  const picked = ids.filter((id) => selectedIds.has(id)).length;
+  if (picked === 0) return "unchecked";
+  return picked === ids.length ? "checked" : "mixed";
 }
 
 export function orderSelectedTargetsForApply(

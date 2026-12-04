@@ -49,6 +49,8 @@ export interface FleetRuntimeUpdateItem {
   readonly hostName: string;
   readonly hostSubtitle?: string;
   readonly isHome?: boolean;
+  /** The machine's OpenCodex role, on the OpenCodex row only; null for a standalone install. */
+  readonly openCodexRole?: "home" | "child" | null;
   readonly runtime: FleetRuntimeKind | string;
   readonly runtimeLabel: string;
   readonly currentVersion?: string | null;
@@ -263,6 +265,8 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
   const hostName = nonEmptyString(value["hostName"]) ?? nonEmptyString(value["machineLabel"]) ?? hostId;
   const hostSubtitle = nonEmptyString(value["hostSubtitle"]);
   const isHome = typeof value["isHome"] === "boolean" ? value["isHome"] : value["openCodexRole"] === "home";
+  const rawRole = value["openCodexRole"];
+  const openCodexRole = rawRole === "home" || rawRole === "child" || rawRole === null ? rawRole : undefined;
   const runtimeLabel = nonEmptyString(value["runtimeLabel"]) ?? defaultRuntimeLabel(runtime);
   const currentVersion = nullableString(value["currentVersion"]);
   const targetVersion = nullableString(value["targetVersion"]) ?? nullableString(value["availableVersion"]);
@@ -279,6 +283,7 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
     hostName,
     ...(hostSubtitle !== undefined ? { hostSubtitle } : {}),
     ...(isHome !== undefined ? { isHome } : {}),
+    ...(openCodexRole !== undefined ? { openCodexRole } : {}),
     runtime,
     runtimeLabel,
     ...(currentVersion !== undefined ? { currentVersion } : {}),

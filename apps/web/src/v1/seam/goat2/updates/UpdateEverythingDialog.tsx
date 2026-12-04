@@ -11,6 +11,7 @@ import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts"
 import { useWebT } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
+import { Checkbox } from "../../../components/ui/checkbox";
 import {
   Dialog,
   DialogFooter,
@@ -21,16 +22,18 @@ import {
 } from "../../../components/ui/dialog";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
-import { AppServerRow, RuntimeRow } from "./UpdateEverythingRows.tsx";
+import { AppServerRow, RuntimeMachineSection, RuntimeRow } from "./UpdateEverythingRows.tsx";
 import {
   countFleetUpdateTabs,
   countFleetUpdateMachines,
   countSelectedActionable,
+  groupRuntimeItemsByMachine,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
+  selectAllState,
+  selectableRuntimeIds,
   sortAppServerItemsForDisplay,
-  sortRuntimeItemsForDisplay,
   type FleetUpdateTab,
   type RowProgressMap,
   type RowProgressState,
@@ -201,7 +204,9 @@ export function UpdateEverythingDialog({
   const tabCounts = countFleetUpdateTabs(check, rowProgress);
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
   const sortedAppAndServers = sortAppServerItemsForDisplay(check?.appAndServers ?? []);
-  const sortedRuntimes = sortRuntimeItemsForDisplay(check?.runtimes ?? []);
+  const runtimeMachines = groupRuntimeItemsByMachine(check);
+  const allRuntimeIds = selectableRuntimeIds(check?.runtimes ?? [], rowProgress);
+  const allRuntimesState = selectAllState(allRuntimeIds, selectedIds);
   const showCheckingMore = loadingCheck || (check?.checkingMore === true && !pollStopped);
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -243,6 +248,17 @@ export function UpdateEverythingDialog({
         next.add(id);
       } else {
         next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleMany = (ids: ReadonlyArray<string>, nextChecked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (nextChecked) next.add(id);
+        else next.delete(id);
       }
       return next;
     });
@@ -574,7 +590,7 @@ export function UpdateEverythingDialog({
         </DialogHeader>
 
         <DialogPanel className="gap-3 pt-1">
-          {check?.timedOutHosts?.map((host) => (
+          {activeTab === "runtimes" ? null : check?.timedOutHosts?.map((host) => (
             <div key={host} role="alert" data-fleet-timeout={host} className="flex items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground">
               <span>{check.errors?.find((entry) => entry.host === host)?.error ?? host + ": " + t("fleetUpdates.dialog.checkError")}</span>
               <Button type="button" size="xs" variant="outline" disabled={loadingCheck} onClick={() => void runCheck({ force: true, hosts: [host] })}>
@@ -659,7 +675,7 @@ export function UpdateEverythingDialog({
               data-fleet-panel="runtimes"
               className="flex flex-col gap-3"
             >
-              {sortedRuntimes.length === 0 ? (
+              {runtimeMachines.length === 0 ? (
                 <div
                   data-fleet-empty="runtimes"
                   className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
@@ -679,18 +695,46 @@ export function UpdateEverythingDialog({
                   </Button>
                 </div>
               ) : (
-                <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
-                  {sortedRuntimes.map((item) => (
-                    <RuntimeRow
-                      key={item.id}
-                      item={item}
-                      checked={selectedIds.has(item.id)}
-                      progress={rowProgress[item.id]}
-                      busyApplying={isApplying}
-                      onToggle={handleToggleItem}
-                      onRetryApply={handleRetryRow}
-                      onCheckStatus={() => void runCheck({ force: true })}
+                <div className="flex flex-col gap-2">
+                  <label
+                    data-fleet-select-all=""
+                    className={cn(
+                      "flex items-center gap-2.5 px-3 text-xs text-muted-foreground",
+                      allRuntimeIds.length > 0 && !isApplying ? "cursor-pointer" : "cursor-default",
+                    )}
+                  >
+                    <Checkbox
+                      checked={allRuntimesState === "checked"}
+                      indeterminate={allRuntimesState === "mixed"}
+                      disabled={allRuntimeIds.length === 0 || isApplying}
+                      onCheckedChange={() => handleToggleMany(allRuntimeIds, allRuntimesState !== "checked")}
                     />
+                    <span>{t("fleetUpdates.dialog.selectAllRuntimes")}</span>
+                  </label>
+                  {runtimeMachines.map((group) => (
+                    <RuntimeMachineSection
+                      key={group.key}
+                      group={group}
+                      selectableIds={selectableRuntimeIds(group.items, rowProgress)}
+                      selectedIds={selectedIds}
+                      busyApplying={isApplying}
+                      retrying={loadingCheck}
+                      onToggleMany={handleToggleMany}
+                      onRetryMachine={(host) => void runCheck({ force: true, hosts: [host] })}
+                    >
+                      {group.items.map((item) => (
+                        <RuntimeRow
+                          key={item.id}
+                          item={item}
+                          checked={selectedIds.has(item.id)}
+                          progress={rowProgress[item.id]}
+                          busyApplying={isApplying}
+                          onToggle={handleToggleItem}
+                          onRetryApply={handleRetryRow}
+                          onCheckStatus={() => void runCheck({ force: true })}
+                        />
+                      ))}
+                    </RuntimeMachineSection>
                   ))}
                 </div>
               )}

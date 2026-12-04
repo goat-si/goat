@@ -1,4 +1,5 @@
 // Row components for the Fleet Update modal (`App & servers` and `Runtimes` tabs).
+import type { ReactNode } from "react";
 import type {
   FleetAppOrServerUpdateItem,
   FleetRuntimeUpdateItem,
@@ -18,18 +19,35 @@ import {
   formatMachineDisplayName,
   formatVersionDelta,
   isNeedsPrepareItem,
-  isOpenCodexRuntime,
   isSelectableAppServerItem,
   isSelectableRuntimeItem,
+  selectAllState,
+  type RuntimeMachineGroup,
   type RowProgressState,
 } from "./updateEverything.logic.ts";
 
-function RowNote({ error, applyFailed }: { readonly error: string | null | undefined; readonly applyFailed: boolean }) {
+function RowNote({
+  error,
+  applyFailed,
+  runtimeLabel,
+}: {
+  readonly error: string | null | undefined;
+  readonly applyFailed: boolean;
+  readonly runtimeLabel?: string;
+}) {
   const t = useWebT();
   const note = describeFleetRowNote(error);
   if (!note) return null;
-  if (note.kind === "version_unknown") {
-    return <p className="mt-1 text-xs text-muted-foreground">{t("fleetUpdates.dialog.latestVersionUnknown")}</p>;
+  if (note.kind !== "error") {
+    const text =
+      note.kind === "no_feed"
+        ? t("fleetUpdates.dialog.latestVersionNoFeed", { runtime: runtimeLabel ?? "" })
+        : note.kind === "feed_unreachable"
+          ? t("fleetUpdates.dialog.latestVersionFeedUnreachable")
+          : note.kind === "platform_unknown"
+            ? t("fleetUpdates.dialog.latestVersionPlatformUnknown")
+            : t("fleetUpdates.dialog.latestVersionUnknown");
+    return <p className="mt-1 text-xs text-muted-foreground">{text}</p>;
   }
   return (
     <p className="mt-1 text-xs text-error-foreground" role="alert">
@@ -314,8 +332,6 @@ export function RuntimeRow({
   const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
   const versionDelta = formatVersionDelta(item.currentVersion, item.targetVersion);
   const selectable = isSelectableRuntimeItem(item, progress);
-  const isOpenCodex = isOpenCodexRuntime(item);
-  const secondaryText = versionDelta ? `${item.runtimeLabel} · ${versionDelta}` : item.runtimeLabel;
   const rowError = progress?.status === "failed" ? progress.error : item.error;
   const checkboxId = `fleet-update-checkbox-${item.id}`;
 
@@ -323,8 +339,7 @@ export function RuntimeRow({
     <div
       data-fleet-row={item.id}
       data-fleet-runtime={item.runtime}
-      data-fleet-home={item.isHome ? "true" : "false"}
-      className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
+      className="flex items-start justify-between gap-3 py-2 pr-3 pl-9 transition-colors hover:bg-muted/25"
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <Checkbox
@@ -340,21 +355,17 @@ export function RuntimeRow({
         <div className="min-w-0 flex-1">
           <label
             htmlFor={checkboxId}
-            className={cn("block", selectable && !busyApplying ? "cursor-pointer" : "cursor-default")}
+            className={cn(
+              "flex min-w-0 items-baseline justify-between gap-3",
+              selectable && !busyApplying ? "cursor-pointer" : "cursor-default",
+            )}
           >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
-              {isOpenCodex ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {item.isHome
-                    ? t("fleetUpdates.dialog.badgeHome")
-                    : t("fleetUpdates.dialog.badgeChild")}
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
+            <span className="truncate text-sm text-foreground">{item.runtimeLabel}</span>
+            {versionDelta ? (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{versionDelta}</span>
+            ) : null}
           </label>
-          <RowNote error={rowError} applyFailed={progress?.status === "failed"} />
+          <RowNote error={rowError} applyFailed={progress?.status === "failed"} runtimeLabel={item.runtimeLabel} />
         </div>
       </div>
 
@@ -367,5 +378,99 @@ export function RuntimeRow({
         />
       </div>
     </div>
+  );
+}
+
+/** One machine on the Runtimes tab: name, role and status once, then its runtimes. */
+export function RuntimeMachineSection({
+  group,
+  selectableIds,
+  selectedIds,
+  busyApplying,
+  retrying,
+  onToggleMany,
+  onRetryMachine,
+  children,
+}: {
+  readonly group: RuntimeMachineGroup;
+  readonly selectableIds: ReadonlyArray<string>;
+  readonly selectedIds: ReadonlySet<string>;
+  readonly busyApplying: boolean;
+  readonly retrying: boolean;
+  readonly onToggleMany: (ids: ReadonlyArray<string>, nextChecked: boolean) => void;
+  readonly onRetryMachine: (host: string) => void;
+  readonly children: ReactNode;
+}) {
+  const t = useWebT();
+  const state = selectAllState(selectableIds, selectedIds);
+  const unreachable = group.offline || (group.status !== null && group.items.length === 0);
+  // Any check failure on the machine, even beside rows that did answer, can be retried here.
+  const retryable = group.offline || group.status !== null;
+  return (
+    <section
+      data-fleet-machine={group.key}
+      aria-label={group.name}
+      className="overflow-hidden rounded-lg border border-border/75 bg-background"
+    >
+      <div
+        data-fleet-machine-header=""
+        className="flex items-start justify-between gap-3 bg-muted/30 px-3 py-2"
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <Checkbox
+            className="mt-0.5"
+            checked={state === "checked"}
+            indeterminate={state === "mixed"}
+            disabled={selectableIds.length === 0 || busyApplying}
+            aria-label={t("fleetUpdates.dialog.selectMachineAria", { name: group.name })}
+            onCheckedChange={() => onToggleMany(selectableIds, state !== "checked")}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{group.name}</span>
+              {group.isThisMachine ? (
+                <span className="text-xs text-muted-foreground">{t("fleetUpdates.dialog.thisMachine")}</span>
+              ) : null}
+              {group.openCodexRole ? (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {group.openCodexRole === "home"
+                    ? t("fleetUpdates.dialog.badgeHome")
+                    : t("fleetUpdates.dialog.badgeChild")}
+                </span>
+              ) : null}
+            </div>
+            {group.serverUpdate ? (
+              <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+                {t("fleetUpdates.dialog.serverOutdated", {
+                  current: group.serverUpdate.currentVersion ?? "?",
+                  target: group.serverUpdate.targetVersion,
+                })}
+              </p>
+            ) : null}
+            {group.status !== null || group.offline ? (
+              <p
+                role={unreachable ? "alert" : undefined}
+                className={cn("mt-0.5 text-xs", unreachable ? "text-warning-foreground" : "text-muted-foreground")}
+              >
+                {group.status ?? t("fleetUpdates.dialog.machineNoAnswer")}
+              </p>
+            ) : null}
+          </div>
+        </div>
+        {retryable ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={retrying}
+            onClick={() => onRetryMachine(group.key)}
+            data-fleet-machine-retry={group.key}
+          >
+            {t("fleetUpdates.dialog.retry")}
+          </Button>
+        ) : null}
+      </div>
+      {group.items.length > 0 ? <div className="divide-y divide-border/65 border-t border-border/65">{children}</div> : null}
+    </section>
   );
 }
