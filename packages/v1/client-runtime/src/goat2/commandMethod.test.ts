@@ -1367,3 +1367,26 @@ describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
   });
 });
 
+
+describe("remote thread commands forwarded by a host with remoteThreadCommands", () => {
+  it("settles a remote thread on its machine only when the paired host forwards thread commands", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
+    const settle = { type: "thread.settle", commandId: cid("settle-remote"), threadId: remoteId } as Parameters<typeof dispatchGoat2Command>[1];
+    const older = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs" });
+      const err = yield* Effect.flip(dispatchGoat2Command(wire, settle));
+      return { err, sent: host.sent };
+    })));
+    expect(older.sent.some((f) => f.type === "settle_thread")).toBe(false);
+    expect((older.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+    const forwarding = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true });
+      yield* dispatchGoat2Command(wire, settle);
+      return host.sent;
+    })));
+    expect(forwarding.find((f) => f.type === "settle_thread")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+  });
+});
+

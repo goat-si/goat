@@ -49,6 +49,7 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
+import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -890,6 +891,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // context window fallback, slash commands): this host's catalog can lack the model or describe it differently. Its
   // chip is read-only (change_thread has no machine field, so the host cannot forward a model change yet).
   const threadMachineProviders = useMachineProviders(card?.machine);
+  // A host with remoteThreadCommands forwards change_thread and queue edits to the thread's machine (HostClient adds
+  // the machine); an older host cannot, so those controls stay read-only and say why.
+  const remoteCommands = useRemoteThreadCommands();
+  const remoteLocked = Boolean(card?.machine) && !remoteCommands;
   const providerEntries = card?.machine ? threadMachineProviders.entries : !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
@@ -1360,7 +1365,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const queued = handoff.queued;
   // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
   // thread's machine (crates/goat2-host-core/src/core/commands.rs is_remote_control): say so instead of sending them here.
-  const remoteQueueReason = card?.machine ? webT("thread.remoteQueueUnavailable", { machine: card.machine.name || card.machine.nodeId }, locale) : null;
+  const remoteQueueReason = remoteLocked && card?.machine ? webT("thread.remoteQueueUnavailable", { machine: card.machine.name || card.machine.nodeId }, locale) : null;
   const queueRun: typeof run = remoteQueueReason === null ? run : async () => {
     setError(remoteQueueReason);
     return { type: "command_result", reqId: "", ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: remoteQueueReason, retryable: false } };
@@ -1746,10 +1751,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (card.machine ? null : modelChange.change) : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
-            {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : !card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
+          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : modelChange.change) : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+            {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
           voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
-          runtimeMode={runtimeMode} onRuntimeModeChange={card?.machine ? null : changeRuntimeMode}
+          runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked ? null : changeRuntimeMode}
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
           onToggleInteractionMode={() => changeInteractionMode(interactionMode === "plan" ? "default" : "plan")}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}

@@ -233,6 +233,7 @@ async fn start_thread(host: &Host) -> ThreadId {
 
 async fn rename(host: &Host, id: &ThreadId, title: &str, key: &str) {
     host.command(ClientFrame::RenameThread {
+        machine: None,
         req_id: key.into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -450,3 +451,39 @@ async fn remote_requires_binding_membership_and_matching_identity_and_reports_of
     drop(ws);
     mesh.close().await;
 }
+
+async fn command_result(ws: &mut UiSocket, req_id: &str) -> Value {
+    loop {
+        let frame = receive(ws).await;
+        if frame["type"] == "command_result" && frame["reqId"] == req_id {
+            return frame;
+        }
+    }
+}
+
+/// ui_thread_control.commands/1: a person's rename and model/mode change of a thread that lives on another machine
+/// run on that machine (its card changes), never on this host (which has no such thread).
+#[tokio::test]
+async fn remote_thread_commands_run_on_the_owner() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    assert!(mesh.a.host.store().card(&id).is_none());
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":id,"machine":remote(),"title":"Renamed from A"})).await;
+    let renamed = command_result(&mut ws, "rename").await;
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    assert_eq!(mesh.b.host.store().card(&id).unwrap().title, "Renamed from A");
+
+    send(&mut ws, json!({"type":"change_thread","reqId":"mode","clientRequestId":"mode-key","threadId":id,"machine":remote(),"runtimeMode":"approval-required"})).await;
+    let changed = command_result(&mut ws, "mode").await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    let card = serde_json::to_value(mesh.b.host.store().card(&id).unwrap()).unwrap();
+    assert_eq!(card["engine"]["runtimeMode"], "approval-required", "{card}");
+
+    // Nothing landed on this host.
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+

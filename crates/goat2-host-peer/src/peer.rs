@@ -30,6 +30,10 @@ pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 /// Peer accepts `mark_read` through [MESH_CAP_UI_THREAD_CONTROL] (a remote thread's read state lives on its machine).
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
+/// Peer accepts the other thread commands of [crate::thread_commands] through [MESH_CAP_UI_THREAD_CONTROL]
+/// (model/mode changes, queue edits, retry, stop agents, rename/title, settle/snooze/pin, item details,
+/// checkpoint revert), so a person can run them on a thread that lives on this machine.
+pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -59,6 +63,7 @@ pub const MESH_CAPABILITIES: [&str; 19] = [
     MESH_CAP_UI_LIST_REFS,
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_UI_MARK_READ,
+    MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

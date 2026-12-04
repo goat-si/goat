@@ -785,6 +785,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_panels: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
+    supports_ui_thread_commands: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -928,6 +930,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_ATTACHMENTS);
+    let supports_ui_thread_commands = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
 
     Ok(PeerRpcClient {
         socket,
@@ -953,6 +960,7 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_remote_panels,
         supports_ui_mark_read,
         supports_ui_attachments,
+        supports_ui_thread_commands,
         deadline,
     })
 }
@@ -4414,68 +4422,66 @@ pub(crate) async fn ui_thread_control(
             details: None,
         });
     }
-    match &mut frame {
-        goat2_contracts::ClientFrame::SendInput {
-            machine: target,
-            thread_id,
-            attachments,
-            ..
-        } => {
-            *target = None;
-            // The person's files are this host's draft uploads: the thread's machine gets the
-            // bytes first, on this stream, and the message names its own uploads.
-            if let Some(list) = attachments.as_mut().filter(|l| !l.is_empty()) {
-                if !client.supports_ui_attachments {
-                    return Err(goat2_contracts::CommandError {
-                        code: ErrorCode::FailedPrecondition,
-                        reason: "remote_outdated".into(),
-                        message: format!(
-                            "Update {} to send attachments to its threads. Send the message without them, or update that machine first.",
-                            if machine.name.trim().is_empty() {
-                                &machine.node_id
-                            } else {
-                                &machine.name
-                            }
-                        ),
-                        retryable: false,
-                        details: None,
-                    });
-                }
-                *list = Box::pin(crate::mcp::remote_attachments::forward(
-                    host,
-                    &mut client,
-                    machine,
-                    thread_id,
-                    std::mem::take(list),
-                ))
-                .await?;
-                // The transfer had its own deadlines; the message gets a full one of its own.
-                client.deadline =
-                    tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
-            }
+    use goat2_host_peer::thread_commands::{ThreadCommandKind, clear_thread_command_machine};
+    let outdated = |message: &str| goat2_contracts::CommandError {
+        code: ErrorCode::FailedPrecondition,
+        reason: "remote_outdated".into(),
+        message: message.into(),
+        retryable: false,
+        details: None,
+    };
+    // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
+    // machine is cleared, so nothing is sent).
+    match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
+        Some(ThreadCommandKind::MarkRead) if !client.supports_ui_mark_read => {
+            return Err(outdated(
+                "Update the remote machine to share read state with it",
+            ));
         }
-        goat2_contracts::ClientFrame::StopThread { machine, .. }
-        | goat2_contracts::ClientFrame::ResolveRequest { machine, .. } => *machine = None,
-        goat2_contracts::ClientFrame::MarkRead { machine, .. } => {
-            // An older peer would refuse the frame shape; say so instead of an opaque refusal.
-            if !client.supports_ui_mark_read {
-                return Err(goat2_contracts::CommandError {
-                    code: ErrorCode::FailedPrecondition,
-                    reason: "remote_outdated".into(),
-                    message: "Update the remote machine to share read state with it".into(),
-                    retryable: false,
-                    details: None,
-                });
-            }
-            *machine = None;
+        Some(ThreadCommandKind::Command) if !client.supports_ui_thread_commands => {
+            return Err(outdated(
+                "Update the remote machine to change its threads from here",
+            ));
         }
-        _ => {
+        Some(_) => {}
+        None => {
             return Err(crate::api::command_error(
                 crate::api::Reason::InvalidRequest,
                 "Unsupported remote command",
             ));
         }
     }
+    // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
+    // this stream, and the message names its own uploads (ui_thread_control.attachments/1).
+    if let goat2_contracts::ClientFrame::SendInput {
+        thread_id,
+        attachments,
+        ..
+    } = &mut frame
+        && let Some(list) = attachments.as_mut().filter(|l| !l.is_empty())
+    {
+        if !client.supports_ui_attachments {
+            return Err(outdated(&format!(
+                "Update {} to send attachments to its threads. Send the message without them, or update that machine first.",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
+        *list = Box::pin(crate::mcp::remote_attachments::forward(
+            host,
+            &mut client,
+            machine,
+            thread_id,
+            std::mem::take(list),
+        ))
+        .await?;
+        // The transfer had its own deadlines; the message gets a full one of its own.
+        client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
+    }
+    clear_thread_command_machine(&mut frame);
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame })
         .await
         .map_err(|result| {

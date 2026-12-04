@@ -413,6 +413,8 @@ export class HostClient {
   private remoteThreadContextSupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
+  /** The host forwards the other thread commands naming another machine (host_status remoteThreadCommands). */
+  private remoteThreadCommandsSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -520,7 +522,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadContext?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteThreadContext?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -535,6 +537,8 @@ export class HostClient {
       }
       this.remoteMarkReadSupported =
         event === "status" ? typed?.remoteMarkRead === true : null;
+      this.remoteThreadCommandsSupported =
+        event === "status" ? typed?.remoteThreadCommands === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1528,11 +1532,24 @@ export class HostClient {
   private remoteThreadOpBlock(body: CommandBody): CommandError | null {
     const threadId = (body as { threadId?: unknown }).threadId;
     if (typeof threadId !== "string") return null;
-    const op = remoteThreadOp(body.type);
+    const op = remoteThreadOp(body.type, { remoteThreadCommands: this.remoteThreadCommandsSupported });
     if (op?.remote !== "unsupported") return null;
     const { machine } = this.resolveThreadTarget(threadId, (body as { machine?: MachineRef }).machine);
     if (!machine) return null;
     return { code: "failed_precondition", reason: "remote_unsupported", message: remoteThreadOpRefusal(op, machine.name || machine.nodeId), retryable: false };
+  }
+
+  /**
+   * A frame the host forwards (REMOTE_THREAD_OPS owner) for a thread on another machine leaves with the thread's own
+   * id and machine, whichever caller built it (a card id or a machine-scoped key, without machine). A local thread
+   * with the same id wins (resolveThreadTarget), and an explicit machine is kept.
+   */
+  private scopeRemoteThreadBody<T extends CommandBody>(body: T): T {
+    const threadId = (body as { threadId?: unknown }).threadId;
+    if (typeof threadId !== "string" || (body as { machine?: unknown }).machine) return body;
+    if (remoteThreadOp(body.type, { remoteThreadCommands: this.remoteThreadCommandsSupported })?.remote !== "owner") return body;
+    const target = this.resolveThreadTarget(threadId);
+    return target.machine ? { ...body, threadId: target.threadId, machine: target.machine } : body;
   }
 
   private syncDeferredRemotePanelWatches() {
@@ -1585,6 +1602,7 @@ export class HostClient {
     if (remoteBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteBlock });
     }
+    body = this.scopeRemoteThreadBody(body);
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
     // This read also goes through the generic command path in the thread details panel.
     const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
@@ -1854,6 +1872,14 @@ export class HostClient {
    */
   remoteMarkRead(): boolean | null {
     return this.remoteMarkReadSupported;
+  }
+
+  /**
+   * Whether this host forwards change_thread, queue edits, rename, settle/snooze/pin and the other thread commands
+   * of REMOTE_THREAD_OPS (since "remoteThreadCommands") to a remote thread's machine; null before a host status.
+   */
+  remoteThreadCommands(): boolean | null {
+    return this.remoteThreadCommandsSupported;
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

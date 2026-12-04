@@ -52,6 +52,7 @@ import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
+import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
@@ -596,25 +597,31 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, []);
   // Row shortcuts act on the bare thread id, which this host resolves to ITS thread (a local one with the same id wins):
   // a remote row says why instead, like rename above (the host forwards none of these; REMOTE_THREAD_OPS).
+  // A host with remoteThreadCommands forwards these to the row's machine (HostClient adds it): only an older host refuses.
+  const remoteCommandsRef = useRef(false);
+  remoteCommandsRef.current = useRemoteThreadCommands();
   const refusedRemote = (ref: ScopedThreadRef, action: string) => {
-    const machine = cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
+    const machine = remoteCommandsRef.current ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
     if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine) });
     return Boolean(machine);
   };
+  // The row's machine-scoped key: HostClient sends it to the row's own machine (a bare id would let a local thread with
+  // the same id win).
+  const rowThreadKey = (ref: ScopedThreadRef) => threadKey(threadIdOf(ref), cardByKeyRef.current.get(scopedThreadKey(ref))?.machine);
   const handleSettle = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Settle thread")) props.onSettle(threadIdOf(ref));
+    if (!refusedRemote(ref, "Settle thread")) props.onSettle(rowThreadKey(ref));
   }, [props.onSettle]);
   const handleUnsettle = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Unsettle thread")) props.onUnsettle(threadIdOf(ref));
+    if (!refusedRemote(ref, "Unsettle thread")) props.onUnsettle(rowThreadKey(ref));
   }, [props.onUnsettle]);
   const handleSnooze = useCallback((ref: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => {
-    if (!refusedRemote(ref, "Snooze thread")) props.onSnooze(threadIdOf(ref), preset.snoozedUntil);
+    if (!refusedRemote(ref, "Snooze thread")) props.onSnooze(rowThreadKey(ref), preset.snoozedUntil);
   }, [props.onSnooze]);
   const handleUnsnooze = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Unsnooze thread")) props.onUnsnooze(threadIdOf(ref));
+    if (!refusedRemote(ref, "Unsnooze thread")) props.onUnsnooze(rowThreadKey(ref));
   }, [props.onUnsnooze]);
   const handleUnpin = useCallback((ref: ScopedThreadRef) => {
-    if (!refusedRemote(ref, "Unpin thread")) props.onUnpin(threadIdOf(ref));
+    if (!refusedRemote(ref, "Unpin thread")) props.onUnpin(rowThreadKey(ref));
   }, [props.onUnpin]);
   const providerEntries = providerEntriesOf(props.providers);
 

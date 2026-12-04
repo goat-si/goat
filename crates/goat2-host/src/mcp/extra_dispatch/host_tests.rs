@@ -105,6 +105,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         &host.store().card(&non_plan_child_tid).unwrap()
     ));
     host.command(ClientFrame::ChangeThread {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "legacy-parent-plan".into(),
         thread_id: plan_tid.clone(),

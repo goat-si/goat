@@ -88,7 +88,7 @@ function remoteCard(): ThreadCard {
   } as ThreadCard;
 }
 
-async function mountRemoteThread(setup: { uploadHttpBase?: string } = {}) {
+async function mountRemoteThread(setup: { readonly uploadHttpBase?: string; readonly remoteThreadCommands?: boolean } = {}) {
   const transport = new ScriptedTransport();
   if (setup.uploadHttpBase) transport.uploadHttpBase = setup.uploadHttpBase;
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -104,6 +104,11 @@ async function mountRemoteThread(setup: { uploadHttpBase?: string } = {}) {
   const providersSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
   if (!providersSub) throw new Error("Expected subscribe_providers frame");
   act(() => transport.emit({ type: "providers", subId: providersSub.subId, providers: withCodexModel(localModel) }));
+  if (setup.remoteThreadCommands) {
+    const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
+    if (!statusSub) throw new Error("Expected subscribe_host_status frame");
+    act(() => transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame));
+  }
   // The thread's machine answers with its own catalog.
   const options = transport.sent.find((f) => f.type === "get_machine_new_thread_options") as (ClientFrame & { reqId: string; machine: unknown }) | undefined;
   if (options) {
@@ -197,3 +202,13 @@ it("a remote thread's runtime mode shows its mode and cannot be changed from her
   expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
 });
 
+
+it("with a host that forwards thread commands, a remote thread's model chip and runtime mode work and reach its machine", async () => {
+  const { host, transport } = await mountRemoteThread({ remoteThreadCommands: true });
+  const trigger = host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]");
+  expect(trigger?.disabled).toBe(false);
+  expect(trigger?.title).toBe("");
+  const mode = host.querySelector<HTMLElement>('[data-resting-block="mode"]');
+  expect(mode?.hasAttribute("inert")).toBe(false);
+  expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
+});
