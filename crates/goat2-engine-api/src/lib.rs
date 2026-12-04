@@ -842,6 +842,12 @@ pub fn is_send_refused(reason: &str) -> bool {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
+    /// false: the gate would be ignored (fails open), so the host passes none and relies on its
+    /// own check before the call. A driver flips this only together with its override.
+    fn send_gate_support(&self) -> bool {
+        false
+    }
     /// [Self::start] for a session whose instructions carry GOAT memory: the driver passes the
     /// write of those instructions (launch arguments, `thread/start`, `session/new`, ...)
     /// through `gate` ([SendGate]). The default ignores the gate (a driver that has not adopted it
@@ -1222,6 +1228,11 @@ pub trait EngineSession: Send + Sync {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult;
+    /// Whether [Self::start_turn_gated] and [Self::start_continuation_gated] pass the input
+    /// through their gate ([EngineFactory::send_gate_support]). Default false.
+    fn send_gate_support(&self) -> bool {
+        false
+    }
     /// [Self::start_turn] whose input carries GOAT memory: the driver passes its write of the
     /// input to the provider through `gate` ([SendGate]). The default ignores the gate.
     async fn start_turn_gated(
