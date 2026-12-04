@@ -1140,6 +1140,13 @@ impl Host {
                 crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
             }),
         ));
+        // GOAT 1 #3690: a terminal open holds its folder shared (the worktree lease), so it never
+        // starts in a folder a restore or removal holds, and neither starts while it opens.
+        terminals.set_open_guard(Arc::new(|folder: &std::path::Path| {
+            crate::worktree::lease::try_share(folder)
+                .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
+                .map_err(|reason| format!("A terminal cannot open in this folder now: {reason}."))
+        }));
         let devices =
             crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone());
         let mut terminal_token_secret = [0u8; 32];
@@ -1155,6 +1162,12 @@ impl Host {
                 .attach_cursor_hub(&cursor, cursor_phases.clone());
         }
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
+        // GOAT 1 #3703: a file restore holds the workspace lease's restore hold.
+        checkpoints.set_folder_claim(Arc::new(|folder: &std::path::Path| {
+            crate::worktree::lease::try_restore(folder)
+                .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
+                .map_err(str::to_owned)
+        }));
         let forge = crate::forge::host::ForgeHost::open(
             opts.data_dir.clone(),
             opts.forge.clone(),
@@ -1885,6 +1898,23 @@ impl Host {
     /// Admits an engine start, or None once shutdown began (nothing new starts after that).
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.inner.memory
+    }
+
+    /// What only a real server starts (fake-engine test hosts do not): the pricing refresh, and this
+    /// server's place in the machine's workspace lease registry (GOAT 1 #3703: every worktree lease,
+    /// run hold and checkpoint restore is claimed there too, so a server of another data dir, Dev
+    /// beside Nightly, stays out of the same folder). As v1 `holdWorkspaceLeaseRegistry`, a server
+    /// never runs without it: no home or no registry refuses the start. Called before `start`.
+    pub fn start_real_server_services(&self) -> Result<(), String> {
+        let home = crate::config::home_dir().ok_or_else(|| {
+            "no HOME (or USERPROFILE) for the workspace lease registry (~/.goat2/workspace-leases)"
+                .to_owned()
+        })?;
+        crate::worktree::lease::join_registry(&crate::worktree::lease_registry::default_dir(
+            &home,
+        ))?;
+        self.usage_ledger().start_pricing_refresh();
+        Ok(())
     }
 
     pub fn usage_ledger(&self) -> &Arc<crate::providers::usage_ledger::UsageLedgerService> {

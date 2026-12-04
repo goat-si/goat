@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
 import { isTurnSummaryReverted, useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
-import type { DiffList } from "../../../../host/wire.ts";
+import type { DiffList, TurnCheckpoint } from "../../../../host/wire.ts";
 import type { TurnDiffSummary } from "../../../types.ts";
 import { useTimelineIsGitRepo } from "./threadContext.ts";
 import { backgroundDiff } from "./backgroundDiff.ts";
@@ -27,6 +27,22 @@ export function turnDiffFromHost(summary: TurnDiffSummary, list: DiffList): Turn
 }
 
 type CacheEntry = { list: DiffList } | { promise: Promise<DiffList> };
+
+/**
+ * backlog P1.md:318: a host with checkpointRevertMarkers marks the turns a checkpoint file restore
+ * undid in every vcs_diff list (TurnCheckpoint.reverted, kept in the host's reverts.json). The thread's
+ * own turn list (useThreadCheckpoints, read again after a run, a rollback, a reconnect and when the
+ * window comes back) decides, so another client or a reload sees the same turns. undefined for an
+ * older host or before that list loaded: the browser's own record decides, as before.
+ */
+export function hostRevertedMark(
+  turns: ReadonlyArray<TurnCheckpoint> | undefined,
+  runId: string,
+  hostMarks: boolean | null,
+): boolean | undefined {
+  if (hostMarks !== true || !turns) return undefined;
+  return turns.some((turn) => turn.runId === runId && turn.reverted === true);
+}
 const cache = new WeakMap<HostClient, Map<string, CacheEntry>>();
 const CACHE_LIMIT = 256;
 const trackedClients = new WeakSet<HostClient>();
@@ -77,6 +93,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
   const isGitRepo = useTimelineIsGitRepo();
   const epoch = useCheckpointRollbackStore((s) => threadId ? (s.diffEpochByThread[threadId] ?? 0) : 0);
   const revertedState = useCheckpointRollbackStore((s) => threadId ? (s.revertedByThread[threadId] ?? null) : null);
+  const hostCheckpoints = useCheckpointRollbackStore((s) => threadId ? s.checkpointsByThread[threadId] : undefined);
   const cwd = useSyncExternalStore(
     client?.subscribe ?? (() => () => {}),
     () => {
@@ -133,6 +150,9 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
     return () => { live = false; unsubscribe(); if (timer) clearTimeout(timer); };
   }, [client, threadId, turnSummary.runId, key, identity, isGitRepo]);
   const resolved = hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
-  const reverted = isTurnSummaryReverted(resolved, revertedState);
+  const hostTurns = hostCheckpoints?.loaded === true && !hostCheckpoints.error ? hostCheckpoints.turns : undefined;
+  const hostMark = hostRevertedMark(hostTurns, turnSummary.runId, client?.checkpointRevertMarkers?.() ?? null);
+  if (hostMark === false) return resolved.reverted === true ? { ...resolved, reverted: false } : resolved;
+  const reverted = hostMark ?? isTurnSummaryReverted(resolved, revertedState);
   return reverted ? (resolved.reverted === true ? resolved : { ...resolved, reverted: true }) : resolved;
 }

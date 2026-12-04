@@ -122,6 +122,12 @@ remoteAssets?: boolean,
  */
 remoteSkills?: boolean,
 /**
+ * This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in
+ * `vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted
+ * when false, as a host before this field sends.
+ */
+checkpointRevertMarkers?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

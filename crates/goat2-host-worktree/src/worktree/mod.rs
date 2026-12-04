@@ -25,6 +25,7 @@ pub mod handles;
 pub mod home_path;
 pub mod include;
 pub mod lease;
+pub mod lease_registry;
 pub mod list;
 pub mod names;
 pub mod preflight;

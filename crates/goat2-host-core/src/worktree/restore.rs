@@ -647,6 +647,68 @@ fn set_aside_sentence(set_aside_path: &Path) -> String {
     )
 }
 
+/// GOAT 1 #3690: a folder a restore sets aside takes the shells of the terminals inside it along
+/// under its old name, so their commands would edit the moved files with nothing on screen saying
+/// so. Right before the move (the caller holds the folder's exclusive lease, so no GOAT terminal
+/// opens there meanwhile: `TerminalService` open guard) this host's terminals of the restoring thread
+/// inside it are closed. Any other live terminal there (another thread's, another GOAT server's, the
+/// person's own) refuses the move instead of being killed, and so does a list that fails or does not
+/// answer in 5 s, or a close that fails: in doubt the folder stays where it is.
+async fn close_terminals_before_set_aside(
+    host: &crate::core::Host,
+    thread_id: &ThreadId,
+    folder: &Path,
+) -> Result<(), String> {
+    let service = &host.inner.terminals;
+    let unchecked = || {
+        format!(
+            "GOAT couldn't check the terminals open in {}, so it was left where it is. Try again.",
+            folder.display()
+        )
+    };
+    let under = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        service.terminals_under_path(folder),
+    )
+    .await
+    {
+        Ok(Ok(under)) => under,
+        Ok(Err(err)) => {
+            tracing::warn!(path = %folder.display(), error = %err, "could not list terminals in a folder a restore sets aside");
+            return Err(unchecked());
+        }
+        Err(_) => {
+            tracing::warn!(path = %folder.display(), "listing terminals in a folder a restore sets aside timed out");
+            return Err(unchecked());
+        }
+    };
+    let others = under.others_live
+        + under
+            .own
+            .iter()
+            .filter(|t| t.live && t.thread_id != thread_id.as_str())
+            .count();
+    if others > 0 {
+        return Err(format!(
+            "A terminal that is not this thread's is open in {}. Close it, then try again.",
+            folder.display()
+        ));
+    }
+    for terminal in under
+        .own
+        .iter()
+        .filter(|t| t.thread_id == thread_id.as_str())
+    {
+        if let Err(err) = service.close(&terminal.address).await {
+            tracing::warn!(path = %folder.display(), error = %err, "could not close a terminal in a folder a restore sets aside");
+            return Err(format!(
+                "GOAT couldn't close this thread's terminal in {}, so it was left where it is. Close it, then try again.",
+                folder.display()
+            ));
+        }
+    }
+    Ok(())
+}
 fn move_leftovers_aside(worktree_path: &Path) -> Result<PathBuf, String> {
     let parent = worktree_path
         .parent()
@@ -1458,6 +1520,7 @@ async fn archive_incomplete(
     worktree_path: &Path,
     branch: &str,
     state: &RestorePendingState,
+    before_move: impl AsyncFnOnce() -> Result<(), String>,
 ) -> Result<Option<PathBuf>, String> {
     if !worktree_path.join(".git").exists() {
         return Ok(None);
@@ -1483,6 +1546,8 @@ async fn archive_incomplete(
         "{base}-set-aside-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
+    // GOAT 1 #3690: only now, with the checks passed and the move next.
+    before_move().await?;
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let archived = folder.join("checkout");
     let wt_s = worktree_path.to_string_lossy().into_owned();
@@ -2157,6 +2222,9 @@ async fn restore_in_place(
     let mut aside_path: Option<PathBuf> = None;
     let mut archived_path: Option<PathBuf> = None;
     if inspect_folder_contents(&loaded.worktree_path) == FolderContents::Leftovers {
+        close_terminals_before_set_aside(host, thread_id, &loaded.worktree_path)
+            .await
+            .map_err(|detail| RestoreError::passing(RestoreErrorKind::Busy, detail))?;
         aside_path = Some(
             move_leftovers_aside(&loaded.worktree_path)
                 .map_err(|e| RestoreError::failed(RestoreErrorKind::GitFailed, e))?,
@@ -2297,6 +2365,9 @@ async fn restore_folder(
                 &loaded.worktree_path,
                 &loaded.branch,
                 prev,
+                async || {
+                    close_terminals_before_set_aside(host, thread_id, &loaded.worktree_path).await
+                },
             )
             .await
             {
@@ -2574,7 +2645,18 @@ async fn handle_post_apply_failure(
     state: &RestorePendingState,
     archived_path: &mut Option<PathBuf>,
 ) {
-    match archive_incomplete(git, project_root, worktree_path, branch, state).await {
+    // This restore made the checkout moments ago under its exclusive lease, which no terminal open
+    // passes (TerminalService open guard): nothing to close before it moves.
+    match archive_incomplete(
+        git,
+        project_root,
+        worktree_path,
+        branch,
+        state,
+        async || Ok(()),
+    )
+    .await
+    {
         Ok(archived) => {
             if archived.is_some() {
                 *archived_path = archived;

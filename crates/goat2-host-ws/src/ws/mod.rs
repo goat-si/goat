@@ -2493,6 +2493,9 @@ async fn host_status(
                         remote_secret_answers: true,
                         remote_assets: true,
                         remote_skills: true,
+                        // backlog P1.md:318: goat2-host-checkpoint keeps the revert markers
+                        // (threads/<id>/checkpoints/reverts.json) and vcs_diff sends them.
+                        checkpoint_revert_markers: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,

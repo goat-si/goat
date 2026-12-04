@@ -18,6 +18,7 @@ pub mod capture;
 pub mod diff;
 pub mod git;
 pub mod restore;
+mod reverts;
 pub mod turn_start;
 
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
@@ -186,6 +187,13 @@ type LiveInflightOutcome = Option<Result<String, ()>>;
 type LiveInflightRx = tokio::sync::watch::Receiver<LiveInflightOutcome>;
 type LiveInflightTx = tokio::sync::watch::Sender<LiveInflightOutcome>;
 
+/// The workspace claim a file restore holds while it rewrites a folder (GOAT 1 #3703): the host
+/// wires the worktree lease's restore hold here (`worktree::lease::try_restore`), so runs in the
+/// folder or inside it, removals and other restores are kept out, and a restore does not start
+/// while one of them is there. `Err` is a sentence for the person; dropping the box releases it.
+pub type FolderClaim =
+    Arc<dyn Fn(&Path) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
+
 /// The checkpoint service: one per host.
 pub struct CheckpointService {
     data_dir: PathBuf,
@@ -222,6 +230,15 @@ pub struct CheckpointService {
     /// these with no timeout budget so an engine never edits files concurrently with git restore
     /// or `git clean -fd`.
     restoring: Mutex<HashMap<PathBuf, tokio::sync::watch::Receiver<bool>>>,
+    /// Folders whose run start (`before_run_with`: undo refs, baseline) is under way, each with a
+    /// flag set when it ends. A restore waits for every one that overlaps its folder (GOAT 1 #3703,
+    /// v1 `reserveTurnStart`). Locked only while `restoring` is held, never across an await.
+    starting: Mutex<Vec<(u64, PathBuf, tokio::sync::watch::Receiver<bool>)>>,
+    next_start: std::sync::atomic::AtomicU64,
+    /// Threads whose unreadable revert markers were already reported (one warning each).
+    reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
+    /// Taken by a file restore for its whole rewrite (see [FolderClaim]); unset in unit tests.
+    folder_claim: std::sync::OnceLock<FolderClaim>,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
     #[cfg(any(test, feature = "test-support"))]
@@ -260,6 +277,29 @@ impl Drop for LiveInflightGuard<'_> {
 
 fn canonical_folder_key(cwd: &Path) -> PathBuf {
     std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+}
+
+/// `a` and `b` are the same folder or one holds the other, by whole components.
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// A run start under way in a folder; ends (and wakes waiting restores) on drop.
+struct StartingGuard<'a> {
+    svc: &'a CheckpointService,
+    id: u64,
+    done: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for StartingGuard<'_> {
+    fn drop(&mut self) {
+        self.svc
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(id, _, _)| *id != self.id);
+        self.done.send_replace(true);
+    }
 }
 
 struct RestoringGuard<'a> {
@@ -348,6 +388,10 @@ impl CheckpointService {
             live_inflight: Mutex::new(HashMap::new()),
             last_restored: Mutex::new(HashMap::new()),
             restoring: Mutex::new(HashMap::new()),
+            starting: Mutex::new(Vec::new()),
+            next_start: std::sync::atomic::AtomicU64::new(1),
+            reverts_warned: Mutex::new(std::collections::HashSet::new()),
+            folder_claim: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
             #[cfg(test)]
@@ -355,6 +399,11 @@ impl CheckpointService {
             #[cfg(test)]
             live_waiter_count: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    /// Sets the claim file restores take (once, at host start).
+    pub fn set_folder_claim(&self, claim: FolderClaim) {
+        let _ = self.folder_claim.set(claim);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -387,16 +436,57 @@ impl CheckpointService {
         }
         let key = canonical_folder_key(Path::new(cwd));
         loop {
-            let rx = self
-                .restoring
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&key)
-                .cloned();
+            let rx = self.overlapping_restore(&key);
             let Some(mut rx) = rx else {
                 return;
             };
             let _ = rx.wait_for(|done| *done).await;
+        }
+    }
+
+    /// A restore in progress over `key`, a folder inside it or one around it (GOAT 1 #3703: a run
+    /// starting in any of them waits, as v1 `reserveTurnStart`).
+    fn overlapping_restore(&self, key: &Path) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.restoring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(held, _)| overlaps(held, key))
+            .map(|(_, rx)| rx.clone())
+    }
+
+    /// Waits out every overlapping restore, then marks a run start under way in `cwd` until the
+    /// guard drops; checked and marked under the `restoring` lock, so a restore either sees the mark
+    /// and waits for it, or was there first and this start waited for it.
+    async fn enter_start(&self, cwd: &str) -> Option<StartingGuard<'_>> {
+        if cwd.trim().is_empty() {
+            return None;
+        }
+        let key = canonical_folder_key(Path::new(cwd));
+        loop {
+            let waiting = {
+                let restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+                match restoring.iter().find(|(held, _)| overlaps(held, &key)) {
+                    Some((_, rx)) => rx.clone(),
+                    None => {
+                        let id = self
+                            .next_start
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let (done, rx) = tokio::sync::watch::channel(false);
+                        self.starting
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((id, key, rx));
+                        return Some(StartingGuard {
+                            svc: self,
+                            id,
+                            done,
+                        });
+                    }
+                }
+            };
+            let mut waiting = waiting;
+            let _ = waiting.wait_for(|done| *done).await;
         }
     }
 
@@ -455,6 +545,77 @@ impl CheckpointService {
         self.thread_dir(thread)
             .join("checkpoints")
             .join("index.json")
+    }
+
+    fn reverts_path(&self, thread: &ThreadId) -> PathBuf {
+        self.thread_dir(thread)
+            .join("checkpoints")
+            .join(reverts::FILE)
+    }
+
+    /// The thread's revert markers; a missing file is none, an unreadable one too (one warning).
+    fn read_reverts(&self, thread: &ThreadId) -> reverts::Reverts {
+        let path = self.reverts_path(thread);
+        let read = || -> std::io::Result<Option<Vec<u8>>> {
+            use std::io::Read;
+            let file = std::fs::File::open(&path)?;
+            let mut text = Vec::new();
+            file.take(reverts::MAX_FILE_BYTES + 1)
+                .read_to_end(&mut text)?;
+            Ok((text.len() as u64 <= reverts::MAX_FILE_BYTES).then_some(text))
+        };
+        let bad = match read() {
+            Ok(Some(text)) => match reverts::Reverts::parse(&text) {
+                Some(markers) => return markers,
+                None => "it is not a version 1 markers file".to_owned(),
+            },
+            Ok(None) => format!("it is larger than {} bytes", reverts::MAX_FILE_BYTES),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return reverts::Reverts::empty(),
+            Err(e) => e.to_string(),
+        };
+        if self
+            .reverts_warned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread.clone())
+        {
+            tracing::warn!(thread = %thread.as_str(), error = %bad, "checkpoint revert markers unreadable; none are shown");
+        }
+        reverts::Reverts::empty()
+    }
+
+    /// Changes the thread's revert markers under its index lock and writes them atomically when
+    /// `change` says it changed something (as the index file; never once the thread folder is gone).
+    fn update_reverts(
+        &self,
+        thread: &ThreadId,
+        change: impl FnOnce(&mut reverts::Reverts) -> bool,
+    ) {
+        let lock = {
+            let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
+            locks.entry(thread.clone()).or_default().clone()
+        };
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut markers = self.read_reverts(thread);
+        if !change(&mut markers) || !self.thread_dir(thread).is_dir() {
+            return;
+        }
+        let path = self.reverts_path(thread);
+        let write = || -> std::io::Result<()> {
+            let dir = path.parent().expect("markers have a parent");
+            std::fs::create_dir_all(dir)?;
+            let tmp = dir.join(format!(".reverts-{}.json", uuid::Uuid::new_v4()));
+            std::fs::write(
+                &tmp,
+                serde_json::to_vec(&markers).map_err(std::io::Error::other)?,
+            )?;
+            std::fs::rename(&tmp, &path).inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+        };
+        if let Err(e) = write() {
+            tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint revert markers write failed");
+        }
     }
 
     fn read_index_file(&self, thread: &ThreadId) -> Option<ThreadIndex> {
@@ -616,8 +777,11 @@ impl CheckpointService {
         previous: PreviousRun,
     ) {
         // Never allow a turn to start concurrently with an in-flight checkpoint restore on the
-        // same folder, even if the restore runs longer than the 5 s baseline budget (R2 P1-1).
-        self.wait_while_restoring(cwd).await;
+        // same folder, one inside it or one around it, even if the restore runs longer than the 5 s
+        // baseline budget (R2 P1-1); a restore that begins meanwhile waits for this start (#3703).
+        let _starting = self.enter_start(cwd).await;
+        // A new run start: an Undo can no longer re-apply a revert it took back (its undo ref goes).
+        self.update_reverts(thread, reverts::Reverts::run_started);
         // Preserve any prior rollback undo snapshot into a 30-day rescue ref before deleting the
         // active undo ref so active Undo expires on new turns while the pre-revert tree is never
         // orphaned for git GC.
@@ -1321,6 +1485,7 @@ impl CheckpointService {
             Ok(Some(_))
         ));
         let index = self.index(thread, &cwd).await;
+        let markers = self.read_reverts(thread);
         list.turns = index
             .turns
             .iter()
@@ -1330,6 +1495,7 @@ impl CheckpointService {
                 status: t.status.clone(),
                 captured_at: t.captured_at.clone(),
                 files: t.totals,
+                reverted: markers.is_reverted(t.turn),
             })
             .collect();
         let result = match scope {
@@ -2008,8 +2174,17 @@ impl CheckpointService {
                 "No checkpoint found for turn {turn}."
             ))
         };
-        self.restore_ref(thread, cwd, expected_dir, &target_ref, missing, check_idle)
-            .await
+        let change = reverts::Change::Revert { target_turn: turn };
+        self.restore_ref(
+            thread,
+            cwd,
+            expected_dir,
+            &target_ref,
+            missing,
+            check_idle,
+            change,
+        )
+        .await
     }
 
     /// Undo the previous checkpoint revert by restoring the pre-revert safety snapshot (and
@@ -2039,10 +2214,20 @@ impl CheckpointService {
                 "No revert undo snapshot is available for this thread.".into(),
             )
         };
-        self.restore_ref(thread, cwd, expected_dir, &target_ref, missing, check_idle)
-            .await
+        let change = reverts::Change::Undo;
+        self.restore_ref(
+            thread,
+            cwd,
+            expected_dir,
+            &target_ref,
+            missing,
+            check_idle,
+            change,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn restore_ref(
         &self,
         thread: &ThreadId,
@@ -2051,6 +2236,7 @@ impl CheckpointService {
         target_ref: &str,
         missing: impl FnOnce() -> RestoreCheckpointError,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
+        change: reverts::Change,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
         let cwd = PathBuf::from(cwd);
         let expected_root = PathBuf::from(expected_dir);
@@ -2062,21 +2248,41 @@ impl CheckpointService {
         self.wait_for_pending_seal(thread).await;
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
-        let lock = self.lock_for(&cwd);
-        let _guard = lock.lock().await;
 
         // Publish the folder-level restoring mark BEFORE `check_idle()` so mutual exclusion with
         // actor run starts (`RunStarted` -> `wait_while_restoring`) has zero race window (R2 P1-1).
+        // Run starts already under way in an overlapping folder were marked under the same lock:
+        // the restore waits for them (GOAT 1 #3703, v1 `checkpointRestoreReservation.ts:34-41`)
+        // before it takes this folder's lock, which such a start may be holding.
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         let restore_key = canonical_folder_key(&cwd);
-        self.restoring
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(restore_key.clone(), done_rx);
+        let starts: Vec<tokio::sync::watch::Receiver<bool>> = {
+            let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+            restoring.insert(restore_key.clone(), done_rx);
+            self.starting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, folder, _)| overlaps(folder, &restore_key))
+                .map(|(_, _, rx)| rx.clone())
+                .collect()
+        };
         let _restoring_guard = RestoringGuard {
             svc: self,
             key: restore_key,
             done: done_tx,
+        };
+        for mut start in starts {
+            let _ = start.wait_for(|done| *done).await;
+        }
+        let lock = self.lock_for(&cwd);
+        let _guard = lock.lock().await;
+
+        // GOAT 1 #3703: the folder claim keeps runs inside this folder, removals and other
+        // restores out for the whole rewrite, and refuses while one of them is there.
+        let _folder_claim = match self.folder_claim.get() {
+            Some(claim) => Some(claim(&cwd).map_err(RestoreCheckpointError::Busy)?),
+            None => None,
         };
 
         // Re-check busy state under both locks to close TOCTOU races (R1 P1-2).
@@ -2166,6 +2372,23 @@ impl CheckpointService {
             .remove(thread);
         self.seal_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+        // backlog P1.md:318: the markers change in the same restore, after the files did.
+        let last_turn = match change {
+            reverts::Change::Revert { .. } => self
+                .index(thread, &cwd)
+                .await
+                .turns
+                .iter()
+                .map(|t| t.turn)
+                .max()
+                .unwrap_or(0),
+            reverts::Change::Undo => 0,
+        };
+        self.update_reverts(thread, |markers| {
+            markers.apply(change, last_turn, restore::now_unix_ms());
+            true
+        });
 
         Ok(RestoredCheckpoint {
             commit: target_commit,
