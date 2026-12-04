@@ -1550,6 +1550,7 @@ pub(crate) fn verify_restore_setup_script(
 
 fn spawn_async_setup(
     host: crate::core::Host,
+    since: crate::projects::scripts::ScriptEpochs,
     thread_id: ThreadId,
     data_dir: PathBuf,
     script: ProjectScriptSpec,
@@ -1557,8 +1558,6 @@ fn spawn_async_setup(
     project_root: PathBuf,
     worktree_path: PathBuf,
 ) {
-    // A stop, delete or settle of the thread from here on refuses the tracked start below.
-    let since = host.inner.project_scripts.script_epochs(&thread_id);
     let shell = host
         .inner
         .opts
@@ -2075,6 +2074,8 @@ async fn restore_in_place(
     host: &crate::core::Host,
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
+    // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
+    let since = host.inner.project_scripts.script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     if !loaded.project_root.is_dir() {
         return Err(RestoreError::passing(
@@ -2201,6 +2202,7 @@ async fn restore_in_place(
             .unwrap_or(false);
         spawn_async_setup(
             host.clone(),
+            since,
             thread_id.clone(),
             host.inner.opts.data_dir.clone(),
             script,
@@ -2611,6 +2613,8 @@ async fn start_fresh(
     host: &crate::core::Host,
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
+    // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
+    let since = host.inner.project_scripts.script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     if !loaded.project_root.is_dir() {
         return Err(RestoreError::passing(
@@ -2894,6 +2898,7 @@ async fn start_fresh(
             .unwrap_or(false);
         spawn_async_setup(
             host.clone(),
+            since,
             thread_id.clone(),
             data_dir.clone(),
             script,
