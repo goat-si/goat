@@ -1,9 +1,9 @@
+import { msg, useGT, useMessages } from "gt-react";
 import {
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
   type RuntimeRequestId,
 } from "@goat/contracts";
-import { useGT } from "gt-react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "~/components/solar";
 import { Button } from "../ui/button";
@@ -24,10 +24,10 @@ interface ComposerPendingApprovalActionsProps {
 }
 
 const DEFAULT_APPROVAL_OPTIONS = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "acceptForSession", label: "Always allow this session" },
-  { decision: "accept", label: "Approve" },
+  { decision: "cancel", label: msg("Cancel") },
+  { decision: "decline", label: msg("Decline") },
+  { decision: "acceptForSession", label: msg("Always allow this session") },
+  { decision: "accept", label: msg("Approve") },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
 function approvalLabel(option: ProviderApprovalOption, gt: ReturnType<typeof useGT>) {
@@ -70,6 +70,13 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
+  const m = useMessages();
+  function optionLabel(option: ProviderApprovalOption) {
+    const standard = DEFAULT_APPROVAL_OPTIONS.find(
+      (entry) => entry.decision === option.decision && entry.label === option.label,
+    );
+    return standard ? m(standard.label) : approvalLabel(option, gt);
+  }
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );
@@ -94,7 +101,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
             }}
           >
             {option.warning ? <TriangleAlertIcon className="size-3 shrink-0" /> : null}
-            <span className="max-w-40 truncate">{approvalLabel(option, gt)}</span>
+            <span className="max-w-40 truncate">{optionLabel(option)}</span>
           </Button>
         );
         return option.warning ? (
@@ -130,7 +137,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                 >
                   {option.warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
                   <span className="min-w-0 whitespace-normal wrap-break-word">
-                    {approvalLabel(option, gt)}
+                    {optionLabel(option)}
                   </span>
                 </MenuItem>
               );

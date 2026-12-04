@@ -150,3 +150,30 @@ it.each(["odt", "odp", "rtf"] as const)("preserves rendered %s spaces and tabs",
     worker.terminate();
   }
 });
+
+import { GTProvider, getTranslationsSnapshot } from "gt-react";
+
+import { initializeI18n } from "../../i18n/initializeI18n";
+
+it("updates the unsupported attachment message with the selected language", async () => {
+  initializeI18n(() => {});
+  const file = new Blob([new Uint8Array([0, 1])], { type: "application/octet-stream" });
+  const content = (
+    <AttachmentFilePreview
+      name="firmware.bin"
+      mimeType={file.type}
+      sizeBytes={file.size}
+      file={file}
+    />
+  );
+  await using screen = await render(content);
+  for (const [locale, expected] of [["zh", "此文件无法预览"]] as const) {
+    const translations = await getTranslationsSnapshot(locale);
+    await screen.rerender(
+      <GTProvider locale={locale} translations={translations}>
+        {content}
+      </GTProvider>,
+    );
+    await expect.element(screen.getByText(expected, { exact: true }).first()).toBeVisible();
+  }
+});

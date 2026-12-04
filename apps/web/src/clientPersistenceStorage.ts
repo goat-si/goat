@@ -2,7 +2,7 @@ import { ClientSettingsSchema, type ClientSettings } from "@goat/contracts";
 
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
 
-const CLIENT_SETTINGS_STORAGE_KEY = "goat:client-settings:v1";
+import { CLIENT_SETTINGS_STORAGE_KEY } from "./clientSettingsStorageKey";
 
 function hasWindow(): boolean {
   return typeof window !== "undefined";

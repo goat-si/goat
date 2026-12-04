@@ -279,6 +279,14 @@ const device = vi.hoisted(() => {
   };
 });
 
+vi.mock("../../i18n/I18nProvider", async () => {
+  const { GTRuntime } = await import("generaltranslation/runtime");
+  const english = new GTRuntime({ sourceLocale: "en" });
+  return {
+    useGT: () => (source: string, variables?: Record<string, string | number>) =>
+      english.formatMessage(source, { locales: "en", variables }),
+  };
+});
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeAppearance: appearance.mode,
@@ -286,7 +294,15 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 vi.mock("react-native", () => ({
-  StyleSheet: { hairlineWidth: 1 },
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1, absoluteFill: {} },
+  TurboModuleRegistry: {
+    get: () => null,
+    getEnforcing: () => ({
+      getNativeLocales: () => [],
+      nativeStoreGet: () => null,
+      nativeStoreSet: () => {},
+    }),
+  },
   View: ({
     children,
     style,

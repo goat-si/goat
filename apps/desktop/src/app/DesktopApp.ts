@@ -1,3 +1,4 @@
+import { watchNativeLanguage } from "../i18n/watchNativeLanguage.ts";
 import { BACKEND_STOP_TIMEOUT } from "../backend/DesktopBackendProcess.ts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -362,7 +363,8 @@ const startup = Effect.gen(function* () {
   }
   yield* appIdentity.configure;
   yield* previewPasskeys.configure;
-  yield* applicationMenu.configure;
+  const runMenu = Effect.runSyncWith(yield* Effect.context<never>());
+  yield* watchNativeLanguage((locale) => runMenu(applicationMenu.configure(locale)));
   yield* updates.configure;
   yield* (yield* DesktopCuaDriver.DesktopCuaDriver).listen;
   yield* DesktopRemoteUpdates.listen;

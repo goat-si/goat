@@ -1,10 +1,6 @@
+import { useGT, useFormattingLocale } from "../../i18n/I18nProvider";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  CHILD_SETUP_PERMISSION_NOTE,
-  CHILD_SETUP_QUOTA_NOTE,
-  CHILD_STEP_OUTCOME_LABEL,
-  type ChildSetup,
-} from "@goat/client-runtime/hub-devices";
+import { type ChildSetup } from "@goat/client-runtime/hub-devices";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
 import { useRef, useState } from "react";
@@ -22,7 +18,6 @@ const TONE_TEXT: Record<ChildSetup["tone"], string> = {
 };
 
 /** Repair can need an approval that only the desktop and web device actions continue. */
-const REPAIR_ELSEWHERE = "Repair this device's link from the hub's Settings on desktop or web.";
 
 /** A hub device's Child setup: the step the Home reports, what failed, and one next action. */
 export function HubChildSetup({
@@ -34,6 +29,8 @@ export function HubChildSetup({
   readonly setup: ChildSetup;
   readonly onRefresh: () => void;
 }) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
   const allowed = useAtomValue(serverEnvironment.setupOpenCodexChild.permissionAtom(environmentId));
   const continueSetup = useAtomCommand(serverEnvironment.setupOpenCodexChild, {
     reportFailure: false,
@@ -56,7 +53,9 @@ export function HubChildSetup({
     setPending(false);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
-      setError(failure instanceof Error ? failure.message : "Setup could not start. Try again.");
+      setError(
+        failure instanceof Error ? failure.message : gt("Setup could not start. Try again."),
+      );
     } else if (result.value.kind === "error") setError(result.value.failure.message);
     onRefresh();
   };
@@ -70,38 +69,53 @@ export function HubChildSetup({
       )}
       {setup.proof === null ? null : (
         <Text className="text-sm text-foreground-muted">
-          Verified with {setup.proof.model} · {new Date(setup.proof.completedAt).toLocaleString()}
+          {gt("Verified with {model} {time}", {
+            model: setup.proof.model,
+            time: new Date(setup.proof.completedAt).toLocaleString(locale),
+          })}
         </Text>
       )}
       {setup.steps.length === 0 ? null : (
         <>
           <Button
             tone="text"
-            label={details ? "Hide setup steps" : "Show setup steps"}
+            label={details ? gt("Hide setup steps") : gt("Show setup steps")}
             onPress={() => setDetails(!details)}
           />
           {details
             ? setup.steps.map((step) => (
                 <Text key={step.label} className="text-sm text-foreground">
-                  {step.label}: {CHILD_STEP_OUTCOME_LABEL[step.outcome]}
+                  {step.label}:{" "}
+                  {
+                    {
+                      pending: gt("Waiting"),
+                      running: gt("In progress"),
+                      succeeded: gt("Done"),
+                      failed: gt("Failed"),
+                    }[step.outcome]
+                  }
                 </Text>
               ))
             : null}
         </>
       )}
       {setup.actionLabel === null ? null : repairs ? (
-        <Text className="text-sm text-foreground-muted">{REPAIR_ELSEWHERE}</Text>
+        <Text className="text-sm text-foreground-muted">
+          {gt("Repair this device's link from the hub's Settings on desktop or web.")}
+        </Text>
       ) : (
         <>
           <Button
             tone="primary"
-            label={pending ? "Working…" : setup.actionLabel}
+            label={pending ? gt("Working…") : setup.actionLabel}
             accessibilityLabel={setup.actionLabel}
             disabled={!allowed || pending || moving || setup.host === null}
             onPress={() => void run()}
           />
           <Text className="text-sm text-foreground-muted">
-            {allowed ? CHILD_SETUP_QUOTA_NOTE : CHILD_SETUP_PERMISSION_NOTE}
+            {allowed
+              ? gt("Setup ends with one small request through Home, using its shared quota.")
+              : gt("Managing this device needs permission on the selected Home.")}
           </Text>
         </>
       )}

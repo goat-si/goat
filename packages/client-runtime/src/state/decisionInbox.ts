@@ -130,13 +130,6 @@ export function matchesDecisionRequest(item: DecisionItem, target: DecisionReque
 
 const PERSON: DecisionRouting = { routedTo: "person" };
 
-/** What the inbox says about approvals open beyond the ones its capped feed lists. */
-export function unlistedApprovalsNotice(count: number) {
-  return count === 1
-    ? "1 older approval is not listed here. It is docked in its thread, which the thread list shows as waiting for you."
-    : `${count} older approvals are not listed here. Each is docked in its thread, which the thread list shows as waiting for you.`;
-}
-
 /**
  * The reason sent with a person's answer. The server requires one: a projected request passes it
  * to its asking thread's response, a durable decision drops it. A blank reason names the choice.

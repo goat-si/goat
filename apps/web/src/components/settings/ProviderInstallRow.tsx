@@ -1,3 +1,4 @@
+import { useGT, useLocale } from "gt-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -24,6 +25,8 @@ export function ProviderInstallRow({
   readonly label: string;
   readonly disabled?: boolean;
 }) {
+  const gt = useGT();
+  const locale = useLocale();
   const target = { environmentId, input: { instanceId } };
   const query = useEnvironmentQuery(serverEnvironment.providerInstallState(target));
   const commandOptions = { reportFailure: false, reportDefect: false };
@@ -31,40 +34,54 @@ export function ProviderInstallRow({
   const cancelInstall = useAtomCommand(serverEnvironment.cancelProviderInstall, commandOptions);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<"failed" | { detail: string } | null>(null);
   const installation = query.data;
   const active =
     installation?.phase === "downloading" ||
     installation?.phase === "extracting" ||
     installation?.phase === "verifying";
-  const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  const megabytes = (bytes: number) =>
+    (bytes / 1_000_000).toLocaleString(locale, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
   const installedVersion = installation?.installedVersion ?? null;
-  const updateAvailable =
-    installedVersion && installation?.version && installation.version !== installedVersion
-      ? ` ${installation.version} is available.`
-      : "";
   const status =
     pending && !active
-      ? "Starting installation."
+      ? gt("Starting installation.")
       : installation === null
         ? query.error !== null && !query.isPending
-          ? "Could not check installation status."
-          : "Checking installation status."
+          ? gt("Could not check installation status.")
+          : gt("Checking installation status.")
         : installation.phase === "downloading"
-          ? `Downloading ${megabytes(installation.downloadedBytes)} MB${installation.totalBytes === null ? "" : ` of ${megabytes(installation.totalBytes)} MB`}.`
+          ? installation.totalBytes === null
+            ? gt("Downloading {downloaded} MB.", {
+                downloaded: megabytes(installation.downloadedBytes),
+              })
+            : gt("Downloading {downloaded} MB of {total} MB.", {
+                downloaded: megabytes(installation.downloadedBytes),
+                total: megabytes(installation.totalBytes),
+              })
           : installation?.phase === "extracting"
-            ? (installation.message ?? `Extracting ${label}.`)
+            ? (installation.message ?? gt("Extracting {label}.", { label }))
             : installation?.phase === "verifying"
-              ? (installation.message ?? "Checking the download.")
+              ? (installation.message ?? gt("Checking the download."))
               : installation?.phase === "succeeded"
-                ? "Installed. Checking the provider…"
+                ? gt("Installed. Checking the provider…")
                 : installation?.phase === "failed"
-                  ? (installation.message ?? "Installation failed.")
+                  ? (installation.message ?? gt("Installation failed."))
                   : installedVersion
-                    ? `Installed · v${installedVersion}.${updateAvailable}`
+                    ? installation.version && installation.version !== installedVersion
+                      ? gt("Installed · v{installedVersion}. {version} is available.", {
+                          installedVersion,
+                          version: installation.version,
+                        })
+                      : gt("Installed · v{installedVersion}.", { installedVersion })
                     : installation?.totalBytes
-                      ? `Not installed. ${Math.ceil(installation.totalBytes / 1_000_000)} MB download.`
-                      : `${label} isn't installed on this environment.`;
+                      ? gt("Not installed. {size} MB download.", {
+                          size: Math.ceil(installation.totalBytes / 1_000_000),
+                        })
+                      : gt("{label} isn't installed on this environment.", { label });
 
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return;
@@ -75,10 +92,10 @@ export function ProviderInstallRow({
       const result = await command();
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const failure = squashAtomCommandFailure(result);
-        setError(failure instanceof Error ? failure.message : "Installation failed. Try again.");
+        setError(failure instanceof Error ? { detail: failure.message } : "failed");
       }
     } catch {
-      setError("Installation failed. Try again.");
+      setError("failed");
     }
     pendingRef.current = false;
     setPending(false);
@@ -86,13 +103,15 @@ export function ProviderInstallRow({
 
   return (
     <SettingsRow
-      title="Install"
+      title={gt("Install")}
       description={<span role="status">{status}</span>}
       status={
         error || query.error ? (
           <div className="flex flex-wrap items-center gap-2">
             <p role="alert" className="text-destructive [overflow-wrap:anywhere]">
-              {error ?? query.error}
+              {error === "failed"
+                ? gt("Installation failed. Try again.")
+                : (error?.detail ?? query.error)}
             </p>
             {query.error !== null ? (
               <Button
@@ -101,7 +120,7 @@ export function ProviderInstallRow({
                 disabled={query.isPending}
                 onClick={query.refresh}
               >
-                Retry status check
+                {gt("Retry status check")}
               </Button>
             ) : null}
           </div>
@@ -121,7 +140,7 @@ export function ProviderInstallRow({
                 );
             }}
           >
-            Cancel
+            {gt("Cancel")}
           </Button>
         ) : (
           <Button
@@ -132,11 +151,11 @@ export function ProviderInstallRow({
           >
             {installedVersion
               ? installation?.version && installation.version !== installedVersion
-                ? `Update ${label}`
-                : `Reinstall ${label}`
+                ? gt("Update {label}", { label })
+                : gt("Reinstall {label}", { label })
               : installation?.phase === "failed" || installation?.phase === "cancelled"
-                ? "Retry install"
-                : `Install ${label}`}
+                ? gt("Retry install")
+                : gt("Install {label}", { label })}
           </Button>
         )
       }
@@ -145,7 +164,7 @@ export function ProviderInstallRow({
       installation.totalBytes !== null &&
       installation.totalBytes > 0 ? (
         <progress
-          aria-label={`${label} download`}
+          aria-label={gt("{label} download", { label })}
           // Preflight makes the native widget author-styled, so forced colors need a system fill.
           className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-muted forced-colors:border [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-primary forced-colors:[&::-moz-progress-bar]:bg-[Highlight] [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-primary forced-colors:[&::-webkit-progress-value]:bg-[Highlight]"
           value={installation.downloadedBytes}

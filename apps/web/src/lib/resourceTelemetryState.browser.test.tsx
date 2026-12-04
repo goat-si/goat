@@ -1,3 +1,5 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { initializeI18n } from "../i18n/initializeI18n";
 import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -10,11 +12,9 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { initializeI18n } from "../i18n/initializeI18n";
 import { act, render } from "../../test/render";
 
 const monitor = vi.hoisted(() => ({
@@ -373,4 +373,24 @@ it("shows process counts, I/O totals and the process scan in German", async () =
   await expect.element(screen.getByText("512 B beobachtet", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("300 B beobachtet", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("12/40 gespeichert", { exact: true })).toBeVisible();
+});
+
+import "~/index.css";
+
+it("updates the waiting status with the resource monitor language", async () => {
+  initializeI18n(() => {});
+  using fixture = setup();
+  const content = (
+    <RegistryContext.Provider value={fixture.registry}>
+      <ResourceTelemetryDiagnostics environmentId={environmentId} />
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(content);
+  const translations = await getTranslationsSnapshot("zh");
+  await screen.rerender(
+    <GTProvider locale="zh" translations={translations}>
+      {content}
+    </GTProvider>,
+  );
+  await expect.element(screen.getByText("正在等待采样", { exact: true }).first()).toBeVisible();
 });

@@ -208,19 +208,29 @@ const make = Effect.gen(function* () {
               ? (yield* store.storeBudgetBytes(input.environmentId, yield* Clock.currentTimeMillis))
                   .bytes
               : null;
-          if (storeBytes !== null && storeBytes >= M.MEMORY_STORE_BUDGET_BYTES)
+          if (storeBytes !== null && storeBytes >= M.MEMORY_STORE_BUDGET_BYTES) {
+            const byTable = new Map<string, number>();
+            for (const entry of [
+              ...((yield* readStorageGrowth(input.environmentId)).current?.tables ?? []).flatMap(
+                (t) =>
+                  t.allocatedBytes === null ? [] : [{ table: t.table, bytes: t.allocatedBytes }],
+              ),
+              ...(yield* store.largestMemoryTables(3)),
+            ]) {
+              const prev = byTable.get(entry.table);
+              if (prev === undefined || entry.bytes > prev) byTable.set(entry.table, entry.bytes);
+            }
             return yield* new Store.MemoryCapacityError({
               dimension: "live_payload_bytes",
               current: storeBytes,
               limit: M.MEMORY_STORE_BUDGET_BYTES,
               budget: "store",
-              largestTables: ((yield* readStorageGrowth(input.environmentId)).current?.tables ?? [])
-                .flatMap((t) =>
-                  t.allocatedBytes === null ? [] : [{ table: t.table, bytes: t.allocatedBytes }],
-                )
+              largestTables: [...byTable.entries()]
+                .map(([table, bytes]) => ({ table, bytes }))
                 .toSorted((a, b) => b.bytes - a.bytes)
                 .slice(0, 3),
             });
+          }
         }
         charge("lifetime_ids", usage.lifetimeIds, Number(identityNew), M.MEMORY_MAX_LIFETIME_IDS);
         charge(

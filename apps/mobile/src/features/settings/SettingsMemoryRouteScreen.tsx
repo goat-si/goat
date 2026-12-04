@@ -1,3 +1,4 @@
+import { useGT } from "../../i18n/I18nProvider";
 import { MobileMemoryMoveControl } from "./MemoryMoveControl";
 import { MemoryConversationSettings, useMemoryLifetime } from "./MemoryGenerationSettings";
 import {
@@ -595,6 +596,7 @@ function ScopedMemoryBrowser({
 }) {
   const registry = useContext(RegistryContext);
   const canWrite = useAtomValue(memory.upsert.permissionAtom(params.environmentId));
+  const gt = useGT();
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(params.environmentId))
     ?.environment.capabilities.memory;
   const [origin, setOrigin] = useState<ScopedThreadRef | undefined>(params.thread);
@@ -881,7 +883,7 @@ function ScopedMemoryBrowser({
             />
           ) : null}
           {batch.controls}
-          <Field label="Search memory" value={query} onChange={setQuery} />
+          <Field label={gt("Search memory")} value={query} onChange={setQuery} />
           <Action
             label="Search"
             onPress={() => {

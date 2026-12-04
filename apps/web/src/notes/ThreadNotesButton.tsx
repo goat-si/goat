@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   NoteFolder,
@@ -45,6 +46,7 @@ function ThreadNotes(props: {
   threadId: ThreadId;
   projectTitle: string | null;
 }) {
+  const gt = useGT();
   const list = useEnvironmentQuery(
     notesSubscription({ environmentId: props.environmentId, input: {} }),
   );
@@ -111,8 +113,8 @@ function ThreadNotes(props: {
   };
   const label =
     linked.length === 0
-      ? "Notes for this thread"
-      : `Notes for this thread (${linked.length} linked)`;
+      ? gt("Notes for this thread")
+      : gt("Notes for this thread ({count} linked)", { count: linked.length });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
@@ -140,7 +142,7 @@ function ThreadNotes(props: {
       </Tooltip>
       <PopoverPopup width="md" align="end">
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-          <PopoverTitle>Notes for this thread</PopoverTitle>
+          <PopoverTitle>{gt("Notes for this thread")}</PopoverTitle>
           {linked.length === 0 ? (
             <p className="text-sm text-muted-foreground">No notes linked to this thread yet.</p>
           ) : (

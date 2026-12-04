@@ -5,6 +5,7 @@ import * as HostProcess from "@goat/shared/HostProcess";
 import { SpawnExecutableResolution } from "@goat/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Fiber from "effect/Fiber";
@@ -709,6 +710,63 @@ describe("AcpRegistrySupport", () => {
       ),
     );
   });
+
+  it.effect(
+    "removes the install lock when an update is interrupted right after creating it",
+    () => {
+      let agent = makeAgent({
+        binary: { "linux-x86_64": { archive: archiveUrl, cmd: "./example-agent" } },
+      });
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: "goat-acp-registry-lock-" });
+        const lockCreated = Deferred.makeUnsafe<void>();
+        const finishWrite = Deferred.makeUnsafe<void>();
+        const updateLock = path.join("1.2.4", "linux-x86_64.lock");
+        const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir,
+          toolsDir: `${cacheDir}/tools`,
+          registryUrl,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            writeFileString: (file, data, options) => {
+              const write = fs.writeFileString(file, data, options);
+              return options?.flag === "wx" && file.endsWith(updateLock)
+                ? write.pipe(
+                    Effect.andThen(Deferred.succeed(lockCreated, undefined)),
+                    Effect.andThen(Deferred.await(finishWrite)),
+                  )
+                : write;
+            },
+          }),
+        );
+        yield* resolver.prepare({ agentId: agent.id });
+        agent = { ...agent, version: "1.2.4" };
+        yield* resolver.refreshIndex();
+        const first = yield* resolver.resolve(settings(), cacheDir).pipe(Effect.forkChild);
+        yield* Deferred.await(lockCreated);
+        first.interruptUnsafe(yield* Effect.fiberId);
+        yield* Deferred.succeed(finishWrite, undefined);
+        const exit = yield* Fiber.await(first);
+        const exists = yield* fs.exists(path.join(cacheDir, "tools", "example-agent", updateLock));
+        expect([Exit.hasInterrupts(exit), exists]).toEqual([true, false]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerResolver((req) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                req,
+                new Response(req.url === registryUrl ? makeRegistry(agent) : "#!/bin/sh\n"),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 
   it.effect(
     "prepares the registry version despite an older PATH binary and permits explicit overrides",

@@ -380,11 +380,26 @@ export interface LocalStoreShape {
     { readonly bytes: number | null; readonly basis: "used" | "allocated" },
     MemoryStorageError
   >;
+  readonly largestMemoryTables: (
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<{ readonly table: string; readonly bytes: number }>>;
   /**
    * Deletes summary work rows that no scan or summary can read again, among the pageRows
    * outbox rows after afterRowId. nextRowId is null once the page reached the end.
    */
   readonly pruneSettledSummaryWork: (
+    environment: M.EnvironmentId,
+    afterRowId: number,
+    pageRows: number,
+  ) => Effect.Effect<
+    { readonly removed: number; readonly nextRowId: number | null },
+    MemoryStorageError
+  >;
+  /**
+   * Deletes thread lineage headers and revisions for threads already marked deleted in the
+   * thread projection, among the pageRows lineage rows after afterRowId.
+   */
+  readonly pruneDeletedThreadLineages: (
     environment: M.EnvironmentId,
     afterRowId: number,
     pageRows: number,

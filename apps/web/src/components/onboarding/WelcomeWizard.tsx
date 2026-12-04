@@ -1,28 +1,26 @@
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScopedProjectRef,
-  ServerConfig,
-  ServerProvider,
+import {
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+  CommandId,
+  DEFAULT_AGENT_SESSION_WINDOW_DAYS,
+  defaultInstanceIdForDriver,
+  type EnvironmentId,
+  type ProjectId,
+  ProviderDriverKind,
+  type ProviderInstanceId,
+  type ScopedProjectRef,
+  type ServerConfig,
+  type ServerProvider,
+  ThreadId,
 } from "@goat/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
-import {
-  AuthTerminalOperateScope,
-  AuthTerminalReadScope,
-  CommandId,
-  defaultInstanceIdForDriver,
-  AuthOrchestrationOperateScope,
-  ProviderDriverKind,
-  ThreadId,
-  DEFAULT_AGENT_SESSION_WINDOW_DAYS,
-} from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import {
   ArrowRightIcon,
@@ -32,7 +30,6 @@ import {
   MonitorIcon,
 } from "~/components/solar";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
@@ -311,6 +308,7 @@ function ConnectionStep({
   readonly onContinue: () => void;
   readonly onPaired: (environmentId: EnvironmentId) => void;
 }) {
+  const gt = useGT();
   const { environments: savedEnvironments } = useEnvironments();
   const environments = savedEnvironments.filter(isOnboardingEnvironmentAvailable);
   const cloudEnabled = hasCloudPublicConfig();
@@ -336,14 +334,14 @@ function ConnectionStep({
   return (
     <>
       <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-        Connect your computers
+        {gt("Connect your computers")}
       </h1>
       <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-        Choose one or more computers. We’ll set up agents and projects on each.
+        {gt("Choose one or more computers. We’ll set up agents and projects on each.")}
       </p>
       {directEnvironments.length > 0 ? (
         <fieldset className="mt-5 space-y-2">
-          <legend className="sr-only">Computers to set up</legend>
+          <legend className="sr-only">{gt("Computers to set up")}</legend>
           {directEnvironments.map((environment) => (
             <label
               key={environment.environmentId}
@@ -407,7 +405,7 @@ function ConnectionStep({
               }
             >
               <LinkIcon className="size-4 text-muted-foreground" />
-              <span className="flex-1 text-left">Add a computer</span>
+              <span className="flex-1 text-left">{gt("Add a computer")}</span>
               <ChevronRightIcon
                 className={cn("size-4 text-muted-foreground", pairingOpen && "rotate-90")}
               />
@@ -474,6 +472,7 @@ function ConnectAccountOption({
   readonly selectedIds: ReadonlySet<EnvironmentId>;
   readonly onToggleEnvironment: (environmentId: EnvironmentId, checked: boolean) => void;
 }) {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
   const { openAuthPrompt } = useGoatConnectAuthPrompt();
@@ -501,11 +500,11 @@ function ConnectAccountOption({
           <span className="flex-1 text-left">GOAT Connect</span>
           <span className="text-xs text-muted-foreground">
             {!isLoaded
-              ? "Loading sign-in…"
+              ? gt("Loading sign-in…")
               : !isSignedIn
-                ? "Sign in"
+                ? gt("Sign in")
                 : !discoveryReady
-                  ? "Loading computers…"
+                  ? gt("Loading computers…")
                   : null}
           </span>
           <ChevronRightIcon
@@ -524,7 +523,9 @@ function ConnectAccountOption({
                   selection={{ selectedIds, onChange: onToggleEnvironment, autoSelectedComputers }}
                   refreshWhileEmpty
                   empty={
-                    <p className="py-3 text-sm text-muted-foreground">No computers linked yet.</p>
+                    <p className="py-3 text-sm text-muted-foreground">
+                      {gt("No computers linked yet.")}
+                    </p>
                   }
                 />
               ) : null}

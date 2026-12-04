@@ -62,8 +62,45 @@ export const makeHubAcknowledgement = (deps: {
       Effect.gen(function* () {
         yield* input.reauthorize;
         const work = yield* store.readWork(input.workId);
+        if (!work) {
+          // Pressure or log compaction may prune a terminal sync/revert work row while its
+          // compact receipt remains durable; a repeated ACK matching that settled receipt is a no-op.
+          const syncId = `sync:${input.memorySpaceId}:${input.operation.operationId}`;
+          const revertId = `revert:${input.memorySpaceId}:${input.operation.operationId}`;
+          if (
+            receipt.operationId !== input.operation.operationId ||
+            (input.workId !== syncId && input.workId !== revertId)
+          )
+            return yield* new Store.MemoryStoreConflict({ code: "identity_mismatch" });
+          const settled = yield* store.receipt(input.memorySpaceId, input.operation.operationId);
+          if (!settled) return yield* new Store.MemoryStoreConflict({ code: "identity_mismatch" });
+          if (
+            settled.operationDigest !== input.operation.operationDigest ||
+            settled.operationDigest !== receipt.operationDigest
+          )
+            return yield* new Store.MemoryStoreConflict({ code: "operation_id_reused" });
+          if (
+            !("hubSequence" in settled.receipt) ||
+            settled.receipt.hubSequence === null ||
+            settled.receipt.hubSequence !== receipt.hubSequence ||
+            settled.receipt.memoryId !== receipt.memoryId ||
+            settled.receipt.outcome !== receipt.outcome ||
+            (settled.receipt.failureCode ?? null) !== (receipt.failureCode ?? null)
+          )
+            return yield* new Store.MemoryStoreConflict({ code: "identity_mismatch" });
+          yield* settleSuggestion(input.memorySpaceId, receipt);
+          return {
+            receipt,
+            incorporated: false,
+            intent:
+              input.workId === revertId
+                ? receipt.outcome === "rejected"
+                  ? ("rejected" as const)
+                  : ("completed" as const)
+                : ("none" as const),
+          };
+        }
         if (
-          !work ||
           work.space !== input.memorySpaceId ||
           !("operationId" in work.metadata) ||
           work.metadata.operationId !== input.operation.operationId ||

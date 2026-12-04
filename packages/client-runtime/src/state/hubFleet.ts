@@ -7,7 +7,12 @@ import type {
 } from "@goat/contracts";
 import { homeLocalFallback, openCodexPairVerdict } from "@goat/shared/opencodexCompat";
 
-import { hubLinkFacts, hubLinkWarningLabel, type HubLinkView } from "./hubLinkTraffic.ts";
+import {
+  hubLinkFacts,
+  hubLinkWarningLabel,
+  type HubLinkText,
+  type HubLinkView,
+} from "./hubLinkTraffic.ts";
 
 /**
  * The goatclaw hub as Fleet and Settings → Hub show it: the OpenCodex Home among the hosts a
@@ -152,42 +157,61 @@ export function hubRelayWarnings(
 }
 
 /** "degraded (P5, P6)", "not verified", or "unproven". */
-function hubParityLabel(parity: HubParityResult | null): string {
-  if (parity === null) return "not verified";
-  return parity.failingCheckIds.length === 0
-    ? parity.verdict
-    : `${parity.verdict} (${parity.failingCheckIds.join(", ")})`;
+export interface HubDeviceText {
+  readonly word: (word: string) => string;
+  readonly parity: (status: string) => string;
+  readonly tunnel: (status: string) => string;
+  readonly version: (version: string, status: string) => string;
+  readonly fallback: (status: string) => string;
+  readonly pressure: (status: string) => string;
+  readonly link?: HubLinkText;
 }
 
-function hubVersionLabel(device: HubDevice): string {
+const ENGLISH_DEVICE_TEXT: HubDeviceText = {
+  word: (word) => word,
+  parity: (status) => `parity ${status}`,
+  tunnel: (status) => `tunnel ${status}`,
+  version: (version, status) => `OpenCodex ${version}, ${status}`,
+  fallback: (status) => `OpenCodex fallback ${status}`,
+  pressure: (status) => `pressure ${status}`,
+};
+
+function hubParityLabel(parity: HubParityResult | null, text: HubDeviceText): string {
+  if (parity === null) return text.word("not verified");
+  const verdict = text.word(parity.verdict);
+  return parity.failingCheckIds.length === 0
+    ? verdict
+    : `${verdict} (${parity.failingCheckIds.join(", ")})`;
+}
+
+function hubVersionLabel(device: HubDevice, text: HubDeviceText): string {
   if (device.version === null)
-    return device.slow ? "OpenCodex slow to answer" : "OpenCodex not read";
+    return text.word(device.slow ? "OpenCodex slow to answer" : "OpenCodex not read");
   return device.versionVerdict === null
     ? `OpenCodex ${device.version}`
-    : `OpenCodex ${device.version}, ${device.versionVerdict}`;
+    : text.version(device.version, text.word(device.versionVerdict));
 }
 
-const REACHABILITY_LABEL: Record<HubDevice["reachability"], string | null> = {
-  ok: null,
+const REACHABILITY_LABEL = {
   unreachable: "not answering",
   unsupported: "update GOAT there",
   "not-connected": "no GOAT connection",
-};
-
-/** Null while the device answers. */
-const hubReachabilityLabel = (device: HubDevice) => REACHABILITY_LABEL[device.reachability];
+} as const;
 
 /** What a device's row says after its alias and transport. */
-export function hubDeviceFacts(device: HubDevice): ReadonlyArray<string> {
+export function hubDeviceFacts(
+  device: HubDevice,
+  text = ENGLISH_DEVICE_TEXT,
+): ReadonlyArray<string> {
   return [
-    hubReachabilityLabel(device),
-    `parity ${hubParityLabel(device.parity)}`,
-    device.tunnel === null ? null : `tunnel ${device.tunnel}`,
-    hubVersionLabel(device),
-    `OpenCodex fallback ${device.fallback}`,
-    device.pressure === null ? null : `pressure ${device.pressure}`,
-    hubLinkWarningLabel(device.traffic),
-    ...hubLinkFacts(device, device.tunnel === "connected"),
+    device.reachability === "ok" ? null : text.word(REACHABILITY_LABEL[device.reachability]),
+    text.parity(hubParityLabel(device.parity, text)),
+    device.tunnel === null ? null : text.tunnel(text.word(device.tunnel)),
+    hubVersionLabel(device, text),
+    text.fallback(text.word(device.fallback)),
+    device.pressure === null ? null : text.pressure(text.word(device.pressure)),
+    hubLinkWarningLabel(device.traffic, text.link),
+    ...hubLinkFacts(device, device.tunnel === "connected", text.link),
   ].filter((part) => part !== null);
 }
 

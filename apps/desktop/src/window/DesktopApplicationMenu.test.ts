@@ -1,3 +1,4 @@
+import { nativeLocales, nativeText, type NativeLocale } from "../i18n/nativeMessages.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@goat/shared/HostProcess";
@@ -47,6 +48,7 @@ const environmentInput = {
 const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
   metadata: Effect.die("unexpected metadata read"),
   name: Effect.succeed("T3 Code"),
+  preferredLanguages: Effect.succeed(["en-US"]),
   systemLocale: Effect.succeed("en-US"),
   whenReady: Effect.void,
   requestSingleInstanceLock: Effect.succeed(true),
@@ -146,10 +148,11 @@ const configureMenu = (
   applicationMenuTemplate: Deferred.Deferred<readonly Electron.MenuItemConstructorOptions[]>,
   environment: Partial<DesktopEnvironment.MakeDesktopEnvironmentInput> = {},
   services: MenuServices = {},
+  locale: NativeLocale = "en",
 ) =>
   Effect.gen(function* () {
     const menu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
-    yield* menu.configure;
+    yield* menu.configure(locale);
   }).pipe(
     Effect.provide(
       DesktopApplicationMenu.layer.pipe(
@@ -251,6 +254,24 @@ const pressPasteAsText = (
 };
 
 describe("DesktopApplicationMenu", () => {
+  it.effect.each(nativeLocales)("uses %s labels for custom menu commands", (locale) =>
+    Effect.gen(function* () {
+      const installed = yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+      yield* configureMenu(
+        yield* Deferred.make<string>(),
+        installed,
+        { platform: "darwin" },
+        {},
+        locale,
+      );
+      const template = yield* Deferred.await(installed);
+      const edit = template.find((item) => item.label === nativeText(locale, "Edit"));
+      if (!Array.isArray(edit?.submenu)) throw new Error("missing Edit menu");
+      const paste = edit.submenu.find((item) => item.accelerator === "CmdOrCtrl+Shift+V");
+      assert.equal(paste?.label, nativeText(locale, "Paste as Text"));
+    }),
+  );
+
   it.effect("routes the browser tab menu item to the renderer", () =>
     Effect.gen(function* () {
       const selectedAction = yield* Deferred.make<string>();

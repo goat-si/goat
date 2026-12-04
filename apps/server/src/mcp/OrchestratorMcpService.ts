@@ -1039,6 +1039,7 @@ const make = Effect.gen(function* () {
     acknowledgementOperation = "task-status-acknowledge",
     /** A read saw this run finish: acknowledge only that result, as this snapshot holds it. */
     observedRunId?: RunId | null,
+    observedRemoteGeneration?: number,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     yield* requireCapability(scope);
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
@@ -1057,15 +1058,20 @@ const make = Effect.gen(function* () {
       const status = isTerminalTaskStatus(task.status) ? task.status : "running";
       const terminal = isTerminalTaskStatus(status);
       // The coordinator records the remote run's open questions before announcing them.
-      const pendingRequestIds = terminal
-        ? []
-        : ((yield* remoteDispatch
-            .get(task.remote.correlationId)
-            .pipe(
-              Effect.mapError(() =>
-                failure("orchestration_error", "Unable to load the persisted remote dispatch."),
-              ),
-            ))?.pendingRequestIds ?? []);
+      const versionedChildRead =
+        acknowledgementOperation === "thread-read-acknowledge" &&
+        task.remote.preparation !== undefined;
+      const dispatchRow =
+        !terminal || versionedChildRead
+          ? yield* remoteDispatch
+              .get(task.remote.correlationId)
+              .pipe(
+                Effect.mapError(() =>
+                  failure("orchestration_error", "Unable to load the persisted remote dispatch."),
+                ),
+              )
+          : undefined;
+      const pendingRequestIds = terminal ? [] : (dispatchRow?.pendingRequestIds ?? []);
       const response = {
         taskId: task.id,
         host: task.remote.host,
@@ -1105,8 +1111,20 @@ const make = Effect.gen(function* () {
         waitTimedOut,
         ...(pendingRequestIds.length === 0 ? {} : { pendingRequestIds }),
       } satisfies OrchestratorMcpDelegateTaskResult;
-      if (acknowledgeTerminal)
-        yield* acknowledgeTaskResult(scope, task, response.status, acknowledgementOperation);
+      if (
+        acknowledgeTerminal &&
+        (acknowledgementOperation !== "thread-read-acknowledge" ||
+          (task.remote.preparation?.generation === observedRemoteGeneration &&
+            (!versionedChildRead ||
+              (observedRunId != null && dispatchRow?.launchedRunId === observedRunId))))
+      )
+        yield* acknowledgeTaskResult(
+          scope,
+          task,
+          response.status,
+          acknowledgementOperation,
+          delegatedTaskRevision(scope.thread.threadId, [], task),
+        );
       return response;
     }
 
@@ -3420,7 +3438,6 @@ const make = Effect.gen(function* () {
             ? task.remote === undefined && task.childThreadId === input.threadId
             : task.remote?.host === input.host && task.remote.threadId === input.threadId,
         );
-        // A remote task has one result, its launched run; a local one can finish again later.
         for (const task of tasks)
           yield* readTask(
             threadScope,
@@ -3428,7 +3445,8 @@ const make = Effect.gen(function* () {
             false,
             true,
             "thread-read-acknowledge",
-            task.remote === undefined ? observed.latestRunId : undefined,
+            observed.latestRunId,
+            observed.preparationGeneration,
           );
       },
     ),
@@ -3568,6 +3586,7 @@ const make = Effect.gen(function* () {
         ...(result.pendingRequestIds === undefined
           ? {}
           : { pendingRequestIds: result.pendingRequestIds }),
+        ...(result.run?.preparation === undefined ? {} : { preparation: result.run.preparation }),
         ...(result.run?.completedAt == null
           ? {}
           : { completedAt: DateTime.formatIso(result.run.completedAt) }),

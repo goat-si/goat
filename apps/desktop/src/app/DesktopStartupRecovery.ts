@@ -1,3 +1,6 @@
+import { nativeText, type NativeLocale } from "../i18n/nativeMessages.ts";
+import { watchNativeLanguage } from "../i18n/watchNativeLanguage.ts";
+import type * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -36,6 +39,7 @@ const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
 export const listen: Effect.Effect<
   void,
   never,
+  | DesktopClientSettings.DesktopClientSettings
   | DesktopState.DesktopState
   | DesktopUpdates.DesktopUpdates
   | DesktopEnvironment.DesktopEnvironment
@@ -77,11 +81,13 @@ export const listen: Effect.Effect<
     Effect.map((state) => resolveStartupRecoveryOffer(state, lastStartedVersion)),
   );
 
+  let locale: NativeLocale = "en";
   const render = Effect.fn("desktop.startupRecovery.render")(function* () {
     const window = yield* Ref.get(windowRef);
     const failure = yield* Ref.get(failureRef);
     if (Option.isNone(window) || Option.isNone(failure) || window.value.isDestroyed()) return;
     const html = buildStartupRecoveryHtml({
+      locale,
       appVersion: environment.appVersion,
       failure: failure.value,
       offer: yield* offer,
@@ -161,6 +167,10 @@ export const listen: Effect.Effect<
     }
   });
 
+  yield* watchNativeLanguage((next) => {
+    locale = next;
+    runFork(render());
+  });
   const show = Effect.fn("desktop.startupRecovery.show")(
     function* () {
       if (yield* Ref.get(quitting)) return;
@@ -178,7 +188,7 @@ export const listen: Effect.Effect<
           minWidth: 420,
           minHeight: 320,
           show: false,
-          title: "GOAT could not start",
+          title: nativeText(locale, "GOAT could not start"),
           autoHideMenuBar: true,
           backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
           webPreferences: {

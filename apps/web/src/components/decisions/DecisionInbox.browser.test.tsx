@@ -1,3 +1,5 @@
+import { GTProvider } from "gt-react";
+import chinese from "../../i18n/translations/zh.json";
 import { RegistryContext } from "@effect/atom-react";
 import { botAttentionDecisionSearch } from "@goat/client-runtime/goatBot";
 import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
@@ -247,6 +249,7 @@ function write(items: readonly DecisionItem[], diagnostics: Partial<Omit<Snapsho
 async function mount(
   items: readonly DecisionItem[] = [a, b],
   diagnostics: Partial<Omit<Snapshot, "items">> = {},
+  locale: "en" | "zh" = "en",
 ) {
   write(items, diagnostics);
   await act(async () => {
@@ -254,7 +257,9 @@ async function mount(
     root.render(
       <RegistryContext.Provider value={state.registry!}>
         <TooltipProvider>
-          <RouterProvider router={router} />
+          <GTProvider locale={locale} translations={{ en: {}, zh: chinese }}>
+            <RouterProvider router={router} />
+          </GTProvider>
         </TooltipProvider>
       </RegistryContext.Provider>,
     );
@@ -303,6 +308,50 @@ afterEach(async () => {
   state.registry?.dispose();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("localizes file approvals while preserving provider prompts, custom choices and the submitted decision", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-14T12:00:00.000Z"));
+  const file = approval("edit", primary, "review", "2026-10-14T11:55:00.000Z");
+  const item = {
+    ...file,
+    request: {
+      ...file.request,
+      requestKind: "file-change" as const,
+      fullAccessOverride: "ask_rule" as const,
+      detail: "Changed files",
+    },
+  };
+  await mount([item], {}, "zh");
+  expect(container.querySelector("h1")?.textContent).toBe("决策");
+  expect(container.querySelector("time")?.textContent).toBe(
+    new Intl.RelativeTimeFormat("zh").format(-5, "minute"),
+  );
+  expect(container.querySelector("[aria-live=polite]")?.textContent).toBe("1 项决策待处理");
+  expect(container.querySelector("[data-approval-detail]")?.textContent).toBe("已更改的文件");
+  expect(container.textContent).toContain("文件更改审批");
+  expect(button("为什么还需要我审批？").disabled).toBe(false);
+  expect(button("批准").disabled).toBe(false);
+  const detail = "Update src/Approve.ts";
+  await act(async () =>
+    write([
+      {
+        ...item,
+        request: {
+          ...item.request,
+          detail,
+          options: [{ decision: "accept", label: "Allow only src/Approve.ts" }],
+        },
+      },
+    ]),
+  );
+  expect(container.querySelector("[data-approval-detail]")?.textContent).toBe(detail);
+  await click("Allow only src/Approve.ts");
+  expect(state.approval).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ requestId: item.request.requestId, decision: "accept" }),
+    }),
+  );
 });
 
 it("never calls partial loading or detail failures all caught up", async () => {
@@ -449,8 +498,8 @@ it("does not answer dead provider requests but accepts message-mode questions", 
 
 it.each([
   ["2026-10-14T12:00:00.000Z", "Just now"],
-  ["2026-10-14T11:55:00.000Z", "5 min ago"],
-  ["2026-10-14T10:00:00.000Z", "2 hr ago"],
+  ["2026-10-14T11:55:00.000Z", "5 minutes ago"],
+  ["2026-10-14T10:00:00.000Z", "2 hours ago"],
   ["2026-10-12T12:00:00.000Z", "2 days ago"],
   ["2026-10-15T12:00:00.000Z", "Just now"],
   ["invalid", "Unknown age"],

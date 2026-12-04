@@ -3,9 +3,19 @@ import {
   type NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@goat/contracts";
+import { CHANNEL_WORKER_RELEASE_DENIED } from "../channels/channelWorkerReleaseAuthority.ts";
+
+export const retryablePreparationFailurePatch = (
+  run: Pick<OrchestrationV2Run, "workspacePreparation" | "preparation">,
+  failureCode: string | null | undefined,
+) =>
+  run.workspacePreparation !== undefined && failureCode !== CHANNEL_WORKER_RELEASE_DENIED
+    ? { preparation: { generation: run.preparation?.generation ?? 0, retryableFailure: true } }
+    : {};
 import { latestExecutedRun } from "@goat/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -104,6 +114,10 @@ export const dispatchPreparedRunRetry = Effect.fn("Orchestrator.dispatchPrepared
       payload: {
         ...state.run,
         status: "preparing",
+        preparation: {
+          generation: (state.run.preparation?.generation ?? 0) + 1,
+          retryableFailure: false,
+        },
         terminationCause: undefined,
         completedAt: null,
       },

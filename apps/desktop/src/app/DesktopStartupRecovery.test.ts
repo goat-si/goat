@@ -1,3 +1,4 @@
+import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import { DesktopUpdateStateSchema, type DesktopUpdateState } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -139,6 +140,7 @@ const makeRecoveryHarness = Effect.fn("test.makeRecoveryHarness")(function* (
     },
   } as unknown as Electron.BrowserWindow;
   const layer = Layer.mergeAll(
+    DesktopClientSettings.layerTest(),
     DesktopState.layer,
     FileSystem.layerNoop({
       readFileString: () => Effect.succeed("0.1.2-nightly.20261026.280"),
@@ -163,6 +165,7 @@ const makeRecoveryHarness = Effect.fn("test.makeRecoveryHarness")(function* (
       ),
     ),
     Layer.mock(ElectronApp.ElectronApp)({
+      preferredLanguages: Effect.succeed(["en"]),
       on: () => Effect.void,
       quit: Queue.offer(quit, undefined).pipe(Effect.asVoid),
     }),
@@ -498,4 +501,19 @@ it("renders hostile server output as text rather than recovery links or markup",
   );
   expect(html).not.toContain("<img");
   expect(html).not.toContain("<script>");
+});
+
+it("uses the saved language for recovery actions and escapes dynamic version text", () => {
+  const html = buildStartupRecoveryHtml({
+    appVersion: "1.0",
+    locale: "zh",
+    failure: { reason: "server unavailable", output: "" },
+    logDir: "/logs",
+    offer: { _tag: "Update", version: "2<3" },
+  });
+  expect(html).toContain('<html lang="zh">');
+  expect(html).toContain("<title>GOAT 无法启动</title>");
+  expect(html).toContain("更新至 2&lt;3");
+  expect(html).toContain("服务器没有输出。");
+  expect(html).toContain("复制详细信息");
 });

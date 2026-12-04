@@ -49,7 +49,7 @@ import {
   preparedRunState,
   WORKSPACE_PREPARATION_INPUT,
 } from "./preparationItem.ts";
-import { dispatchPreparedRunRetry } from "./PreparedRunRetry.ts";
+import { dispatchPreparedRunRetry, retryablePreparationFailurePatch } from "./PreparedRunRetry.ts";
 import { threadHasUnfinishedWork } from "./threadUnfinishedWork.ts";
 import { usageLimitHoldsQueue, usageLimitHoldsQueuedRuns } from "./usageLimitQueue.ts";
 import { wakeWorkStartedAt } from "./wakeWorkStartedAt.ts";
@@ -2123,7 +2123,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Only a revision check counts results, so other acknowledgements skip the transfer read.
     const { contextTransfers: resultTransfers } =
       command.type === "delegated_task.completion-delivery.acknowledge" &&
-      command.expectedRevision !== undefined
+      command.expectedRevision !== undefined &&
+      task.remote === undefined
         ? yield* loadProjectionForCommand(command, ["contextTransfers"])
         : { contextTransfers: [] };
     // task_status and goat_thread_read use distinct command IDs, so two
@@ -9261,6 +9262,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...state.run,
         status: "failed",
         terminationCause: { kind: "preparation_failed" },
+        ...retryablePreparationFailurePatch(state.run, command.failure.code),
         completedAt: now,
       },
     });

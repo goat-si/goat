@@ -1,3 +1,4 @@
+import { nativeText, type NativeLocale } from "../i18n/nativeMessages.ts";
 import type { DesktopBridge } from "@goat/contracts";
 import type * as Electron from "electron";
 
@@ -24,6 +25,7 @@ export interface TrayMenuInput {
   readonly platform: NodeJS.Platform;
   readonly appName: string;
   /** macOS 14+ draws NSMenu section headers; elsewhere a section title is a disabled row. */
+  readonly locale?: NativeLocale;
   readonly nativeHeaders: boolean;
   readonly actions: TrayMenuActions;
   /** Electron menu icon for a PNG data URL; absent in tests and when icons are unavailable. */
@@ -49,10 +51,10 @@ export function trayLabel(
 
 function threadItem(
   thread: DesktopTrayThread,
-  { platform, actions }: TrayMenuInput,
+  { platform, actions, locale = "en" }: TrayMenuInput,
 ): Electron.MenuItemConstructorOptions {
   return {
-    label: trayLabel(thread.title),
+    label: trayLabel(thread.title, TITLE_CODE_POINTS, nativeText(locale, "Untitled thread")),
     // Only macOS 14.4+ draws sublabels on menu items.
     ...(platform === "darwin" && thread.project !== null ? { sublabel: thread.project } : {}),
     click: () => actions.openThread(thread),
@@ -70,7 +72,9 @@ function section(
   return [
     input.nativeHeaders ? { type: "header", label: title } : { label: title, enabled: false },
     ...shown,
-    ...(rest.length > 0 ? [{ label: "More", submenu: rest }] : []),
+    ...(rest.length > 0
+      ? [{ label: nativeText(input.locale ?? "en", "More"), submenu: rest }]
+      : []),
   ];
 }
 
@@ -116,18 +120,18 @@ function computerUseItems(input: TrayMenuInput): Electron.MenuItemConstructorOpt
 }
 
 export function trayMenuTemplate(input: TrayMenuInput): Electron.MenuItemConstructorOptions[] {
-  const { menu, appName, actions } = input;
+  const { menu, appName, actions, locale = "en" } = input;
   const sections = [
-    section("Needs attention", menu.attention, input),
-    section("Running", menu.running, input),
-    section("Pinned", menu.pinned, input),
+    section(nativeText(locale, "Needs attention"), menu.attention, input),
+    section(nativeText(locale, "Running"), menu.running, input),
+    section(nativeText(locale, "Pinned"), menu.pinned, input),
   ].filter((items) => items.length > 0);
   return [
     ...computerUseItems(input),
-    { label: trayLabel(`Open ${appName}`), click: actions.openApp },
-    { label: "New Thread", click: actions.newThread },
+    { label: trayLabel(nativeText(locale, "Open {app}", appName)), click: actions.openApp },
+    { label: nativeText(locale, "New Thread"), click: actions.newThread },
     ...sections.flatMap((items) => [{ type: "separator" as const }, ...items]),
     { type: "separator" },
-    { label: trayLabel(`Quit ${appName}`), click: actions.quit },
+    { label: trayLabel(nativeText(locale, "Quit {app}", appName)), click: actions.quit },
   ];
 }

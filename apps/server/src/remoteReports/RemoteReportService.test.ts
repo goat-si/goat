@@ -1,3 +1,4 @@
+import { observedRunChanged } from "./remoteThreadObservation.ts";
 // @effect-diagnostics nodeBuiltinImport:off - the origin side hashes its read key with node:crypto.
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
@@ -747,10 +748,8 @@ test("a pull request observation wakes an origin that echoes it and waits once e
       needsYou: [],
     };
     expect(changed).toMatchObject({ timedOut: false, observedRun: { observation } });
-    expect(RemoteReportService.observedRunChanged(knownRun, changed.observedRun)).toBe(true);
-    expect(RemoteReportService.observedRunChanged(waitInput.knownRun, changed.observedRun)).toBe(
-      false,
-    );
+    expect(observedRunChanged(knownRun, changed.observedRun)).toBe(true);
+    expect(observedRunChanged(waitInput.knownRun, changed.observedRun)).toBe(false);
     expect(
       (yield* service.wait({
         ...waitInput,

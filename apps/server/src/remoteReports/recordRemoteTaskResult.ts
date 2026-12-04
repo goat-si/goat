@@ -21,6 +21,9 @@ import { isTerminalDelegatedTaskStatus } from "../orchestration-v2/goat/Orchestr
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SshRemoteDispatch from "../sshRemote/SshRemoteDispatch.ts";
 
+import type { RemoteDispatchRow } from "./remoteDispatchRow.ts";
+import { threadKnownRun } from "./remoteThreadObservation.ts";
+
 export class RemoteTaskError extends Schema.TaggedError<RemoteTaskError>()("RemoteTaskError", {
   stage: Schema.Literals(["storage", "decode", "delivery"]),
   cause: Schema.optional(Schema.Defect()),
@@ -42,13 +45,19 @@ export const recordRemoteTaskResult = Effect.fn("remoteReports.recordRemoteTaskR
     readonly correlationId: string;
     readonly status: "completed" | "failed" | "cancelled" | "interrupted";
     readonly summary: string;
+    readonly preparation?: RemoteObservedRun["preparation"];
     readonly attachments?: ThreadResult["attachments"];
   }) {
     const threads = yield* ThreadManagementService.ThreadManagementService;
     yield* threads
       .dispatch({
         type: "delegated_task.remote.result",
-        commandId: CommandId.make(`remote-task-result:${input.correlationId}`),
+        commandId: CommandId.make(
+          input.preparation === undefined
+            ? `remote-task-result:${input.correlationId}`
+            : `remote-task-result:${input.correlationId}:preparation:${input.preparation.generation}`,
+        ),
+        ...(input.preparation === undefined ? {} : { preparation: input.preparation }),
         parentThreadId: input.originThreadId,
         taskId: input.task.taskId,
         correlationId: input.correlationId,
@@ -59,7 +68,7 @@ export const recordRemoteTaskResult = Effect.fn("remoteReports.recordRemoteTaskR
       .pipe(Effect.mapError((cause) => new RemoteTaskError({ stage: "delivery", cause })));
   },
 );
-/** The parent keeps the first terminal result, so after recording one this is the one that won. */
+/** Read the committed winner, including when a stale observation was ignored. */
 export const committedTaskResult = Effect.fn("remoteReports.committedTaskResult")(function* (
   row: Pick<TaskDispatch, "originThreadId" | "task">,
 ) {
@@ -157,6 +166,7 @@ export const waitForRemoteTask = Effect.fn("remoteReports.waitForRemoteTask")(fu
         : {
             runId: answer.runId,
             status: answer.status,
+            ...(answer.preparation === undefined ? {} : { preparation: answer.preparation }),
             summary: answer.result?.summary ?? null,
             ...(answer.result?.outcome == null
               ? {}
@@ -171,6 +181,30 @@ export const waitForRemoteTask = Effect.fn("remoteReports.waitForRemoteTask")(fu
           },
     timedOut: answer.timedOut,
   } satisfies RemoteOriginReportsWaitResult;
+});
+export const waitForTaskDispatch = Effect.fn("remoteReports.waitForTaskDispatch")(function* (
+  row: RemoteDispatchRow,
+  task: TaskDispatch,
+) {
+  const known = threadKnownRun(row);
+  const previous =
+    row.known_run_status === "failed" && row.reports_supported === 1
+      ? (yield* committedTaskResult(task))?.remote?.preparation
+      : undefined;
+  return yield* waitForRemoteTask({
+    row: task,
+    reportsSupported: row.reports_supported === 1,
+    readKey: row.read_key,
+    afterSequence: row.report_cursor,
+    knownRun:
+      known === null
+        ? null
+        : {
+            ...known,
+            pendingRequestIds: row.pending_request_ids ?? [],
+            ...(previous === undefined ? {} : { preparationGeneration: previous.generation }),
+          },
+  });
 });
 export const observeRemoteTask = Effect.fn("remoteReports.observeRemoteTask")(function* (
   row: TaskDispatch,
@@ -192,6 +226,7 @@ export const observeRemoteTask = Effect.fn("remoteReports.observeRemoteTask")(fu
   yield* recordRemoteTaskResult({
     ...row,
     status: resultStatus,
+    ...(run.preparation === undefined ? {} : { preparation: run.preparation }),
     summary: run.summary ?? `The launched remote run ended with status ${run.status}.`,
     ...(run.reported?.attachments === undefined ? {} : { attachments: run.reported.attachments }),
   });

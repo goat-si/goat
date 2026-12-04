@@ -76,6 +76,10 @@ class GoatWorkspaceNavigationModule : Module() {
       Prop("selectedTab") { view: GoatWorkspaceNavigationView, value: String ->
         view.selectedTab = value
       }
+      Prop("closeRailLabel") { view: GoatWorkspaceNavigationView, value: String -> view.closeRailLabel = value }
+      Prop("collapseRailLabel") { view: GoatWorkspaceNavigationView, value: String -> view.collapseRailLabel = value }
+      Prop("expandRailLabel") { view: GoatWorkspaceNavigationView, value: String -> view.expandRailLabel = value }
+      Prop("newThreadLabel") { view: GoatWorkspaceNavigationView, value: String -> view.newThreadLabel = value }
       Prop("rail") { view: GoatWorkspaceNavigationView, value: Boolean -> view.rail = value }
       Prop("dark") { view: GoatWorkspaceNavigationView, value: Boolean -> view.dark = value }
       Prop("textScale") { view: GoatWorkspaceNavigationView, value: Float ->
@@ -129,6 +133,10 @@ class GoatWorkspaceNavigationView(
   private val onOverlayChange by EventDispatcher()
   var tabs by mutableStateOf(listOf("threads", "pullRequests", "usage", "settings"))
   var selectedTab by mutableStateOf("threads")
+  var closeRailLabel by mutableStateOf("")
+  var collapseRailLabel by mutableStateOf("")
+  var expandRailLabel by mutableStateOf("")
+  var newThreadLabel by mutableStateOf("")
   var rail by mutableStateOf(false)
   var dark by mutableStateOf(false)
   var textScale by mutableStateOf(1f)
@@ -256,7 +264,7 @@ class GoatWorkspaceNavigationView(
       val fraction = progress.coerceIn(0f, 1f)
       if (fraction > 0f) {
         Scrim(
-          contentDescription = "Close navigation rail",
+          contentDescription = closeRailLabel,
           onClick = { expanded = false },
           alpha = { fraction },
         )
@@ -279,7 +287,7 @@ class GoatWorkspaceNavigationView(
             onClick = { expanded = !expanded },
             modifier = Modifier.semantics {
               contentDescription =
-                if (expanded) "Collapse navigation rail" else "Expand navigation rail"
+                if (expanded) collapseRailLabel else expandRailLabel
             },
           ) {
             Icon(
@@ -322,14 +330,14 @@ class GoatWorkspaceNavigationView(
         .height(FAB_SIZE)
         .width(lerp(FAB_SIZE, EXPANDED_RAIL_WIDTH - RAIL_INSET * 2, fraction))
         .alpha(if (newEnabled) 1f else DISABLED_ALPHA)
-        .semantics { contentDescription = "New thread" },
+        .semantics { contentDescription = newThreadLabel },
     ) {
       Row(
         Modifier.padding(start = (FAB_SIZE - ICON_SIZE) / 2).clipToBounds(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Icon(painterResource(R.drawable.goat_new_thread), contentDescription = null)
-        railLabel("New thread", fraction)
+        railLabel(newThreadLabel, fraction)
       }
     }
   }

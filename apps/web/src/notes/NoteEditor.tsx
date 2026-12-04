@@ -1,3 +1,4 @@
+import { msg, useGT, useMessages } from "gt-react";
 import { Extension } from "@tiptap/core";
 import type { EnvironmentId } from "@goat/contracts";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
@@ -35,30 +36,38 @@ import { uploadNoteFile } from "./noteUploads";
 const TOOLS: ReadonlyArray<{ label: string; icon: IconComponent; run: (editor: Editor) => void }> =
   [
     {
-      label: "Heading",
+      label: msg("Heading"),
       icon: TextIcon,
       run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run(),
     },
-    { label: "Bold", icon: BoldIcon, run: (e) => e.chain().focus().toggleBold().run() },
-    { label: "List", icon: ListIcon, run: (e) => e.chain().focus().toggleBulletList().run() },
+    { label: msg("Bold"), icon: BoldIcon, run: (e) => e.chain().focus().toggleBold().run() },
+    { label: msg("List"), icon: ListIcon, run: (e) => e.chain().focus().toggleBulletList().run() },
     {
-      label: "Numbered",
+      label: msg("Numbered"),
       icon: ListOrderedIcon,
       run: (e) => e.chain().focus().toggleOrderedList().run(),
     },
     {
-      label: "Checklist",
+      label: msg("Checklist"),
       icon: ListChecksIcon,
       run: (e) => e.chain().focus().toggleTaskList().run(),
     },
-    { label: "Quote", icon: QuoteIcon, run: (e) => e.chain().focus().toggleBlockquote().run() },
-    { label: "Code", icon: CodeIcon, run: (e) => e.chain().focus().toggleCode().run() },
     {
-      label: "Code block",
+      label: msg("Quote"),
+      icon: QuoteIcon,
+      run: (e) => e.chain().focus().toggleBlockquote().run(),
+    },
+    { label: msg("Code"), icon: CodeIcon, run: (e) => e.chain().focus().toggleCode().run() },
+    {
+      label: msg("Code block"),
       icon: SquareCodeIcon,
       run: (e) => e.chain().focus().toggleCodeBlock().run(),
     },
-    { label: "Rule", icon: MinusIcon, run: (e) => e.chain().focus().setHorizontalRule().run() },
+    {
+      label: msg("Rule"),
+      icon: MinusIcon,
+      run: (e) => e.chain().focus().setHorizontalRule().run(),
+    },
   ];
 
 const WEB_URL = /^https?:\/\/[^\s\u0000-\u001f\u007f]+$/i;
@@ -73,6 +82,8 @@ export function NoteEditor(props: {
   /** Where embeds load from and uploads go; without it embeds show their markdown source. */
   embeds?: { environmentId: EnvironmentId; notePath: string; canAttach: boolean };
 }) {
+  const gt = useGT();
+  const m = useMessages();
   // NoteDetail remounts this editor on reload via editorVersion; draft saves only serialize.
   const [initialContent] = useState(() => noteMarkdownToDoc(props.body, props.embeds?.notePath));
   const fileInput = useRef<HTMLInputElement>(null);
@@ -98,8 +109,10 @@ export function NoteEditor(props: {
     const controller = new AbortController();
     batches.current.set(id, controller);
     const label =
-      files.length === 1 ? `Uploading ${uploadName(first)}…` : `Uploading ${files.length} files…`;
-    editor.view.dispatch(addUploadPlaceholder(editor.state.tr, id, at, label));
+      files.length === 1
+        ? gt("Uploading {name}…", { name: uploadName(first) })
+        : gt("Uploading {count} files…", { count: files.length });
+    editor.view.dispatch(addUploadPlaceholder(editor.state.tr, id, at, label, gt("Cancel")));
     void Promise.all(
       files.map((file) =>
         uploadNoteFile({ environmentId: embeds.environmentId, file, signal: controller.signal }),
@@ -117,8 +130,8 @@ export function NoteEditor(props: {
           type: "error",
           title:
             failures.length === 1
-              ? `Couldn’t attach ${failure.name}`
-              : `Couldn’t attach ${failures.length} files`,
+              ? gt("Couldn’t attach {name}", { name: failure.name })
+              : gt("Couldn’t attach {count} files", { count: failures.length }),
           description: failures.map((item) => item.message).join(" "),
         });
     });
@@ -146,7 +159,7 @@ export function NoteEditor(props: {
     shouldRerenderOnTransaction: false,
     editorProps: {
       attributes: {
-        "aria-label": "Note body",
+        "aria-label": gt("Note body"),
         role: "textbox",
         "aria-multiline": "true",
         class:
@@ -216,7 +229,7 @@ export function NoteEditor(props: {
           <div
             className="mx-auto flex w-full max-w-3xl gap-0.5 overflow-x-auto px-3 py-1 md:px-7"
             role="toolbar"
-            aria-label="Note formatting"
+            aria-label={gt("Note formatting")}
           >
             {TOOLS.map((tool) => (
               <Tooltip key={tool.label}>
@@ -225,14 +238,14 @@ export function NoteEditor(props: {
                     <Button
                       size="icon-sm"
                       variant="ghost-muted"
-                      aria-label={tool.label}
+                      aria-label={m(tool.label)}
                       onClick={() => editor && tool.run(editor)}
                     />
                   }
                 >
                   <tool.icon aria-hidden />
                 </TooltipTrigger>
-                <TooltipPopup side="bottom">{tool.label}</TooltipPopup>
+                <TooltipPopup side="bottom">{m(tool.label)}</TooltipPopup>
               </Tooltip>
             ))}
             {canAttach && (
@@ -242,14 +255,14 @@ export function NoteEditor(props: {
                     <Button
                       size="icon-sm"
                       variant="ghost-muted"
-                      aria-label="Attach files"
+                      aria-label={gt("Attach files")}
                       onClick={() => fileInput.current?.click()}
                     />
                   }
                 >
                   <PaperclipIcon aria-hidden />
                 </TooltipTrigger>
-                <TooltipPopup side="bottom">Attach files</TooltipPopup>
+                <TooltipPopup side="bottom">{gt("Attach files")}</TooltipPopup>
               </Tooltip>
             )}
             <input

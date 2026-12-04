@@ -1,3 +1,4 @@
+import { useGT } from "../../i18n/I18nProvider";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import { CommonActions, useNavigation } from "@react-navigation/native";
@@ -28,6 +29,10 @@ import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
 
 interface NativeNavigationProps extends ViewProps {
+  readonly closeRailLabel: string;
+  readonly collapseRailLabel: string;
+  readonly expandRailLabel: string;
+  readonly newThreadLabel: string;
   readonly rail: boolean;
   readonly tabs: readonly string[];
   readonly selectedTab: AndroidWorkspaceNavigationTab;
@@ -68,6 +73,7 @@ export function AndroidWorkspaceNavigation(props: {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const root = useAndroidWorkspaceRoot();
+  const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const toolbar = useToolbarLayout();
@@ -96,6 +102,10 @@ export function AndroidWorkspaceNavigation(props: {
       }
     >
       <NativeNavigation
+        closeRailLabel={gt("Close navigation rail")}
+        collapseRailLabel={gt("Collapse navigation rail")}
+        expandRailLabel={gt("Expand navigation rail")}
+        newThreadLabel={gt("New thread")}
         rail={rail}
         tabs={[...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings"]}
         selectedTab={selectedTab}

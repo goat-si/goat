@@ -535,8 +535,18 @@ const make = Effect.gen(function* () {
             );
       const result: OrchestratorMcpThreadReadResult = yield* read;
       // Only after every read above: acknowledging cancels the child's completion wake.
-      if (input.view === "summary" || (input.tail !== undefined && !tailCutsResult(result)))
-        yield* local.acknowledgeChildRead(scope, input, result.thread);
+      if (input.view === "summary" || (input.tail !== undefined && !tailCutsResult(result))) {
+        const generation = result.recentRuns?.find(
+          (run) => run.runId === result.thread.latestRunId,
+        )?.preparationGeneration;
+        yield* local.acknowledgeChildRead(
+          scope,
+          input,
+          generation === undefined
+            ? result.thread
+            : { ...result.thread, preparationGeneration: generation },
+        );
+      }
       return watch === null ? result : { ...result, replicaStatus: replicaStatus(watch) };
     });
 

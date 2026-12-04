@@ -45,6 +45,7 @@ export class ElectronApp extends Context.Service<
     readonly metadata: Effect.Effect<ElectronAppMetadata, ElectronAppMetadataReadError>;
     readonly name: Effect.Effect<string>;
     /** Packaged builds ship only en-US; app.getLocale() and Intl defaults do not reflect the OS locale. */
+    readonly preferredLanguages: Effect.Effect<readonly string[]>;
     readonly systemLocale: Effect.Effect<string>;
     readonly whenReady: Effect.Effect<void, ElectronAppWhenReadyError>;
     readonly requestSingleInstanceLock: Effect.Effect<boolean>;
@@ -138,6 +139,7 @@ export const make = ElectronApp.of({
     };
   }),
   name: Effect.sync(() => Electron.app.name),
+  preferredLanguages: Effect.sync(() => Electron.app.getPreferredSystemLanguages()),
   systemLocale: Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
     let identifier = Electron.app.getSystemLocale();

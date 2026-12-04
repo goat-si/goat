@@ -1,3 +1,5 @@
+import { watchNativeLanguage } from "../i18n/watchNativeLanguage.ts";
+import type { NativeLocale } from "../i18n/nativeMessages.ts";
 import * as Electron from "electron";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -119,6 +121,7 @@ export const installDesktopTray = Effect.fn("desktop.tray.install")(function* ()
     show: () => {},
     hide: () => {},
   };
+  let locale: NativeLocale = "en";
   const build = (menu: DesktopTrayMenu) => {
     if (tray === null || tray.isDestroyed()) return;
     const keep = new Set<string>();
@@ -129,7 +132,15 @@ export const installDesktopTray = Effect.fn("desktop.tray.install")(function* ()
       if (!keep.has(dataUrl)) icons.delete(dataUrl);
     }
     const built = Electron.Menu.buildFromTemplate(
-      trayMenuTemplate({ menu, platform, appName: displayName, nativeHeaders, actions, icon }),
+      trayMenuTemplate({
+        menu,
+        platform,
+        appName: displayName,
+        nativeHeaders,
+        locale,
+        actions,
+        icon,
+      }),
     );
     if (!menuUpdatesWhileOpen(platform)) {
       built.on("menu-will-show", () => {
@@ -142,6 +153,10 @@ export const installDesktopTray = Effect.fn("desktop.tray.install")(function* ()
     tray.setContextMenu(built);
   };
   const gate = createTrayMenuGate(EMPTY_MENU, build, menuUpdatesWhileOpen(platform));
+  yield* watchNativeLanguage((next) => {
+    locale = next;
+    gate.reapply();
+  });
   menuLifecycle.show = () => {
     gate.opened();
   };

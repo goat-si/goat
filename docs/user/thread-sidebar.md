@@ -288,7 +288,7 @@ machine's history budget. History over budget offers **Compact**, which runs tha
 history cleanup now; on databases created before online space reclamation, the file shrinks
 after `goat doctor` runs there. Hover a machine to see its history and memory against their
 budgets and how many idle threads are archived; an archived thread comes back when you open it.
-A memory store over its 100 MiB budget links to **Settings → Memory**. GOAT servers left
+A memory store over its 256 MiB budget links to **Settings → Memory**. GOAT servers left
 behind by test runs, whose launcher exited and whose home is deleted or temporary, appear as one
 item with **Clean up**; it stops only those processes, never a server with a real home. When
 there are more than three alerts, **+N more** opens the rest with their actions.

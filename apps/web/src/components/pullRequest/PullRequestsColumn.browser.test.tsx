@@ -1,3 +1,5 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { initializeI18n } from "~/i18n/initializeI18n";
 import { createRef, type RefObject, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -6,7 +8,7 @@ import { act, render } from "../../../test/render";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
-import { PullRequestSearchInput } from "./PullRequestListFilters";
+import { PullRequestFiltersMenu, PullRequestSearchInput } from "./PullRequestListFilters";
 import { PullRequestsColumn } from "./PullRequestsColumn";
 
 import "~/index.css";
@@ -229,4 +231,63 @@ describe("PullRequestChecksPopover", () => {
     await userEvent.click(screen.getByText("Open PR", { exact: true }));
     expect(onSelect).toHaveBeenCalledOnce();
   });
+});
+
+it("keeps the typed pull request query while switching the filter language", async () => {
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const view = async (locale: string) => (
+    <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+      <div style={{ maxWidth: 480 }}>
+        <PullRequestSearchInput value="" onChange={() => {}} onSubmit={() => {}} />
+        <PullRequestFiltersMenu
+          state="open"
+          stateOptions={[]}
+          onState={() => {}}
+          involvement="all"
+          involvementOptions={[]}
+          onInvolvement={() => {}}
+          filters={{ draft: "only" }}
+          onFilters={() => {}}
+          optionScope={[]}
+          host={undefined}
+          hostOptions={[]}
+          onHost={() => {}}
+          server={undefined}
+          serverOptions={[]}
+          onServer={() => {}}
+          projects={[]}
+          projectId={undefined}
+          projectEnvironmentId={undefined}
+          unavailable={new Map()}
+          onProject={() => {}}
+          includeUpstream={false}
+          onIncludeUpstream={() => {}}
+        />
+      </div>
+    </GTProvider>
+  );
+  await using screen = await render(await view("en"));
+  const search = screen.getByRole("searchbox");
+  await userEvent.fill(search, "label:bug");
+  for (const [locale, label] of [
+    ["en", "Search pull requests"],
+    ["de", "Pull Requests suchen"],
+    ["es", "Buscar solicitudes de incorporación"],
+    ["fr", "Rechercher des pull requests"],
+    ["ja", "プルリクエストを検索"],
+    ["ko", "풀 리퀘스트 검색"],
+    ["pt-BR", "Pesquisar pull requests"],
+    ["ru", "Поиск пул-реквестов"],
+    ["zh", "搜索拉取请求"],
+  ] as const) {
+    await screen.rerender(await view(locale));
+    await expect.element(screen.getByRole("searchbox", { name: label })).toBeVisible();
+    await expect.element(search).toHaveValue("label:bug");
+  }
+  await userEvent.click(screen.getByRole("button", { name: /筛选/ }));
+  await expect.element(page.getByText("仅草稿", { exact: true })).toBeVisible();
 });

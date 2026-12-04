@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { goatBotChoiceLetter, type GoatBotRow } from "@goat/client-runtime/goatBot";
 import { type ReactNode, useId } from "react";
 
@@ -43,6 +44,7 @@ export function GoatBotQuestionCard({
     | ((answer: string, taskId?: string, questionId?: string) => boolean | void)
     | undefined;
 }) {
+  const gt = useGT();
   const typed = useGoatBotTypedAnswer(row);
   const otherId = useId();
   const unsentId = useId();
@@ -124,8 +126,8 @@ export function GoatBotQuestionCard({
                   const sent = onPick?.(answer, typed.target.taskId, typed.target.questionId);
                   if (sent !== false) typed.remove();
                 }}
-                placeholder="Something else"
-                aria-label="Something else"
+                placeholder={gt("Something else")}
+                aria-label={gt("Something else")}
                 className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
               />
             </div>

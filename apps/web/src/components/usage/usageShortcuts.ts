@@ -1,20 +1,39 @@
+import { msg, type useGT } from "gt-react";
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@goat/contracts";
 import type { UsageChartMetric } from "./UsageProviderChart";
 import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybindings";
 
 export type UsageMetric = UsageChartMetric | "limits";
 export const METRIC_OPTIONS = [
-  { value: "cost", label: "Cost", command: "usage.cost" },
-  { value: "tokens", label: "Tokens", command: "usage.tokens" },
-  { value: "limits", label: "Limits", command: "usage.limits" },
-] as const satisfies readonly { value: UsageMetric; label: string; command: KeybindingCommand }[];
+  { value: "cost", label: msg("Cost"), command: "usage.cost" },
+  { value: "tokens", label: msg("Tokens"), command: "usage.tokens" },
+  { value: "limits", label: msg("Limits"), command: "usage.limits" },
+] as const satisfies readonly {
+  value: UsageMetric;
+  label: string;
+  command: KeybindingCommand;
+}[];
 
 export const WINDOW_OPTIONS = [
-  { days: 1, label: "Past 24h", command: "usage.period.day" },
-  { days: 7, label: "7 days", command: "usage.period.week" },
-  { days: 30, label: "30 days", command: "usage.period.month" },
-  { days: 90, label: "90 days", command: "usage.period.quarter" },
+  { days: 1, command: "usage.period.day" },
+  { days: 7, command: "usage.period.week" },
+  { days: 30, command: "usage.period.month" },
+  { days: 90, command: "usage.period.quarter" },
 ] as const;
+
+export function isUsageWindowDays(value: number): value is (typeof WINDOW_OPTIONS)[number]["days"] {
+  return WINDOW_OPTIONS.some((option) => option.days === value);
+}
+
+export function getUsageWindowOptions(gt: ReturnType<typeof useGT>) {
+  return WINDOW_OPTIONS.map((option) => ({
+    ...option,
+    label:
+      option.days === 1
+        ? gt("Past 24h")
+        : gt("{days, plural, one {# day} other {# days}}", { days: option.days }),
+  }));
+}
 
 function resolveUsageShortcut(
   event: ShortcutEventLike & { target: EventTarget | null },

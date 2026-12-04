@@ -1,3 +1,4 @@
+import { providerBadgeLabel } from "./providerDriverMeta";
 import { useGT } from "gt-react";
 import { readProviderCustomModels, writeProviderCustomModels } from "./ProviderAcpCustomModels";
 import { useCustomModelSaves } from "./useCustomModelSaves";
@@ -400,7 +401,7 @@ export function ProviderEnvironmentSection(props: {
                 disabled={variable.valueRedacted === true}
                 placeholder="VARIABLE_NAME"
                 spellCheck={false}
-                aria-label={`Environment variable name ${index + 1}`}
+                aria-label={gt("Environment variable name {index}", { index: index + 1 })}
               />
               <span className="hidden text-xs text-muted-foreground sm:inline" aria-hidden>
                 =
@@ -415,7 +416,7 @@ export function ProviderEnvironmentSection(props: {
                   placeholder={variable.name ? gt("Enter or re-enter secret") : gt("value")}
                   configured={variable.valueRedacted === true}
                   spellCheck={false}
-                  aria-label={`Environment variable value ${index + 1}`}
+                  aria-label={gt("Environment variable value {index}", { index: index + 1 })}
                 />
               ) : (
                 <DraftInput
@@ -427,7 +428,7 @@ export function ProviderEnvironmentSection(props: {
                   autoComplete="off"
                   placeholder={gt("value")}
                   spellCheck={false}
-                  aria-label={`Environment variable value ${index + 1}`}
+                  aria-label={gt("Environment variable value {index}", { index: index + 1 })}
                 />
               )}
               {props.environmentId ? (
@@ -455,7 +456,9 @@ export function ProviderEnvironmentSection(props: {
                         });
                       }}
                       aria-pressed={variable.sensitive}
-                      aria-label={`Mark environment variable ${variable.name || index + 1} as sensitive`}
+                      aria-label={gt("Mark environment variable {name} as sensitive", {
+                        name: variable.name || index + 1,
+                      })}
                     >
                       {variable.sensitive ? (
                         <LockIcon className="size-3" />
@@ -474,7 +477,9 @@ export function ProviderEnvironmentSection(props: {
                 size="icon-micro"
                 variant="ghost-destructive"
                 onClick={() => removeVariable(variable.id)}
-                aria-label={`Remove environment variable ${variable.name || index + 1}`}
+                aria-label={gt("Remove environment variable {name}", {
+                  name: variable.name || index + 1,
+                })}
               >
                 <XIcon className="size-3" />
               </Button>
@@ -1127,7 +1132,7 @@ export function ProviderInstanceCard({
     <div className="flex shrink-0 items-center gap-1.5">
       {driverOption?.badgeLabel ? (
         <Badge variant="warning" size="sm" className="shrink-0">
-          {driverOption.badgeLabel}
+          {providerBadgeLabel(driverOption.badgeLabel, gt)}
         </Badge>
       ) : null}
       {versionCodeNode}

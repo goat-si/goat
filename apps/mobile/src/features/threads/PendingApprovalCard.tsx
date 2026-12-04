@@ -1,3 +1,4 @@
+import { useGT } from "../../i18n/I18nProvider";
 import { Button } from "../../components/ui/Button";
 import type {
   ProviderApprovalDecision,
@@ -39,25 +40,25 @@ export interface PendingApprovalCardProps {
   ) => Promise<unknown>;
 }
 
-const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "accept", label: "Allow once" },
-  { decision: "acceptForSession", label: "Allow session" },
-  { decision: "decline", label: "Decline" },
-];
-
-const APPROVAL_TITLE: Record<ProviderRequestKind, string> = {
-  command: "Run a command",
-  "file-read": "Read a file",
-  "file-change": "Change files",
-  "mcp-elicitation": "App access",
-  permission: "App permission",
-};
-
 type MeasuredPart = "header" | "actions" | "card";
 
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
-  const options: ReadonlyArray<ProviderApprovalOption> =
-    props.approval.options ?? DEFAULT_APPROVAL_OPTIONS;
+  const gt = useGT();
+  const defaultOptions: ReadonlyArray<ProviderApprovalOption> = [
+    { decision: "accept", label: gt("Allow once") },
+    { decision: "acceptForSession", label: gt("Allow session") },
+    { decision: "decline", label: gt("Decline") },
+  ];
+
+  const approvalTitle: Record<ProviderRequestKind, string> = {
+    command: gt("Run a command"),
+    "file-read": gt("Read a file"),
+    "file-change": gt("Change files"),
+    "mcp-elicitation": gt("App access"),
+    permission: gt("App permission"),
+  };
+
+  const options: ReadonlyArray<ProviderApprovalOption> = props.approval.options ?? defaultOptions;
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
@@ -86,11 +87,11 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           accessibilityRole="header"
           className="font-goat-medium text-xs text-warning-foreground"
         >
-          Approval needed
+          {gt("Approval needed")}
         </Text>
       </View>
       <Text className="font-goat-bold text-lg text-foreground">
-        {props.approval.appName ?? APPROVAL_TITLE[props.approval.requestKind]}
+        {props.approval.appName ?? approvalTitle[props.approval.requestKind]}
       </Text>
     </View>
   );
@@ -165,7 +166,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       </View>
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">
-          This connection cannot respond to approvals.
+          {gt("This connection cannot respond to approvals.")}
         </Text>
       ) : null}
     </View>

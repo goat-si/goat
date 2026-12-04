@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
 
 import { Button } from "../ui/button";
@@ -19,6 +20,7 @@ export function DecisionDurableForm({
   onChange: (draft: DecisionDraft) => void;
   onSubmit: (answer: DecisionAnswer) => Promise<unknown>;
 }) {
+  const gt = useGT();
   const { decision } = item;
   const optionId = draft?.optionId ?? decision.recommended;
   return (
@@ -35,7 +37,7 @@ export function DecisionDurableForm({
           <p className="whitespace-pre-wrap text-sm text-muted-foreground">{decision.context}</p>
         ) : null}
       </div>
-      <div role="radiogroup" aria-label="Options" className="flex flex-col gap-2">
+      <div role="radiogroup" aria-label={gt("Options")} className="flex flex-col gap-2">
         {decision.options.map((option) => (
           <Button
             key={option.id}
@@ -46,8 +48,9 @@ export function DecisionDurableForm({
             disabled={disabled}
             onClick={() => onChange({ optionId: option.id })}
           >
-            {option.label}
-            {decision.recommended === option.id ? " (recommended)" : ""}
+            {decision.recommended === option.id
+              ? gt("{option} (recommended)", { option: option.label })
+              : option.label}
           </Button>
         ))}
       </div>
@@ -58,7 +61,7 @@ export function DecisionDurableForm({
       ) : null}
       <div>
         <Button type="submit" disabled={disabled || optionId === null}>
-          Submit decision
+          {gt("Submit decision")}
         </Button>
       </div>
     </form>

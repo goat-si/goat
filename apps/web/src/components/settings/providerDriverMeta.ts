@@ -1,3 +1,4 @@
+import type { useGT } from "gt-react";
 import {
   AntigravitySettings,
   ClaudeSettings,
@@ -47,3 +48,14 @@ export const providerClients = makeProviderClientRegistry([
   acpRegistryClient,
   devinCloudClient,
 ]);
+
+export function providerBadgeLabel(label: string, gt: ReturnType<typeof useGT>): string {
+  switch (label) {
+    case "Cloud":
+      return gt("Cloud", { $context: "Provider hosted in the cloud" });
+    case "Beta":
+      return gt("Beta", { $context: "Provider in beta testing" });
+    default:
+      return label;
+  }
+}

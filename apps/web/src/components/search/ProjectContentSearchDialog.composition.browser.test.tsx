@@ -1,5 +1,7 @@
+import { GTProvider, getTranslationsSnapshot } from "gt-react";
+import { initializeI18n } from "../../i18n/initializeI18n";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
@@ -71,4 +73,24 @@ it("ignores composing keys in the search", async () => {
   await userEvent.keyboard("{Enter}");
   expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
   expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "a.ts", 1);
+});
+
+import "~/index.css";
+
+it("updates the invalid expression feedback with the search dialog language", async () => {
+  initializeI18n(() => {});
+  const original = search.invalidRegex;
+  search.invalidRegex = true;
+  onTestFinished(() => {
+    search.invalidRegex = original;
+  });
+  const content = <ProjectContentSearchDialog onOpenChange={() => {}} />;
+  await using screen = await render(content);
+  const translations = await getTranslationsSnapshot("zh");
+  await screen.rerender(
+    <GTProvider locale="zh" translations={translations}>
+      {content}
+    </GTProvider>,
+  );
+  await expect.element(screen.getByText("正则表达式无效", { exact: true }).first()).toBeVisible();
 });

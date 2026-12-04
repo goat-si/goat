@@ -1,3 +1,5 @@
+import { initializeI18n } from "../../i18n/initializeI18n";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { RegistryProvider } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -33,6 +35,7 @@ vi.mock("~/state/use-atom-command", () => ({
   useAtomCommand: (command: { run: unknown }) => command.run,
 }));
 
+import { ProviderHostMatrixSection } from "./ProviderHostMatrixSection";
 import { ProviderHostSyncDialog } from "./ProviderHostSyncDialog";
 
 const environmentId = EnvironmentId.make("provider-host-sync-environment");
@@ -168,3 +171,79 @@ it.each(["light", "dark"] as const)(
     expect(commands.status).toHaveBeenCalledTimes(2);
   },
 );
+
+it("switches the language of the open sync dialog without changing host selection", async () => {
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const labels = {
+    en: "Sync {name}",
+    de: "{name} synchronisieren",
+    es: "Sincronizar {name}",
+    fr: "Synchroniser {name}",
+    ja: "{name} を同期",
+    ko: "{name} 동기화",
+    "pt-BR": "Sincronizar {name}",
+    ru: "Синхронизировать {name}",
+    zh: "同步 {name}",
+  };
+  for (const [locale, label] of Object.entries(labels)) {
+    const translations = await getTranslationsSnapshot(locale);
+    await act(async () =>
+      root.render(
+        <GTProvider locale={locale} translations={translations}>
+          <RegistryProvider>
+            <ProviderHostSyncDialog
+              environmentId={environmentId}
+              driver="opencode"
+              displayName="OpenCode"
+              open
+              onOpenChange={() => {}}
+            />
+          </RegistryProvider>
+        </GTProvider>,
+      ),
+    );
+    const dialog = page.getByRole("dialog", { name: label.replace("{name}", "OpenCode") });
+    await expect
+      .element(dialog.getByRole("checkbox", { name: "lidge", exact: true }))
+      .toBeChecked();
+  }
+});
+
+it("switches the language of the machine matrix and keeps product names intact", async () => {
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const labels = {
+    en: "Providers on your machines",
+    de: "Anbieter auf deinen Rechnern",
+    es: "Proveedores en tus máquinas",
+    fr: "Fournisseurs sur vos machines",
+    ja: "各マシン上のプロバイダー",
+    ko: "머신의 프로바이더",
+    "pt-BR": "Provedores nas suas máquinas",
+    ru: "Провайдеры на ваших машинах",
+    zh: "你的机器上的提供方",
+  };
+  for (const [locale, label] of Object.entries(labels)) {
+    const translations = await getTranslationsSnapshot(locale);
+    await act(async () =>
+      root.render(
+        <GTProvider locale={locale} translations={translations}>
+          <RegistryProvider>
+            <ProviderHostMatrixSection environmentId={environmentId} />
+          </RegistryProvider>
+        </GTProvider>,
+      ),
+    );
+    if (locale === "en")
+      await page.getByRole("button", { name: /Install and sign in across machines/ }).click();
+    await expect.element(page.getByRole("table", { name: label })).toBeVisible();
+    await expect.element(page.getByRole("rowheader").filter({ hasText: "OpenCode" })).toBeVisible();
+  }
+});

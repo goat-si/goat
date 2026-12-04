@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, PositiveInt, RunAttemptId, RunId } from "./baseSchemas.ts";
+import { IsoDateTime, NonNegativeInt, PositiveInt, RunAttemptId, RunId } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationV2RunStartHold } from "./orchestrationV2.ts";
 import { OrchestrationV2RunStatus } from "./orchestrationV2RunStatus.ts";
@@ -12,6 +12,7 @@ const startHold = Schema.optional(OrchestrationV2RunStartHold);
 export const OrchestratorMcpThreadRun = Schema.Struct({
   runId: RunId,
   ordinal: PositiveInt,
+  preparationGeneration: Schema.optional(NonNegativeInt),
   status: OrchestrationV2RunStatus,
   terminationCause: Schema.optional(OrchestrationV2RunTerminationCause),
   startHold,

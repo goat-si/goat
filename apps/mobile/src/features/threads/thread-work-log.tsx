@@ -1,3 +1,6 @@
+import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
+import { useGT } from "../../i18n/I18nProvider";
+import { failureNoticeLabel } from "../../lib/threadItemPreview";
 import { workRowSymbolName } from "./thread-work-log-icons";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -798,6 +801,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     readonly expanded: boolean;
   },
 ) {
+  const gt = useGT();
   const { row, expanded } = props;
   const openLinkedThread = useOpenLinkedThread();
   const streamsOutput =
@@ -812,22 +816,10 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   if (failureItem.type === "error" && failureItem.status === "failed") {
     const warning = failureItem.failure.class === "usage_limit";
     const timestamp = new Date(row.createdAt);
-    const resetAt = failureItem.failure.resetAt;
-    // The reset time is the viewer's local time; naming the zone keeps it unambiguous.
-    const resetTime = resetAt
-      ? `${new Date(resetAt).toLocaleString(undefined, {
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        })} (${new Intl.DateTimeFormat().resolvedOptions().timeZone})`
-      : null;
-    const label = warning
-      ? `Usage limit reached.${resetTime ? ` Retry after ${resetTime}.` : ""}`
-      : row.summary;
+    const label = failureNoticeLabel(failureItem, gt);
     return (
       <WorkLogPressable
-        accessibilityLabel={warning ? label : `${row.summary}: ${failureItem.failure.message}`}
+        accessibilityLabel={warning ? label : `${label}: ${failureItem.failure.message}`}
         accessibilityHint="Long press to copy."
         onLongPress={() => props.onCopyRow(row.id, row.getCopyText())}
       >
@@ -951,8 +943,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry);
   const computerUse = computerUseRun(row.projectedItem.item);
+  const providerLabel =
+    failureItem.type === "error" ? providerErrorPresentation(failureItem, gt).label : null;
   const previewText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
+      providerLabel ??
       computerUse?.summary ??
       workEntryRowLabel(row.workEntry, false, props.workspaceRoot),
     row.workEntry.changedFiles,
@@ -964,7 +959,9 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const toolSummary = workEntryToolSummary(row.workEntry.structuredPayload);
   const accessiblePreview = [previewText, answerPreview, toolSummary].filter(Boolean).join(": ");
   const displayText = relativizeWorkLabelPaths(
-    row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
+    row.groupStandIn?.label ??
+      providerLabel ??
+      workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
     row.workEntry.changedFiles,
     props.workspaceRoot,
   );

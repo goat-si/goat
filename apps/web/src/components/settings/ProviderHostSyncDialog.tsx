@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
@@ -35,29 +36,42 @@ import {
   matchableLocalVersion,
   safeLoginUrl,
   syncHostChoices,
-  syncSummary,
+  syncSummaryCounts,
   SYNC_PHASE_LABELS,
 } from "./ProviderHostMatrix.logic";
 
+function formatSyncSummary(sync: ProviderSyncState, gt: ReturnType<typeof useGT>) {
+  const counts = syncSummaryCounts(sync);
+  const summary = [
+    gt("{succeeded} of {total} machines synced", counts),
+    counts.failed ? gt("{count} need attention", { count: counts.failed }) : null,
+    counts.cancelled ? gt("{count} cancelled", { count: counts.cancelled }) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return gt("{summary}.", { summary });
+}
+
 function CopyValue({ value, label }: { readonly value: string; readonly label: string }) {
-  const [message, setMessage] = useState<string | null>(null);
+  const gt = useGT();
+  const [copied, setCopied] = useState<boolean | null>(null);
   return (
     <div className="flex items-center gap-2">
       <Button
         size="sm"
         variant="outline"
-        aria-label={`Copy ${label}`}
+        aria-label={gt("Copy {label}", { label })}
         onClick={() => {
           void writeTextToClipboard(value, label).then(
-            () => setMessage("Copied"),
-            () => setMessage("Could not copy"),
+            () => setCopied(true),
+            () => setCopied(false),
           );
         }}
       >
-        Copy
+        {gt("Copy")}
       </Button>
       <span role="status" className="text-xs text-muted-foreground">
-        {message}
+        {copied === null ? null : copied ? gt("Copied") : gt("Could not copy")}
       </span>
     </div>
   );
@@ -70,15 +84,16 @@ function LoginInstructions({
   readonly login: ProviderSyncLogin;
   readonly host: string;
 }) {
+  const gt = useGT();
   if (login.type === "open_host") return <p>{login.instruction}</p>;
   if (login.type === "terminal")
     return (
       <div className="space-y-2">
-        <p className="text-muted-foreground">Run on {host}</p>
+        <p className="text-muted-foreground">{gt("Run on {host}", { host })}</p>
         <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs">
           <code>{login.command}</code>
         </pre>
-        <CopyValue value={login.command} label="sign-in command" />
+        <CopyValue value={login.command} label={gt("sign-in command")} />
       </div>
     );
   const url = safeLoginUrl(login.url);
@@ -91,18 +106,18 @@ function LoginInstructions({
           target="_blank"
           rel="noreferrer"
         >
-          {login.type === "device_code" ? url : "Open sign-in page"}
+          {login.type === "device_code" ? url : gt("Open sign-in page")}
         </a>
       ) : (
-        <p role="alert">The provider returned an unsupported sign-in link.</p>
+        <p role="alert">{gt("The provider returned an unsupported sign-in link.")}</p>
       )}
       {login.type === "device_code" ? (
         <>
-          <p className="text-muted-foreground">Enter this code on the verification page:</p>
+          <p className="text-muted-foreground">{gt("Enter this code on the verification page:")}</p>
           <code className="block select-all text-2xl font-semibold tracking-widest">
             {login.userCode}
           </code>
-          <CopyValue value={login.userCode} label="verification code" />
+          <CopyValue value={login.userCode} label={gt("verification code")} />
         </>
       ) : null}
     </div>
@@ -122,11 +137,13 @@ function SyncForm({
   readonly disabled: boolean;
   readonly onStart: (hosts: string[], version: string, login: boolean) => void;
 }) {
+  const gt = useGT();
   const localVersion = matchableLocalVersion(rows, driver);
   const [selected, setSelected] = useState(() => defaultSyncHosts(rows, driver, initialHosts));
   const [version, setVersion] = useState(localVersion ?? "latest");
   const [login, setLogin] = useState(true);
-  const choices = syncHostChoices(rows, driver);
+  const m = useMessages();
+  const choices = syncHostChoices(rows, driver, m);
   const hosts = selected.filter((host) =>
     choices.some((choice) => choice.host === host && !choice.disabled),
   );
@@ -140,10 +157,10 @@ function SyncForm({
       }}
     >
       <fieldset disabled={disabled} className="space-y-3">
-        <legend className="mb-2 font-medium">Machines</legend>
+        <legend className="mb-2 font-medium">{gt("Machines")}</legend>
         {choices.length === 0 ? (
           <p className="text-muted-foreground">
-            Connect an SSH host in Connections to sync providers.
+            {gt("Connect an SSH host in Connections to sync providers.")}
           </p>
         ) : null}
         {choices.map((choice) => (
@@ -168,34 +185,35 @@ function SyncForm({
           </label>
         ))}
         {hosts.length >= 16 ? (
-          <p className="text-xs text-muted-foreground">Sync up to 16 machines at a time.</p>
+          <p className="text-xs text-muted-foreground">{gt("Sync up to 16 machines at a time.")}</p>
         ) : null}
       </fieldset>
       <fieldset disabled={disabled} className="space-y-2">
-        <legend className="mb-2 font-medium">Version</legend>
+        <legend className="mb-2 font-medium">{gt("Version")}</legend>
         <RadioGroup value={version} onValueChange={(value) => setVersion(String(value))}>
           <label className="flex items-center gap-3">
             <Radio value={localVersion ?? "match"} disabled={disabled || !localVersion} />
             {localVersion
-              ? `Match this machine (${localVersion})`
-              : "Match this machine (version unavailable)"}
+              ? gt("Match this machine ({version})", { version: localVersion })
+              : gt("Match this machine (version unavailable)")}
           </label>
           <label className="flex items-center gap-3">
             <Radio value="latest" disabled={disabled} />
-            Latest
+            {gt("Latest")}
           </label>
         </RadioGroup>
       </fieldset>
       <label className="flex items-center gap-3">
         <Checkbox checked={login} onCheckedChange={setLogin} disabled={disabled} />
-        Sign in after installing
+        {gt("Sign in after installing")}
       </label>
       <p className="text-xs text-muted-foreground">
-        Each machine runs the provider&apos;s own installer and sign-in. Sign in with your own
-        account; GOAT never copies credentials between machines.
+        {gt(
+          "Each machine runs the provider's own installer and sign-in. Sign in with your own account; GOAT never copies credentials between machines.",
+        )}
       </p>
       <Button type="submit" size="sm" disabled={disabled || hosts.length === 0}>
-        Start
+        {gt("Start")}
       </Button>
     </form>
   );
@@ -227,6 +245,8 @@ function ProviderHostSyncContent({
   initialHosts,
   onComplete,
 }: ProviderHostSyncDialogProps) {
+  const gt = useGT();
+  const m = useMessages();
   const matrix = useProviderHostMatrix(environmentId);
   const start = useAtomCommand(startProviderHostSync, { reportFailure: false });
   const status = useAtomCommand(readProviderHostSync, { reportFailure: false });
@@ -302,10 +322,7 @@ function ProviderHostSyncContent({
       if (result.value.kind === "started") {
         setSync(result.value.sync);
         if (result.value.sync.done) complete();
-      } else
-        setHandoff(
-          `${result.value.handoff.title}. Complete the approval in GOAT, then refresh the machines and try again.`,
-        );
+      } else setHandoff(result.value.handoff.title);
     }
   }
   async function cancelSync() {
@@ -327,16 +344,17 @@ function ProviderHostSyncContent({
   return (
     <DialogPopup>
       <DialogHeader>
-        <DialogTitle>Sync {displayName}</DialogTitle>
+        <DialogTitle>{gt("Sync {name}", { name: displayName })}</DialogTitle>
         <DialogDescription>
-          Install and sign in on your other machines. Closing this dialog does not cancel a running
-          sync.
+          {gt(
+            "Install and sign in on your other machines. Closing this dialog does not cancel a running sync.",
+          )}
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
         {!canStart ? (
           <p className="text-sm text-muted-foreground">
-            Provider management permission is required to sync machines.
+            {gt("Provider management permission is required to sync machines.")}
           </p>
         ) : null}
         {error || matrix.error ? (
@@ -346,24 +364,27 @@ function ProviderHostSyncContent({
         ) : null}
         {handoff ? (
           <p role="status" className="text-sm">
-            {handoff}
+            {gt(
+              "{title}. Complete the approval in GOAT, then refresh the machines and try again.",
+              { title: handoff },
+            )}
           </p>
         ) : null}
         {sync ? (
           <div className="space-y-4 text-sm">
             <p role="status">
               {sync.done
-                ? syncSummary(sync)
-                : "Sync in progress. Complete sign-in for each machine below."}
+                ? formatSyncSummary(sync, gt)
+                : gt("Sync in progress. Complete sign-in for each machine below.")}
             </p>
             {sync.hosts.map((host) => (
               <section
                 key={host.host ?? "local"}
                 className="space-y-2 rounded-md border border-border p-3"
-                aria-label={host.host ?? "This machine"}
+                aria-label={host.host ?? gt("This machine")}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="break-all font-medium">{host.host ?? "This machine"}</span>
+                  <span className="break-all font-medium">{host.host ?? gt("This machine")}</span>
                   <Badge
                     variant={
                       host.phase === "failed"
@@ -373,7 +394,7 @@ function ProviderHostSyncContent({
                           : "secondary"
                     }
                   >
-                    {SYNC_PHASE_LABELS[host.phase]}
+                    {m(SYNC_PHASE_LABELS[host.phase])}
                   </Badge>
                 </div>
                 {host.version ? (
@@ -383,7 +404,7 @@ function ProviderHostSyncContent({
                   <p className="break-words text-muted-foreground">{host.message}</p>
                 ) : null}
                 {host.login && !["signed_in", "failed", "cancelled"].includes(host.phase) ? (
-                  <LoginInstructions login={host.login} host={host.host ?? "This machine"} />
+                  <LoginInstructions login={host.login} host={host.host ?? gt("This machine")} />
                 ) : null}
               </section>
             ))}
@@ -400,12 +421,12 @@ function ProviderHostSyncContent({
           />
         ) : (
           <p role="status" className="text-sm text-muted-foreground">
-            {matrix.pending ? "Reading machines…" : "Could not read machines."}
+            {matrix.pending ? gt("Reading machines…") : gt("Could not read machines.")}
           </p>
         )}
         {pending ? (
           <p role="status" className="text-xs text-muted-foreground">
-            {sync ? "Cancelling…" : "Starting sync…"}
+            {sync ? gt("Cancelling…") : gt("Starting sync…")}
           </p>
         ) : null}
       </DialogPanel>
@@ -420,7 +441,7 @@ function ProviderHostSyncContent({
               setHandoff(null);
             }}
           >
-            Sync again
+            {gt("Sync again")}
           </Button>
         ) : null}
         {!sync || sync.done ? (
@@ -432,7 +453,7 @@ function ProviderHostSyncContent({
               void matrix.refresh();
             }}
           >
-            Refresh machines
+            {gt("Refresh machines")}
           </Button>
         ) : (
           <Button
@@ -443,10 +464,10 @@ function ProviderHostSyncContent({
               void cancelSync();
             }}
           >
-            Cancel sync
+            {gt("Cancel sync")}
           </Button>
         )}
-        <DialogClose render={<Button size="sm" variant="ghost" />}>Close</DialogClose>
+        <DialogClose render={<Button size="sm" variant="ghost" />}>{gt("Close")}</DialogClose>
       </DialogFooter>
     </DialogPopup>
   );

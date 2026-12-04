@@ -23,6 +23,9 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as NodeSqliteClient from "@goat/shared/nodeSqliteClient";
+import { buildSearchSnippet } from "./threadSearchSnippet.ts";
+
+export { buildSearchSnippet } from "./threadSearchSnippet.ts";
 import {
   messageSearchTokens,
   foldSearchQuery,
@@ -99,7 +102,6 @@ const decodeThreadOpens = Schema.decodeUnknownOption(
   Schema.fromJsonString(OrchestrationV2ThreadOpens),
 );
 
-const SNIPPET_LENGTH = 240;
 // The newest hits read per query. A common word stops here instead of reading
 // every message, so time stays flat as history grows.
 const MESSAGE_HIT_LIMIT = 2000;
@@ -182,37 +184,6 @@ function buildMessageSearch(
 // A thread shows a link as its text, so in-thread find cannot reach a match
 // in the address; messages are matched as they read.
 const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\s]*\)/g;
-
-// Result rows show one line, so the match must sit near the start to be seen.
-const SNIPPET_LEAD = 24;
-
-const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
-
-/**
- * Up to 240 characters starting a few words before the match at `matchStart`,
- * whitespace collapsed, with ellipses where the text was cut. The client finds
- * the highlights again in the result.
- */
-export function buildSearchSnippet(text: string, matchStart: number): string {
-  let start = Math.max(0, matchStart - SNIPPET_LEAD);
-  const wordStart = text.slice(start, matchStart).search(/\s/);
-  if (start > 0 && wordStart !== -1) start += wordStart + 1;
-  // Cut between characters, not inside an emoji's surrogate pair.
-  if (isLowSurrogate(text.charCodeAt(start))) start++;
-  // Collapsing whitespace shortens the text, so read more of it.
-  let rawEnd = Math.min(text.length, start + SNIPPET_LENGTH * 2);
-  if (isLowSurrogate(text.charCodeAt(rawEnd))) rawEnd++;
-  // Emphasis and code marks do not show in a thread either.
-  const shown = text
-    .slice(start, rawEnd)
-    .replace(/\*\*|`+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  let end = Math.min(shown.length, SNIPPET_LENGTH - 2);
-  if (isLowSurrogate(shown.charCodeAt(end))) end--;
-  const cut = end < shown.length || rawEnd < text.length;
-  return `${start > 0 ? "…" : ""}${shown.slice(0, end)}${cut ? "…" : ""}`;
-}
 
 // Filter hidden subagents before the hit limit; JS checks word starts and ranking.
 // Both paths narrow ASCII tokens with Latin-1 and Extended-A/B/Additional accent variants.

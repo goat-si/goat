@@ -83,8 +83,8 @@ export type HostStorageLevel = "ok" | "approaching" | "over" | "critical";
 
 export interface HostStorageMeter {
   readonly bytes: number | null;
-  readonly budgetBytes: number;
-  /** Null when the size is unknown. */
+  readonly budgetBytes: number | null;
+  /** Null until both the size and budget are known. */
   readonly ratio: number | null;
 }
 
@@ -93,7 +93,7 @@ export interface HostStoragePresentation {
   readonly tone: HostHealthTone;
   readonly memory: HostStorageMeter;
   readonly history: HostStorageMeter;
-  /** "History 6.7 GB of 2 GB · memory 12 MB of 100 MB". */
+  /** "History 6.7 GB of 2 GB · memory 12 MB of 256 MB". */
   readonly summary: string;
   /** "84 threads archived, 310 MB, restore on open"; null when none are, or the host predates it. */
   readonly archive: string | null;
@@ -107,10 +107,10 @@ export interface HostStoragePresentation {
   readonly lastResult: string | null;
 }
 
-const meter = (bytes: number | null, budgetBytes: number): HostStorageMeter => ({
+const meter = (bytes: number | null, budgetBytes: number | null): HostStorageMeter => ({
   bytes,
   budgetBytes,
-  ratio: bytes === null ? null : bytes / budgetBytes,
+  ratio: bytes === null || budgetBytes === null ? null : bytes / budgetBytes,
 });
 
 const levelOf = (ratio: number | null, approachingRatio: number): HostStorageLevel =>
@@ -133,14 +133,13 @@ const sizeOf = (label: string, part: HostStorageMeter) =>
   label +
   " " +
   (part.bytes === null ? "unknown" : formatStorageBytes(part.bytes)) +
-  " of " +
-  formatStorageBytes(part.budgetBytes);
+  (part.budgetBytes === null ? "" : " of " + formatStorageBytes(part.budgetBytes));
 
 export function presentHostStorage(
   storage: HostStorageHealth,
   nowMs: number,
 ): HostStoragePresentation {
-  const memory = meter(storage.memoryBytes, MEMORY_STORE_BUDGET_BYTES);
+  const memory = meter(storage.memoryBytes, storage.memoryBudgetBytes ?? null);
   const history = meter(
     storage.historyBytes,
     storage.historyBudgetBytes ?? HOST_HISTORY_BUDGET_BYTES,
@@ -154,8 +153,8 @@ export function presentHostStorage(
       ? null
       : Math.max(0, nowMs - Date.parse(storage.compactingSince));
   let alert: string | null = null;
-  if (level === "over" || level === "critical") {
-    const part = worse === "history" ? history : memory;
+  const part = worse === "history" ? history : memory;
+  if ((level === "over" || level === "critical") && part.budgetBytes !== null) {
     const times = Math.round((part.ratio ?? 0) * 10) / 10;
     alert =
       (worse === "history" ? "Thread history" : "Memory store") +

@@ -115,6 +115,8 @@ export const HostStorageHealth = Schema.Struct({
   databaseBytes: NonNegativeInt,
   /** The memory store's last sample (goat_memory_store_bytes); null before the first one. */
   memoryBytes: Schema.NullOr(NonNegativeInt),
+  /** This host's whole-store memory budget. Older hosts only report usage. */
+  memoryBudgetBytes: Schema.optional(PositiveInt),
   /** Database bytes that are neither memory nor free pages. */
   historyBytes: NonNegativeInt,
   /** That machine's `storageCleanup.historyBudgetBytes`. Older hosts omit it. */

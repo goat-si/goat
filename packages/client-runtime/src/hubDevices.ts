@@ -76,13 +76,6 @@ const CHILD_STEP_LABEL: Record<ChildReadyStep, string> = {
   inference_verified: "Verify a request through Home",
 };
 
-export const CHILD_STEP_OUTCOME_LABEL: Record<ChildSetupStepOutcome, string> = {
-  pending: "Waiting",
-  running: "In progress",
-  succeeded: "Done",
-  failed: "Failed",
-};
-
 /** A button label for the actions a client sends, and guidance text for the rest. */
 const CHILD_NEXT_STEP_LABEL = {
   none: null,
@@ -92,11 +85,6 @@ const CHILD_NEXT_STEP_LABEL = {
   review_settings: "Review this Child's provider settings, then refresh status.",
   update_goat: "Update GOAT on Home and this Child, then refresh status.",
 } as const satisfies Record<ChildReadyNextAction, string | null>;
-
-export const CHILD_SETUP_QUOTA_NOTE =
-  "Setup ends with one small request through Home, using its shared quota.";
-export const CHILD_SETUP_PERMISSION_NOTE =
-  "Managing this device needs permission on the selected Home.";
 
 export interface ChildSetupText {
   readonly reasons: Readonly<Record<ChildSetupReason, string>>;

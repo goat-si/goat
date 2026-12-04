@@ -6,6 +6,7 @@ import {
   formatDateTimeShort,
   formatHourShort,
   formatPercent,
+  createUsageNumberFormatters,
   formatTokens,
   makeWindow,
   usageSourceMessages,
@@ -251,4 +252,13 @@ describe("token formatting", () => {
     expect(formatTokens(999_999_999)).toBe("1B");
     expect(formatTokens(-999_999)).toBe("-1M");
   });
+});
+
+it("formats the same USD amount and token count in the viewer's locale", () => {
+  const de = createUsageNumberFormatters("de");
+  expect(de.formatUsd(1234.5)).toBe(
+    new Intl.NumberFormat("de", { style: "currency", currency: "USD" }).format(1234.5),
+  );
+  expect(de.formatCount(1234)).toBe("1.234");
+  expect(createUsageNumberFormatters("zh").formatTokens(10000)).toBe("1万");
 });
