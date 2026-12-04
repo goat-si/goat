@@ -21,6 +21,7 @@ import { sourceControlClients } from "@goat/client-runtime/source-control-client
 
 import { useEnvironmentScope } from "../../state/session";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { GIT_PULL_UNAVAILABLE_HINT } from "./git/gitPullAvailability";
 import {
   basename,
   getTerminalStatusLabel,
@@ -95,7 +96,7 @@ export function gatePullQuickAction(
   gitPullSupported: boolean,
 ): ReturnType<typeof resolveQuickAction> {
   return action.kind === "run_pull" && !gitPullSupported
-    ? { ...action, disabled: true, hint: "Branch is behind upstream. Pull or rebase in a terminal first." }
+    ? { ...action, disabled: true, hint: GIT_PULL_UNAVAILABLE_HINT }
     : action;
 }
 

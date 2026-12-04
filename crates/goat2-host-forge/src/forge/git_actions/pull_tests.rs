@@ -126,9 +126,11 @@ async fn diverged_refuses_without_moving_head() {
     let error = pull_current_branch(&Git::default(), &work)
         .await
         .unwrap_err();
-    assert!(
-        error.to_string().to_lowercase().contains("fast-forward"),
-        "{error}"
+    // v1 GitVcsDriverCore.ts:2491-2500 + gitRemoteParsing.ts:71-105 @ 064e2b2814d: a refused
+    // fast-forward is not one of fetchFailureDetail's cases, so v1 answers "git pull failed".
+    assert_eq!(
+        error,
+        GitActionError::GitFailed("git pull failed".to_owned())
     );
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), before);
 }
@@ -165,9 +167,10 @@ async fn local_overwrite_is_refused_without_touching_tree() {
     let error = pull_current_branch(&Git::default(), &work)
         .await
         .unwrap_err();
-    assert!(
-        error.to_string().to_lowercase().contains("local"),
-        "{error}"
+    // v1 as above: "would be overwritten by merge" also falls through to "git pull failed".
+    assert_eq!(
+        error,
+        GitActionError::GitFailed("git pull failed".to_owned())
     );
     assert_eq!(
         std::fs::read_to_string(work.join("file")).unwrap(),
