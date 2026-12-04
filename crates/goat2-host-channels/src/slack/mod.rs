@@ -3,12 +3,18 @@
 //! lifecycle hooks.
 
 pub mod auth;
+pub mod chunk;
 pub mod config_store;
+pub mod conversations;
 pub mod dedup;
 pub mod lease;
 pub mod outbox;
 #[cfg(test)]
+mod safety_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_support;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,9 +37,11 @@ use self::auth::{
     validate_bot_bindings,
 };
 use self::config_store::{PersistedSlackConnection, SlackConfigStore, SlackConfigStoreError};
-use self::dedup::{DedupMatchKind, DedupOutcome, SlackDedupError, SlackDedupStore};
+use self::dedup::{DedupMatchKind, SlackDedupError, SlackDedupStore};
 use self::lease::{LeaseError, SlackLeaseBackend, SlackLeaseCoordinator};
 use self::outbox::{OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxError, SlackOutboxLedger};
+
+pub use self::chunk::{SLACK_CHUNK_UTF16_UNITS, chunk_slack_text};
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 pub(super) const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
@@ -158,6 +166,20 @@ impl std::fmt::Debug for SlackCredentialsUpdate {
 }
 
 /// Configuration request for creating or updating a Slack connection.
+/// Tokens for one Socket Mode bridge start. [std::fmt::Debug] never prints them.
+#[derive(Clone)]
+pub struct SlackSocketCredentials {
+    pub app_token: String,
+    pub bot_token: String,
+}
+
+impl std::fmt::Debug for SlackSocketCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SlackSocketCredentials(<redacted>)")
+    }
+}
+
+/// Configuration request for creating or updating a Slack connection.
 #[derive(Debug, Clone)]
 pub struct SlackConfigureRequest {
     pub connection_id: String,
@@ -185,6 +207,10 @@ pub struct SlackInboundEvent {
     /// Explicit DM flag derived from Slack's `surface === "dm"` / `channel_type === "im"`.
     pub is_direct_message: bool,
     pub user_id: String,
+    /// Slack `bot_id` of the message author, when a bot or app posted it.
+    pub bot_id: Option<String>,
+    /// Slack `app_id` of the message author, when an app posted it.
+    pub app_id: Option<String>,
     pub thread_ts: Option<String>,
     pub message_ts: String,
     pub reply_broadcast: bool,
@@ -202,6 +228,18 @@ pub struct AcceptedSlackInput {
     pub linked: bool,
     pub effective_runtime_mode: RuntimeMode,
     pub bound_bot_id: Option<BotId>,
+    /// Keys the host records with [SlackChannelManager::commit_admitted] once the input is on disk.
+    pub dedup_keys: SlackDedupKeys,
+}
+
+/// Inbound dedup keys of one admitted Slack message: recorded only after the host committed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackDedupKeys {
+    pub connection_id: String,
+    pub event_id: Option<String>,
+    pub client_msg_id: Option<String>,
+    /// `team_id:channel_id:message_ts`.
+    pub message_key: Option<String>,
 }
 
 /// Outcome of ingesting one inbound Slack event.
@@ -225,6 +263,9 @@ pub enum SlackIngestOutcome {
     RejectedStaleLease {
         error: LeaseError,
     },
+    /// The bot's own message (its user, any `bot_id`, or any `app_id`) echoed back: ignored, and
+    /// nothing is recorded.
+    OwnMessage,
 }
 
 /// Verified Slack workspace and bot identity returned by [`SlackTokenVerifier::verify`].
@@ -269,6 +310,11 @@ pub enum SlackDeliveryResult {
     },
     PermanentError {
         code: String,
+        message: String,
+    },
+    /// The send may have reached Slack (timeout or dropped connection after the request left):
+    /// recorded as ambiguous and never sent again.
+    Ambiguous {
         message: String,
     },
 }
@@ -830,7 +876,7 @@ impl SlackChannelManager {
                 let post_acquire = (|| -> Result<SlackConnectionConfig, SlackManagerError> {
                     self.outbox
                         .advance_lease_fence(connection_id, lease.lease_seq)?;
-                    let _ = self.outbox.requeue_stale_in_flight(
+                    let _ = self.outbox.mark_stale_in_flight_ambiguous(
                         connection_id,
                         lease.lease_seq,
                         now_ms,
@@ -1054,6 +1100,46 @@ impl SlackChannelManager {
         })
     }
 
+    /// The two tokens the Socket Mode bridge needs, read from the write-only secret store. Only
+    /// the host's bridge start uses this; the value never reaches a reply, a log or an error.
+    pub fn socket_credentials(
+        &self,
+        connection_id: &str,
+    ) -> Result<SlackSocketCredentials, SlackManagerError> {
+        self.ensure_required_credentials(connection_id)?;
+        let app_token = self
+            .get_secret_string(&app_token_secret_name(connection_id))?
+            .ok_or_else(|| SlackManagerError::MissingCredentials {
+                connection_id: connection_id.to_owned(),
+                missing: "app_token",
+            })?;
+        let bot_token = self
+            .get_secret_string(&bot_token_secret_name(connection_id))?
+            .ok_or_else(|| SlackManagerError::MissingCredentials {
+                connection_id: connection_id.to_owned(),
+                missing: "bot_token",
+            })?;
+        Ok(SlackSocketCredentials {
+            app_token,
+            bot_token,
+        })
+    }
+
+    /// Redacts `raw` against this connection's stored secrets and every Slack token form.
+    pub fn redact_error(&self, connection_id: &str, raw: &str) -> String {
+        self.redact_for_connection(connection_id, raw)
+    }
+
+    /// Records a redacted error under `status` (for example `Reconnecting` after the bridge dropped).
+    pub fn record_error_status(
+        &self,
+        connection_id: &str,
+        status: SlackConnectionStatus,
+        raw_error: &str,
+    ) -> Result<String, SlackManagerError> {
+        self.record_error_with_status(connection_id, status, raw_error)
+    }
+
     /// Records a redacted error against `connection_id` (useful for Socket Mode transport errors).
     pub fn record_error(
         &self,
@@ -1074,6 +1160,41 @@ impl SlackChannelManager {
         event: SlackInboundEvent,
         now_ms: u64,
     ) -> Result<SlackIngestOutcome, SlackManagerError> {
+        let outcome = self.admit_event(event, now_ms)?;
+        if let SlackIngestOutcome::Accepted(accepted) = &outcome {
+            self.commit_admitted(&accepted.dedup_keys, now_ms)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Records the dedup keys of an input the host has committed to its log. Until this runs, a
+    /// redelivery of the same Slack message is admitted again (the host's own input id keeps the
+    /// log from taking it twice).
+    pub fn commit_admitted(
+        &self,
+        keys: &SlackDedupKeys,
+        now_ms: u64,
+    ) -> Result<(), SlackManagerError> {
+        if keys.event_id.is_none() && keys.client_msg_id.is_none() && keys.message_key.is_none() {
+            return Ok(());
+        }
+        self.dedup.check_and_record_with_message_key(
+            &keys.connection_id,
+            keys.event_id.as_deref(),
+            keys.client_msg_id.as_deref(),
+            keys.message_key.as_deref(),
+            now_ms,
+        )?;
+        Ok(())
+    }
+
+    /// [Self::ingest_event] without recording dedup keys for an accepted message: the host
+    /// commits them with [Self::commit_admitted] after the input is on disk.
+    pub fn admit_event(
+        &self,
+        event: SlackInboundEvent,
+        now_ms: u64,
+    ) -> Result<SlackIngestOutcome, SlackManagerError> {
         let cfg = self
             .get_connection(&event.connection_id, now_ms)?
             .ok_or_else(|| SlackManagerError::ConnectionNotFound(event.connection_id.clone()))?;
@@ -1086,6 +1207,12 @@ impl SlackChannelManager {
             now_ms,
         ) {
             return Ok(SlackIngestOutcome::RejectedStaleLease { error });
+        }
+
+        // 1b. The bot's own messages (and any bot or app post) never become input: this is the
+        // loop guard behind the engine-helper's routing filter.
+        if is_own_or_app_message(&cfg, &event) {
+            return Ok(SlackIngestOutcome::OwnMessage);
         }
 
         let message_key =
@@ -1213,18 +1340,17 @@ impl SlackChannelManager {
                 ),
             };
 
-        // 3. Atomic 24-hour multi-key deduplication (event_id + client_msg_id + team:channel:ts).
-        match self.dedup.check_and_record_with_message_key(
+        // 3. 24-hour multi-key deduplication (event_id + client_msg_id + team:channel:ts). Only
+        // checked here: the keys are recorded by [Self::commit_admitted] once the host has the
+        // input on disk, so a failed handoff never drops Slack's redelivery.
+        if let Some(matched_by) = self.dedup.check_duplicate(
             &event.connection_id,
             event.event_id.as_deref(),
             event.client_msg_id.as_deref(),
             message_key.as_deref(),
             now_ms,
         )? {
-            DedupOutcome::Duplicate { matched_by } => {
-                return Ok(SlackIngestOutcome::Duplicate { matched_by });
-            }
-            DedupOutcome::Admitted => {}
+            return Ok(SlackIngestOutcome::Duplicate { matched_by });
         }
 
         // 4. Emit validated InputSource::Slack + AcceptedSlackInput.
@@ -1233,6 +1359,12 @@ impl SlackChannelManager {
             thread_ts: event.thread_ts.clone(),
             team_id: Some(event.team_id.clone()),
             reply_broadcast: event.reply_broadcast,
+        };
+        let dedup_keys = SlackDedupKeys {
+            connection_id: event.connection_id.clone(),
+            event_id: event.event_id.clone(),
+            client_msg_id: event.client_msg_id.clone(),
+            message_key: message_key.clone(),
         };
         let input_source = InputSource::Slack {
             connection_id: event.connection_id.clone(),
@@ -1251,10 +1383,12 @@ impl SlackChannelManager {
             linked,
             effective_runtime_mode,
             bound_bot_id,
+            dedup_keys,
         })))
     }
 
-    /// Fence-checked idempotent enqueue of an outbound Slack reply into the durable outbox ledger.
+    /// Fence-checked idempotent enqueue of an outbound Slack reply into the durable outbox ledger,
+    /// one row per chunk of at most [SLACK_CHUNK_UTF16_UNITS] (keys `<key>`, `<key>#1`, ...).
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_reply(
         &self,
@@ -1265,22 +1399,32 @@ impl SlackChannelManager {
         reply_address: ReplyAddress,
         text: impl Into<String>,
         now_ms: u64,
-    ) -> Result<OutboxEnqueueOutcome, SlackManagerError> {
+    ) -> Result<Vec<OutboxEnqueueOutcome>, SlackManagerError> {
         self.ensure_exists(connection_id)?;
         self.leases
             .verify_fence(connection_id, holder_machine_id, lease_seq, now_ms)?;
-        let outcome = self.outbox.enqueue(
-            OutboxEnqueueRequest {
-                connection_id: connection_id.to_owned(),
-                idempotency_key: idempotency_key.into(),
-                lease_seq,
-                reply_address,
-                text: text.into(),
-                max_attempts: None,
-            },
-            now_ms,
-        )?;
-        Ok(outcome)
+        let key = idempotency_key.into();
+        let text = text.into();
+        let mut outcomes = Vec::new();
+        for (index, chunk) in chunk_slack_text(&text).into_iter().enumerate() {
+            let idempotency_key = if index == 0 {
+                key.clone()
+            } else {
+                format!("{key}#{index}")
+            };
+            outcomes.push(self.outbox.enqueue(
+                OutboxEnqueueRequest {
+                    connection_id: connection_id.to_owned(),
+                    idempotency_key,
+                    lease_seq,
+                    reply_address: reply_address.clone(),
+                    text: chunk,
+                    max_attempts: None,
+                },
+                now_ms,
+            )?);
+        }
+        Ok(outcomes)
     }
 
     /// Claims and flushes up to `limit` due outbox entries using `deliver`, enforcing lease fencing
@@ -1324,28 +1468,26 @@ impl SlackChannelManager {
         F: FnMut(&SlackOutboxEntry) -> SlackDeliveryResult,
     {
         self.ensure_exists(connection_id)?;
-        let claim_now = clock();
-        self.leases
-            .verify_fence(connection_id, holder_machine_id, lease_seq, claim_now)?;
-
-        let claimed = self
-            .outbox
-            .claim_due(connection_id, lease_seq, claim_now, limit)?;
         let secrets = self.connection_secret_values(connection_id);
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        let mut results = Vec::with_capacity(claimed.len());
+        let mut results = Vec::new();
 
-        for entry in claimed {
-            // Re-check fence with a fresh timestamp right before emitting to Slack in case the
-            // lease expired or was superseded during an earlier delivery call.
-            let pre_deliver_now = clock();
-            self.leases.verify_fence(
-                connection_id,
-                holder_machine_id,
-                lease_seq,
-                pre_deliver_now,
-            )?;
-
+        // One row is claimed right before it is sent: a stop (lease loss, error, crash) between
+        // sends leaves the rows not yet sent pending, and only the row in the sender's hands can
+        // become ambiguous.
+        for _ in 0..limit {
+            let claim_now = clock();
+            self.leases
+                .verify_fence(connection_id, holder_machine_id, lease_seq, claim_now)?;
+            let Some(entry) = self
+                .outbox
+                .claim_due(connection_id, lease_seq, claim_now, 1)?
+                .pop()
+            else {
+                break;
+            };
+            // The fence was checked with a fresh timestamp just before this claim, so a lease
+            // that expired during an earlier send stops the batch before this row is taken.
             let delivery = deliver(&entry);
             let outcome_now = clock();
             let updated = match delivery {
@@ -1370,6 +1512,22 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         "retryable_delivery_error",
+                        Some(entry.reply_address.channel_id.clone()),
+                        outcome_now,
+                    );
+                    updated
+                }
+                SlackDeliveryResult::Ambiguous { message } => {
+                    let updated = self.outbox.mark_ambiguous(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &message,
+                        &secret_refs,
+                        outcome_now,
+                    )?;
+                    self.record_delivery_error(
+                        connection_id,
+                        "ambiguous",
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1651,6 +1809,16 @@ pub fn parse_dm_link_code(text: &str) -> Option<&str> {
         return None;
     }
     Some(code)
+}
+
+fn is_own_or_app_message(cfg: &SlackConnectionConfig, event: &SlackInboundEvent) -> bool {
+    let present = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let own_user = cfg
+        .bot_user_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|bot| !bot.is_empty() && bot == event.user_id.trim());
+    own_user || present(&event.bot_id) || present(&event.app_id)
 }
 
 fn build_message_dedup_key(team_id: &str, channel_id: &str, message_ts: &str) -> Option<String> {

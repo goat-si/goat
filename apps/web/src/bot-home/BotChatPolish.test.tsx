@@ -283,6 +283,9 @@ describe("BotChat document preview and in-place viewer (RM-08)", () => {
     expect(viewer?.getAttribute("aria-label")).toBe("Quarterly report");
     expect(viewer?.querySelector("[data-bot-document-body] table")).not.toBeNull();
     expect(document.activeElement?.closest("[data-bot-document-viewer]")).toBe(viewer);
+    // The covered timeline leaves the tab order while the document is open; the composer stays reachable.
+    expect(host.querySelector("[data-bot-timeline]")?.closest("[inert]")).not.toBeNull();
+    expect(host.querySelector('[data-goat2-composer] [role="textbox"]')?.closest("[inert]")).toBeNull();
     // The composer stays under the document so the person can keep asking about it.
     expect(host.querySelector('[data-goat2-composer] [role="textbox"]')).not.toBeNull();
 
@@ -299,11 +302,21 @@ describe("BotChat document preview and in-place viewer (RM-08)", () => {
     expect(sentTexts(transport).at(-1)?.startsWith("> # Quarterly report\n>\n> ## Summary")).toBe(true);
     expect(sentTexts(transport).at(-1)?.endsWith("\n\nWhat changed?")).toBe(true);
 
+    // Focus returns only after the timeline is no longer inert (browsers refuse focus inside inert content).
+    const focusInert: boolean[] = [];
+    const origFocus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      if (this.hasAttribute("data-bot-doc-open")) focusInert.push(this.closest("[inert]") !== null);
+      origFocus.call(this, options);
+    };
+    teardown.push(() => { HTMLElement.prototype.focus = origFocus; });
     act(() => {
       host.querySelector("[data-bot-document-viewer]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     expect(host.querySelector("[data-bot-document-viewer]")).toBeNull();
+    expect(focusInert).toEqual([false]);
     expect(document.activeElement?.hasAttribute("data-bot-doc-open")).toBe(true);
+    expect(host.querySelector("[data-bot-timeline]")?.closest("[inert]")).toBeNull();
   });
 
   it("shows no document card on a short answer and the close button closes the viewer", async () => {

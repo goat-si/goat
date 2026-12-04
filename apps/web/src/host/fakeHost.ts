@@ -1315,10 +1315,10 @@ export class FakeHost implements Transport {
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
-    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
-    // workspace search (P3-F).
+    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S),
+    // locate_thread and workspace search (P3-F).
     if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
-      || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
+      || frame.type === "locate_thread" || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -1662,6 +1662,7 @@ export class FakeHost implements Transport {
       case "git_create_branch":
       case "git_checkout_branch":
       case "git_init":
+      case "publish_repository":
       case "git_delete_branch":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "pull_request_list": {
@@ -1869,6 +1870,9 @@ export class FakeHost implements Transport {
         if (frame.limit !== undefined && (frame.limit < 1 || frame.limit > 50)) return this.fail("invalid_request", "limit must be 1 to 50");
         return this.ok({ searchThreads: searchFakeThreads(Object.values(this.world.threads), frame) });
       }
+      case "locate_thread":
+        // The demo is one machine: a thread is here or nowhere (goat2-host ws/locate_thread.rs asks linked machines).
+        return this.ok({ threadLocation: { threadId: frame.threadId, outcome: this.world.threads[frame.threadId] ? "local" : "not_found" } });
       case "send_input": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -2725,6 +2729,9 @@ export class FakeHost implements Transport {
         this.managedSecrets.splice(idx, 1);
         return this.ok({ revokedSecretId: frame.id });
       }
+      case "slack_channel":
+        // The demo host never advertises host_status.slackChannel, so the web never sends this.
+        return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
       case "import_from_dev": {
         if (this.devImportStatus === null || !this.devImportStatus.available) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

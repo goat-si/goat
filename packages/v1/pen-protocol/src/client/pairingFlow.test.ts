@@ -27,6 +27,7 @@ const qr: PairQr = {
   secret: fromHex("55".repeat(32)),
   expiresAt: 1_800_000_300,
   relays: ["wss://pen-relay.pos090001.workers.dev"],
+  direct: [],
 };
 const HASH = fromHex("27c06c9f262b5b3332ee9a05d0cd0f32b5ec535643db53883fb561249381ad17");
 const CODE = pairingCode(pairingSas(HASH));

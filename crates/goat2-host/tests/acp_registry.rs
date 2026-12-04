@@ -230,6 +230,7 @@ fn refresh(instance: Option<&str>) -> ClientFrame {
         client_request_id: key(),
         instance_id: instance.map(Into::into),
         refresh_models: None,
+        machine: None,
     }
 }
 
@@ -262,6 +263,7 @@ fn add_agent(agent_id: &str) -> ClientFrame {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     }
 }
 
@@ -308,6 +310,7 @@ fn add_agent_with_env(agent_id: &str, environment: &[(&str, &str)]) -> ClientFra
                 sensitive: Some(true),
             })
             .collect(),
+        machine: None,
     }
 }
 
@@ -2074,6 +2077,7 @@ async fn an_instance_keeps_its_driver_and_agent() {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     };
     command(&s.host, codex(Some("stray"), true)).await;
     command(&s.host, codex(None, false)).await;

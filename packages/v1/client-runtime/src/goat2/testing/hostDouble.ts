@@ -6,6 +6,7 @@ type WithoutSubId<T> = T extends { subId: string } ? Omit<T, "subId"> : T extend
 type SubType =
   | "subscribe_cards"
   | "subscribe_fleet"
+  | "subscribe_fleet_summary"
   | "subscribe_thread"
   | "subscribe_projects"
   | "subscribe_inbox"
@@ -36,6 +37,10 @@ const resolveSubscription = (
   switch (frame.type) {
     case "subscribe_fleet": {
       const entry = subs?.subscribe_fleet;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_fleet_summary": {
+      const entry = subs?.subscribe_fleet_summary;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
     case "subscribe_cards": {
@@ -133,6 +138,7 @@ export function makeHostDouble(options: Options = {}) {
       } else if (
         frame.type === "subscribe_cards" ||
         frame.type === "subscribe_fleet" ||
+        frame.type === "subscribe_fleet_summary" ||
         frame.type === "subscribe_thread" ||
         frame.type === "subscribe_projects" ||
         frame.type === "subscribe_inbox" ||
@@ -158,6 +164,13 @@ export function makeHostDouble(options: Options = {}) {
             code: "not_available",
             message: "this feed is not available yet",
           });
+        } else if (
+          frame.type === "subscribe_fleet_summary" &&
+          !pushedInOnSend &&
+          !options.subscriptions?.subscribe_fleet_summary
+        ) {
+          // A host whose fleet feed is off refuses both fleet feeds (goat2-host-ws fleet_summary "not_available").
+          push({ type: "error", subId: frame.subId, code: "not_available", message: "the fleet feed is off" });
         } else if (
           frame.type === "subscribe_usage" &&
           !pushedInOnSend &&

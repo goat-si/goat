@@ -1,0 +1,48 @@
+# Lane goat2_p0_send_gate: PRD P0-01.8 engine half (memory pause fenced at every provider send)
+
+GOAT 1 #3973. The run-lifecycle lane (`goat2_p0_run_lifecycle_memory`, cc-01) closes the actor's windows: it checks
+`memory_send_allowed` (policy generation, memory on, thread ceiling) right before `factory.start` and
+`start_turn` / `start_continuation`. This lane closes the windows inside the engines, between those calls and the
+real provider write (Codex queues `turn/start` and writes it from a spawned task; Claude, ACP and the SDK helpers
+have their own queues).
+
+## Design (coordinator-approved 2026-12-04)
+
+- `goat2-engine-api`: `SendGate` (`acquire() -> Result<SendPermit, SendRefused>`), additive
+  `EngineFactory::start_gated`, `EngineSession::start_turn_gated` / `start_continuation_gated` (default: ignore the
+  gate, today's behaviour; methods instead of `SessionSpec` / `TurnSettings` fields so 150 struct literals in other
+  lanes' crates do not change). A refusal is known to have sent nothing: `TurnStartResult::Declined` /
+  `EngineError::NotAllowed` with `SEND_REFUSED_MEMORY_WITHDRAWN`; the engine never retries the write itself.
+- `goat2-host-memory`: `send_fence` (tokio `RwLock`): a write that carries memory holds it shared across the write
+  and its flush only; turning memory off holds it exclusively around storing the setting and moving the policy
+  generation, bounded by `SEND_FENCE_PAUSE_BOUND` (5 s) so a stuck write cannot stop the change.
+- `goat2-host-core`: `MemorySendGate` re-runs `memory_send_allowed` under the fence; the actor passes it whenever the
+  session's instructions or the turn's input carry memory, and on a refusal sends again without the memory (nothing
+  reached the provider, so this is not a resend).
+
+- Fail-open guard (coordinator): `EngineFactory::send_gate_support` / `EngineSession::send_gate_support` (default
+  false). The actor passes a gate only where it is true and keeps its own check for every engine;
+  `production_engines_declare_their_send_gate_support` (`goat2-host-core` `core/actor.rs`) lists every production
+  driver's value, and each per-engine slice flips its entry red-first.
+
+## Engines still ungated (actor-side check only)
+
+codex, claudeAgent, antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: all of them until their
+slices below land. The fake engine (tests) is the only gated one in the contract slice.
+
+## Limit
+
+For engines that hand the write to a child process (the Cursor/OpenCode/Muse helper, the Claude and Pi CLIs) the
+fence covers the host-to-child handoff (stdin record, launch arguments), not the child's own network send to the
+provider. A child that buffers a prompt it already received may still send it after a pause.
+
+## Slices
+
+| Slice | Branch | Scope | Desk |
+|---|---|---|---|
+| Contract + fence + host wiring | `goat2_p0_send_gate` | engine-api, host-memory, host-engines fake, host-core actor/commands | A |
+| Codex | next | `turn/start` transport writer, `thread/start` / `thread/resume` | B |
+| Claude | next | stdin writer, `--append-system-prompt` spawn | B |
+| ACP | next | outgoing sink: `session/prompt`, `session/new` / `load` / `resume` | B |
+| SDK helper | next | `jsonl.rs` after the stdin lock | B |
+| Pi | next | spawn and JSONL prompt | B |

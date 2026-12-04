@@ -528,7 +528,8 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(table).not.toBeNull();
     const rowgroups = table?.querySelectorAll(':scope > [role="rowgroup"]') ?? [];
     expect(rowgroups.length).toBe(2);
-    expect(rowgroups[0]?.querySelectorAll('[role="columnheader"]').length).toBe(7);
+    // Machine, Running, Load, Memory, Disk, Version, Providers, Relay, actions.
+    expect(rowgroups[0]?.querySelectorAll('[role="columnheader"]').length).toBe(9);
     expect(rowgroups[1]?.querySelectorAll('[role="row"]').length).toBe(1);
 
     act(() => setWebLocaleForTest("ko"));

@@ -1479,6 +1479,415 @@ async fn a_late_turn_start_answer_stops_that_turn() {
     finish(h).await;
 }
 
+/// P0-03.2 (v1 #3444): a turn Codex starts after GOAT already settled its start (here the
+/// turn/start answer came after its deadline, so the run ended Unknown) is interrupted; when
+/// Codex accepts the interrupt and the turn keeps running, GOAT ends the process after the stop
+/// grace, as it does for a stopped turn it owns. Nothing else would stop that turn: the thread
+/// is idle, so no Stop reaches it, and only a next start's guard would notice it.
+#[tokio::test]
+async fn a_late_turn_that_ignores_its_interrupt_ends_the_process_after_the_stop_grace() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    // Codex accepts the interrupt, but the turn keeps running and never completes.
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    entries.push(emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
+    entries.push(emit(json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": "late-turn", "itemId": "old-msg", "delta": "still here"}})));
+    let t = synthetic("late-start-ignores-interrupt", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    // The grace counts from the late answer, which the running fake sends, so no fixed sleep
+    // decides this: wait (bounded by next()'s 10 s) for the process to be ended.
+    let reason = loop {
+        match next(&mut h).await {
+            EngineEvent::Exited { reason } => break reason,
+            EngineEvent::TurnFinished { .. } | EngineEvent::TurnStarted { .. } => {
+                panic!("the late turn never belonged to a run")
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(
+        reason,
+        "the stop did not finish within the grace period; GOAT ended the Codex process"
+    );
+}
+
+/// P0-03.2: a late turn that ends after its interrupt clears its stop grace; the process stays.
+#[tokio::test]
+async fn a_late_turn_that_ends_after_its_interrupt_keeps_the_process() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
+    entries.push(emit(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": late("interrupted")}})));
+    // Readiness: the completion above reached the driver before this marker.
+    entries.push(marker(7));
+    let t = synthetic("late-start-ends", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    until_marker(&mut h).await;
+    // Three graces after the completion: no stop-timer exit.
+    let quiet = tokio::time::timeout(Duration::from_millis(1200), async {
+        loop {
+            if let EngineEvent::Exited { reason } = next(&mut h).await {
+                return reason;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "no stop-timer exit: {quiet:?}");
+    finish(h).await;
+}
+
+/// Review r1 P1: a late turn that already ended before its delayed turn/start answer came is
+/// not stopped again and arms no stop grace, so nothing can end the process for it later.
+#[tokio::test]
+async fn a_late_answer_for_a_turn_that_already_ended_stops_nothing() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(emit(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": late("completed")}})));
+    entries.push(emit(
+        json!({"id": 4, "result": {"turn": late("completed")}}),
+    ));
+    // Readiness: the answer above reached the driver before this marker.
+    entries.push(marker(7));
+    let t = synthetic("late-answer-after-end", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(300);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    until_marker(&mut h).await;
+    // Three graces after the answer: no stop-timer exit, and the fake saw no turn/interrupt.
+    let quiet = tokio::time::timeout(Duration::from_millis(900), async {
+        loop {
+            if let EngineEvent::Exited { reason } = next(&mut h).await {
+                return reason;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "no stop-timer exit: {quiet:?}");
+    finish(h).await;
+}
+
+/// Review r1 P1: a late answer that comes while a newer start is out waits for that start; the
+/// start is declined (it does not adopt the turn), so the late turn is stopped and, still
+/// running after the grace, ends the process.
+#[tokio::test]
+async fn a_late_turn_a_newer_start_does_not_adopt_is_stopped_after_that_start() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let template = match &t.entries[8] {
+        Entry::ExpectOutbound { frame, .. } => frame.clone(),
+        _ => panic!("entry 8 is turn/start"),
+    };
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    // Run-2's start: its config/read and turn/start go out; run-1's late answer comes before
+    // run-2's answer, which declines.
+    let mut second = later_turn(&template, 6, &thread, "unused");
+    second.truncate(3);
+    entries.extend(second);
+    entries.push(emit(
+        json!({"id": 4, "result": {"turn": late("inProgress")}}),
+    ));
+    entries.push(emit(
+        json!({"id": 6, "error": {"code": -32600, "message": "not now"}}),
+    ));
+    entries.push(expect(json!({"id": 7, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 7, "result": {}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
+    let t = synthetic("late-answer-during-newer-start", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let first = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings_for(RuntimeMode::ApprovalRequired, "run-1"),
+        )
+        .await;
+    assert!(
+        matches!(first, TurnStartResult::Unknown { .. }),
+        "{first:?}"
+    );
+    let second = h
+        .session
+        .start_turn(
+            input("goat-input-2", "second"),
+            &settings_for(RuntimeMode::ApprovalRequired, "run-2"),
+        )
+        .await;
+    assert!(
+        matches!(second, TurnStartResult::Declined { .. }),
+        "{second:?}"
+    );
+    let reason = loop {
+        match next(&mut h).await {
+            EngineEvent::Exited { reason } => break reason,
+            EngineEvent::TurnFinished { .. } | EngineEvent::TurnStarted { .. } => {
+                panic!("the late turn never belonged to a run")
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(
+        reason,
+        "the stop did not finish within the grace period; GOAT ended the Codex process"
+    );
+}
+
+/// Review r2 P1: Codex reports the thread active after the late answer but never names the
+/// turn (no turn/started): the late turn is the only one that can be running, so it is bounded.
+#[tokio::test]
+async fn a_late_turn_codex_never_names_ends_the_process_when_the_thread_stays_active() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    entries.push(emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})));
+    let t = synthetic("late-start-active-unnamed", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    let reason = loop {
+        if let EngineEvent::Exited { reason } = next(&mut h).await {
+            break reason;
+        }
+    };
+    assert_eq!(
+        reason,
+        "the stop did not finish within the grace period; GOAT ended the Codex process"
+    );
+}
+
+/// Review r2: a late turn with no sign of running (the thread idle) is not ended at its
+/// deadline; it is checked again, and once Codex starts it and it outlives the grace, the
+/// process is ended. The second marker comes only after the turn starts (well past the first
+/// deadline), so an early end would never deliver it.
+#[tokio::test]
+async fn a_late_turn_that_starts_after_its_first_deadline_is_still_bounded() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    entries.push(marker(7));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}}),
+        after_ms: Some(900),
+    });
+    entries.push(marker(8));
+    let t = synthetic("late-start-queued", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    let mut markers = 0;
+    let reason = loop {
+        match next(&mut h).await {
+            EngineEvent::ProviderUsage { .. } => markers += 1,
+            EngineEvent::Exited { reason } => break reason,
+            _ => {}
+        }
+    };
+    assert_eq!(markers, 2, "ended before the late turn started");
+    assert_eq!(
+        reason,
+        "the stop did not finish within the grace period; GOAT ended the Codex process"
+    );
+}
+
 #[tokio::test]
 async fn idle_process_stops() {
     let t = load("codex-0.167.0/basic.json");
@@ -3928,6 +4337,258 @@ fn goal_pause(rpc: u64, thread: &str) -> Vec<Entry> {
     ]
 }
 
+fn startup_goal_read(thread: &str, id: u64) -> Entry {
+    Entry::ExpectOutbound {
+        label: Some("startup-goal-read".into()),
+        frame: json!({"id":id, "method":"thread/goal/get", "params":{"threadId":thread}}),
+        wildcards: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn goal_start_read_publishes_an_existing_goal() {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(
+        &recording,
+        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    entries.push(startup_goal_read(&thread, 901));
+    entries.push(emit(json!({"id":901,"result":{"goal":{"objective":"Start", "status":"paused", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}}})));
+    let mut h = start(
+        &synthetic("goal-start-read", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let seen = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(EngineEvent::GoalUpdated { goal: Some(goal) }) if goal.objective == "Start" && goal.status == goat2_contracts::ProviderGoalStatus::Paused)
+    );
+    h.session.shutdown().await;
+    until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+async fn goal_resume_read_reconciles_present_and_absent_goals() {
+    for present in [true, false] {
+        let recording = load("codex-0.167.0/resume.json");
+        let thread = recorded_thread(&recording);
+        let mut entries = entries_until(
+            &recording,
+            |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+        );
+        entries.push(startup_goal_read(&thread, 901));
+        let goal = if present {
+            json!({"objective":"Restore", "status":"paused", "tokenBudget":null, "tokensUsed":4, "timeUsedSeconds":2})
+        } else {
+            Value::Null
+        };
+        entries.push(emit(json!({"id":901, "result":{"goal":goal}})));
+        let mut h = start(
+            &synthetic("goal-resume-reconcile", entries),
+            RuntimeMode::ApprovalRequired,
+            Some(&thread),
+            |_| {},
+        )
+        .await;
+        let events = until(&mut h, |event| {
+            matches!(event, EngineEvent::GoalUpdated { .. })
+        })
+        .await;
+        assert!(
+            matches!(events.last(), Some(EngineEvent::GoalUpdated { goal }) if goal.as_ref().map(|g| g.objective.as_str()) == present.then_some("Restore"))
+        );
+        h.session.shutdown().await;
+        until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await;
+    }
+}
+
+#[tokio::test]
+async fn goal_resume_notification_wins_over_stale_goal_read() {
+    let recording = load("codex-0.167.0/resume.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(
+        &recording,
+        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    entries.push(startup_goal_read(&thread, 901));
+    entries.push(goal_updated(&thread, "active"));
+    entries.push(emit(json!({"id":901, "result":{"goal":{"objective":"stale", "status":"paused", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}}})));
+    entries.push(expect(
+        json!({"id":902, "method":"thread/goal/get", "params":{"threadId":thread}}),
+    ));
+    entries.push(emit(json!({"id":902, "result":{"goal":{"objective":"keep going", "status":"active", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}}})));
+    let mut h = start(
+        &synthetic("goal-resume-race", entries),
+        RuntimeMode::ApprovalRequired,
+        Some(&thread),
+        |_| {},
+    )
+    .await;
+    let mut seen = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { .. })
+    })
+    .await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goal-barrier", "/goal"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    seen.extend(until(&mut h, is_finished).await);
+    h.session.shutdown().await;
+    seen.extend(until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await);
+    let goals: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::GoalUpdated { goal: Some(goal) } => Some(goal),
+            _ => None,
+        })
+        .collect();
+    assert!(!goals.is_empty());
+    assert!(
+        goals.iter().all(|goal| goal.objective == "keep going"
+            && goal.status == goat2_contracts::ProviderGoalStatus::Active),
+        "{goals:?}"
+    );
+}
+
+#[tokio::test]
+async fn goal_resume_unsupported_read_does_not_clear_a_notification() {
+    let recording = load("codex-0.167.0/resume.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(
+        &recording,
+        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    entries.push(startup_goal_read(&thread, 901));
+    entries.push(emit(
+        json!({"id":901, "error":{"code":-32601,"message":"Method not found"}}),
+    ));
+    entries.push(goal_updated(&thread, "active"));
+    let mut h = start(
+        &synthetic("goal-resume-unsupported", entries),
+        RuntimeMode::ApprovalRequired,
+        Some(&thread),
+        |_| {},
+    )
+    .await;
+    let mut seen = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { goal: Some(_) })
+    })
+    .await;
+    h.session.shutdown().await;
+    seen.extend(until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await);
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, EngineEvent::GoalUpdated { goal: None }))
+    );
+}
+
+#[tokio::test]
+async fn goal_notifications_map_deduplicate_and_clear() {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    entries.push(goal_updated(&thread, "usageLimited"));
+    entries.push(goal_updated(&thread, "usageLimited"));
+    entries.push(emit(
+        json!({"method":"thread/goal/cleared", "params":{"threadId":thread}}),
+    ));
+    entries.push(marker(1));
+    let mut h = start(
+        &synthetic("goal-project-notifications", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let events = until_marker(&mut h).await;
+    let goals: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::GoalUpdated { goal } => Some(goal.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(goals.len(), 2);
+    assert_eq!(
+        goals[0].as_ref().unwrap().status,
+        goat2_contracts::ProviderGoalStatus::UsageLimited
+    );
+    assert_eq!(goals[1], None);
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn failed_goal_acknowledgment_retries_and_success_deduplicates() {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    entries.push(goal_updated(&thread, "paused"));
+    entries.push(marker(1));
+    for rpc in [3, 4] {
+        entries.push(expect(
+            json!({"id":rpc,"method":"thread/goal/get","params":{"threadId":thread}}),
+        ));
+        entries.push(emit(json!({"id":rpc,"result":{"goal":{"objective":"keep going","status":"paused","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0}}})));
+    }
+    let mut h = start(
+        &synthetic("goal-ack-retry", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let first = until_marker(&mut h).await;
+    let goal = first
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::GoalUpdated { goal } => Some(goal.clone()),
+            _ => None,
+        })
+        .expect("initial goal");
+    h.session.goal_recorded(goal.clone(), false);
+    accepted(
+        h.session
+            .start_turn(
+                input("retry-goal", "/goal"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let retry = until(&mut h, is_finished).await;
+    assert!(
+        retry.iter().any(
+            |event| matches!(event, EngineEvent::GoalUpdated { goal: value } if value == &goal)
+        )
+    );
+    h.session.goal_recorded(goal, true);
+    accepted(
+        h.session
+            .start_turn(
+                input("same-goal", "/goal"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let unchanged = until(&mut h, is_finished).await;
+    assert!(
+        !unchanged
+            .iter()
+            .any(|event| matches!(event, EngineEvent::GoalUpdated { .. }))
+    );
+    finish(h).await;
+}
+
 #[tokio::test]
 async fn goal_show_returns_a_completed_message_without_starting_a_native_turn() {
     for present in [false, true] {
@@ -3960,6 +4621,9 @@ async fn goal_show_returns_a_completed_message_without_starting_a_native_turn() 
                 .await,
         );
         let events = until(&mut h, is_finished).await;
+        assert!(events.iter().any(|event| matches!(event,
+            EngineEvent::GoalUpdated { goal: Some(goal) } if present && goal.objective == "keep going"
+        )) || !present, "a goal read must publish the provider goal");
         let messages: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -4203,7 +4867,7 @@ async fn goal_set_failure_after_clearing_old_goal_has_unknown_outcome() {
     entries.push(emit(
         json!({"id": 5, "error": {"code": -32603, "message": "set refused"}}),
     ));
-    let h = start(
+    let mut h = start(
         &synthetic("goal-clear-then-refuse", entries),
         RuntimeMode::ApprovalRequired,
         None,
@@ -4221,6 +4885,14 @@ async fn goal_set_failure_after_clearing_old_goal_has_unknown_outcome() {
         matches!(result, TurnStartResult::Unknown { .. }),
         "{result:?}"
     );
+    let events = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { goal: None })
+    })
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::GoalUpdated { goal: None })
+    ));
     finish(h).await;
 }
 
@@ -5307,7 +5979,13 @@ async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
             .await,
     );
     assert_eq!(actual, turn);
-    until_marker(&mut h).await;
+    let before_activation = until_marker(&mut h).await;
+    assert!(
+        !before_activation
+            .iter()
+            .any(|e| matches!(e, EngineEvent::GoalUpdated { .. })),
+        "transient goal leaked: {before_activation:?}"
+    );
     assert!(matches!(
         h.session
             .steer(&turn, input("goal-check", "continue"))
@@ -5315,6 +5993,7 @@ async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
         SteerResult::Accepted
     ));
     let events = until(&mut h, is_finished).await;
+    assert!(events.iter().any(|e| matches!(e, EngineEvent::GoalUpdated { goal: Some(goal) } if goal.status == goat2_contracts::ProviderGoalStatus::Active)));
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "goal-continuation-message")), "{events:#?}");
     assert!(
         matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if turn_id == &turn)

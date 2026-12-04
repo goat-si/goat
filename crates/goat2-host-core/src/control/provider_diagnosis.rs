@@ -1,11 +1,14 @@
 //! v1 ProviderDiagnosis.ts:185-320 and ProviderOnboarding.ts:52-106.
 //! Only fixed text and explicitly selected metadata cross the agent boundary.
+use std::collections::BTreeSet;
+
 use goat2_contracts::{
-    ServerProviderAuthStatus as Auth, ServerProviderEntry, ServerProviderState as State,
+    ClientFrame, ProviderInstanceId, ServerProviderAuthStatus as Auth, ServerProviderEntry,
+    ServerProviderState as State,
 };
 use serde_json::{Value, json};
 
-use crate::api::{ErrorCode, ProviderDiagnoseArgs, SurfaceResult};
+use crate::api::{ErrorCode, ProviderAddableListArgs, ProviderDiagnoseArgs, SurfaceResult};
 use crate::core::Host;
 
 fn safe_result(host: &Host, mut value: Value) -> SurfaceResult {
@@ -82,6 +85,82 @@ pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> Surface
             false,
         );
     }
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
+
+    if let Some(remote) = target {
+        let (current, actual_machine) =
+            match super::remote_settings::fetch_remote_providers(host, &remote).await {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let entries = match args.instance_id.as_deref() {
+            Some(id) if current.iter().any(|p| p.instance_id.as_str() == id) => {
+                let refresh_frame = ClientFrame::RefreshProviders {
+                    cwd: None,
+                    req_id: "mcp-diag".to_owned(),
+                    client_request_id: crate::util::new_id("mcp-diag-refresh"),
+                    instance_id: Some(ProviderInstanceId::from(id)),
+                    refresh_models: Some(false),
+                    machine: None,
+                };
+                match super::remote_settings::refresh_remote_providers(
+                    host,
+                    &actual_machine,
+                    refresh_frame,
+                )
+                .await
+                {
+                    Ok((refreshed, _)) => refreshed,
+                    Err(res) => return res,
+                }
+            }
+            _ => current,
+        };
+        let mut diagnoses: Vec<_> = entries
+            .iter()
+            .filter(|p| {
+                if let Some(id) = &args.instance_id {
+                    p.instance_id.as_str() == id
+                } else {
+                    args.driver.as_ref().is_none_or(|d| &p.driver == d)
+                }
+            })
+            .map(|entry| diagnosis(host, entry))
+            .collect();
+        if diagnoses.is_empty()
+            && let Some(id) = &args.instance_id
+        {
+            diagnoses.push(json!({
+                "instanceId": safe_dynamic(host, id),
+                "driver": safe_dynamic(host, args.driver.as_deref().unwrap_or("unknown")),
+                "configured": false,
+                "ready": false,
+                "checks": [{
+                    "id": "instance",
+                    "status": "fail",
+                    "reason": "instance_missing",
+                    "summary": "No provider instance is configured with this ID.",
+                    "fix": {
+                        "actor": "agent",
+                        "instruction": "List configured providers and use one of their instance IDs.",
+                        "path": "provider.list"
+                    }
+                }]
+            }));
+        }
+        return safe_result(
+            host,
+            json!({
+                "machine": actual_machine,
+                "checkedBy": "server",
+                "diagnoses": diagnoses,
+            }),
+        );
+    }
+
     // A headless host starts its initial probes here (providers_ready), like provider.list.
     let Some(current) = host
         .providers_ready(crate::providers::FIRST_LIST_WAIT)
@@ -144,7 +223,112 @@ pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> Surface
     safe_result(host, json!({"checkedBy":"server","diagnoses":diagnoses}))
 }
 
-pub(crate) async fn addable_list(host: &Host) -> SurfaceResult {
+fn project_addable_drivers(
+    host: &Host,
+    driver_names: Vec<String>,
+    entries: &[ServerProviderEntry],
+) -> Vec<Value> {
+    driver_names
+        .into_iter()
+        .map(|driver| {
+            // v1 built-in driver metadata (CodexDriver.ts:163, ClaudeDriver.ts:103,
+            // provider-pi/profile.ts:19,31 and each driver's metadata).
+            let display_name = match driver.as_str() {
+                "codex" => "Codex",
+                "claudeAgent" => "Claude",
+                "cursor" => "Cursor",
+                "antigravity" => "Antigravity",
+                "acpRegistry" => "ACP Registry",
+                "grok" => "Grok",
+                "opencode" => "OpenCode",
+                "muse" => "Muse Code",
+                "pi" => "Pi",
+                "omo" => "OmO",
+                "fx" => "fx",
+                _ => &driver,
+            };
+            let own: Vec<_> = entries.iter().filter(|e| e.driver == driver).collect();
+            let probe = own.iter().find(|e| e.enabled).or_else(|| own.first());
+            let can_install = own
+                .iter()
+                .any(|e| e.setup.as_ref().is_some_and(|s| s.can_install));
+            let can_auth = driver == "acpRegistry"
+                || own
+                    .iter()
+                    .any(|e| e.setup.as_ref().is_some_and(|s| s.can_authenticate));
+            let kind = match driver.as_str() {
+                "codex" | "cursor" | "antigravity" => "browser",
+                "claudeAgent" | "omo" => "terminal",
+                "acpRegistry" => "agent",
+                "grok" => "credentials",
+                "opencode" => "command",
+                _ if can_auth => "agent",
+                _ => "none",
+            };
+            let command = if can_auth {
+                None
+            } else {
+                match driver.as_str() {
+                    "claudeAgent" => Some("claude auth login"),
+                    "opencode" => Some("opencode auth login"),
+                    _ => None,
+                }
+            };
+            json!({
+                "driver": driver,
+                "displayName": display_name,
+                "install": {
+                    "state": probe.map_or("unknown", |e| if e.probe.installed { "installed" } else { "missing" }),
+                    "inApp": can_install,
+                    "version": probe.and_then(|e| e.probe.version.as_ref()).map(|v| safe_dynamic(host, v))
+                },
+                "signIn": {
+                    "kind": kind,
+                    "inApp": can_auth,
+                    "command": command
+                },
+                "instances": own.iter().map(|e| json!({
+                    "instanceId": safe_dynamic(host, e.instance_id.as_str()),
+                    "displayName": safe_dynamic(host, e.display_name.as_deref().unwrap_or(display_name)),
+                    "enabled": e.enabled,
+                    "status": e.probe.status,
+                    "auth": e.probe.auth.status
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> SurfaceResult {
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
+
+    if let Some(remote) = target {
+        let (entries, remote_addable_drivers, actual_machine) =
+            match super::remote_settings::fetch_remote_providers_with_drivers(host, &remote).await {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let mut driver_set: BTreeSet<String> = remote_addable_drivers
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for entry in &entries {
+            driver_set.insert(entry.driver.clone());
+        }
+        let drivers = project_addable_drivers(host, driver_set.into_iter().collect(), &entries);
+        return safe_result(
+            host,
+            json!({
+                "machine": actual_machine,
+                "environmentId": safe_dynamic(host, &actual_machine.node_id),
+                "drivers": drivers,
+            }),
+        );
+    }
+
     let Some(entries) = host
         .providers_ready(crate::providers::FIRST_LIST_WAIT)
         .await
@@ -167,23 +351,7 @@ pub(crate) async fn addable_list(host: &Host) -> SurfaceResult {
             );
         }
     };
-    let drivers: Vec<_> = host.inner.providers.addable_drivers().into_iter().map(|driver| {
-        // v1 built-in driver metadata (CodexDriver.ts:163, ClaudeDriver.ts:103,
-        // provider-pi/profile.ts:19,31 and each driver's metadata).
-        let display_name = match driver.as_str() {
-            "codex" => "Codex", "claudeAgent" => "Claude", "cursor" => "Cursor",
-            "antigravity" => "Antigravity", "acpRegistry" => "ACP Registry", "grok" => "Grok",
-            "opencode" => "OpenCode", "muse" => "Muse Code", "pi" => "Pi", "omo" => "OmO",
-            "fx" => "fx", _ => &driver,
-        };
-        let own: Vec<_> = entries.iter().filter(|e| e.driver == driver).collect();
-        let probe = own.iter().find(|e| e.enabled).or_else(|| own.first());
-        let can_install = own.iter().any(|e| e.setup.as_ref().is_some_and(|s| s.can_install));
-        let can_auth = driver == "acpRegistry" || own.iter().any(|e| e.setup.as_ref().is_some_and(|s| s.can_authenticate));
-        let kind = match driver.as_str() { "codex" | "cursor" | "antigravity" => "browser", "claudeAgent" | "omo" => "terminal", "acpRegistry" => "agent", "grok" => "credentials", "opencode" => "command", _ if can_auth => "agent", _ => "none" };
-        let command = if can_auth { None } else { match driver.as_str() { "claudeAgent" => Some("claude auth login"), "opencode" => Some("opencode auth login"), _ => None } };
-        json!({"driver":driver,"displayName":display_name,"install":{"state":probe.map_or("unknown",|e| if e.probe.installed {"installed"} else {"missing"}),"inApp":can_install,"version":probe.and_then(|e| e.probe.version.as_ref()).map(|v| safe_dynamic(host, v))},"signIn":{"kind":kind,"inApp":can_auth,"command":command},"instances":own.iter().map(|e| json!({"instanceId":safe_dynamic(host, e.instance_id.as_str()),"displayName":safe_dynamic(host, e.display_name.as_deref().unwrap_or(display_name)),"enabled":e.enabled,"status":e.probe.status,"auth":e.probe.auth.status})).collect::<Vec<_>>()})
-    }).collect();
+    let drivers = project_addable_drivers(host, host.inner.providers.addable_drivers(), &entries);
     safe_result(
         host,
         json!({"environmentId":safe_dynamic(host, &environment),"drivers":drivers}),

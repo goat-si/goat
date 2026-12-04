@@ -963,9 +963,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn cleared_background_command_task_id(&self, _tool: &ToolState) -> Option<String> {
         None
     }
-    /// Native background command task ids announced as finished in an injected user message
-    /// (e.g. Antigravity's `Task id "<id>" finished`).
-    fn finished_background_command_task_ids(&self, _text: &str) -> Vec<String> {
+    /// Native background command tasks announced as ended in an injected user message (e.g.
+    /// Antigravity's `Task id "<id>" finished with result:` or `failed with error:`), with how
+    /// each ended.
+    fn ended_background_command_tasks(&self, _text: &str) -> Vec<(String, BackgroundStatus)> {
         Vec::new()
     }
     /// A session opened (`session/new`, or `resumed` by load/resume) with `setup` (its config

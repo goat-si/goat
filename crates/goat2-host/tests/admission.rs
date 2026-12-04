@@ -380,6 +380,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_secret_answers: false,
         remote_assets: false,
         remote_skills: false,
+        checkpoint_revert_markers: false,
         sub_id: "s".into(),
         provider_routes: Vec::new(),
         pressure: value.pressure,
@@ -391,6 +392,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_mark_read: false,
         remote_delete_archive: false,
         soft_delete_receipts: None,
+        remote_settings: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -400,6 +402,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         screen_relay_ready: false,
         forge: false,
         secrets: false,
+        slack_channel: false,
         remote_thread_context: false,
         dev_import: None,
     })
