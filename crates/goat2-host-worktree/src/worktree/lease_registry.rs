@@ -253,6 +253,7 @@ impl Drop for Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn folders() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -339,5 +340,71 @@ mod tests {
             live.claim(Kind::Shared, &wt),
             Err(Refusal::Unavailable(_))
         ));
+    }
+
+    /// A forked child that holds a copy of every descriptor, as a sibling spawn does between fork
+    /// and exec; killed and reaped on drop, on every path.
+    #[cfg(unix)]
+    struct ForkedHolder(libc::pid_t);
+
+    #[cfg(unix)]
+    impl ForkedHolder {
+        fn start() -> Self {
+            // SAFETY: the child calls only pause (async-signal-safe) until it is killed.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "fork failed: {}", std::io::Error::last_os_error());
+            if pid == 0 {
+                loop {
+                    unsafe { libc::pause() };
+                }
+            }
+            Self(pid)
+        }
+
+        /// Kills the child (a zombie until reaped, so the pid cannot be reused meanwhile).
+        fn kill(pid: libc::pid_t) {
+            // SAFETY: the pid is our unreaped child.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ForkedHolder {
+        fn drop(&mut self) {
+            Self::kill(self.0);
+            // SAFETY: reaps our own child.
+            unsafe { libc::waitpid(self.0, std::ptr::null_mut(), 0) };
+        }
+    }
+
+    /// CI flake on goat2 8112ebb6711c (lease_registry.rs:327): a sibling spawn forked while the
+    /// dead server's lock was open keeps a copy of it until exec, and flock belongs to the open
+    /// file, so the lock outlives crash() for that window. Forced here with a child that keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_servers_lock_kept_by_a_forked_sibling_frees_when_that_child_is_gone() {
+        let (_dir, reg, wt, inside) = folders();
+        let live = Registry::join(&reg).unwrap();
+        let dead = Registry::join(&reg).unwrap();
+        let holder = dead.holder.clone();
+        std::mem::forget(dead.claim(Kind::Restore, &wt).unwrap());
+        let sibling = ForkedHolder::start();
+        dead.crash();
+        assert_eq!(
+            holder_alive(&reg, &holder),
+            Ok(true),
+            "the child's copy keeps the lock"
+        );
+        // The child goes away 200 ms later, as a sibling spawn reaches exec.
+        let pid = sibling.0;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            ForkedHolder::kill(pid);
+        });
+        let claimed = live.claim(Kind::Shared, &inside).is_ok();
+        // Joined and reaped before any assertion, so no path leaves the child running.
+        release.join().unwrap();
+        drop(sibling);
+        assert!(claimed, "the dead server's claim was not dropped");
     }
 }
