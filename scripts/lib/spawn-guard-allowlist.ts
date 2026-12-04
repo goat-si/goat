@@ -12,7 +12,6 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-engine-acp/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-acp slice)" },
   "crates/goat2-engine-acp/src/registry/install.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-acp slice)" },
   "crates/goat2-engine-acp/src/sign_in.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-acp slice)" },
-  "crates/goat2-engine-codex/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-codex slice)" },
   "crates/goat2-engine-sdk/src/pi/probe.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-sdk slice)" },
   "crates/goat2-engine-sdk/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-sdk slice)" },
   "crates/goat2-host-assets/src/assets/app_icons.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-assets slice)" },
