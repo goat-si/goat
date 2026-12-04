@@ -280,6 +280,9 @@ interface QuietCardKey {
   readonly engineRuntimeMode: string;
   readonly engineCwd: string;
   readonly effectiveCwd: string | undefined;
+  /** Whether the host counts running children: an idle thread with any is held (cardShell pendingBackgroundTasks). Only
+   * the hold is quiet; the count itself stays noisy. */
+  readonly childrenHold: boolean;
 }
 
 function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
@@ -331,6 +334,7 @@ function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     engineRuntimeMode: card.engine.runtimeMode,
     engineCwd: card.engine.cwd,
     effectiveCwd: card.effectiveCwd,
+    childrenHold: (card.children?.running ?? 0) > 0,
   };
 }
 
@@ -379,7 +383,8 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.engineModel === b.engineModel &&
     a.engineRuntimeMode === b.engineRuntimeMode &&
     a.engineCwd === b.engineCwd &&
-    a.effectiveCwd === b.effectiveCwd
+    a.effectiveCwd === b.effectiveCwd &&
+    a.childrenHold === b.childrenHold
   );
 }
 

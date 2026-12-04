@@ -22,6 +22,11 @@
 // - The card carries no run start or creation time: both are the card's updatedAt.
 // - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
 //   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
+// - background children: a card whose own run is not running/queued lists its running children as v1
+//   pendingBackgroundTasks (kind subagent): its direct children (task.create / thread.start subagents on its machine) and
+//   its delegate_task launches (remote task.create), found in the cards map, plus the host's children.running count for
+//   children the map does not hold. v1's presentThreadShell then parks it at runtime idle and its row says "Waiting"
+//   (GOAT 1 models.ts:253, threadListPriority.ts:56, SidebarThreadRow.tsx:610 @ origin/dev aff016ec4).
 import * as Schema from "effect/Schema";
 import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
@@ -71,6 +76,10 @@ export interface Goat2SidebarCard {
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
   readonly latestAnswerExcerpt: string;
+  /** The run the host says is active (host ThreadCard.activeRunId). */
+  readonly activeRunId?: string | null | undefined;
+  /** The host's counts of this thread's local children (host ThreadCard.children, derived from its child cards). */
+  readonly children?: { readonly running: number } | null | undefined;
   readonly archivedAt: string | null;
   /** When the thread was created (host ThreadCard.createdAt, C5-34). */
   readonly createdAt?: string | null | undefined;
@@ -118,6 +127,96 @@ export function cardEnvironmentId(card: Pick<Goat2SidebarCard, "machine">): Envi
 
 export function projectFolderOf(card: Pick<Goat2SidebarCard, "projectId" | "engine">): string {
   return card.projectId ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
+}
+
+interface BackgroundChild {
+  readonly id: string;
+  readonly title: string;
+  /** On the parent's machine, as a direct child (card.parent); else a delegate_task launch. */
+  readonly direct: boolean;
+  readonly sameEnvironment: boolean;
+}
+
+/** A child holds its parent while it has a live run (GOAT 2 threadComposerBanners isActiveBackgroundChildCard). */
+function isActiveBackgroundChild(child: Goat2SidebarCard): boolean {
+  if (child.archivedAt !== null || (child.fenced !== undefined && child.fenced !== null)) return false;
+  return (
+    (child.activeRunId !== undefined && child.activeRunId !== null) ||
+    child.status === "running" ||
+    child.status === "queued" ||
+    child.status === "needs_you"
+  );
+}
+
+const parentKeyOf = (environmentId: string, threadId: string) => `${environmentId}\u0000${threadId}`;
+
+/** Per cards map: the active children of each parent (by its environment and thread id), built in one pass. */
+const activeChildrenIndex = new WeakMap<object, Map<string, BackgroundChild[]>>();
+
+function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>): Map<string, BackgroundChild[]> {
+  const hit = activeChildrenIndex.get(cards);
+  if (hit !== undefined) return hit;
+  const index = new Map<string, BackgroundChild[]>();
+  for (const child of Object.values(cards)) {
+    if (!isActiveBackgroundChild(child)) continue;
+    const childEnvId = cardEnvironmentId(child);
+    let parentEnvId: string;
+    let parentId: string;
+    let direct: boolean;
+    if (child.parent !== null) {
+      parentEnvId = childEnvId;
+      parentId = child.parent.threadId;
+      direct = true;
+    } else if (child.launchedBy?.via === "delegate_task") {
+      const launcher = resolveLauncher(child, cards);
+      if (launcher === null) continue;
+      parentEnvId = launcher.environmentId ?? childEnvId;
+      parentId = child.launchedBy.threadId;
+      direct = false;
+    } else {
+      continue;
+    }
+    if (parentId === child.id && parentEnvId === childEnvId) continue;
+    const key = parentKeyOf(parentEnvId, parentId);
+    let list = index.get(key);
+    if (list === undefined) {
+      list = [];
+      index.set(key, list);
+    }
+    list.push({ id: child.id, title: child.title, direct, sameEnvironment: parentEnvId === childEnvId });
+  }
+  for (const list of index.values()) list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  activeChildrenIndex.set(cards, index);
+  return index;
+}
+
+/** v1 pendingBackgroundTasks for a card: none while its own run is running/queued (v1 hides them while the parent's run
+ * executes, threadExecution derivePendingBackgroundWork) or the host fenced the card. */
+function backgroundTasksOf(
+  card: Goat2SidebarCard,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+): ReadonlyArray<Record<string, unknown>> {
+  if (card.fenced !== undefined && card.fenced !== null) return [];
+  if (card.status === "running" || card.status === "queued") return [];
+  const children = activeChildrenOf(cards).get(parentKeyOf(cardEnvironmentId(card), card.id)) ?? [];
+  const tasks: Array<Record<string, unknown>> = children.map((child) => ({
+    taskId: `goat2-child:${child.id}`,
+    kind: "subagent",
+    description: child.title.trim() || "Subagent",
+    ...(child.sameEnvironment ? { childThreadId: child.id } : {}),
+  }));
+  // The host counts its own running children even when this map does not hold their cards (a narrow lookup, a peer's
+  // children not relayed): the missing ones still hold the thread.
+  const direct = children.filter((child) => child.direct).length;
+  const running = card.children?.running ?? 0;
+  for (let i = direct; i < running; i++) {
+    tasks.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  return tasks;
+}
+
+function backgroundTasksSignature(tasks: ReadonlyArray<Record<string, unknown>>): string {
+  return tasks.length === 0 ? "" : JSON.stringify(tasks);
 }
 
 function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): string {
@@ -190,6 +289,14 @@ function wireLaunchedBy(
 
 /** The v1 wire shell for a card (exported for tests). */
 export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
+  return wireShellWith(card, cards, backgroundTasksOf(card, cards));
+}
+
+function wireShellWith(
+  card: Goat2SidebarCard,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+  pendingBackgroundTasks: ReadonlyArray<Record<string, unknown>>,
+): Record<string, unknown> {
   const fenced = card.fenced !== undefined && card.fenced !== null;
   // A failed workspace preparation (P5-W) is a failed run, never a live one, whatever the waiting input folds the card to.
   const status = fenced || card.workspace?.preparation === "failed" ? "failed" : card.status;
@@ -279,6 +386,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     activityRunStartedAt: live ? (card.activeRunStartedAt ?? null) : null,
     activityRunStatus: status === "running" ? "running" : status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
+    ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     pendingRuntimeRequest: request,
     latestVisibleMessage: null,
     latestUserMessageAt,
@@ -303,8 +411,9 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
   };
 }
 
-// Keyed also by the card's environmentId, resolved launcher environmentId & live title, lineage root, and persisted
-// open stats (a grandparent or launcher card that arrives/leaves/renames, or a machine change, invalidates the cache).
+// Keyed also by the card's environmentId, resolved launcher environmentId & live title, lineage root, persisted open
+// stats and its background child tasks (a grandparent or launcher card that arrives/leaves/renames, a machine change, or
+// a child that starts or stops invalidates the cache).
 const shellCache = new WeakMap<
   object,
   {
@@ -313,6 +422,7 @@ const shellCache = new WeakMap<
     readonly launcherTitle: string | undefined;
     readonly root: string;
     readonly opens: OrchestrationV2ThreadOpens | null;
+    readonly background: string;
     readonly shell: EnvironmentThreadShell | null;
   }
 >();
@@ -334,6 +444,8 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   const launcherTitle = resolved?.threadTitle;
   const root = rootOf(card, cards);
   const opens = readLocalThreadOpens(card.id);
+  const backgroundTasks = backgroundTasksOf(card, cards);
+  const background = backgroundTasksSignature(backgroundTasks);
   const hit = shellCache.get(card);
   if (
     hit &&
@@ -341,15 +453,16 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
     hit.launcherEnvId === launcherEnvId &&
     hit.launcherTitle === launcherTitle &&
     hit.root === root &&
-    hit.opens === opens
+    hit.opens === opens &&
+    hit.background === background
   ) {
     return hit.shell;
   }
-  const wireShell = cardWireShell(card, cards);
+  const wireShell = wireShellWith(card, cards, backgroundTasks);
   const wire = JSON.stringify(wireShell);
   const same = byId.get(card.id);
   if (same !== undefined && same.envId === envId && same.wire === wire) {
-    shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, shell: same.shell });
+    shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell: same.shell });
     return same.shell;
   }
   const exit = decode(wireShell);
@@ -359,7 +472,7 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
-  shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, shell });
+  shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell });
   byId.delete(card.id);
   byId.set(card.id, { envId, wire, shell });
   if (byId.size > BY_ID_LIMIT) {

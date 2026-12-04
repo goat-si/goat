@@ -233,7 +233,8 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     expect(latestTitle).toBe("Initial title");
     expect(latestStatus).toBe("running");
 
-    // 1. Noisy card update (updatedAt, appliedSeq, cardSeq, children, openAsks) + streaming text_append -> zero re-renders.
+    // 1. Noisy card update (updatedAt, appliedSeq, cardSeq, child counts that do not start or end a hold, openAsks) +
+    // streaming text_append -> zero re-renders.
     await act(async () => {
       emit({
         type: "card_changed",
@@ -243,7 +244,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
           updatedAt: "2026-12-01T12:00:05.000Z",
           appliedSeq: 12,
           cardSeq: 12,
-          children: { running: 1, total: 1 },
+          children: { running: 0, total: 1, done: 1 },
           openAsks: 1,
         },
       });
@@ -325,6 +326,18 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       await published;
     });
     expect(renderCount).toBe(5);
+
+    // Running children starting on the idle thread hold it (GOAT 1 parks it at runtime idle): a quiet change.
+    await act(async () => {
+      const published = nextPublish(client);
+      emit({ type: "card_changed", subId: cardsSubId, card: {
+        ...initial, title: "Updated title", status: "idle", latestAnswerExcerpt: "All checks green.",
+        effectiveCwd: "/worktrees/t-quiet", children: { running: 2, total: 2 }, cardSeq: 17,
+      } });
+      await published;
+    });
+    expect(renderCount).toBe(6);
+    expect(latestStatus).toBe("idle");
   });
 
   it("safely returns null from useQuietThreadShell outside HostProvider", () => {

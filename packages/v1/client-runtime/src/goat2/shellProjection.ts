@@ -104,7 +104,7 @@ interface PendingBackgroundSubagentTask {
   readonly taskId: string;
   readonly kind: "subagent";
   readonly description: string;
-  readonly childThreadId: string;
+  readonly childThreadId?: string;
   readonly startedAt?: string;
 }
 
@@ -139,6 +139,30 @@ function pendingBackgroundTasksFor(
 ): ReadonlyArray<PendingBackgroundSubagentTask> {
   // Match GOAT 1 orchestrationV2PendingBackgroundWork: hide background-work rows while the parent itself is running.
   if (hasActiveParentRun(card)) return [];
+  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent));
+}
+
+/** The host counts its running children (card.children.running) even when it has not sent their cards (a peer's
+ * children not relayed): the missing ones still hold the thread, as in the web sidebar (cardShell.ts). */
+function withCountedChildren(
+  card: ThreadCard,
+  tasks: ReadonlyArray<PendingBackgroundSubagentTask>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
+  if (card.fenced) return tasks;
+  const running = card.children?.running ?? 0;
+  if (tasks.length >= running) return tasks;
+  const counted: PendingBackgroundSubagentTask[] = [...tasks];
+  for (let i = tasks.length; i < running; i++) {
+    counted.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  return counted;
+}
+
+function childTasksFor(
+  card: ThreadCard,
+  byId: ReadonlyMap<string, ThreadCard>,
+  activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
   if (activeChildrenByParent !== undefined) {
     return activeChildrenByParent.get(card.id) ?? [];
   }
