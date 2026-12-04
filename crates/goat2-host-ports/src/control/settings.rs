@@ -92,7 +92,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 25] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 27] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
