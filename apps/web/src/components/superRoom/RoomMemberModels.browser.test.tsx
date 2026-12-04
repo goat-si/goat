@@ -109,3 +109,34 @@ it("keeps the selected OpenCode model inside the four-member dialog", async () =
     await page.viewport(original.w, original.h);
   }
 });
+
+it("restores excluded members and requires a replacement when a saved model disappeared", async () => {
+  const one = member(1, 1),
+    two = member(2, 2),
+    added = member(3, 1);
+  const previous = {
+    excluded: [two.handle],
+    selections: [
+      { instanceId: one.handle, model: "removed" },
+      { instanceId: two.handle, model: "model-1" },
+    ],
+  };
+  await using _screen = await render(
+    <RoomMemberModels
+      previous={previous}
+      providers={[one, two, added]}
+      creating
+      busy={false}
+      error=""
+      onConfirm={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByRole("button", { name: "Create" })).toBeDisabled();
+  await expect.element(dialog.getByRole("checkbox", { name: "Member 1" })).toBeChecked();
+  await expect.element(dialog.getByRole("checkbox", { name: "Member 2" })).not.toBeChecked();
+  await expect.element(dialog.getByRole("checkbox", { name: "Member 3" })).not.toBeChecked();
+  await dialog.getByRole("checkbox", { name: "Member 2" }).click();
+  expect(dialog.getByRole("combobox").last().element().textContent).toContain("model-1");
+});

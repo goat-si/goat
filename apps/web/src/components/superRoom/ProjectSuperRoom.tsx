@@ -1,4 +1,6 @@
-import { RoomMemberModels } from "./RoomMemberModels";
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { RoomCreationSettings, RoomMemberModels } from "./RoomMemberModels";
 import { readRoom } from "./roomCommands";
 import type { ModelSelection, RoomProvider } from "@goat/contracts";
 import { roomErrorText } from "./roomText";
@@ -52,6 +54,8 @@ export function RoomContent({ environmentId, projectId, roomId }: Target) {
   );
 }
 
+const savedSettingsSchema = Schema.NullOr(RoomCreationSettings);
+
 const create = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "Create Super room",
   tag: WS_METHODS.superRoomChange,
@@ -60,6 +64,11 @@ const create = createEnvironmentRpcCommand(connectionAtomRuntime, {
 export function ProjectSuperRoom({ environmentId, projectId }: Target) {
   const gt = useGT();
   const navigate = useNavigate();
+  const [previous, saveSettings] = useLocalStorage(
+    "goat.superRoom.lastCreation." + environmentId,
+    null,
+    savedSettingsSchema,
+  );
   const change = useAtomCommand(create, { reportFailure: false });
   const supported = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -98,7 +107,7 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
       setBusy(false);
     }
   }
-  async function createRoom(selections: ModelSelection[]) {
+  async function createRoom(selections: ModelSelection[], settings: RoomCreationSettings) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -111,6 +120,7 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
         input: { projectId, roomId, change: { kind: "create", selections } },
       });
       if (result._tag === "Success") {
+        saveSettings(settings);
         await navigate({
           to: "/super-room/$roomEnvironmentId/$projectId",
           params: { roomEnvironmentId: environmentId, projectId },
@@ -143,6 +153,7 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
       {providers && (
         <RoomMemberModels
           providers={providers}
+          previous={previous}
           creating
           busy={busy}
           error={roomErrorText(gt, error)}

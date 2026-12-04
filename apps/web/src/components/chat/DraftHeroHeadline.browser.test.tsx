@@ -180,4 +180,14 @@ it("the new-thread project picker follows the manual sidebar project order", asy
       },
     },
   ]);
+  await router.navigate({ to: "/draft/$draftId", params: { draftId } });
+  await room.click();
+  await expect.element(confirm).toBeEnabled();
+  expect(dialog.getByRole("combobox", { name: "Model" }).element().textContent).toContain("Two");
+  expect(dialog.getByRole("combobox", { name: "Effort" }).element().textContent).toContain("High");
+  await dialog.getByRole("checkbox").click();
+  await userEvent.keyboard("{Escape}");
+  await room.click();
+  await expect.element(dialog.getByRole("checkbox")).toBeChecked();
+  await expect.element(confirm).toBeEnabled();
 });

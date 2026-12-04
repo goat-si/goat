@@ -1,9 +1,10 @@
-import type { ModelSelection, RoomProvider } from "@goat/contracts";
+import { ModelSelection, type RoomProvider } from "@goat/contracts";
 import {
   isReasoningControl,
   selectableProviderOptionChoices,
 } from "@goat/client-runtime/model-traits";
 import { getProviderOptionCurrentValue } from "@goat/shared/model";
+import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useState } from "react";
 import { Button } from "../ui/button";
@@ -22,9 +23,31 @@ function withEffortDefaults(provider: RoomProvider, selection: ModelSelection): 
   return options.length ? { ...selection, options } : selection;
 }
 
+export const RoomCreationSettings = Schema.Struct({
+  excluded: Schema.Array(Schema.String),
+  selections: Schema.Array(ModelSelection),
+});
+export type RoomCreationSettings = typeof RoomCreationSettings.Type;
+
+function restoreSelection(p: RoomProvider, saved: ModelSelection): ModelSelection | undefined {
+  const model = p.models?.find((m) => m.slug === saved.model);
+  if (!model) return undefined;
+  const options = saved.options?.filter((o) => {
+    const d = model.capabilities?.optionDescriptors?.find((entry) => entry.id === o.id);
+    if (d?.type === "select") return d.options.some((choice) => choice.id === o.value);
+    if (d?.type === "boolean") return typeof o.value === "boolean";
+    return (
+      p.modelSelection.model === saved.model &&
+      p.modelSelection.options?.some((v) => v.id === o.id && v.value === o.value)
+    );
+  });
+  return { instanceId: p.handle, model: saved.model, ...(options?.length ? { options } : {}) };
+}
+
 export function RoomMemberModels({
   providers,
   initial,
+  previous,
   creating,
   busy,
   error,
@@ -33,17 +56,30 @@ export function RoomMemberModels({
 }: {
   providers: readonly RoomProvider[];
   initial?: ModelSelection | undefined;
+  previous?: RoomCreationSettings | null;
   creating?: boolean;
   busy: boolean;
   error: string;
   onClose: () => void;
-  onConfirm: (selections: ModelSelection[]) => void;
+  onConfirm: (selections: ModelSelection[], settings: RoomCreationSettings) => void;
 }) {
   const gt = useGT();
-  const [excluded, setExcluded] = useState<string[]>([]);
+  const [excluded, setExcluded] = useState<string[]>(() =>
+    previous
+      ? providers
+          .filter(
+            (p) =>
+              previous.excluded.includes(p.handle) ||
+              !previous.selections.some((s) => s.instanceId === p.handle),
+          )
+          .map((p) => p.handle)
+      : [],
+  );
   const [selections, setSelections] = useState<Record<string, ModelSelection | undefined>>(() =>
     Object.fromEntries(
       providers.map((p) => {
+        const saved = previous?.selections.find((s) => s.instanceId === p.handle);
+        if (saved) return [p.handle, restoreSelection(p, saved)];
         const selected = initial ?? (p.selectionSource === "manual" ? undefined : p.modelSelection);
         return [p.handle, selected && withEffortDefaults(p, selected)];
       }),
@@ -190,7 +226,12 @@ export function RoomMemberModels({
         <DialogFooter>
           <Button
             disabled={busy || !ready}
-            onClick={() => onConfirm(included.map((p) => selections[p.handle]!))}
+            onClick={() =>
+              onConfirm(
+                included.map((p) => selections[p.handle]!),
+                { excluded, selections: Object.values(selections).filter((s) => s !== undefined) },
+              )
+            }
           >
             {creating ? gt("Create") : gt("Save")}
           </Button>
