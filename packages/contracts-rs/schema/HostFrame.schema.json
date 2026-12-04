@@ -20999,7 +20999,8 @@
             "$ref": "#/$defs/PhoneRow"
           },
           "maxItems": 8,
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "subId": {
           "type": "string"
@@ -21385,9 +21386,14 @@
         "scopes": {
           "description": "Host-authoritative GOAT 1 scopes granted to this paired device session.\nAbsent on older hosts (client falls back to legacy scopes); an explicit empty list\ngrants zero scopes (fail-closed).",
           "items": {
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_-]*:[a-z0-9:_-]*[a-z0-9_-]$",
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
         },
         "trustLevel": {
           "$ref": "#/$defs/PhoneTrustLevel",

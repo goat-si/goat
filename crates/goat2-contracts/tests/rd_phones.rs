@@ -157,3 +157,155 @@ fn phone_hello_round_trips_and_cancel_phone_invite_is_closed() {
         .to_string();
     assert!(!err.contains("secret"), "never echoed: {err}");
 }
+
+#[test]
+fn phone_hello_scopes_and_phones_have_bounded_schema_matching_serde() {
+    let schema = goat2_contracts::codegen::schema_value::<HostFrame>();
+    let branches = schema["oneOf"].as_array().expect("HostFrame oneOf");
+    let phone_hello_branch = branches
+        .iter()
+        .find(|b| b["properties"]["type"]["const"] == "phone_hello")
+        .expect("phone_hello branch");
+    let scopes_schema = &phone_hello_branch["properties"]["scopes"];
+    assert_eq!(scopes_schema["type"], "array", "{scopes_schema}");
+    assert_eq!(scopes_schema["maxItems"], 64, "{scopes_schema}");
+    assert_eq!(scopes_schema["uniqueItems"], true, "{scopes_schema}");
+    assert_eq!(scopes_schema["items"]["type"], "string", "{scopes_schema}");
+    assert_eq!(scopes_schema["items"]["minLength"], 3, "{scopes_schema}");
+    assert_eq!(scopes_schema["items"]["maxLength"], 64, "{scopes_schema}");
+    assert!(
+        scopes_schema["items"]["pattern"].is_string(),
+        "expected pattern on phone_hello.scopes.items: {scopes_schema}"
+    );
+
+    let phones_branch = branches
+        .iter()
+        .find(|b| b["properties"]["type"]["const"] == "phones")
+        .expect("phones branch");
+    let phones_schema = &phones_branch["properties"]["phones"];
+    assert_eq!(phones_schema["maxItems"], 8, "{phones_schema}");
+    assert_eq!(phones_schema["uniqueItems"], true, "{phones_schema}");
+
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .expect("compile HostFrame Draft 2020-12 schema");
+
+    let base_hello = |extra: Option<serde_json::Value>| {
+        let mut obj = json!({
+            "type": "phone_hello",
+            "hello": {
+                "protocolVersion": 1,
+                "minProtocolVersion": 1,
+                "capabilities": [],
+                "hostVersion": "1"
+            },
+            "environmentId": "machine-a",
+            "label": "Machine A",
+            "phoneId": "cccccccccccccccccccccccccc"
+        });
+        if let Some(scopes) = extra {
+            obj["scopes"] = scopes;
+        }
+        obj
+    };
+
+    // Absent and empty array are both valid (empty array is fail-closed zero scopes).
+    for valid_scopes in [
+        None,
+        Some(json!([])),
+        Some(json!([
+            "a:b",
+            "a0_b-c:d1_e:f-2",
+            format!("a:{}", "b".repeat(62))
+        ])),
+        Some(json!(
+            (0..64)
+                .map(|i| format!("scope_{i:02}:read"))
+                .collect::<Vec<_>>()
+        )),
+    ] {
+        let frame = base_hello(valid_scopes.clone());
+        assert!(
+            validator.is_valid(&frame),
+            "schema should accept {valid_scopes:?}"
+        );
+        assert!(
+            serde_json::from_value::<HostFrame>(frame).is_ok(),
+            "serde should accept {valid_scopes:?}"
+        );
+    }
+
+    // `null`, >64 items, duplicates, and malformed scopes are rejected by both serde (without
+    // echoing values) and the generated JSON Schema validator.
+    let too_many: Vec<String> = (0..65).map(|i| format!("scope_{i:02}:read")).collect();
+    let too_long = format!("a:{}", "b".repeat(63));
+    for invalid_scopes in [
+        json!(null),
+        json!(too_many),
+        json!(["orchestration:read", "orchestration:read"]),
+        json!(["ab"]),
+        json!(["a:"]),
+        json!([":a"]),
+        json!(["1:a"]),
+        json!(["A:secret"]),
+        json!(["a:secret value"]),
+        json!(["a:b\n"]),
+        json!([too_long]),
+    ] {
+        let frame = base_hello(Some(invalid_scopes.clone()));
+        assert!(
+            !validator.is_valid(&frame),
+            "schema must reject {invalid_scopes}"
+        );
+        let err = serde_json::from_value::<HostFrame>(frame)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("secret"), "never echoed: {err}");
+    }
+
+    // 1-to-1 pattern equivalence check against `valid_scope` for crafted boundary inputs.
+    for candidate in [
+        "",
+        "a",
+        "ab",
+        "a:b",
+        "a::b",
+        "a:b:c",
+        "a:_",
+        "a:-",
+        "a:0",
+        "a_1:b-2:c_3",
+        "a:",
+        "a:b:",
+        "a::",
+        "a_:b",
+        "1:2",
+        ":b",
+        "0:b",
+        "_:b",
+        "-:b",
+        "A:b",
+        "a:B",
+        "a:b ",
+        " a:b",
+        "a:b\n",
+        "a\nb:c",
+        &format!("a:{}", "b".repeat(62)),
+        &format!("a:{}", "b".repeat(63)),
+    ] {
+        let frame = base_hello(Some(json!([candidate])));
+        let schema_ok = validator.is_valid(&frame);
+        let serde_ok = serde_json::from_value::<HostFrame>(frame).is_ok();
+        assert_eq!(
+            schema_ok,
+            goat2_contracts::valid_scope(candidate),
+            "schema vs valid_scope mismatch for {candidate:?}"
+        );
+        assert_eq!(
+            serde_ok,
+            goat2_contracts::valid_scope(candidate),
+            "serde vs valid_scope mismatch for {candidate:?}"
+        );
+    }
+}

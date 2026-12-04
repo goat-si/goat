@@ -125,7 +125,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   });
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
-  const { canWriteSourceControl, canChangeThreadBranch } = gitActions;
+  const { canWriteSourceControl, canChangeThreadBranch, canManageBranchRefs } = gitActions;
 
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null
@@ -328,7 +328,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
           icon="point.topleft.down.curvedto.point.bottomright.up"
           label="Branches & worktrees"
           description={
-            canChangeThreadBranch
+            (canManageBranchRefs ?? canChangeThreadBranch)
               ? "Switch branch, create branch, or move to a worktree"
               : "View branches and worktrees"
           }

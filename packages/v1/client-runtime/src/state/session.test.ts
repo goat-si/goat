@@ -12,8 +12,11 @@ import {
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
   AuthVoiceManageScope,
+  CHANNEL_GATEWAY_WS_METHODS,
   EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
   authScopeResponse,
@@ -21,6 +24,7 @@ import {
   type AuthSessionState,
 } from "@goat/contracts";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -43,6 +47,7 @@ import type { RpcSession } from "../rpc/session.ts";
 import { blockedAssetUrlState } from "./assets.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { resolveFilesystemReadAccess } from "./filesystem.ts";
+import { reconcileGoat2PhoneScopes } from "../goat2/phonePolicy.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
 import { resolveUsageAccess } from "./usageAccess.ts";
 
@@ -546,12 +551,112 @@ describe("environment session state", () => {
         // Local-only Pen RPC methods are hidden even while connected with broad scopes.
         const updateSettingsPerm = createCommandPermissions(runtime, WS_METHODS.serverUpdateSettings);
         const resumeCuaPerm = createCommandPermissions(runtime, WS_METHODS.computerUseResume);
+        const penResumeCuaPerm = createCommandPermissions(runtime, "goat2.resumeComputerUse");
         const cloneProjectPerm = createCommandPermissions(runtime, WS_METHODS.projectCloneStart);
+        const rotateWebhookPerm = createCommandPermissions(
+          runtime,
+          WS_METHODS.scheduledTasksRotateWebhookToken,
+        );
+        const storageCleanupPerm = createCommandPermissions(
+          runtime,
+          WS_METHODS.serverRunStorageCleanup,
+        );
+        const previewFramesPerm = createCommandPermissions(runtime, WS_METHODS.previewSessionsFrames);
+        const providerInstallPerm = createCommandPermissions(runtime, WS_METHODS.providerInstallStart);
+        const acpPreparePerm = createCommandPermissions(
+          runtime,
+          WS_METHODS.serverPrepareAcpRegistryAgent,
+        );
+        const syncOpenCodexPerm = createCommandPermissions(runtime, WS_METHODS.serverSyncOpenCodex);
+        const revertResolutionPerm = createCommandPermissions(
+          runtime,
+          WS_METHODS.memoryRevertResolution,
+        );
+        const createWorktreePerm = createCommandPermissions(runtime, WS_METHODS.vcsCreateWorktree);
+        const archiveBotPerm = createCommandPermissions(runtime, CHANNEL_GATEWAY_WS_METHODS.deleteBot);
+        const dispatchCommandPerm = createCommandPermissions(
+          runtime,
+          ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+        );
         const stopCuaPerm = createCommandPermissions(runtime, WS_METHODS.computerUseStopAll);
         expect(registry.get(updateSettingsPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(resumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(penResumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(cloneProjectPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(rotateWebhookPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(storageCleanupPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(previewFramesPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(providerInstallPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(acpPreparePerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(syncOpenCodexPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(revertResolutionPerm.permissionAtom(penTarget.environmentId))).toBe(
+          false,
+        );
+        expect(registry.get(createWorktreePerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(archiveBotPerm.permissionAtom(penTarget.environmentId))).toBe(true);
+        expect(
+          registry.get(
+            dispatchCommandPerm.permissionAtom(penTarget.environmentId, {
+              type: "checkpoint.rollback",
+            }),
+          ),
+        ).toBe(false);
+        expect(
+          registry.get(
+            dispatchCommandPerm.permissionAtom(penTarget.environmentId, {
+              type: "thread.pull-request.link",
+            }),
+          ),
+        ).toBe(false);
+        expect(
+          registry.get(
+            dispatchCommandPerm.permissionAtom(penTarget.environmentId, {
+              type: "thread.pull-request.unlink",
+            }),
+          ),
+        ).toBe(false);
+        expect(
+          registry.get(
+            dispatchCommandPerm.permissionAtom(penTarget.environmentId, {
+              type: "thread.promote",
+            }),
+          ),
+        ).toBe(false);
+        expect(
+          registry.get(
+            dispatchCommandPerm.permissionAtom(penTarget.environmentId, {
+              type: "message.dispatch",
+            }),
+          ),
+        ).toBe(true);
+        expect(
+          (yield* dispatchCommandPerm
+            .authorize(registry, penTarget.environmentId, { type: "checkpoint.rollback" })
+            .pipe(Effect.flip))._tag,
+        ).toBe("EnvironmentAuthorizationError");
+        expect(
+          (yield* dispatchCommandPerm
+            .authorize(registry, penTarget.environmentId, { type: "thread.pull-request.link" })
+            .pipe(Effect.flip))._tag,
+        ).toBe("EnvironmentAuthorizationError");
+        yield* dispatchCommandPerm.authorize(registry, penTarget.environmentId, {
+          type: "message.dispatch",
+        });
         expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(true);
+        expect(
+          reconcileGoat2PhoneScopes([
+            AuthOrchestrationOperateScope,
+            AuthProvidersManageScope,
+            AuthAccessWriteScope,
+            AuthEnvironmentMaintainScope,
+            AuthSourceControlWriteScope,
+            AuthSettingsWriteScope,
+          ]),
+        ).toEqual([
+          AuthOrchestrationOperateScope,
+          AuthSourceControlWriteScope,
+          AuthSettingsWriteScope,
+        ]);
 
         // Disconnect MUST immediately clear stale cached grants (no lingering Success value).
         yield* SubscriptionRef.set(transport, Option.none());
@@ -584,6 +689,147 @@ describe("environment session state", () => {
         expect(reconnected._tag).toBe("Success");
         expect(sessionDeniesScope(reconnected, AuthOrchestrationOperateScope)).toBe(true);
         expect(sessionDeniesScope(reconnected, AuthFilesystemReadScope)).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "does not flash stale cached grants while a reconnected Pen session awaits phone_hello, and keeps same-session SWR revalidations flicker-free",
+    () =>
+      Effect.gen(function* () {
+        const penTarget = new Goat2PenConnectionTarget({
+          environmentId: EnvironmentId.make("pen-machine-reconnect-pending"),
+          label: "Mac Studio",
+          connectionId: "pen-reconnect",
+          nodeId: "node-reconnect",
+          noisePub: "pub-reconnect",
+          relays: [],
+          phoneKeyRef: "phone-key-reconnect",
+        });
+        const penPrepared: PreparedConnection = {
+          environmentId: penTarget.environmentId,
+          label: penTarget.label,
+          httpBaseUrl: "http://pen.invalid",
+          socketUrl: "ws://pen.invalid/ws",
+          httpAuthorization: null,
+          target: penTarget,
+        };
+        const broadState = {
+          ...SESSION,
+          ...authScopeResponse([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+        } satisfies AuthSessionState;
+        const narrowedState = {
+          ...SESSION,
+          ...authScopeResponse([AuthOrchestrationReadScope]),
+        } satisfies AuthSessionState;
+        const transport = yield* SubscriptionRef.make<Option.Option<RpcSession>>(
+          Option.some({
+            ...rpcSession(),
+            sessionState: Effect.succeed(broadState),
+          }),
+        );
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: penTarget,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: transport,
+          prepared: yield* SubscriptionRef.make(Option.some(penPrepared)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          _environmentId,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                followStream,
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            Layer.succeed(Clock.Clock, yield* Clock.Clock),
+          ),
+        );
+        const registry = yield* Effect.acquireRelease(
+          Effect.sync(AtomRegistry.make),
+          (reg) => Effect.sync(() => reg.dispose()),
+        );
+        const sessions = createEnvironmentSessionAtoms(runtime);
+        const atom = sessions.sessionStateAtom(penTarget.environmentId);
+        const stopCuaPerm = createCommandPermissions(runtime, WS_METHODS.computerUseStopAll);
+        const results = yield* Queue.unbounded<AsyncResult.AsyncResult<AuthSessionState, unknown>>();
+        const unsubscribe = registry.subscribe(atom, (result) => Queue.offerUnsafe(results, result), {
+          immediate: true,
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+        const drainSettled = Effect.gen(function* () {
+          for (;;) {
+            const next = yield* Queue.take(results);
+            if (!next.waiting && next._tag !== "Initial") {
+              return next;
+            }
+          }
+        });
+
+        const firstSettled = yield* drainSettled;
+        expect(firstSettled._tag).toBe("Success");
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(true);
+
+        // Disconnect clears cached grants without falsely flagging scopes as denied.
+        yield* SubscriptionRef.set(transport, Option.none());
+        for (;;) {
+          const next = yield* Queue.take(results);
+          if (next._tag === "Initial") break;
+        }
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(sessions.sessionStateValueAtom(penTarget.environmentId))).toBeNull();
+
+        // Reconnect before `phone_hello` resolves: new session's sessionState is still pending!
+        const nextHello = yield* Deferred.make<AuthSessionState>();
+        let readsOnNewSession = 0;
+        const refreshDeferred = yield* Deferred.make<AuthSessionState>();
+        const newSession: RpcSession = {
+          ...rpcSession(),
+          sessionState: Effect.suspend(() => {
+            readsOnNewSession += 1;
+            return readsOnNewSession === 1
+              ? Deferred.await(nextHello)
+              : Deferred.await(refreshDeferred);
+          }),
+        };
+        yield* SubscriptionRef.set(transport, Option.some(newSession));
+        yield* Effect.yieldNow;
+
+        // CRITICAL: must NOT flash s1's stale `broadState` while s2 awaits `phone_hello`!
+        const pendingReconnect = registry.get(atom);
+        expect(pendingReconnect._tag).toBe("Initial");
+        expect(pendingReconnect.waiting).toBe(true);
+        expect(registry.get(sessions.sessionStateValueAtom(penTarget.environmentId))).toBeNull();
+        expect(sessionDeniesScope(pendingReconnect, AuthOrchestrationOperateScope)).toBe(false);
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+
+        // Once s2's `phone_hello` resolves with broadState, grants become active.
+        yield* Deferred.succeed(nextHello, broadState);
+        const reconnectedSettled = yield* drainSettled;
+        expect(reconnectedSettled._tag).toBe("Success");
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(true);
+
+        // Same-session SWR revalidation must keep the existing grants (no flicker to Initial)
+        // while awaiting refreshDeferred, then settle cleanly to narrowedState.
+        registry.refresh(atom);
+        yield* Effect.yieldNow;
+        const refreshing = registry.get(atom);
+        expect(refreshing._tag).toBe("Success");
+        expect(refreshing.waiting).toBe(true);
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(true);
+
+        yield* Deferred.succeed(refreshDeferred, narrowedState);
+        const refreshedSettled = yield* drainSettled;
+        expect(refreshedSettled._tag).toBe("Success");
+        expect(sessionDeniesScope(refreshedSettled, AuthOrchestrationOperateScope)).toBe(true);
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
       }),
   );
 });

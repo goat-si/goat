@@ -254,6 +254,26 @@ crate::open_enum! { pub enum PhonePairingOutcome { Accepted => "accepted", Decli
 /// Maximum number of scope strings carried on one paired device record or `phone_hello`.
 pub const MAX_PHONE_SCOPES: usize = 64;
 
+/// JSON Schema regex matching [valid_scope] (3..=64 ASCII `[a-z0-9:_-]`, starting `[a-z]`, ending
+/// `[a-z0-9_-]`, and containing at least one `:`).
+pub const SCOPE_PATTERN: &str = r"^[a-z][a-z0-9_-]*:[a-z0-9:_-]*[a-z0-9_-]$";
+
+/// JSON Schema for bounded `phone_hello.scopes`: absent-only array of up to [MAX_PHONE_SCOPES]
+/// unique scope tokens matching [valid_scope].
+pub fn scopes_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "maxItems": MAX_PHONE_SCOPES,
+        "uniqueItems": true,
+        "items": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 64,
+            "pattern": SCOPE_PATTERN
+        }
+    })
+}
+
 /// GOAT 1 `AuthStandardClientScopes` (`packages/contracts/src/auth.ts:182-201`): the default scope
 /// set granted to every owner-paired Pen device (phone, iPad, another Mac's GOAT).
 pub const AUTH_STANDARD_CLIENT_SCOPES: &[&str] = &[

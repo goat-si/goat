@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   goBackCalls: 0,
   gitResult: Promise.resolve<object | null>(null),
   checkout: null as null | (() => void),
+  checkoutDisabled: undefined as boolean | undefined,
+  canManageBranchRefs: true,
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -28,8 +30,9 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ height: 800 }),
   View: ({ children }: { children: ReactNode }) => children,
   ScrollView: ({ children }: { children: ReactNode }) => children,
-  Pressable: (props: { onPress: () => void }) => {
+  Pressable: (props: { onPress: () => void; disabled?: boolean }) => {
     state.checkout = props.onPress;
+    state.checkoutDisabled = props.disabled;
     return null;
   },
 }));
@@ -72,11 +75,16 @@ vi.mock("../../../state/use-selected-thread-git-state", () => ({
   }),
 }));
 vi.mock("../../../state/queries", () => ({
-  usePaginatedBranches: () => ({ data: null, refs: [], isPending: false }),
+  usePaginatedBranches: () => ({
+    data: null,
+    refs: [{ name: "main", current: false, isDefault: true, isRemote: false, worktreePath: null }],
+    isPending: false,
+  }),
 }));
 vi.mock("../../../state/use-selected-thread-git-actions", () => ({
   useSelectedThreadGitActions: () => ({
     canChangeThreadBranch: true,
+    canManageBranchRefs: state.canManageBranchRefs,
     onCreateSelectedThreadBranch: () => state.gitResult,
     onCheckoutSelectedThreadBranch: () => state.gitResult,
     onCreateSelectedThreadWorktree: (input: { baseBranch: string; newBranch: string }) => {
@@ -107,6 +115,8 @@ function setup(branch: string | null = null) {
   state.goBackCalls = 0;
   state.gitResult = Promise.resolve(null);
   state.checkout = null;
+  state.checkoutDisabled = undefined;
+  state.canManageBranchRefs = true;
   const root = createRoot(document.createElement("div"));
   const render = () =>
     act(() => {
@@ -179,3 +189,16 @@ it.each(["Create worktree", "Create & checkout", "checkout"])(
     expect(state.goBackCalls).toBe(0);
   },
 );
+
+it("disables branch creation, branch switching, and worktree creation when canManageBranchRefs is false", () => {
+  using screen = setup();
+  screen.edit("New branch name", "feature/new-branch");
+  screen.edit("Worktree branch name", "feature/new-worktree");
+  state.refName = "main";
+  state.canManageBranchRefs = false;
+  screen.render();
+
+  expect(state.actions.get("Create & checkout")!.disabled).toBe(true);
+  expect(state.actions.get("Create worktree")!.disabled).toBe(true);
+  expect(state.checkoutDisabled).toBe(true);
+});

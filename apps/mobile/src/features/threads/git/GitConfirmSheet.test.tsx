@@ -5,6 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 type ActionProps = { label: string; disabled?: boolean; onPress: () => void };
 const state = vi.hoisted(() => ({
   refName: null as string | null,
+  canManageBranchRefs: true,
   actions: [] as ActionProps[],
   ran: [] as object[],
 }));
@@ -48,6 +49,7 @@ vi.mock("../../../state/use-selected-thread-git-actions", () => ({
   useSelectedThreadGitActions: () => ({
     canWriteSourceControl: true,
     canChangeThreadBranch: true,
+    canManageBranchRefs: state.canManageBranchRefs,
     onRunSelectedThreadGitAction: (input: object) => {
       state.ran.push(input);
       return Promise.resolve(null);
@@ -68,9 +70,10 @@ vi.mock("./gitSheetComponents", () => ({
 
 import { GitConfirmSheet } from "./GitConfirmSheet";
 
-function setup(refName: string | null, params: Record<string, string>) {
+function setup(refName: string | null, params: Record<string, string>, canManageBranchRefs = true) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   state.refName = refName;
+  state.canManageBranchRefs = canManageBranchRefs;
   state.actions = [];
   state.ran = [];
   const container = document.createElement("div");
@@ -123,4 +126,17 @@ it.each([
   await act(async () => screen.continueButton.onPress());
   await act(async () => screen.featureBranchButton.onPress());
   expect(state.ran).toEqual([]);
+});
+
+it("keeps feature-branch commit enabled while disabling standalone createRef push on GOAT 2 Pen", () => {
+  {
+    using screen = setup("main", { confirmAction: "commit_push_pr" }, false);
+    expect(screen.continueButton.disabled).toBe(false);
+    expect(screen.featureBranchButton.disabled).toBe(false);
+  }
+  {
+    using screen = setup("main", { confirmAction: "push" }, false);
+    expect(screen.continueButton.disabled).toBe(false);
+    expect(screen.featureBranchButton.disabled).toBe(true);
+  }
 });

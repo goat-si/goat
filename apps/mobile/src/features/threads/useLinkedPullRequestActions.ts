@@ -21,7 +21,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import type { EnvironmentRuntimeState } from "../../state/remote-runtime-types";
-import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentIsGoat2Pen, useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -39,7 +39,10 @@ export function useLinkedPullRequestActions(input: {
     thread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
-  const canEdit = canOperate && capabilities?.threadPullRequests === true;
+  const isGoat2Pen = useEnvironmentIsGoat2Pen(thread?.environmentId ?? null);
+  // Manual link/unlink (`link_thread_pull_request` / `unlink_thread_pull_request`) is
+  // `LocalUiOnly` on GOAT 2 host phone sockets, even though read capabilities are active.
+  const canEdit = !isGoat2Pen && canOperate && capabilities?.threadPullRequests === true;
   const canWatch = canOperate && capabilities?.threadPullRequestWatch === true;
   const canStartWatch = canWatch && thread !== null && canStartThreadPullRequestWatch(thread);
   const link = useAtomCommand(threadEnvironment.linkPullRequest, { reportFailure: false });

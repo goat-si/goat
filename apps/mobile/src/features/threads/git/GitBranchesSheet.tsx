@@ -32,7 +32,8 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
-  const { canChangeThreadBranch } = gitActions;
+  const canManageBranchRefs =
+    gitActions.canManageBranchRefs ?? gitActions.canChangeThreadBranch;
 
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null
@@ -135,7 +136,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
               icon="plus"
               label="Create & checkout"
               tone="primary"
-              disabled={!canChangeThreadBranch || busy || newBranchName.trim().length === 0}
+              disabled={!canManageBranchRefs || busy || newBranchName.trim().length === 0}
               onPress={() => {
                 const branch = sanitizeFeatureBranchName(newBranchName.trim());
                 if (branch.length === 0) return;
@@ -177,7 +178,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
               label="Create worktree"
               tone="primary"
               disabled={
-                !canChangeThreadBranch ||
+                !canManageBranchRefs ||
                 busy ||
                 worktreeBaseBranch.trim().length === 0 ||
                 worktreeBranchName.trim().length === 0
@@ -231,8 +232,11 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
                       : "android:bg-card ios:border-border",
                   )}
                   accessibilityRole="button"
-                  accessibilityState={{ selected: branch.current, disabled: busy || disabled }}
-                  disabled={!canChangeThreadBranch || busy || disabled}
+                  accessibilityState={{
+                    selected: branch.current,
+                    disabled: !canManageBranchRefs || busy || disabled,
+                  }}
+                  disabled={!canManageBranchRefs || busy || disabled}
                   onPress={() => {
                     void gitActions.onCheckoutSelectedThreadBranch(branch.name).then((result) => {
                       if (result === null || !navigation.isFocused()) return;

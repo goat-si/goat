@@ -6515,7 +6515,7 @@ pub enum HostFrame {
             deserialize_with = "crate::phone::read_phones",
             serialize_with = "crate::phone::write_phones"
         )]
-        #[schemars(length(max = 8))]
+        #[schemars(length(max = 8), extend("uniqueItems" = true))]
         phones: Vec<crate::PhoneRow>,
     },
     /// A phone that scanned this machine's QR waits for the person (R-D): show `code` and ask them to compare it
@@ -6856,7 +6856,7 @@ pub enum HostFrame {
             serialize_with = "crate::phone::write_opt_scopes"
         )]
         #[ts(optional)]
-        #[schemars(with = "Vec<String>")]
+        #[schemars(schema_with = "crate::phone::scopes_schema")]
         scopes: Option<Vec<String>>,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.

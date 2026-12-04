@@ -225,81 +225,113 @@ function makeEnvironmentSessionAtoms<R, E>(
     ),
   );
 
-  const liveSessionStateAtom = Atom.family((environmentId: EnvironmentId) => {
-    let consecutiveFailures = 0;
-    let backoffConnection: RpcSession | null = null;
-    return runtime
-      .atom((get) => {
+  const sessionStateAtom = Atom.family((environmentId: EnvironmentId) => {
+    type LiveSessionAtom = Atom.Atom<AsyncResult.AsyncResult<AuthSessionState, unknown>>;
+    let activeEntry: {
+      readonly session: RpcSession;
+      readonly targetTag: PreparedConnection["target"]["_tag"];
+      readonly atom: LiveSessionAtom;
+    } | null = null;
+
+    const createLiveAtom = (
+      session: RpcSession,
+      targetTag: PreparedConnection["target"]["_tag"],
+    ): LiveSessionAtom => {
+      let consecutiveFailures = 0;
+      const created: LiveSessionAtom = runtime
+        .atom((get) => {
+          const prepared = Option.getOrNull(get(preparedConnectionValueAtom(environmentId)));
+          const connection = AsyncResult.getOrElse(get(transportSessionAtom(environmentId)), () =>
+            Option.none(),
+          );
+          if (
+            prepared === null ||
+            Option.isNone(connection) ||
+            activeEntry?.atom !== created
+          ) {
+            consecutiveFailures = 0;
+            return Effect.never;
+          }
+          if (prepared.target._tag === "Goat2PenConnectionTarget") {
+            return session.sessionState
+              ? session.sessionState.pipe(Effect.catch(() => Effect.never))
+              : Effect.succeed(GOAT2_PEN_SESSION_STATE);
+          }
+          return Effect.gen(function* () {
+            const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+            const remoteAuthorization = yield* Effect.serviceOption(
+              RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+            );
+            const client = yield* Effect.serviceOption(HttpClient.HttpClient);
+            if (Option.isNone(client)) return yield* new SessionHttpClientUnavailable();
+            return yield* fetchEnvironmentSessionState({
+              prepared,
+              signer,
+              remoteAuthorization,
+            }).pipe(Effect.provideService(HttpClient.HttpClient, client.value));
+          }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                consecutiveFailures = 0;
+              }),
+            ),
+            Effect.tapError(() => {
+              const delayMs = Math.min(
+                SESSION_STATE_RETRY_BASE_MS * 2 ** consecutiveFailures,
+                SESSION_STATE_RETRY_MAX_MS,
+              );
+              consecutiveFailures += 1;
+              return Effect.sleep(delayMs).pipe(
+                Effect.andThen(Effect.sync(() => get.refreshSelf())),
+                Effect.forkScoped,
+              );
+            }),
+          );
+        })
+        .pipe(
+          Atom.swr({ staleTime: 30_000, revalidateOnMount: true }),
+          Atom.setIdleTTL(5 * 60_000),
+          Atom.withLabel(`environment-session-state-live:${environmentId}:${targetTag}`),
+        );
+      return created;
+    };
+
+    // Scope cached SWR grants per connected session instance and target kind: disconnect clears
+    // active grants immediately, reconnect starts fresh without flashing the prior session's
+    // cached grants while `phone_hello` is pending, and same-session SWR revalidations keep
+    // the current grants without flicker.
+    return Atom.readable(
+      (get): AsyncResult.AsyncResult<AuthSessionState, unknown> => {
         const prepared = Option.getOrNull(get(preparedConnectionValueAtom(environmentId)));
-        // Each established connection fetches anew, and a failure retries while it stays up,
-        // so a fetch that failed mid-reconnect cannot outlive the socket that recovered.
         const connection = AsyncResult.getOrElse(get(transportSessionAtom(environmentId)), () =>
           Option.none(),
         );
         if (prepared === null || Option.isNone(connection)) {
-          return Effect.never;
+          activeEntry = null;
+          return AsyncResult.initial<AuthSessionState>(true);
         }
-        if (connection.value !== backoffConnection) {
-          backoffConnection = connection.value;
-          consecutiveFailures = 0;
+        const session = connection.value;
+        const targetTag = prepared.target._tag;
+        if (
+          activeEntry === null ||
+          activeEntry.session !== session ||
+          activeEntry.targetTag !== targetTag
+        ) {
+          activeEntry = {
+            session,
+            targetTag,
+            atom: createLiveAtom(session, targetTag),
+          };
         }
-        if (prepared.target._tag === "Goat2PenConnectionTarget") {
-          return connection.value.sessionState
-            ? connection.value.sessionState.pipe(Effect.catch(() => Effect.never))
-            : Effect.succeed(GOAT2_PEN_SESSION_STATE);
+        return get(activeEntry.atom);
+      },
+      (refresh) => {
+        if (activeEntry !== null) {
+          refresh(activeEntry.atom);
         }
-        return Effect.gen(function* () {
-          const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
-          const remoteAuthorization = yield* Effect.serviceOption(
-            RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
-          );
-          const client = yield* Effect.serviceOption(HttpClient.HttpClient);
-          if (Option.isNone(client)) return yield* new SessionHttpClientUnavailable();
-          return yield* fetchEnvironmentSessionState({
-            prepared,
-            signer,
-            remoteAuthorization,
-          }).pipe(Effect.provideService(HttpClient.HttpClient, client.value));
-        }).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              consecutiveFailures = 0;
-            }),
-          ),
-          Effect.tapError(() => {
-            const delayMs = Math.min(
-              SESSION_STATE_RETRY_BASE_MS * 2 ** consecutiveFailures,
-              SESSION_STATE_RETRY_MAX_MS,
-            );
-            consecutiveFailures += 1;
-            return Effect.sleep(delayMs).pipe(
-              Effect.andThen(Effect.sync(() => get.refreshSelf())),
-              Effect.forkScoped,
-            );
-          }),
-        );
-      })
-      .pipe(
-        Atom.swr({ staleTime: 30_000, revalidateOnMount: true }),
-        Atom.setIdleTTL(5 * 60_000),
-        Atom.withLabel(`environment-session-state-live:${environmentId}`),
-      );
+      },
+    ).pipe(Atom.withLabel(`environment-session-state:${environmentId}`));
   });
-
-  // Drop cached grants immediately while disconnected so stale scopes cannot linger across
-  // reconnects, while preserving connected SWR revalidations without flicker.
-  const sessionStateAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get): AsyncResult.AsyncResult<AuthSessionState, unknown> => {
-      const prepared = Option.getOrNull(get(preparedConnectionValueAtom(environmentId)));
-      const connection = AsyncResult.getOrElse(get(transportSessionAtom(environmentId)), () =>
-        Option.none(),
-      );
-      if (prepared === null || Option.isNone(connection)) {
-        return AsyncResult.initial<AuthSessionState>(true);
-      }
-      return get(liveSessionStateAtom(environmentId));
-    }).pipe(Atom.withLabel(`environment-session-state:${environmentId}`)),
-  );
 
   /** The live RPC session for typed host-specific adapters such as GOAT 2 Memory. */
   const transportSessionValueAtom = Atom.family((environmentId: EnvironmentId) =>

@@ -66,6 +66,9 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   const confirmAction = CONFIRMABLE_ACTIONS.find((action) => action === params.confirmAction);
   const branchName = gitStatus.data?.refName ?? null;
   const includesCommit = confirmAction === "commit_push" || confirmAction === "commit_push_pr";
+  const canFeatureBranchContinue = includesCommit
+    ? canChangeThreadBranch
+    : (gitActions.canManageBranchRefs ?? canChangeThreadBranch);
   const environmentId = params.environmentId ?? "";
   const threadId = params.threadId ?? "";
 
@@ -97,7 +100,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   ]);
 
   const movePendingActionToFeatureBranch = useCallback(async () => {
-    if (!canChangeThreadBranch || !confirmAction || !copy) return;
+    if (!canFeatureBranchContinue || !confirmAction || !copy) return;
     returnToThread({ environmentId, threadId });
 
     if (includesCommit) {
@@ -116,7 +119,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
     if (created === null) return;
     await gitActions.onRunSelectedThreadGitAction({ action: confirmAction });
   }, [
-    canChangeThreadBranch,
+    canFeatureBranchContinue,
     confirmAction,
     copy,
     gitActions,
@@ -202,7 +205,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
             <SheetActionButton
               icon="arrow.branch"
               label="Feature branch & continue"
-              disabled={!canChangeThreadBranch || !copy}
+              disabled={!canFeatureBranchContinue || !copy}
               tone="primary"
               onPress={() => void movePendingActionToFeatureBranch()}
             />
