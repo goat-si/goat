@@ -65,8 +65,8 @@ would keep sending memory after the person turned it off. That rule is replaced 
 
 ## Engines still ungated (actor-side check only)
 
-antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: until their slices below land. The
-fake engine (tests) was the only gated one in the contract slice.
+pi, omo, cursor, opencode, muse: until their slices below land. The fake engine (tests) was the only gated one in
+the contract slice.
 
 Codex is gated (branch `goat2_p0_send_gate_codex_v2`): the transport's writer task takes the permit right before it
 writes a gated frame (`Connection::request_value_gated`, the gate rides on the outbox frame), holds it across
@@ -138,6 +138,36 @@ arguments. A turn's memory (recall, brief notes) goes only in its user frame.
   (`ClaudeAdapterV2.ts:10047-10056`, cited from the review, not re-read on this machine); porting that recall would
   re-send steer text, so steers would then need the gate as well.
 
+ACP is gated (branch `goat2_p0_send_gate_acp`; one implementation, `goat2-engine-acp`, serves antigravity, grok,
+fx and every acpRegistry agent; a registry agent's `RegistryAgentEngine` and its `OnLaunch` session in
+`goat2-host-engines` forward the gates). Where memory goes: the session's instructions reach the agent in
+`session/new`, `session/load` or `session/resume` (the ACP system prompt when the agent advertises it, or the
+flavor's session meta: Antigravity `systemPrompt.append`), otherwise as a preamble in front of the first
+`session/prompt`; a turn's memory only in its `session/prompt`. Launch arguments and environment carry none.
+
+- The `agent-client-protocol` connection serializes each message and hands it to our line sink in send order. A
+  gated request is registered by its JSON-RPC id (`prepare_request`) before it is published, so the gate rides
+  with that frame; one writer task owns stdin (`crate::send_gate`): gated lines wait for their permit one at a
+  time while ungated lines (answers to the agent's requests, `session/cancel`, mode and model writes) keep going;
+  the permit is taken right before the write and dropped after its flush; a refused line, or one whose caller
+  stopped waiting (its deadline passed, or it was dropped), is never written, and the library's
+  `$/cancel_request` for such an id is dropped too (the agent never saw it).
+- `start_gated`: a start the gate already refuses starts no agent (`NotAllowed(SEND_REFUSED)`); the setup request
+  that carries the instructions is gated, each retry too (after sign-in, the stale-resume fallback to
+  `session/new`); a refusal there stops the agent and is `NotAllowed(SEND_REFUSED)`, never retried by the
+  flavor's transient open retries and never turned into a pending sign-in. The session keeps the gate for a
+  first prompt that carries the preamble, and a start pending sign-in keeps it for its later start.
+- `start_turn_gated`: the `session/prompt` goes through the turn's gate, or the session's own gate when it carries
+  the preamble and the turn has none. A gated turn answers once its prompt is written: refused, it is
+  `Declined(SEND_REFUSED)` with nothing written, the preamble stays for the next prompt, no retry; a stop while
+  it waits declines it without waiting for the permit (the writer ends with the connection and closes stdin).
+- Order: an ungated line may pass a waiting gated one because none refers to it; a turn's id is handed out only
+  once its prompt is written, and session setup sends nothing else while it waits.
+- Steers stay ungated: an ACP steer is a `session/prompt` without the preamble, and the host appends recall only
+  to a turn start's input. `start_continuation_gated` ignores its gate: an ACP continuation replays a wake the
+  agent already ran and writes nothing. No flavor writes to the agent outside this sink (Antigravity's
+  background-command handling only reads the agent's updates and its transcript files).
+
 ## Limit
 
 For engines that hand the write to a child process (the Cursor/OpenCode/Muse helper, the Claude and Pi CLIs) the
@@ -152,7 +182,7 @@ provider. A child that buffers a prompt it already received may still send it af
 | Memory withdrawal | `goat2_p0_send_gate_withdraw` | host-core actor, host-memory stamps | A |
 | Turn-off paths | `goat2_p0_send_gate_revoke_paths` | host-core dev import, commands | A |
 | Codex | `goat2_p0_send_gate_codex_v2` | `turn/start` transport writer, adopting steer, actor listing | A |
-| Claude | next | stdin writer, `--append-system-prompt` spawn | B |
-| ACP | next | outgoing sink: `session/prompt`, `session/new` / `load` / `resume` | B |
+| Claude | `goat2_p0_send_gate_claude` | stdin writer, `initialize` and spawn | B |
+| ACP | `goat2_p0_send_gate_acp` | stdin writer task: `session/prompt`, `session/new` / `load` / `resume`; registry wrapper | B |
 | SDK helper | next | `jsonl.rs` after the stdin lock | B |
 | Pi | next | spawn and JSONL prompt | B |
