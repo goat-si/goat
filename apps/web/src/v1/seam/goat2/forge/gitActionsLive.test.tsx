@@ -113,6 +113,17 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     await flush();
     expect(pullGit).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", threadId: "t1" }));
   });
+  it("runs the menu Pull row even when the quick action is Commit", async () => {
+    const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }));
+    const pullGit = vi.fn(async () => ({ status: "pulled" as const, refName: "main", upstreamRef: "origin/main" }));
+    installForgePort({ ...base, supportsGitPull: () => true, pullGit });
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" presentation="menu" /></V1Boundary>));
+    await flush();
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Pull");
+    expect(button).toBeDefined();
+    await act(async () => { button!.click(); });
+    expect(pullGit).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", threadId: "t1" }));
+  });
   it.each([true, false])("binds status and action to the correct scope (draft=%s)", async (draft) => {
     const read = vi.fn<ForgePort["getGitStatus"]>(async () => ({ ...baseGitStatus(), behindCount: 1 }));
     const base = makePort(read);

@@ -439,12 +439,13 @@ function LocalGitActionsControl({
       setIsBusy(false);
     }
   }
+  function handlePull() {
+    if (!gitCwd || isBusy || draftWriteBlocked || !port.pullGit || !port.supportsGitPull?.()) return;
+    void runGitPull(port.pullGit, { cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: draftId ? "local_draft" : "project" }) }, setIsBusy, () => setReloadTick((tick) => tick + 1));
+  }
   function handleQuickActionClick() {
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
-    if (quickAction.kind === "run_pull" && port.pullGit) {
-      void runGitPull(port.pullGit, { cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: draftId ? "local_draft" : "project" }) }, setIsBusy, () => setReloadTick((tick) => tick + 1));
-      return;
-    }
+    if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) void executeGitAction({ action: quickAction.action });
   }
   function handleMenuSelect(item: GitActionMenuItem) {
@@ -497,7 +498,7 @@ function LocalGitActionsControl({
       })
     : null;
   const ActionGroup = isPanel ? "div" : Group;
-  const pullReason = draftWriteBlocked ? draftWriteReason : isBusy ? "Git action in progress." : quickAction.label === "Pull" && !quickAction.disabled ? null : quickAction.label === "Pull" && quickAction.hint ? quickAction.hint : gitStatus?.behindCount ? "Branch is behind upstream. Pull or rebase in a terminal first." : "Pull is unavailable on this host. Use a terminal.";
+  const pullReason = draftWriteBlocked ? draftWriteReason : isBusy ? "Git action in progress." : !port.supportsGitPull?.() ? "Pull is unavailable on this host. Use a terminal." : !gitStatus?.refName || !gitStatus.hasUpstream ? "The current branch has no upstream." : null;
   const controls = (
     <>
       {presentation === "menu" && gitStatus?.isRepo ? <>
@@ -506,7 +507,7 @@ function LocalGitActionsControl({
           <div>{gitStatus.aheadCount} ahead · {gitStatus.behindCount} behind</div>
         </div>
         <div role="group" aria-label="Git actions" data-git-actions-control=""><div>
-          <ThreadDetailsControl type="button" variant="ghost" size="sm" part="row" panel disabled={pullReason !== null} onClick={handleQuickActionClick} aria-label={pullReason ? `Pull: ${pullReason}` : "Pull"}><ArrowDownIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden /><span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Pull</span></ThreadDetailsControl>
+          <ThreadDetailsControl type="button" variant="ghost" size="sm" part="row" panel disabled={pullReason !== null} onClick={handlePull} aria-label={pullReason ? `Pull: ${pullReason}` : "Pull"}><ArrowDownIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden /><span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Pull</span></ThreadDetailsControl>
           {pullReason && <p className="mx-2 mb-1 text-xs text-muted-foreground">{pullReason}</p>}
         </div>
         {menuItems.map((item) => {
