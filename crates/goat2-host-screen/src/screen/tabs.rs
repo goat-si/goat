@@ -238,6 +238,7 @@ pub(super) struct TabCallCtx<'a> {
     pub secret_requests: Option<&'a crate::secrets::SecretRequests>,
     pub binding_hints: &'a super::ScreenBindingHints,
     pub upload_roots: &'a [std::path::PathBuf],
+    pub site_notes: Option<&'a super::site_notes::SiteNotesStore>,
 }
 
 fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
@@ -1641,16 +1642,44 @@ fn build_observation(
     (shown, lines, snapshot)
 }
 
+struct PendingSiteNote {
+    origin: String,
+}
+
+fn attach_site_note(
+    ctx: &TabCallCtx<'_>,
+    target: &mut Value,
+    reply_site_note: Option<&Value>,
+    url: Option<&str>,
+) -> Option<PendingSiteNote> {
+    if let Some(site_note) = reply_site_note.filter(|s| s.is_string()) {
+        target["siteNote"] = site_note.clone();
+        return None;
+    }
+    if target.get("siteNote").is_some_and(Value::is_string) {
+        return None;
+    }
+    if let (Some(store), Some(url)) = (ctx.site_notes, url)
+        && let Some((origin, note)) = store.peek_delivery(ctx.thread, url)
+    {
+        target["siteNote"] = json!(note);
+        return Some(PendingSiteNote { origin });
+    }
+    None
+}
+
 /// Mint a host-owned targetRef for a tab owned by this thread and record it in `bindings.tabs`.
+#[allow(clippy::too_many_arguments)]
 fn mint_tab_binding(
     port: &dyn TabPort,
     thread: &goat2_contracts::ThreadId,
     ctx: &TabCallCtx<'_>,
     tab_ref: Option<ScreenTabRef>,
     reply_value: &Value,
+    fallback_url: Option<&str>,
     tabs: &Mutex<super::child::Bindings>,
     effecting: bool,
-) -> Result<(Value, ScreenTabRef), (Value, bool)> {
+) -> Result<(Value, ScreenTabRef, Option<PendingSiteNote>), (Value, bool)> {
     let thread_key = port.thread_key(thread);
     let Some(tab_ref) = tab_ref.filter(|t| {
         thread_key
@@ -1694,9 +1723,16 @@ fn mint_tab_binding(
         .unwrap_or_default();
     tab_info.insert("tabId".into(), json!(tab_ref.tab_id));
     let mut out = json!({"targetRef": reference, "tab": Value::Object(tab_info)});
-    if let Some(site_note) = reply_value.get("siteNote").filter(|s| s.is_string()) {
-        out["siteNote"] = site_note.clone();
-    }
+    let tab_url = out["tab"]
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let pending_site_note = attach_site_note(
+        ctx,
+        &mut out,
+        reply_value.get("siteNote"),
+        tab_url.as_deref().or(fallback_url),
+    );
     let mut table = tabs.lock().unwrap();
     if table.turn == ctx.turn_id {
         table.tabs.insert(
@@ -1712,7 +1748,7 @@ fn mint_tab_binding(
             },
         );
     }
-    Ok((out, tab_ref))
+    Ok((out, tab_ref, pending_site_note))
 }
 
 fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Value {
@@ -3486,10 +3522,24 @@ pub(super) async fn call(
         }
     }
 
-    let value = match method {
+    let mut pending_site_note: Option<PendingSiteNote> = None;
+    let mut value = match method {
         TabMethod::Open | TabMethod::SelectTab => {
-            match mint_tab_binding(port, &thread, ctx, ok.tab_ref, &ok.value, tabs, effecting) {
-                Ok((bound, tab_ref)) => {
+            let fallback_url = (method == TabMethod::Open)
+                .then(|| args.get("url").and_then(Value::as_str))
+                .flatten();
+            match mint_tab_binding(
+                port,
+                &thread,
+                ctx,
+                ok.tab_ref,
+                &ok.value,
+                fallback_url,
+                tabs,
+                effecting,
+            ) {
+                Ok((bound, tab_ref, pending)) => {
+                    pending_site_note = pending;
                     if let Some(phases) = ctx.cursor_phases {
                         let cursor_ref = tab_cursor_ref(ctx, &tab_ref);
                         tabs.lock()
@@ -3539,6 +3589,9 @@ pub(super) async fn call(
                 &meta,
                 prev_obs.as_ref(),
             );
+            let obs_url = obs.get("url").and_then(Value::as_str).map(str::to_owned);
+            pending_site_note =
+                attach_site_note(ctx, &mut obs, ok.value.get("siteNote"), obs_url.as_deref());
             if wants_observe_screenshot {
                 let shot_reply = match send_and_unwrap(
                     port,
@@ -3619,6 +3672,8 @@ pub(super) async fn call(
             } else {
                 ok.value
             };
+            let page_url = page.get("url").and_then(Value::as_str).map(str::to_owned);
+            pending_site_note = attach_site_note(ctx, &mut page, None, page_url.as_deref());
             if ok.truncated
                 && let Some(obj) = page.as_object_mut()
             {
@@ -3631,11 +3686,16 @@ pub(super) async fn call(
             page
         }
         TabMethod::Status | TabMethod::VerifyState | TabMethod::WaitFor => {
-            if ok.value.is_null() {
+            let mut reply = if ok.value.is_null() {
                 json!({})
             } else {
                 ok.value
+            };
+            if method == TabMethod::Status {
+                let status_url = reply.get("url").and_then(Value::as_str).map(str::to_owned);
+                pending_site_note = attach_site_note(ctx, &mut reply, None, status_url.as_deref());
             }
+            reply
         }
         TabMethod::Evaluate => {
             if ok
@@ -3657,18 +3717,27 @@ pub(super) async fn call(
         }
     };
 
-    let mut value = value;
     let (verdict, evidence) = classify_browser_action_outcome(method, &mut value);
 
     // Host backstop: non-observe replies (or an observe envelope that cannot fit even after
     // truncation) over the cell's return limit are refused; an effect stays possibly landed.
     // Measure the exact `{"v": value, ...}` result object checked by the cell protocol.
+    // If an advisory host-attached siteNote is what pushed the reply over budget, drop the note
+    // instead of failing the call and leave it undelivered for a later call with enough budget.
     let mut result_payload = json!({"v": value});
     if let Some(c) = verdict {
         result_payload["c"] = json!(c);
         result_payload["e"] = json!(evidence);
     }
-    let size = json_byte_len(&result_payload);
+    let mut size = json_byte_len(&result_payload);
+    if size > ctx.return_bytes
+        && pending_site_note.is_some()
+        && let Some(obj) = result_payload.get_mut("v").and_then(Value::as_object_mut)
+    {
+        obj.remove("siteNote");
+        pending_site_note = None;
+        size = json_byte_len(&result_payload);
+    }
     if size > ctx.return_bytes {
         let body = if effecting {
             possibly_landed(
@@ -3685,6 +3754,15 @@ pub(super) async fn call(
         };
         return (body, effecting);
     }
+    if let (Some(store), Some(pending)) = (ctx.site_notes, pending_site_note)
+        && result_payload["v"]
+            .get("siteNote")
+            .is_some_and(Value::is_string)
+    {
+        store.mark_delivered(ctx.thread, &pending.origin);
+    }
+    // A dispatch receipt proves only that the desktop sent the input, never that the page
+    // observably changed; omit `c` so the prelude honestly reports `verdict: "unverifiable"`.
     (json!({"result": result_payload}), effecting)
 }
 
@@ -4258,6 +4336,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let mut b = crate::screen::child::Bindings::default();
         b.turn = "turn-sec".into();
@@ -4467,6 +4546,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
         let (opened, _) = super::call(
@@ -4546,6 +4626,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let small_frame = json!({
             "method": "observe",
@@ -4657,6 +4738,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -4739,6 +4821,7 @@ mod tests {
                 image_bytes: 1_048_576,
                 cursor_phases: None,
                 secret_requests: None,
+                site_notes: None,
             };
             let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
             let (reply, landed) = super::call(
@@ -4829,6 +4912,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -4927,6 +5011,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -5010,6 +5095,7 @@ mod tests {
             image_bytes: 1_048_576,
             cursor_phases: None,
             secret_requests: None,
+            site_notes: None,
         };
         let frame = json!({
             "method": "observe",
@@ -5307,6 +5393,7 @@ mod tests {
             secret_requests: None,
             binding_hints: &hints,
             upload_roots: &[],
+            site_notes: None,
         };
 
         // Selecting by mentionId (even if caller also passed a url) resolves strictly by
@@ -5388,6 +5475,7 @@ mod tests {
             secret_requests: None,
             binding_hints: &hints,
             upload_roots: &[],
+            site_notes: None,
         };
 
         // 1. Unknown mentionId is refused with unsupported.
@@ -6852,6 +6940,7 @@ mod tests {
             secret_requests: None,
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             upload_roots: &[],
+            site_notes: None,
         };
         let (opened, _) = super::call(
             Some(relay.as_ref()),
@@ -6948,5 +7037,281 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(staged_path).unwrap(), "ok");
         assert_ne!(staged_path, std::fs::canonicalize(&outside_file).unwrap());
+    }
+
+    #[tokio::test]
+    async fn site_notes_deliver_once_on_tab_bind_observe_read_status_and_keep_desktop_note() {
+        use crate::screen::site_notes::{SiteNoteAuthor, SiteNotesStore};
+
+        let relay = relay();
+        let store = Arc::new(SiteNotesStore::new());
+        store
+            .write(
+                "https://next.example",
+                "next origin procedure",
+                SiteNoteAuthor::Person,
+            )
+            .unwrap();
+        store
+            .write(
+                "https://read.example",
+                "read origin procedure",
+                SiteNoteAuthor::Person,
+            )
+            .unwrap();
+        store
+            .write(
+                "https://status.example",
+                "status origin procedure",
+                SiteNoteAuthor::Person,
+            )
+            .unwrap();
+
+        let _desktop = FakeDesktop::attach(&relay, |req| match req {
+            ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
+                tab_ref: Some(tab("env:t", "tab-1", 1)),
+                value: None,
+                truncated: false,
+                receipt: None,
+            }),
+            ScreenTabRequest::SelectTab { tab_id, .. } => {
+                let id = tab_id.as_ref().map(|t| t.as_str()).unwrap_or("tab-2");
+                if id == "tab-desktop-note" {
+                    Some(ScreenTabOutcome::Ok {
+                        tab_ref: Some(tab("env:t", "tab-desktop-note", 1)),
+                        value: ScreenRelayValue::new(json!({
+                            "tab": {"tabId": "tab-desktop-note", "url": "https://github.com/custom"},
+                            "siteNote": "explicit desktop site note"
+                        })),
+                        truncated: false,
+                        receipt: None,
+                    })
+                } else {
+                    Some(ScreenTabOutcome::Ok {
+                        tab_ref: Some(tab("env:t", "tab-2", 1)),
+                        value: ScreenRelayValue::new(json!({
+                            "owner": "agent",
+                            "url": "https://github.com/selected"
+                        })),
+                        truncated: false,
+                        receipt: None,
+                    })
+                }
+            }
+            ScreenTabRequest::Navigate { .. } => Some(ok(Some(json!({
+                "url": "https://next.example/page"
+            })))),
+            ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+                "version": 1,
+                "url": "https://next.example/page",
+                "title": "Next",
+                "surfaceGeneration": 2,
+                "elements": [],
+                "truncated": false,
+                "omitted": {"total": 0, "byReason": {}}
+            })))),
+            ScreenTabRequest::ReadPage { .. } => Some(ok(Some(json!({
+                "url": "https://read.example/article",
+                "text": "body"
+            })))),
+            ScreenTabRequest::Status { .. } => Some(ok(Some(json!({
+                "url": "https://status.example/home",
+                "title": "Status",
+                "navPhase": "loaded"
+            })))),
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None).with_site_notes(Some(store.clone()));
+
+        // 1. openTab delivers the GitHub seed note once; second select_tab on same origin gets none;
+        //    explicit desktop-supplied siteNote is never clobbered.
+        //    goto + observe / read / status each deliver their new origin's note into tab.note once.
+        let r1 = cell(
+            &s,
+            "turn-notes",
+            "n1",
+            "const t1 = await screen.openTab({url: 'https://github.com/org/repo'}); \
+             const openNote = t1.note ?? null; \
+             const t2 = await screen.tab('tab-2'); \
+             const secondSameOrigin = t2.note ?? null; \
+             const t3 = await screen.tab('tab-desktop-note'); \
+             const desktopNote = t3.note ?? null; \
+             await t1.goto('https://next.example/page'); \
+             await t1.observe(); \
+             const afterObserve = t1.note ?? null; \
+             await t1.read(); \
+             const afterRead = t1.note ?? null; \
+             await t1.status(); \
+             const afterStatus = t1.note ?? null; \
+             return { openNote, secondSameOrigin, desktopNote, afterObserve, afterRead, afterStatus };",
+        )
+        .await;
+        assert_eq!(r1.frame["status"], json!("completed"), "{}", r1.frame);
+        let val = &r1.frame["value"];
+        assert!(
+            val["openNote"]
+                .as_str()
+                .is_some_and(|s| s.contains("Site notes for https://github.com")
+                    && s.contains("Search repositories")),
+            "openNote={}",
+            val["openNote"]
+        );
+        assert!(
+            val["secondSameOrigin"].is_null(),
+            "same origin must deliver once: {}",
+            val["secondSameOrigin"]
+        );
+        assert_eq!(val["desktopNote"], json!("explicit desktop site note"));
+        assert!(
+            val["afterObserve"]
+                .as_str()
+                .is_some_and(|s| s.contains("next origin procedure")),
+            "afterObserve={}",
+            val["afterObserve"]
+        );
+        assert!(
+            val["afterRead"]
+                .as_str()
+                .is_some_and(|s| s.contains("read origin procedure")),
+            "afterRead={}",
+            val["afterRead"]
+        );
+        assert!(
+            val["afterStatus"]
+                .as_str()
+                .is_some_and(|s| s.contains("status origin procedure")),
+            "afterStatus={}",
+            val["afterStatus"]
+        );
+
+        // Thread "t" touched all visited origins, allowing write_agent.
+        assert!(store.has_touched("t", "https://github.com"));
+        assert!(store.has_touched("t", "https://next.example"));
+        assert!(store.has_touched("t", "https://read.example"));
+        assert!(store.has_touched("t", "https://status.example"));
+        store
+            .write_agent("t", "https://next.example", "updated by agent")
+            .unwrap();
+
+        // A second cell on the same thread gets no repeat delivery for https://next.example.
+        let r2 = cell(
+            &s,
+            "turn-notes",
+            "n2",
+            "const t = await screen.openTab({url: 'https://next.example/other'}); return t.note ?? null;",
+        )
+        .await;
+        assert_eq!(r2.frame["value"], Value::Null, "{}", r2.frame);
+    }
+
+    #[tokio::test]
+    async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
+        use crate::screen::site_notes::{SiteNoteAuthor, SiteNotesStore};
+
+        let store = Arc::new(SiteNotesStore::new());
+        store
+            .write(
+                "https://tight.example",
+                &"x".repeat(400),
+                SiteNoteAuthor::Person,
+            )
+            .unwrap();
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, |req| match req {
+            ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
+                tab_ref: Some(tab("env:t", "tab-tight", 1)),
+                value: None,
+                truncated: false,
+                receipt: None,
+            }),
+            ScreenTabRequest::Status { .. } => Some(ok(Some(json!({
+                "url": "https://tight.example/page",
+                "title": "Tight",
+                "navPhase": "loaded"
+            })))),
+            other => desktop(other),
+        });
+
+        let mut bindings_inner = crate::screen::child::Bindings::default();
+        bindings_inner.turn = "turn-tight".to_owned();
+        let tabs = std::sync::Mutex::new(bindings_inner);
+        let images = std::sync::Mutex::new(Vec::new());
+        // Budget large enough for open_tab's {targetRef, tab} (~220 bytes), too small for the 400+ byte siteNote.
+        let open_ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r",
+            turn_id: "turn-tight",
+            cell_id: "c1",
+            call_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 320,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: Some(store.as_ref()),
+        };
+        let open_frame = json!({
+            "method": "open_tab",
+            "args": [{"url": "https://tight.example/page"}]
+        });
+        let (open_body, _effecting) = super::call(
+            Some(relay.as_ref()),
+            &open_ctx,
+            super::TabMethod::Open,
+            &open_frame,
+            &tabs,
+            &images,
+        )
+        .await;
+        assert!(
+            open_body.get("result").is_some(),
+            "open_tab must succeed by omitting oversized siteNote: {open_body}"
+        );
+        assert!(
+            open_body["result"]["v"].get("siteNote").is_none(),
+            "siteNote must be stripped when over return_bytes: {open_body}"
+        );
+        let target_ref = open_body["result"]["v"]["targetRef"].clone();
+
+        // A later status() with generous return_bytes must still receive the undelivered siteNote.
+        let status_ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r",
+            turn_id: "turn-tight",
+            cell_id: "c2",
+            call_id: 2,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 4_096,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: Some(store.as_ref()),
+        };
+        let status_frame = json!({
+            "method": "tab_status",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref}]
+        });
+        let (status_body, _) = super::call(
+            Some(relay.as_ref()),
+            &status_ctx,
+            super::TabMethod::Status,
+            &status_frame,
+            &tabs,
+            &images,
+        )
+        .await;
+        assert!(
+            status_body["result"]["v"]["siteNote"]
+                .as_str()
+                .is_some_and(|s| s.contains("Site notes for https://tight.example")),
+            "siteNote must still deliver on later call: {status_body}"
+        );
     }
 }

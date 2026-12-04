@@ -1396,6 +1396,7 @@ pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+    site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
@@ -1430,6 +1431,14 @@ impl Supervisor {
         self.cursor_phases = cursor_phases;
         self
     }
+    /// The host-owned per-origin site notes store delivered once per `(thread, origin)` to `tab.note`.
+    pub fn with_site_notes(
+        mut self,
+        site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    ) -> Self {
+        self.site_notes = site_notes;
+        self
+    }
     /// The host-owned secret request service for tab credential fills (`tab.fillSecret`, etc.).
     pub fn with_secret_requests(
         self,
@@ -1446,11 +1455,16 @@ impl Supervisor {
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
         self.cursor_phases.as_ref()
     }
+    /// Returns the per-origin site notes store attached to this supervisor, when configured.
+    pub fn site_notes(&self) -> Option<&Arc<super::site_notes::SiteNotesStore>> {
+        self.site_notes.as_ref()
+    }
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
             tab_port: None,
             cursor_phases: None,
+            site_notes: None,
             secret_requests: Mutex::new(None),
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -1636,6 +1650,7 @@ impl Supervisor {
             child = Some(spawned);
         }
         let mut child = child.expect("child was spawned");
+        child.child().set_site_notes(self.site_notes.clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = self.secret_requests.lock().unwrap().clone();

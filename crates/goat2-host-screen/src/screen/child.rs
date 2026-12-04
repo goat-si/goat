@@ -425,6 +425,7 @@ pub struct ScreenChild {
     input: tokio::fs::File,
     #[cfg(windows)]
     output: BufReader<tokio::fs::File>,
+    site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
 }
 
 pub struct CellRequest<'a> {
@@ -944,6 +945,7 @@ impl ScreenChild {
                 child,
                 input,
                 output,
+                site_notes: None,
             }
         };
         #[cfg(windows)]
@@ -957,6 +959,7 @@ impl ScreenChild {
                 job: spawned.job,
                 input: spawned.stdin,
                 output: BufReader::new(spawned.stdout),
+                site_notes: None,
             }
         };
         let handshake = async {
@@ -1046,6 +1049,13 @@ impl ScreenChild {
     async fn read_frame(&mut self) -> Result<Value, ChildError> {
         let mut buf = Vec::new();
         read_frame_cancel_safe(&mut self.output, &mut buf).await
+    }
+
+    pub(super) fn set_site_notes(
+        &mut self,
+        site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    ) {
+        self.site_notes = site_notes;
     }
 
     /// Start the wall budget only after the child has completed its handshake.
@@ -1225,6 +1235,7 @@ impl ScreenChild {
 
         let input = &mut self.input;
         let output = &mut self.output;
+        let site_notes = self.site_notes.as_deref();
         let work = async {
             let mut cell_frame = json!({
                 "t": "cell",
@@ -1869,6 +1880,7 @@ impl ScreenChild {
                                         secret_requests: secret_requests.as_deref(),
                                         binding_hints,
                                         upload_roots,
+                                        site_notes,
                                     };
                                     let (body, may_have_landed) = super::tabs::call(
                                         tab_port.as_deref(),
