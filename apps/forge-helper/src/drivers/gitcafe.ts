@@ -5,6 +5,7 @@ import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../pro
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential, type ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";
+import { runProviderWrite } from "./provider-writes.ts";
 
 const hostFor = (snapshot: CredentialSnapshot, host: string): string => {
   const requested = normalizeDestination(host);
@@ -27,13 +28,22 @@ export const createGitCafeAdapter: ProviderAdapterFactory = async (runtime: Prov
   const instance = await runtime.build(driver.make);
   const provider = instance.pullRequests;
   if (!provider) throw new ForgeError("unavailable");
-  const invoke = async <A, E>(effect: Effect.Effect<A, E>, credential: CredentialSnapshot, signal: AbortSignal): Promise<A> => {
-    try { return await runtime.run(safe(effect), { credential: requestCredential(credential), signal }); }
+  const invoke = async <A, E>(effect: Effect.Effect<A, E>, credential: CredentialSnapshot, signal: AbortSignal, noWriteReplay = false): Promise<A> => {
+    try { return await runtime.run(safe(effect), { credential: requestCredential(credential), signal, noWriteReplay }); }
     catch (error) { return failed(signal, error); }
   };
   const input = (key: PullRequestKey, credential: CredentialSnapshot) => ({ ...key, host: hostFor(credential, key.host) });
   return {
     kind: "gitcafe",
+    async writePullRequest(method, key, fields, credential, signal) {
+      const ref = input(key, credential);
+      return runProviderWrite(provider, method, ref, fields, (effect) => invoke(effect, credential, signal, true), (value) => {
+        try {
+          const url = new URL(value.url);
+          if (url.origin !== credential.origin || url.username || url.password || decodeURIComponent(url.pathname).replace(/\/+$/, "") !== `/${key.repository}/pulls/${key.number}`) throw new Error();
+        } catch { throw new ForgeError("transport"); }
+      });
+    },
     async status(request, signal) {
       const base = { kind: "gitcafe", label: "GitCafe", status: "available" as const, version: null, installHint: "Configure a GitCafe token.", detail: null };
       if (!request.credential) return { ...base, auth: { status: "unknown", account: null, host: null, detail: null } };

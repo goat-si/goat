@@ -1,13 +1,20 @@
 // Request shapes and limits adapted from v1 packages/contracts/src/pullRequest.ts:838-969.
 import { ForgeError, hasOnlyKeys, isObject } from "./protocol.ts";
 import { isSummary, parsePullRequestRequest } from "./validation.ts";
-import { markdownTextLines } from "../../../packages/v1/shared/src/markdownTextLines.ts";
+import type { PullRequestViewerPermissions } from "../../web/src/v1/packages/contracts/src/pullRequest.ts";
+
+/** Explicitly narrow unreported write permissions so the client and host agree. */
+export function failClosedPermissions(viewer: PullRequestViewerPermissions): PullRequestViewerPermissions {
+  return { ...viewer, labels: viewer.labels === true, editChangeRequest: viewer.editChangeRequest === true,
+    maintainerEdits: viewer.maintainerEdits === true };
+}
 
 // Adapted from v1 apps/server/src/pullRequest/pullRequestHold.ts:1-40.
-export function pullRequestHoldReason(detail: { isDraft: boolean; labels: ReadonlyArray<{ name: string }>; body: string }): "draft" | "label" | "description" | null {
+export async function pullRequestHoldReason(detail: { isDraft: boolean; labels: ReadonlyArray<{ name: string }>; body: string }): Promise<"draft" | "label" | "description" | null> {
   if (detail.isDraft) return "draft";
   const holds = new Set(["hold", "on-hold", "do-not-merge", "dont-merge"]);
   if (detail.labels.some(({ name }) => holds.has(name.trim().toLowerCase().replaceAll(/['’]/g, "").replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "")))) return "label";
+  const { markdownTextLines } = await import("./markdown-text-lines.ts");
   return markdownTextLines(detail.body).some((line) => /^HOLD\b/u.test(line)) ? "description" : null;
 }
 

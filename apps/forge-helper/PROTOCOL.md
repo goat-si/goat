@@ -91,6 +91,9 @@ The supervisor must also report an unknown outcome when a helper dies or times o
 The host must check current provider capabilities and viewer permissions before every write;
 the private helper protocol itself is not an authorization boundary. Input fields and limits are
 adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:838-969`.
+Mutation-scoped HTTP calls refuse redirects, including same-origin 307/308. GitLab mutation
+commands use the direct bound HTTP transport instead of the read-only-probed CLI. Azure DevOps
+remains unavailable until it has a credential-bound transport.
 
 All parameter and result objects below, including nested objects, are closed. A `?` field may be
 omitted but may not be null unless specifically declared nullable. The `fake` seed is valid only

@@ -10,7 +10,7 @@ import { withOwnServices } from "../../v1/packages/source-control-core/src/serve
 import * as GitHubPullRequestApi from "../../v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "../../v1/packages/source-control-github/src/server/GitHubPullRequestProvider.ts";
 import * as GitHubRest from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
-import * as GitHubHttpClient from "../../v1/packages/source-control-github/src/server/GitHubHttpClient.ts";
+import { noReplayGitHubHttpLayer } from "./github-http.ts";
 import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import { PinnedGitHubCredential } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
@@ -19,7 +19,7 @@ import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivi
 import { toDetail, toSummary } from "./mapping.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { pullRequestHoldReason } from "../pr-writes.ts";
+import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -132,7 +132,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   // issue/review pages from review-thread tails without bypassing the pinned quota scope.
   const services = GitHubPullRequestApi.layer.pipe(
     Layer.provideMerge(GitHubRest.layerWithDependencies),
-    Layer.provideMerge(GitHubHttpClient.layer),
+    Layer.provideMerge(noReplayGitHubHttpLayer),
   );
   const instance = await runtime.build(withOwnServices(Effect.all({
     pullRequests: GitHubPullRequestProvider.make,
@@ -145,14 +145,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   const summary = pr.getChangeRequestSummary;
 
   async function read<A, E>(effect: Effect.Effect<A, E>, key: Pick<PullRequestKey, "host">, snapshot: CredentialSnapshot, signal: AbortSignal,
-    mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError = fixedFailure): Promise<A> {
+    mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError = fixedFailure, noWriteReplay = false): Promise<A> {
     const pinned = bind(snapshot, key.host);
     try {
       return await runtime.run(effect.pipe(
         Effect.provideService(PinnedGitHubCredential, pinned),
         Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint),
         Effect.mapError((error) => mapFailure(error as { reason?: string; retryAt?: number })),
-      ), { signal, credential: requestCredential(snapshot) });
+      ), { signal, credential: requestCredential(snapshot), noWriteReplay });
     } catch (error) {
       if (signal.aborted) throw new ForgeError("cancelled");
       if (error instanceof ForgeError) throw error;
@@ -181,14 +181,19 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const args = { ...key, ...input };
       if (method === "pr.capabilities") {
         const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
-        return { capabilities: pr.capabilities, viewerPermissions };
+        const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+        verifyUrl(key, detail.url);
+        // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
+        return { capabilities: pr.capabilities, viewerPermissions: failClosedPermissions({ ...viewerPermissions,
+          editChangeRequest: viewerPermissions.actions.includes("ready"),
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }) };
       }
       if (method === "pr.merge_hold") {
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);
-        return { reason: pullRequestHoldReason(detail) };
+        return { reason: await pullRequestHoldReason(detail) };
       }
-      const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal);
+      const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal, fixedFailure, true);
       switch (method) {
         case "pr.run_action": {
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));

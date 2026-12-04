@@ -13,7 +13,8 @@ import { ForgeError, reserveGitLabCliTokenRead, type CredentialSnapshot, type Er
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential, type ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter } from "./types.ts";
-import { isAdmittedGitLabReviewMutation, pullRequestHoldReason } from "../pr-writes.ts";
+import { failClosedPermissions, isAdmittedGitLabReviewMutation, isMutationMethod, pullRequestHoldReason } from "../pr-writes.ts";
+import { gitLabDirectAction, gitLabDirectRequest } from "./gitlab-direct.ts";
 import { binaryFingerprint, credentialFreeEnvironment, probeGitLabRedirects, resolveGitLabBinary, type GitLabBinary } from "./gitlabRedirectProbe.ts";
 
 const RAW_LIMIT = 8_000_000;
@@ -236,6 +237,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     // An isolated glab configuration defaults to HTTPS; never silently change an admitted HTTP origin.
     if (!normalizedSecureOrigin(credential.origin)) throw new ForgeError("unavailable");
     let fault: ErrorCode | undefined;
+    let viewerCanMerge = false;
     const refuse = (code: ErrorCode) => { fault ??= code; return Effect.fail(safeSpawnFailure()); };
     const binding = GitLabBoundExecution.of({
       run: (input, processInput) => Effect.gen(function* () {
@@ -288,13 +290,31 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
             if (cliFingerprint(binary, host, current) !== credential.sourceFingerprint || current !== credential.value) return yield* refuse("unavailable");
           }
         }
-        return yield* hostProcess.run({ ...processInput, command: binary.path,
+        // glab's activation probe covers reads only. Translate every admitted mutation to the
+        // direct no-redirect transport; never hand a write to the unproven CLI.
+        if (write && isMutationMethod(write.method)) {
+          const method = input.args[2] === "--method" ? input.args[3] : "GET";
+          if (input.args[0] !== "mr" && !["GET", "POST", "PUT", "DELETE"].includes(method ?? "")) return yield* refuse("bad_request");
+          const output = yield* Effect.tryPromise({
+            try: (requestSignal) => input.args[0] === "mr"
+              ? gitLabDirectAction(credential.origin, key, input.args, credential.value, AbortSignal.any([signal, requestSignal]))
+              : gitLabDirectRequest(credential.origin, input.args[1]!, method as "GET" | "POST" | "PUT" | "DELETE", input.stdin, credential.value, AbortSignal.any([signal, requestSignal])),
+            catch: () => safeSpawnFailure(),
+          });
+          return { exitCode: 0 as SourceControlHost.SourceControlProcessOutput["exitCode"], stdout: output, stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false };
+        }
+        const output = yield* hostProcess.run({ ...processInput, command: binary.path,
           args: [...input.args, "--hostname", host], env,
           maxOutputBytes: Math.min(processInput.maxOutputBytes ?? RAW_LIMIT, RAW_LIMIT), outputMode: "error",
         }).pipe(Effect.tapError((error) => {
           if (error._tag === "VcsProcessOutputLimitError" && error.stream === "stdout") fault = "payload_too_large";
           return Effect.void;
         }));
+        const detailPath = `projects/${encodeURIComponent(key.repository)}/merge_requests/${key.number}`;
+        if (write?.method === "pr.capabilities" && input.args[0] === "api" && input.args[1]?.split("?")[0] === detailPath) {
+          try { viewerCanMerge = JSON.parse(output.stdout)?.user?.can_merge === true; } catch { viewerCanMerge = false; }
+        }
+        return output;
       }),
     });
     const params = { cwd: key.cwd, host, repository: key.repository, number: key.number };
@@ -329,11 +349,17 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         throw new ForgeError(reason === "not-found" ? "not_found" : reason === "missing-tool" || reason === "unauthenticated" ? "unavailable" : "transport");
       }
       if (write) {
-        if (write.method === "pr.capabilities") return { capabilities: provider.capabilities, viewerPermissions: result.success };
+        if (write.method === "pr.capabilities") {
+          const viewer = result.success as Parameters<typeof failClosedPermissions>[0];
+          const privileged = new Set(["merge", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert"]);
+          return { capabilities: provider.capabilities, viewerPermissions: failClosedPermissions({ ...viewer,
+            actions: viewer.actions.filter((action) => viewerCanMerge || !privileged.has(action)),
+            ...(!viewerCanMerge ? { updateMethods: [] } : {}) }) };
+        }
         if (write.method === "pr.merge_hold") {
           const detail = result.success as ProviderChangeRequestDetail;
           if (!matchesPullRequestUrl(detail.url, key, credential.origin)) throw new ForgeError("transport");
-          return { reason: pullRequestHoldReason(detail) };
+          return { reason: await pullRequestHoldReason(detail) };
         }
         if (write.method === "pr.run_action") {
           if (result.success === undefined) return {};

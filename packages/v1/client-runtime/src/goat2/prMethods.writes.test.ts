@@ -4,6 +4,7 @@ import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import { recordGoat2ProjectRoot } from "./threadRegistry.ts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 describe("GOAT 2 pull request write mapping", () => {
   it("routes a v1 comment to the project and preserves the body", () => {
@@ -93,5 +94,19 @@ describe("GOAT 2 pull request write mapping", () => {
     })));
     expect(results).toEqual([{ candidates: [], truncated: false }, { candidates: [], truncated: false }]);
     expect((host.sent as unknown as Array<{ type: string }>).map((frame) => frame.type)).toEqual(["pull_request_reviewer_candidates", "pull_request_label_candidates"]);
+  });
+
+  it("reports a lost write outcome without resending", async () => {
+    const host = makeHostDouble({ command: () => undefined });
+    const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { newId: (() => { let n = 0; return () => `id-${++n}`; })() });
+      recordGoat2ProjectRoot(wire, "p", "/repo");
+      const fiber = yield* Effect.forkChild(Effect.flip(commentOnGoat2PullRequest(wire, { projectId: "p", repository: "org/repo", number: 7, body: "hello" } as never)));
+      yield* Effect.yieldNow;
+      host.drop();
+      return yield* Fiber.join(fiber);
+    })));
+    expect(error.detail).toContain("may have been applied");
+    expect(host.sent).toHaveLength(1);
   });
 });

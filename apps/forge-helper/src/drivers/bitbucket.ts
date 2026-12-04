@@ -8,6 +8,9 @@ import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestKey } 
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential } from "./runtime.ts";
 import type { ProviderAdapterFactory } from "./types.ts";
+import { runProviderWrite } from "./provider-writes.ts";
+import { bitbucketDirectWrite } from "./bitbucket-direct.ts";
+import { isMutationMethod } from "../pr-writes.ts";
 
 function bound(key: PullRequestKey, snapshot: CredentialSnapshot) {
   let origin: URL;
@@ -77,6 +80,11 @@ export const createBitbucketAdapter: ProviderAdapterFactory = async (runtime) =>
   };
   return {
     kind: "bitbucket",
+    async writePullRequest(method, key, input, credential, signal) {
+      const admitted = bound(key, credential);
+      if (isMutationMethod(method)) return bitbucketDirectWrite(method, key, input, admitted, signal);
+      return runProviderWrite(api, method, key, input, (effect) => execute(effect, key, credential, signal), (value) => checkLink(key, credential, value));
+    },
     async pauseUpdates(snapshot, signal) {
       return recovery(snapshot, signal, (key) => Effect.gen(function* () {
         const limits = yield* SourceControlRateLimit.SourceControlRateLimit;

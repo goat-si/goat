@@ -5,6 +5,7 @@ import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../pro
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential } from "./runtime.ts";
 import type { ProviderAdapterFactory } from "./types.ts";
+import { runProviderWrite } from "./provider-writes.ts";
 
 function admitted(key: PullRequestKey, credential: CredentialSnapshot): void {
   let origin: URL;
@@ -35,10 +36,10 @@ export const createForgejoAdapter: ProviderAdapterFactory = async (runtime) => {
   const api = instance.pullRequests;
   if (!api || !api.getChangeRequestSummary) throw new ForgeError("unavailable");
   const summary = api.getChangeRequestSummary;
-  const execute = async <A>(effect: Effect.Effect<A, { readonly reason?: string; readonly retryAt?: number | undefined }>, credential: CredentialSnapshot, signal: AbortSignal): Promise<A> => {
+  const execute = async <A>(effect: Effect.Effect<A, { readonly reason?: string; readonly retryAt?: number | undefined }>, credential: CredentialSnapshot, signal: AbortSignal, noWriteReplay = false): Promise<A> => {
     if (signal.aborted) throw new ForgeError("cancelled");
     try {
-      const result = await runtime.run(Effect.result(effect), { signal, credential: requestCredential(credential) });
+      const result = await runtime.run(Effect.result(effect), { signal, credential: requestCredential(credential), noWriteReplay });
       if (Result.isFailure(result)) {
         const reason = result.failure.reason;
         if (reason === "rate-limited") throw new ForgeError("rate_limited", result.failure.retryAt);
@@ -53,6 +54,10 @@ export const createForgejoAdapter: ProviderAdapterFactory = async (runtime) => {
   };
   return {
     kind: "forgejo",
+    async writePullRequest(method, key, input, credential, signal) {
+      admitted(key, credential);
+      return runProviderWrite(api, method, key, input, (effect) => execute(effect, credential, signal, true), (value) => checkLink(key, credential, value));
+    },
     async status(request, signal) {
       if (signal.aborted) throw new ForgeError("cancelled");
       const credential = request.credential;

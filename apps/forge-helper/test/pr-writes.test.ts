@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason } from "../src/pr-writes.ts";
+import { failClosedPermissions, isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason } from "../src/pr-writes.ts";
 import { createServer } from "../src/server.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
@@ -14,11 +14,11 @@ test("GitLab review mutations are bound to the admitted project and MR", () => {
   assert.equal(isAdmittedGitLabReviewMutation(query + " mutation { deleteProject { errors } }", { projectPath: "org/repo", iid: "7" }, key), false);
 });
 
-test("merge hold check follows rendered v1 labels and Markdown", () => {
-  assert.equal(pullRequestHoldReason({ isDraft: true, labels: [], body: "" }), "draft");
-  assert.equal(pullRequestHoldReason({ isDraft: false, labels: [{ name: "Do not merge" }], body: "" }), "label");
-  assert.equal(pullRequestHoldReason({ isDraft: false, labels: [], body: "> **HOLD**: wait" }), "description");
-  assert.equal(pullRequestHoldReason({ isDraft: false, labels: [], body: "```\nHOLD: example\n```" }), null);
+test("merge hold check follows rendered v1 labels and Markdown", async () => {
+  assert.equal(await pullRequestHoldReason({ isDraft: true, labels: [], body: "" }), "draft");
+  assert.equal(await pullRequestHoldReason({ isDraft: false, labels: [{ name: "Do not merge" }], body: "" }), "label");
+  assert.equal(await pullRequestHoldReason({ isDraft: false, labels: [], body: "> **HOLD**: wait" }), "description");
+  assert.equal(await pullRequestHoldReason({ isDraft: false, labels: [], body: "```\nHOLD: example\n```" }), null);
 });
 
 test("capability and candidate replies must have complete typed shapes", () => {
@@ -26,6 +26,11 @@ test("capability and candidate replies must have complete typed shapes", () => {
   assert.equal(isWriteResult("pr.label_candidates", { candidates: [{}], truncated: false }), false);
   assert.equal(isWriteResult("pr.reviewer_candidates", { candidates: [{}], truncated: false }), false);
   assert.equal(isWriteResult("pr.capabilities", { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["merge"], search: false, review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["merge"], comment: true, resolve: true, verdicts: ["approve"], requestReviewers: true } }), true);
+});
+
+test("unreported write permissions are explicitly false", () => {
+  assert.deepEqual(failClosedPermissions({ actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false }),
+    { actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false, labels: false, editChangeRequest: false, maintainerEdits: false });
 });
 
 test("write requests validate the v1 limits and nested field closure", () => {

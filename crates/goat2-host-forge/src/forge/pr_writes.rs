@@ -644,6 +644,13 @@ fn authorize(
                 .get("comments")
                 .and_then(Value::as_array)
                 .ok_or_else(invalid)?;
+            if comments
+                .iter()
+                .any(|comment| comment.get("startPosition").is_some())
+                && caps.review.range_comment != Some(true)
+            {
+                return Err(deny());
+            }
             includes(&caps.review.verdicts, verdict)
                 && includes(&viewer.verdicts, verdict)
                 && (comments.is_empty() || (caps.review.inline_comment && viewer.comment))
