@@ -1563,7 +1563,7 @@ fn create_named_preserves_commit_error_on_keyed_replay_and_cleans_up_on_scaffold
 
     // Fake git that succeeds on config/init/add and fails commit with identity error.
     let fake_git = env.data.join("fake-git-no-id.sh");
-    std::fs::write(
+    crate::test_script::write_script(
         &fake_git,
         "#!/bin/sh\nif [ \"$1\" = \"commit\" ]; then\n  echo 'Author identity unknown' >&2\n  exit 128\nfi\nexec git \"$@\"\n",
     )

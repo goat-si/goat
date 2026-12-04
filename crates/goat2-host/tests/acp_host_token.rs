@@ -4,6 +4,9 @@
 //! which the agents would otherwise inherit.
 #![cfg(unix)]
 
+#[path = "support/write_script.rs"]
+mod test_script;
+
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode};
@@ -15,7 +18,7 @@ use goat2_host::engine::acp::acp_factories;
 fn stand_in(dir: &Path, name: &str, log: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
-    std::fs::write(
+    test_script::write_script(
         &path,
         format!(
             "#!/bin/sh\nif [ -z \"$GOAT2_HOST_TOKEN$GOAT_THREAD_ID\" ]; then echo absent; \
@@ -131,8 +134,8 @@ async fn registry_agent_never_sees_them(dir: &Path) {
     // npm records whether either variable reached it (its lifecycle scripts would see them),
     // then runs v1's fake npm.
     let npm_identity = dir.join("npm-identity.log");
-    std::fs::write(toolchain.join("npm-fixture"), npm).unwrap();
-    std::fs::write(
+    test_script::write_script(toolchain.join("npm-fixture"), npm).unwrap();
+    test_script::write_script(
         toolchain.join("npm"),
         format!(
             "#!/bin/sh\nif [ -z \"$GOAT2_HOST_TOKEN$GOAT_THREAD_ID\" ]; then echo absent; \

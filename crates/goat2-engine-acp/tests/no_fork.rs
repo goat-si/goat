@@ -7,8 +7,10 @@
 //! spawn can move the count.
 #![cfg(unix)]
 
+#[path = "support/script.rs"]
+mod test_script;
+
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -25,6 +27,12 @@ const CHILD_PATH: &str = "/bin:/usr/bin:/goat2-no-fork-test";
 
 #[tokio::test]
 async fn bare_names_with_a_changed_path_never_fork() {
+    // Prepare the executable before registering the fork counter.
+    let relative_root = format!("../../target/no-fork-acp-{}", std::process::id());
+    let root = std::env::current_dir().unwrap().join(&relative_root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let agent = root.join("bin/agent");
+    test_script::write_script(&agent, "#!/bin/sh\nexit 0\n");
     // SAFETY: registers a plain counter; prepare handlers run in the forking thread.
     assert_eq!(
         unsafe { libc::pthread_atfork(Some(count_fork), None, None) },
@@ -124,12 +132,6 @@ async fn bare_names_with_a_changed_path_never_fork() {
     // Relative programs with a cwd (ported from ES, 55fe96de6c8): on macOS std declines
     // posix_spawn for a relative program when a cwd is set, so resolve_program must hand it an
     // absolute one, with a relative cwd applied once.
-    let relative_root = format!("../../target/no-fork-acp-{}", std::process::id());
-    let root = std::env::current_dir().unwrap().join(&relative_root);
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let agent = root.join("bin/agent");
-    std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cases = [
         ("./bin/agent + cwd", "./bin/agent", root.clone(), None),
         (

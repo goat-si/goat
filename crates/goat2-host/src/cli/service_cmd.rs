@@ -858,7 +858,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nprintf '{{\"verb\":\"%s\",\"ok\":true}}\\n' \"$2\"\n",
             args_log.display()
         );
-        fs::write(&fake_host, script).unwrap();
+        crate::test_script::write_script(&fake_host, script).unwrap();
         fs::set_permissions(&fake_host, fs::Permissions::from_mode(0o755)).unwrap();
 
         // `goat2 service install --host-bin <fake_host>` dispatches through the host binary

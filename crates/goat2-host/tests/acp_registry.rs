@@ -6,6 +6,9 @@
 //! subscriptions (providers list, thread lines); nothing sleeps or polls.
 #![cfg(unix)]
 
+#[path = "support/write_script.rs"]
+mod test_script;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -71,7 +74,7 @@ fn index() -> String {
 fn executable(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
+    test_script::write_script(path, body).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 

@@ -636,7 +636,7 @@ mod review_round_1 {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -1302,7 +1302,7 @@ mod review_round_4 {
         // a fake git failing with a credential in stderr: the error carries no secret
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("git");
-        std::fs::write(
+        crate::test_script::write_script(
             &fake,
             "#!/bin/sh\necho \"fatal: unable to access 'https://jun:ghp_0123456789abcdefghij@github.com/x.git/'\" >&2\nexit 128\n",
         )
@@ -1465,7 +1465,7 @@ mod review_round_4 {
         let hooks = dir.path().join("hooks");
         std::fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("post-checkout");
-        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        crate::test_script::write_script(&hook, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         crate::worktree::setup_script::approve_project_worktree_hook(
             dir.path(),
@@ -1507,7 +1507,7 @@ mod review_round_5 {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("git");
         // a key opening, then far more body than the kept stderr tail, then a failure
-        std::fs::write(
+        crate::test_script::write_script(
             &fake,
             "#!/bin/sh\necho '-----BEGIN RSA PRIVATE KEY-----' >&2\ni=0; while [ $i -lt 40000 ]; do echo 'MIIEsecretbodyMIIEsecretbodyMIIEsecretbodyMIIEsecretbody' >&2; i=$((i+1)); done\necho 'fatal: password: hunter2' >&2\nexit 128\n",
         )
@@ -1550,7 +1550,7 @@ mod review_round_5 {
         );
         // a single line past the per-line scan limit with an opening in it
         let long = dir.path().join("git-long");
-        std::fs::write(
+        crate::test_script::write_script(
             &long,
             "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\\\0' y >&2; echo ' -----BEGIN RSA PRIVATE KEY-----' >&2\necho MIIEsecretbody >&2\nexit 1\n",
         )
@@ -1621,7 +1621,7 @@ mod review_round_6 {
     async fn finding_1_streamed_stderr_hides_folded_headers() {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("git");
-        std::fs::write(
+        crate::test_script::write_script(
             &fake,
             format!(
                 "#!/bin/sh\nprintf '{}' >&2\nexit 128\n",
@@ -1672,7 +1672,7 @@ mod review_round_7 {
 
     fn fake(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -1865,7 +1865,7 @@ mod review_round_8 {
 
     fn fake(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -1992,7 +1992,7 @@ mod review_round_9 {
 
     async fn git_log(dir: &Path, body: &str) -> (String, String) {
         let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let log = Arc::new(Mutex::new(PreparationLog::new()));
         let sink = {
@@ -2141,7 +2141,8 @@ mod review_round_10 {
     /// accepts the failure, and the error detail of one that does not.
     async fn git_outputs(dir: &Path, body: &str) -> [String; 3] {
         let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\nprintf '{body}' >&2; exit 1\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\nprintf '{body}' >&2; exit 1\n"))
+            .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let git = Git::new(p);
         let log = Arc::new(Mutex::new(PreparationLog::new()));
@@ -2324,7 +2325,7 @@ mod review_round_11 {
         // a chunk, so the value waits a second.
         let body = "echo 'password:'; sleep 1; echo 'zq7opaque' >&2; exit 1";
         let p = dir.path().join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let log = Arc::new(Mutex::new(PreparationLog::new()));
         let sink = handshake_sink(log.clone(), dir.path());
@@ -2346,7 +2347,7 @@ mod review_round_11 {
         // a line cut on stdout, then a value on stderr
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("git");
-        std::fs::write(
+        crate::test_script::write_script(
             &p,
             "#!/bin/sh\n{ head -c 70000 /dev/zero | tr '\\0' x; echo; }; sleep 1; echo 'zq7opaque' >&2; exit 1\n",
         )
@@ -2427,7 +2428,7 @@ mod review_round_12 {
 
     async fn git_outputs(dir: &Path, script: &str) -> [String; 3] {
         let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{script}\nexit 1\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{script}\nexit 1\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let git = Git::new(p);
         let log = Arc::new(Mutex::new(PreparationLog::new()));
@@ -2565,7 +2566,7 @@ mod review_round_13 {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("git");
         // a value on stdout first, then anything on stderr: the value is machine output only
-        std::fs::write(
+        crate::test_script::write_script(
             &p,
             "#!/bin/sh\necho zq7opaque\necho 'password:' >&2\necho zq7second >&2\nexit 1\n",
         )
@@ -2663,7 +2664,7 @@ mod review_round_14 {
 
     fn fake(dir: &Path, body: &str) -> Git {
         let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::test_script::write_script(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         Git::new(p)
     }
@@ -2713,7 +2714,8 @@ mod review_round_14 {
         let dir = tempfile::tempdir().unwrap();
         let root = repo(dir.path(), "project");
         let hook = root.join(".git/hooks/post-checkout");
-        std::fs::write(&hook, "#!/bin/sh\necho 'password:'\necho zq7opaque\n").unwrap();
+        crate::test_script::write_script(&hook, "#!/bin/sh\necho 'password:'\necho zq7opaque\n")
+            .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         let log = Arc::new(Mutex::new(PreparationLog::new()));
         let sink = {
@@ -2787,7 +2789,8 @@ mod review_round_15 {
 
     async fn outputs(dir: &Path, line: &str) -> [String; 3] {
         let p = dir.join("git");
-        std::fs::write(&p, "#!/bin/sh\nprintf '%s\\n' \"$LINE\" >&2\nexit 128\n").unwrap();
+        crate::test_script::write_script(&p, "#!/bin/sh\nprintf '%s\\n' \"$LINE\" >&2\nexit 128\n")
+            .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let git = Git::new(p);
         let env = vec![("LINE".to_string(), line.to_string())];
@@ -2912,7 +2915,7 @@ mod review_round_15 {
         let dir = tempfile::tempdir().unwrap();
         let root = repo(dir.path(), "project");
         let hook = root.join(".git/hooks/post-checkout");
-        std::fs::write(
+        crate::test_script::write_script(
             &hook,
             "#!/bin/sh\necho hook-out-1\necho hook-err-2 >&2\necho hook-out-3\n",
         )
@@ -3643,7 +3646,7 @@ mod load_tolerance {
         // as a fork in another test thread does for a moment.
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("git");
-        std::fs::write(&p, "#!/bin/sh\necho ok\n").unwrap();
+        crate::test_script::write_script(&p, "#!/bin/sh\necho ok\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let writer = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
         let release = std::thread::spawn(move || {
@@ -6059,7 +6062,11 @@ mod worktree_safety_tests {
         std::fs::create_dir_all(root.join("scripts")).unwrap();
         let marker = dir.path().join("local-script-ran");
         let script_path = root.join("scripts/setup.sh");
-        std::fs::write(
+        #[cfg(unix)]
+        let write_script = crate::test_script::write_script;
+        #[cfg(not(unix))]
+        let write_script = std::fs::write::<&std::path::PathBuf, String>;
+        write_script(
             &script_path,
             format!("#!/bin/sh\necho ok > '{}'\n", marker.display()),
         )
@@ -6122,7 +6129,7 @@ mod worktree_safety_tests {
 
         // Modify ./scripts/setup.sh on disk (without changing goat.json!) -> SHA-256 mismatch fails closed!
         let evil_marker = dir.path().join("evil-script-ran");
-        std::fs::write(
+        write_script(
             &script_path,
             format!("#!/bin/sh\necho evil > '{}'\n", evil_marker.display()),
         )
@@ -6432,7 +6439,7 @@ mod worktree_safety_tests {
         std::fs::create_dir_all(&hooks).unwrap();
         let marker = dir.path().join("hook-ran");
         let hook = hooks.join("post-checkout");
-        std::fs::write(
+        crate::test_script::write_script(
             &hook,
             format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
         )

@@ -1208,7 +1208,7 @@ mod tests {
 
         // Fake launcher script inspects args, reads policy JSON from fd 3, and checks scrubbed env.
         let fake_launcher = dir.path().join("fake-sandbox-exec");
-        std::fs::write(
+        crate::test_script::write_script(
             &fake_launcher,
             "#!/bin/sh\n\
              set -eu\n\
@@ -1265,7 +1265,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
 
         let fake_launcher = dir.path().join("fake-sandbox-exec-async");
-        std::fs::write(&fake_launcher, "#!/bin/sh\ncat <&3\n").unwrap();
+        crate::test_script::write_script(&fake_launcher, "#!/bin/sh\ncat <&3\n").unwrap();
         std::fs::set_permissions(&fake_launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let cfg = HostSandboxConfig {

@@ -356,7 +356,7 @@ async fn a_cancelled_clone_stops_git_and_its_helpers_before_releasing_the_destin
     let tmp = tempfile::tempdir().unwrap();
     // A stand-in git: starts a helper that would outlive it, records the helper's pid, then waits.
     let stub = tmp.path().join("git-stub");
-    std::fs::write(
+    crate::test_script::write_script(
         &stub,
         format!(
             "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
@@ -464,7 +464,7 @@ async fn helpers_left_by_a_finished_git_are_stopped() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let stub = tmp.path().join("git-stub");
-    std::fs::write(
+    crate::test_script::write_script(
         &stub,
         format!(
             "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > '{}'\nexit 0\n",
@@ -523,7 +523,7 @@ async fn a_running_clone_keeps_its_folder_when_a_parent_is_renamed() {
     let tmp = tempfile::tempdir().unwrap();
     // A stand-in git that says it started, then waits to be released (markers outside the destination).
     let stub = tmp.path().join("git-stub");
-    std::fs::write(
+    crate::test_script::write_script(
         &stub,
         format!(
             "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nexit 0\n",
@@ -587,7 +587,7 @@ async fn git_works_in_the_pinned_folder_even_after_a_rename_between_pin_and_spaw
     std::fs::create_dir_all(&b).unwrap();
     let stub = tmp.path().join("git-stub");
     // $8 is the URL after the two protocol restrictions and clone options.
-    std::fs::write(
+    crate::test_script::write_script(
         &stub,
         format!(
             "#!/bin/sh\ncase \"$8\" in\n  git@*) mv '{new}' '{old}' && ln -s '{b}' '{new}'; echo 'Permission denied (publickey).' >&2; exit 128;;\n  *) touch marker; exit 0;;\nesac\n",
@@ -626,7 +626,7 @@ async fn a_successful_clone_returns_its_url_without_fragment_or_query() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let stub = tmp.path().join("git-stub");
-    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+    crate::test_script::write_script(&stub, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let options = CloneOptions {
         git: Some(stub),

@@ -6,6 +6,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::*;
 use crate::pen::PenChannel;
 
+#[path = "../../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 const ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const KEY: &str = "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU";
 
@@ -22,10 +25,8 @@ impl Fixture {
     }
     /// A stand-in for goat2-pen: a shell script with this body ($3 node id, $5 key, $7 home, $8 @service).
     fn pen(&self, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let p = self.dir.join(format!("pen-{}", rand::random::<u32>()));
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_script::write_script(&p, &format!("#!/bin/sh\n{body}\n"));
         p
     }
     fn node(&self) -> PenNode {

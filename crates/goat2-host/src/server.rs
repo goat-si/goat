@@ -2551,7 +2551,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             // About 30 s, like the macOS leader's sleep 30: a test that panics before its own
             // cleanup leaves no group behind for good.
-            std::fs::write(
+            crate::test_script::write_script(
                 &path,
                 "#!/bin/sh\ni=0\nwhile [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done\n",
             )

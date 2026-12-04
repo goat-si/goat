@@ -780,7 +780,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("broken-helper");
-        std::fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+        crate::test_script::write_script(&exe, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let helper_app = HelperApp {
             app: dir.path().join("Broken.app"),

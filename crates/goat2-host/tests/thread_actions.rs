@@ -1,6 +1,10 @@
 //! Host thread actions end to end on the fake engine: settle / unsettle, snooze and its wake,
 //! the auto-settle sweep, and all of it across a host restart.
 
+#[cfg(unix)]
+#[path = "support/write_script.rs"]
+mod test_script;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2436,7 +2440,7 @@ async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("hc-spawned");
     let sentinel = dir.path().join("sentinel-hc");
-    std::fs::write(
+    test_script::write_script(
         &sentinel,
         format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
     )

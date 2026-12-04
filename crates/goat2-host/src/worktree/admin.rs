@@ -106,7 +106,7 @@ mod tests {
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let pid_file = dir.path().join("pid");
         let fake = dir.path().join("fake-git");
-        std::fs::write(
+        crate::test_script::write_script(
             &fake,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = rev-parse ]; then echo .git; exit 0; fi\necho $$ > '{}.tmp'; mv '{0}.tmp' '{0}'\nexec sleep 30\n",

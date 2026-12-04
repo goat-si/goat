@@ -5,6 +5,10 @@
 //! the agent MCP surface and the WebSocket API the UI uses. See `README.md` in this crate,
 //! `docs/lanes/PART1.md` and `docs/structure/`.
 
+#[cfg(all(test, unix))]
+#[path = "../tests/support/write_script.rs"]
+mod test_script;
+
 pub mod api;
 pub mod appearance;
 

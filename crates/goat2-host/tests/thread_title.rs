@@ -1,6 +1,10 @@
 //! Thread title regeneration on the fake engine (P5-T title job, src/thread_actions/title.rs;
 //! lane C C5-7 regenerate_thread_title; v1 ThreadTitleRegenerationService.ts).
 
+#[cfg(unix)]
+#[path = "support/write_script.rs"]
+mod test_script;
+
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -1037,7 +1041,7 @@ async fn host_title_regeneration_works_with_non_codex_engine_claude() {
 
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("fake-claude");
-    std::fs::write(
+    test_script::write_script(
         &script,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"result\",\"structured_output\":{\"title\":\"Claude Host Title\",\"needsRefinement\":false}}\\n'\n",
     )

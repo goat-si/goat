@@ -3,6 +3,9 @@
 //! environment, which the CLI would otherwise inherit.
 
 mod support;
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
 
 use std::path::PathBuf;
 
@@ -36,18 +39,13 @@ async fn the_host_token_never_reaches_claude() {
     let dir = run.dir.join("probe-bin");
     std::fs::create_dir_all(&dir).unwrap();
     let cli = dir.join("claude");
-    std::fs::write(
-        &cli,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.332 (Claude Code)'; exit 0; fi\n\
+    let script = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.332 (Claude Code)'; exit 0; fi\n\
          if [ -z \"$GOAT2_HOST_TOKEN$GOAT2_PASSKEY_BRIDGE_TOKEN$GOAT2_PASSKEY_BRIDGE_SOCKET$GOAT2_PASSKEY_HELPER$GOAT_THREAD_ID\" ]; then echo '{\"loggedIn\": true}'; \
-         else echo '{\"loggedIn\": false}'; fi\n",
-    )
-    .unwrap();
+         else echo '{\"loggedIn\": false}'; fi\n";
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    test_script::write_script(&cli, script);
+    #[cfg(not(unix))]
+    std::fs::write(&cli, script).unwrap();
     let mut options = ClaudeEngineOptions::default();
     options.launch.binary = PathBuf::from(&cli);
     let probe = ClaudeEngineFactory::new(options).probe().await.unwrap();

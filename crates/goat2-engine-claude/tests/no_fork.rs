@@ -1,8 +1,10 @@
 //! A dedicated binary so unrelated tests cannot affect the fork counter.
 #![cfg(unix)]
 
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use goat2_engine_claude::process::{ChildProcess, Launch};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,6 +15,13 @@ extern "C" fn count_fork() {
 
 #[tokio::test]
 async fn child_process_never_forks() {
+    // Prepare the executable before registering the fork counter.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("no-fork-claude-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let agent = root.join("bin/agent");
+    test_script::write_script(&agent, "#!/bin/sh\nexit 0\n");
     // SAFETY: the prepare handler only updates an atomic counter.
     assert_eq!(
         unsafe { libc::pthread_atfork(Some(count_fork), None, None) },
@@ -49,13 +58,6 @@ async fn child_process_never_forks() {
         .expect("missing program");
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     let missing_count = FORKS.load(Ordering::SeqCst) - absolute_count - bare_count - cleared_count;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!("no-fork-claude-{}", std::process::id()));
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let agent = root.join("bin/agent");
-    std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut relative = Launch::new("./bin/agent");
     relative.cwd = Some(root.clone());
     let relative_spawn = ChildProcess::spawn(&relative);

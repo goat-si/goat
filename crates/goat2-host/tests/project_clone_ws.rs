@@ -1,4 +1,8 @@
 //! Project clone requests through the real WebSocket transport.
+#[cfg(unix)]
+#[path = "support/write_script.rs"]
+mod test_script;
+
 use futures_util::{SinkExt, StreamExt};
 use goat2_host::{
     api::WsHost,
@@ -270,7 +274,7 @@ async fn cancel_waits_for_git_and_cleanup() {
         tmp.path().display(),
         ready.display()
     );
-    std::fs::write(&fake, script).unwrap();
+    test_script::write_script(&fake, script).unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut h = Harness::new(&data, &root, Some(fake)).await;
     h.send(json!({"type":"clone_project","reqId":"start","clientRequestId":"start","remoteUrl":"owner/repo","destinationPath":root.join("partial").display().to_string()})).await;
@@ -348,7 +352,7 @@ async fn failed_clone_redacts_credentials_and_does_not_register_project() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&data).unwrap();
     let fake = tmp.path().join("fake-git");
-    std::fs::write(&fake,"#!/bin/sh\nprintf '%s\\n' \"fatal: Authentication failed for 'https://alice:supersecret@example.com/o/r.git?token=topsecret'\" >&2\nexit 1\n").unwrap();
+    test_script::write_script(&fake,"#!/bin/sh\nprintf '%s\\n' \"fatal: Authentication failed for 'https://alice:supersecret@example.com/o/r.git?token=topsecret'\" >&2\nexit 1\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut h = Harness::new(&data, &root, Some(fake)).await;
     h.send(json!({"type":"clone_project","reqId":"start","clientRequestId":"start","remoteUrl":"https://alice:supersecret@example.com/o/r.git?token=topsecret","destinationPath":root.join("failed").display().to_string()})).await;
@@ -435,7 +439,7 @@ async fn classifies_host_key_and_missing_repository_without_leaking_credentials(
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         let fake = tmp.path().join("fake-git");
-        std::fs::write(
+        test_script::write_script(
             &fake,
             format!("#!/bin/sh\ncat >&2 <<'END'\n{line}\nEND\nexit 1\n"),
         )
