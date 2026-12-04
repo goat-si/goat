@@ -325,8 +325,9 @@ mod posix {
                 Child::try_wait,
                 // Deliberately outside the host's spawn lock (goat2_engine_api::spawn_guard): the caller
                 // abandons this worker at its deadline, and a spawn stuck in exec would then hold the
-                // process-wide lock and stall every guarded spawn. It runs once in main, before the
-                // runtime starts other spawning threads (allowlisted in scripts/lib/spawn-guard-allowlist.ts).
+                // process-wide lock and stall every guarded spawn. It starts once in main, before the
+                // runtime; a worker abandoned at its deadline can still spawn after the runtime started,
+                // a residual leak window (allowlisted in scripts/lib/spawn-guard-allowlist.ts).
                 Command::spawn,
                 |child| {
                     let _ = sender.send(Err(RunError {
