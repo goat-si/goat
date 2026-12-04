@@ -25,7 +25,7 @@ import { threadEnvironment } from "../state/threads";
 import { vcsActionManager, vcsEnvironment } from "../state/vcs";
 import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
-import { readEnvironmentScope, useEnvironmentScope } from "./session";
+import { readEnvironmentScope, useEnvironmentIsGoat2Pen, useEnvironmentScope } from "./session";
 import {
   environmentConnectedAtom,
   setPendingConnectionError,
@@ -91,7 +91,12 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
     selectedThread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
+  const isGoat2Pen = useEnvironmentIsGoat2Pen(selectedThread?.environmentId ?? null);
+  // Creating a feature branch during `git_run_action` works over Pen sockets; standalone
+  // branch creation/checkout (`git_create_branch` / `git_checkout_branch`) and worktree
+  // creation stay `LocalUiOnly`.
   const canChangeThreadBranch = canWriteSourceControl && canOperateThread;
+  const canManageBranchRefs = canChangeThreadBranch && !isGoat2Pen;
   const { selectedThreadCwd, selectedThreadWorktreePath } = useSelectedThreadWorktree();
   const runStackedAction = useAtomCommand(
     vcsActionManager.runStackedAction({
@@ -484,6 +489,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
   return {
     canWriteSourceControl,
     canChangeThreadBranch,
+    canManageBranchRefs,
     refreshSelectedThreadGitStatus,
     refreshSelectedThreadBranches,
     onCheckoutSelectedThreadBranch,

@@ -1,4 +1,5 @@
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
+import { threadKey } from "../../../host/threadIdentity.ts";
 // Seam (lane F, wp7 / Wave B-2): replaces v1 apps/web/src/state/v2ItemSupport.ts @916b5cc.
 // Exposes live GOAT 2 provider-session capabilities (enabling Turn Fork on forkable non-bot, non-side-chat,
 // connected threads via canForkProjectedAssistantItem) and checkpoint support for V2ItemInspector rollback.
@@ -29,6 +30,7 @@ import {
   useTimelineThreadId,
 } from "../goat2/timeline/threadContext.ts";
 import { useCheckpointRollbackStore } from "./checkpointRollback.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 
 type Goat2ItemSupport = V2ItemSupport;
 
@@ -257,7 +259,14 @@ export function useV2ItemSupport(input: {
 
   const card = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
-    client && threadId ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL_CARD,
+    client && threadId ? () => {
+      const cards = client.getSnapshot().state.cards;
+      // Exact keys only: a local inspector never borrows a remote card with the same id (GOAT 1 scopes item
+      // support by environment and thread, apps/web/src/state/v2ItemSupport.ts:34-41 @ origin/dev).
+      return input.environmentId === GOAT2_ENVIRONMENT_ID
+        ? cards[threadId] ?? null
+        : cards[threadKey(threadId, { nodeId: input.environmentId })] ?? null;
+    } : READ_NULL_CARD,
     READ_NULL_CARD,
   );
   const connected = useSyncExternalStore(

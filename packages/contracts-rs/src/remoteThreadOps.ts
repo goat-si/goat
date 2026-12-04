@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -55,7 +55,7 @@ export const REMOTE_THREAD_OPS = {
   terminal_open: OWNER, terminal_open_tui: OWNER, terminal_list: OWNER, terminal_close: OWNER, terminal_clear: OWNER,
   terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
   // panels: git, VCS, pull requests
-  vcs_diff: OWNER, vcs_patch: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_create_branch: OWNER,
+  vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_create_branch: OWNER,
   git_checkout_branch: OWNER, git_delete_branch: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
   pull_request_timeline: OWNER, pull_request_diff: OWNER, pull_request_diff_file_contents: OWNER, pull_request_linked_threads: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
@@ -69,7 +69,10 @@ export const REMOTE_THREAD_OPS = {
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
   // timeline
   create_asset_url: no("Opening images and files of"), get_turn_item: cmd("Loading item details of"),
-  answer_secret_request: no("Answering a secret request of"), mcp_app_request: no("Using app views of"),
+  // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
+  // remote_secret_answer, ui_thread_control.secret_answers/1).
+  answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  mcp_app_request: no("Using app views of"),
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
   subscribe_preview_frames: no("Watching the browser preview of"),
   // workspace and worktree

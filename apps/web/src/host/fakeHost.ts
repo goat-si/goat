@@ -1111,6 +1111,7 @@ export class FakeHost implements Transport {
           message: "The demo host has no git folders." } });
         return;
       case "vcs_patch":
+      case "vcs_diff_file_contents":
         this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
         return;
       case "subscribe_providers": {
