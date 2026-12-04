@@ -2,9 +2,12 @@ import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { Button } from "../../../components/ui/Button";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
+import { gitTextGenerationStatus, watchGitTextGeneration } from "@goat/client-runtime/goat2/git-text-generation";
+import { resolveSourceControlWriterModelSelection, resolveTextGenerationRoute } from "@goat/shared/serverSettings";
+import { useAtomValue } from "@effect/atom-react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -17,6 +20,7 @@ import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-
 import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
+import { serverEnvironment } from "../../../state/server";
 import { GitActionFailure } from "./gitSheetComponents";
 
 type GitCommitSheetProps = StaticScreenProps<{
@@ -28,6 +32,12 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { selectedThread } = useThreadSelection();
+  const environmentId = selectedThread?.environmentId ?? null;
+  const getGitTextGeneration = useCallback(() => gitTextGenerationStatus(environmentId), [environmentId]);
+  const goat2Ready = useSyncExternalStore(watchGitTextGeneration, getGitTextGeneration, getGitTextGeneration);
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const projectId = selectedThread?.projectId ?? null;
+  const gitTextGeneration = goat2Ready ?? (config ? resolveTextGenerationRoute(config.settings, resolveSourceControlWriterModelSelection(config.settings, config.providers, projectId), config.providers, projectId, Date.now()).selection !== null : false);
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
@@ -58,6 +68,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
   const runCommitAction = async (featureBranch: boolean) => {
     if (!canWriteSourceControl || (featureBranch && !canChangeThreadBranch)) return;
     const commitMessage = dialogCommitMessage.trim();
+    if (!gitTextGeneration && !commitMessage) return;
     // The sheet and its typed message stay until the commit succeeds; a failure shows here.
     const result = await gitActions.onRunSelectedThreadGitAction({
       action: "commit",
@@ -115,9 +126,9 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
               textAlignVertical="top"
               className="min-h-24 rounded-xl bg-subtle px-4 py-3 text-base"
             />
-            <Text className="text-xs text-foreground-muted">
+            {gitTextGeneration ? <Text className="text-xs text-foreground-muted">
               Leave empty to generate a message automatically.
-            </Text>
+            </Text> : null}
           </View>
           <View>
             <View className="flex-row items-center justify-between gap-2 pb-2">
@@ -219,7 +230,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
               icon="checkmark"
               tone="primary"
               fullWidth
-              disabled={!canWriteSourceControl || noneSelected || busy}
+              disabled={!canWriteSourceControl || noneSelected || busy || (!gitTextGeneration && !dialogCommitMessage.trim())}
               onPress={() => void runCommitAction(false)}
             />
             <Button
@@ -227,7 +238,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
               icon="arrow.branch"
               tone="text"
               fullWidth
-              disabled={!canWriteSourceControl || !canChangeThreadBranch || noneSelected || busy}
+              disabled={!canWriteSourceControl || !canChangeThreadBranch || noneSelected || busy || (!gitTextGeneration && !dialogCommitMessage.trim())}
               onPress={() => void runCommitAction(true)}
             />
           </View>

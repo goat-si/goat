@@ -219,7 +219,8 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
     let body = parse_stdout_json(&res);
     assert_eq!(body["status"], "ok", "{body}");
-    assert_eq!(body["keys"].as_array().map(Vec::len), Some(27), "{body}");
+    // 25 + automatic updates (2) + source-control text generation (3, lane goat2_git_sync wiring).
+    assert_eq!(body["keys"].as_array().map(Vec::len), Some(30), "{body}");
 
     let res = run_goat2(&["config", "export", "--json", "--data-dir", data_dir]).await;
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);

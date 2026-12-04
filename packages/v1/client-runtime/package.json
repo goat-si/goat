@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./goat2/git-pull-capability": "./src/goat2/gitPullCapability.ts",
+    "./goat2/git-text-generation": "./src/goat2/gitTextGeneration.ts",
     "./composer-model-mentions": {
       "types": "./src/composerModelMentions.ts",
       "default": "./src/composerModelMentions.ts"

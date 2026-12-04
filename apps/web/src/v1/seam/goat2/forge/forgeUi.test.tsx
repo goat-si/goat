@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -10,6 +10,7 @@ import type {
   PullRequestSummary,
 } from "@goat2/contracts-rs";
 import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { V1Boundary } from "../../V1Boundary.tsx";
@@ -74,6 +75,21 @@ async function flush() {
   });
 }
 
+/** These tests cover the blank-message paths, which exist only while the host reports
+ * text generation ready (host_status gitTextGeneration); the not-ready path is covered in
+ * gitActionsLive.test.tsx. */
+const generationReadyClient = {
+  setDocumentHidden: () => {},
+  getSnapshot: () => ({ state: { cards: {} } }),
+  watchHostStatus: (callback: (status: { gitTextGeneration?: boolean } | null) => void) => {
+    callback({ gitTextGeneration: true });
+    return () => {};
+  },
+} as unknown as HostClient;
+function GenerationReady({ children }: { readonly children: ReactNode }) {
+  return <HostProvider value={{ client: generationReadyClient, now: () => new Date(), desktop: false, build: null }}>{children}</HostProvider>;
+}
+
 describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
   it("hides GitActionsControl and ThreadPrChip when host forge capability is disabled", async () => {
     installForgePort(createTestForgePort({ enabled: false }));
@@ -97,14 +113,14 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     await act(async () => {
       root.render(
-        <V1Boundary>
+        <GenerationReady><V1Boundary>
           <V1GitActionsControl
             threadId="t1"
             gitCwd="/repo"
             displayMode="toolbar"
             onOpenPullRequest={(pr) => openedPrs.push(pr)}
           />
-        </V1Boundary>,
+        </V1Boundary></GenerationReady>,
       );
     });
     await flush();
@@ -152,9 +168,9 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     await act(async () => {
       root.render(
-        <V1Boundary>
+        <GenerationReady><V1Boundary>
           <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-        </V1Boundary>,
+        </V1Boundary></GenerationReady>,
       );
     });
     await flush();
@@ -175,9 +191,9 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     await act(async () => {
       root.render(
-        <V1Boundary>
+        <GenerationReady><V1Boundary>
           <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-        </V1Boundary>,
+        </V1Boundary></GenerationReady>,
       );
     });
     await flush();
@@ -372,9 +388,9 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     await act(async () => {
       root.render(
-        <V1Boundary>
+        <GenerationReady><V1Boundary>
           <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-        </V1Boundary>,
+        </V1Boundary></GenerationReady>,
       );
     });
     await flush();

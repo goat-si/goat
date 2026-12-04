@@ -455,9 +455,167 @@ pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Optio
     None
 }
 
+pub(super) async fn read_provider_template(
+    git: &Git,
+    cwd: &Path,
+    base: &str,
+    provider: super::GitTemplateProvider,
+) -> Option<String> {
+    use super::GitTemplateProvider;
+    if provider == GitTemplateProvider::Github {
+        return read_pr_template(git, cwd, base).await;
+    }
+    if provider == GitTemplateProvider::None {
+        return None;
+    }
+    if provider == GitTemplateProvider::AzureDevops {
+        let root = run_limited(
+            git,
+            cwd,
+            &args(&["ls-tree", "-z", "--full-tree", base]),
+            &[],
+            100_000,
+            false,
+        )
+        .await
+        .ok()?;
+        for directory in [".azuredevops", ".vsts", "docs", ""] {
+            let mut listings = Vec::new();
+            if directory.is_empty() {
+                listings.push(root.clone());
+            } else {
+                for record in root.split('\0') {
+                    let Some((meta, name)) = record.split_once('\t') else {
+                        continue;
+                    };
+                    let mut fields = meta.split_whitespace();
+                    if fields.next() != Some("040000")
+                        || fields.next() != Some("tree")
+                        || !name.eq_ignore_ascii_case(directory)
+                    {
+                        continue;
+                    }
+                    let Some(oid) = fields.next() else {
+                        continue;
+                    };
+                    listings.push(
+                        run_limited(
+                            git,
+                            cwd,
+                            &args(&["ls-tree", "-z", "--full-tree", oid]),
+                            &[],
+                            100_000,
+                            false,
+                        )
+                        .await
+                        .ok()?,
+                    );
+                }
+            }
+            for listing in listings {
+                for record in listing.split('\0') {
+                    let Some((meta, name)) = record.split_once('\t') else {
+                        continue;
+                    };
+                    if !name.eq_ignore_ascii_case("pull_request_template.md")
+                        && !name.eq_ignore_ascii_case("pull_request_template.txt")
+                    {
+                        continue;
+                    }
+                    let mut fields = meta.split_whitespace();
+                    if !matches!(fields.next(), Some("100644" | "100755"))
+                        || fields.next() != Some("blob")
+                    {
+                        continue;
+                    }
+                    let oid = fields.next()?;
+                    let content =
+                        run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true)
+                            .await
+                            .ok()?;
+                    return (!content.trim().is_empty()).then(|| content.trim().to_owned());
+                }
+            }
+        }
+        return None;
+    }
+    let paths: Vec<String> = match provider {
+        GitTemplateProvider::Gitlab => vec![".gitlab/merge_request_templates/".into()],
+        GitTemplateProvider::Forgejo => ["", ".forgejo/", ".gitea/", ".github/", "docs/"]
+            .into_iter()
+            .flat_map(|dir| {
+                [
+                    format!("{dir}PULL_REQUEST_TEMPLATE.md"),
+                    format!("{dir}pull_request_template.md"),
+                ]
+            })
+            .collect(),
+        _ => unreachable!(),
+    };
+    let mut command = args(&["ls-tree", "-r", "-z", "--full-tree", base, "--"]);
+    command.extend(paths.clone());
+    let tree = run_limited(git, cwd, &command, &[], 100_000, false)
+        .await
+        .ok()?;
+    let entries: Vec<(&str, &str)> = tree
+        .split('\0')
+        .filter_map(|record| {
+            let (meta, path) = record.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            let mode = fields.next()?;
+            let kind = fields.next()?;
+            let oid = fields.next()?;
+            if !matches!(mode, "100644" | "100755")
+                || kind != "blob"
+                || !(40..=64).contains(&oid.len())
+                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some((path, oid))
+        })
+        .collect();
+    if provider == GitTemplateProvider::Forgejo {
+        for candidate in &paths {
+            let Some((_, oid)) = entries.iter().find(|(path, _)| path == candidate) else {
+                continue;
+            };
+            let content = run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true)
+                .await
+                .ok()?;
+            if !content.trim().is_empty() {
+                return Some(content.trim().to_owned());
+            }
+        }
+        return None;
+    }
+    let selected = match provider {
+        GitTemplateProvider::Gitlab => entries.iter().find(|(path, _)| {
+            path.eq_ignore_ascii_case(".gitlab/merge_request_templates/default.md")
+        }),
+        _ => None,
+    }?;
+    let content = run_limited(
+        git,
+        cwd,
+        &args(&["cat-file", "blob", selected.1]),
+        &[],
+        8000,
+        true,
+    )
+    .await
+    .ok()?;
+    (!content.trim().is_empty()).then(|| content.trim().to_owned())
+}
+
 // v1 apps/server/src/git/GitManager.ts:441-473,491-521 @ 064e2b2814d.
 // CLAUDE.md depends on the selected provider, which the W2 adapter must supply.
+#[cfg(test)]
 pub(super) async fn read_style_examples(git: &Git, cwd: &Path) -> String {
+    read_style_examples_for_writer(git, cwd, false).await
+}
+
+pub(super) async fn read_style_examples_for_writer(git: &Git, cwd: &Path, claude: bool) -> String {
     let subjects = run(
         git,
         cwd,
@@ -485,10 +643,18 @@ pub(super) async fn read_style_examples(git: &Git, cwd: &Path) -> String {
             subjects.join("\n")
         ));
     }
-    if let Some(content) = read_agents_file(cwd)
+    let agents = read_instruction_file(cwd, "AGENTS.md");
+    if let Some(content) = &agents
         && !content.trim().is_empty()
     {
         parts.push(format!("Local AGENTS.md:\n{}", content.trim()));
+    }
+    if claude
+        && let Some(content) = read_instruction_file(cwd, "CLAUDE.md")
+        && !content.trim().is_empty()
+        && agents.as_deref().map(str::trim) != Some(content.trim())
+    {
+        parts.push(format!("Local CLAUDE.md:\n{}", content.trim()));
     }
     parts.join("\n\n")
 }
@@ -502,9 +668,16 @@ pub(super) fn read_bounded_agents(reader: &mut impl Read) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn read_agents_file(cwd: &Path) -> Option<String> {
+fn read_instruction_file(cwd: &Path, name: &str) -> Option<String> {
     let root = std::fs::canonicalize(cwd).ok()?;
-    let candidate = root.join("AGENTS.md");
+    let candidate = root.join(name);
+    // v1 resolves repository-internal symlinks for either instruction file.
+    // Open the canonical target without following a final symlink and verify
+    // the opened inode against the canonical path before reading.
+    let candidate = std::fs::canonicalize(candidate).ok()?;
+    if candidate == root || !candidate.starts_with(&root) {
+        return None;
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

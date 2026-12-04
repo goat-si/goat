@@ -32,6 +32,9 @@ export type HostGeneralSettingsField =
   | "automaticRuntimeUpdates"
   | "automaticServerUpdates"
   | "textGenerationModelSelection"
+  | "sourceControlWritingStyle"
+  | "sourceControlCustomInstructions"
+  | "followChangeRequestTemplates"
   | "threadTitleInstructions";
 
 export type HostGeneralSettingsPatch = Pick<
@@ -224,6 +227,9 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
           ...(body.textGenerationModelSelection !== undefined
             ? { textGenerationModelSelection: body.textGenerationModelSelection }
             : {}),
+          ...(body.sourceControlWritingStyle !== undefined ? { sourceControlWritingStyle: body.sourceControlWritingStyle } : {}),
+          ...(body.sourceControlCustomInstructions !== undefined ? { sourceControlCustomInstructions: body.sourceControlCustomInstructions } : {}),
+          ...(body.followChangeRequestTemplates !== undefined ? { followChangeRequestTemplates: body.followChangeRequestTemplates } : {}),
           ...(body.threadTitleInstructions !== undefined
             ? { threadTitleInstructions: body.threadTitleInstructions }
             : {}),

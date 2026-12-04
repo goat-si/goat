@@ -67,6 +67,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
+jsonschema.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 rand.workspace = true
@@ -131,5 +132,4 @@ goat2-host-ports = { workspace = true, features = ["test-support"] }
 # The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
 goat2-host-terminal = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
-jsonschema.workspace = true
 tempfile.workspace = true

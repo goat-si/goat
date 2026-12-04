@@ -1,3 +1,4 @@
+import { useGitPullCapability } from "./useGitPullCapability";
 import { useSelectWorkspaceDetail } from "../../workspace/useSelectWorkspaceDetail";
 import * as Dialog from "../../../components/ui/Dialog";
 import { SheetHeader } from "../../../components/ui/SheetHeader";
@@ -103,6 +104,7 @@ function GitOverviewSheetGuard(props: GitOverviewSheetProps) {
 }
 
 function GitOverviewSheetContent(props: GitOverviewSheetProps) {
+  const gitPullSupported = useGitPullCapability(props.route.params.environmentId);
   const { layout } = useAdaptiveWorkspaceLayout();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -296,9 +298,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         ))}
         {behindCount > 0 ? (
           (() => {
-            // host_status.gitPull is not on the wire yet (it lands with the post-W2 wiring commit of
-            // lane goat2_git_sync item 2), so no GOAT 2 host serves Pull today.
-            const row = pullLatestRow({ behindCount, canWriteSourceControl, busy, isRepo, gitPullSupported: false });
+            const row = pullLatestRow({ behindCount, canWriteSourceControl, busy, isRepo, gitPullSupported });
             return (
               <ListRow
                 icon="arrow.down.circle"

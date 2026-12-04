@@ -154,6 +154,40 @@ pub struct StackedActionInput {
     pub pr_draft: bool,
 }
 
+/// Inputs governing generated Git text for one action.
+#[derive(Debug, Clone)]
+pub struct GitTextOptions {
+    pub style: goat2_contracts::SourceControlWritingStyle,
+    pub custom_instructions: String,
+    pub follow_templates: bool,
+    pub thread_context: Option<String>,
+    pub provider_kind: GitTemplateProvider,
+    pub claude_writer: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GitTemplateProvider {
+    #[default]
+    Github,
+    Gitlab,
+    AzureDevops,
+    Forgejo,
+    None,
+}
+
+impl Default for GitTextOptions {
+    fn default() -> Self {
+        Self {
+            style: Default::default(),
+            custom_instructions: String::new(),
+            follow_templates: true,
+            thread_context: None,
+            provider_kind: GitTemplateProvider::Github,
+            claude_writer: false,
+        }
+    }
+}
+
 /// Input to [`create_branch`].
 #[derive(Debug, Clone)]
 pub struct CreateBranchInput {
@@ -935,7 +969,18 @@ pub async fn run_stacked_action_with_text(
     git: &Git,
     pr_driver: &dyn ForgePrDriver,
     text: Option<&dyn text_generation::GitTextGenerator>,
+    input: StackedActionInput,
+) -> Result<GitActionResult, GitActionFailure> {
+    run_stacked_action_with_text_options(git, pr_driver, text, input, &GitTextOptions::default())
+        .await
+}
+
+pub async fn run_stacked_action_with_text_options(
+    git: &Git,
+    pr_driver: &dyn ForgePrDriver,
+    text: Option<&dyn text_generation::GitTextGenerator>,
     mut input: StackedActionInput,
+    options: &GitTextOptions,
 ) -> Result<GitActionResult, GitActionFailure> {
     let cwd = &input.cwd;
     if !cwd.is_absolute() {
@@ -1045,7 +1090,18 @@ pub async fn run_stacked_action_with_text(
                 .await
                 .map_err(GitActionFailure::pre_mutation)?;
                 if let Some(context) = context {
-                    let examples = text_context::read_style_examples(git, &repo_root).await;
+                    let examples = if options.style
+                        == goat2_contracts::SourceControlWritingStyle::RepoConventions
+                    {
+                        text_context::read_style_examples_for_writer(
+                            git,
+                            &repo_root,
+                            options.claude_writer,
+                        )
+                        .await
+                    } else {
+                        String::new()
+                    };
                     let suggestion = text_generation::generate_commit(
                         generator,
                         &repo_root,
@@ -1053,7 +1109,7 @@ pub async fn run_stacked_action_with_text(
                         &context.summary,
                         &context.patch,
                         needs_branch,
-                        &examples,
+                        &text_generation::writing_policy(options, false, &examples),
                     )
                     .await
                     .map_err(GitActionFailure::pre_mutation)?;
@@ -1826,7 +1882,17 @@ pub async fn run_stacked_action_with_text(
                         ));
                     }
                 };
-                let template = text_context::read_pr_template(git, &repo_root, base_ref).await;
+                let template = if options.follow_templates {
+                    text_context::read_provider_template(
+                        git,
+                        &repo_root,
+                        base_ref,
+                        options.provider_kind,
+                    )
+                    .await
+                } else {
+                    None
+                };
                 let (mut prompt, schema) = text_generation::pr_prompt(
                     &base_branch,
                     &branch,
@@ -1834,13 +1900,21 @@ pub async fn run_stacked_action_with_text(
                     &text_generation::limit_context(&range.stat, 20_000),
                     &text_generation::limit_context(&range.patch, 60_000),
                     template.as_deref(),
-                    None,
+                    options.thread_context.as_deref(),
                 );
-                let examples = text_context::read_style_examples(git, &repo_root).await;
-                let policy = text_generation::repository_policy(
-                    "Follow the repository's established change request title and body style when examples are available.",
-                    &examples,
-                );
+                let examples = if options.style
+                    == goat2_contracts::SourceControlWritingStyle::RepoConventions
+                {
+                    text_context::read_style_examples_for_writer(
+                        git,
+                        &repo_root,
+                        options.claude_writer,
+                    )
+                    .await
+                } else {
+                    String::new()
+                };
+                let policy = text_generation::writing_policy(options, true, &examples);
                 text_generation::insert_policy(
                     &mut prompt,
                     &[

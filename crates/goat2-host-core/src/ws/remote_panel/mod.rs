@@ -98,6 +98,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::ThreadPullRequest { .. }
+        | ClientFrame::GitPull { .. }
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
@@ -776,14 +777,16 @@ async fn execute_forge_panel(
                 Box::pin(crate::forge::ws::execute_read(host, &forge, taken.request)).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
-        mut frame @ (ClientFrame::GitRunAction { .. }
+        mut frame @ (ClientFrame::GitPull { .. }
+        | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitInit { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
-                ClientFrame::GitRunAction { cwd, .. }
+                ClientFrame::GitPull { cwd, .. }
+                | ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
@@ -800,7 +803,8 @@ async fn execute_forge_panel(
             validate_peer_git_repo_boundary(&ws).await?;
             let canonical = canonical_project_text(&ws.canonical_cwd)?;
             match &mut frame {
-                ClientFrame::GitRunAction { cwd, .. }
+                ClientFrame::GitPull { cwd, .. }
+                | ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }

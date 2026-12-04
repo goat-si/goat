@@ -2513,6 +2513,9 @@ async fn host_status(
     push: bool,
     policy: Arc<push::PushPolicy>,
 ) {
+    let mut providers = host.watch_providers();
+    let mut settings = host.watch_settings();
+    let mut providers_open = true;
     let mut last: Option<(
         crate::api::HostStatusValue,
         Option<goat2_contracts::DevImportStatus>,
@@ -2528,6 +2531,7 @@ async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
+                        git_text_generation: value.git_text_generation,
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
@@ -2571,6 +2575,7 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
+                        git_pull: host.serves_forge(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
                         // S4a: Slack settings and the Socket Mode bridge.
@@ -2585,8 +2590,10 @@ async fn host_status(
                 policy.pace().await;
             }
         }
-        if rx.changed().await.is_err() {
-            return;
+        tokio::select! {
+            change = rx.changed() => if change.is_err() { return; },
+            change = providers.changed(), if providers_open => if change.is_err() { providers_open = false; },
+            change = async { match &mut settings { Some(s) => s.changed().await, None => std::future::pending().await } } => if change.is_err() { settings = None; },
         }
     }
 }

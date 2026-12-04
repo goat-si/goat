@@ -25,6 +25,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "list_refs",
     "git_status",
     "git_run_action",
+    "git_pull",
     "git_create_branch",
     "git_checkout_branch",
     "git_init",
@@ -85,6 +86,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::TerminalResize { thread_id, .. }
         | ClientFrame::ListRefs { thread_id, .. }
         | ClientFrame::GitStatus { thread_id, .. }
+        | ClientFrame::GitPull { thread_id, .. }
         | ClientFrame::GitRunAction { thread_id, .. }
         | ClientFrame::GitCreateBranch { thread_id, .. }
         | ClientFrame::GitCheckoutBranch { thread_id, .. }
@@ -134,6 +136,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
+        | ClientFrame::GitPull { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }

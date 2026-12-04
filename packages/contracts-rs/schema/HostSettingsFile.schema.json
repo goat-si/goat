@@ -98,6 +98,10 @@
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
           "type": "boolean"
         },
+        "followChangeRequestTemplates": {
+          "default": true,
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
@@ -193,6 +197,14 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "sourceControlCustomInstructions": {
+          "default": "",
+          "type": "string"
+        },
+        "sourceControlWritingStyle": {
+          "$ref": "#/$defs/SourceControlWritingStyle",
+          "default": "repo_conventions"
         },
         "storageCleanup": {
           "$ref": "#/$defs/StorageCleanupSettings",
@@ -472,6 +484,15 @@
           "type": "string"
         }
       ]
+    },
+    "SourceControlWritingStyle": {
+      "description": "Source-control writing style (v1 settings.ts:887-902).",
+      "enum": [
+        "repo_conventions",
+        "conventional_commits",
+        "custom"
+      ],
+      "type": "string"
     },
     "StorageCleanupSettings": {
       "description": "Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.",

@@ -391,7 +391,7 @@ const REMOTE_PANEL_TYPES = new Set([
   "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_git_status",
   "workspace_search_entries", "workspace_search_contents", "subscribe_workspace", "terminal_open",
   "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
-  "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action",
+  "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
   "git_create_branch", "git_checkout_branch", "git_delete_branch", "forge_providers", "pull_request_list",
   "pull_request_get", "thread_pull_request", "subscribe_pull_request",
 ]);

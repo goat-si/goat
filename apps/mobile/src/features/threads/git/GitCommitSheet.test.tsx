@@ -32,10 +32,18 @@ const state = vi.hoisted(() => ({
   }>,
   finishCommit: null as ((result: object | null) => void) | null,
   failureRenders: 0,
+  serverConfig: null as null | { settings: object; providers: unknown[] },
+  environmentId: "environment",
 }));
 
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: state.goBack, isFocused: () => state.focused }),
+}));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => state.serverConfig }));
+vi.mock("../../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
+vi.mock("@goat/shared/serverSettings", () => ({
+  resolveSourceControlWriterModelSelection: () => ({ instanceId: "codex", model: "default" }),
+  resolveTextGenerationRoute: () => ({ selection: { instanceId: "codex", model: "default" } }),
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
@@ -79,7 +87,7 @@ vi.mock("../../../state/query", () => ({
   }),
 }));
 vi.mock("../../../state/use-thread-selection", () => ({
-  useThreadSelection: () => ({ selectedThread: { environmentId: "environment" } }),
+  useThreadSelection: () => ({ selectedThread: { environmentId: state.environmentId } }),
 }));
 vi.mock("../../../state/use-selected-thread-worktree", () => ({
   useSelectedThreadWorktree: () => ({ selectedThreadCwd: "/repo" }),
@@ -108,6 +116,55 @@ vi.mock("./gitSheetComponents", () => ({
 }));
 
 const { GitCommitSheet } = await import("./GitCommitSheet");
+const { beginGitTextGeneration, setGitTextGeneration, clearGitTextGeneration } = await import("@goat/client-runtime/goat2/git-text-generation");
+
+it("requires a message until the selected host reports text generation ready", async () => {
+  const owner = {};
+  beginGitTextGeneration("environment", owner);
+  const root = createRoot(document.createElement("div"));
+  const props = {} as Parameters<typeof GitCommitSheet>[0];
+  await act(async () => root.render(<GitCommitSheet {...props} />));
+  expect(state.buttons.get("Commit changes")!.disabled).toBe(true);
+  await act(async () => setGitTextGeneration("environment", owner, true));
+  expect(state.buttons.get("Commit changes")!.disabled).toBe(false);
+  await act(async () => setGitTextGeneration("environment", owner, false));
+  expect(state.buttons.get("Commit changes")!.disabled).toBe(true);
+  await act(async () => state.inputs.get("Commit message")!.onChangeText("manual message"));
+  expect(state.buttons.get("Commit changes")!.disabled).toBe(false);
+  act(() => root.unmount());
+  clearGitTextGeneration("environment", owner);
+});
+
+it("keeps GOAT 1 provider-based availability when no GOAT 2 capability exists", async () => {
+  // An environment no GOAT 2 session has ever reported on (a GOAT 1 host).
+  state.environmentId = "goat1-environment";
+  state.serverConfig = { settings: {}, providers: [] };
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<GitCommitSheet {...({} as Parameters<typeof GitCommitSheet>[0])} />));
+    expect(state.buttons.get("Commit changes")!.disabled).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    state.serverConfig = null;
+    state.environmentId = "environment";
+  }
+});
+
+it("requires a message after the GOAT 2 session ends even if GOAT 1 config says ready", async () => {
+  const owner = {};
+  beginGitTextGeneration("environment", owner);
+  setGitTextGeneration("environment", owner, true);
+  clearGitTextGeneration("environment", owner);
+  state.serverConfig = { settings: {}, providers: [] };
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<GitCommitSheet {...({} as Parameters<typeof GitCommitSheet>[0])} />));
+    expect(state.buttons.get("Commit changes")!.disabled).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    state.serverConfig = null;
+  }
+});
 
 async function commitTyped(message: string) {
   state.failureRenders = 0;
@@ -155,6 +212,9 @@ it("leaves navigation alone when the person left the sheet before the commit fin
 
 it("treats remaining files as all selected when an excluded file disappears", async () => {
   const initialFiles = state.files;
+  const capabilityOwner = {};
+  beginGitTextGeneration("environment", capabilityOwner);
+  setGitTextGeneration("environment", capabilityOwner, true);
   const twoFiles = [
     { path: "include.ts", insertions: 1, deletions: 0 },
     { path: "later.ts", insertions: 1, deletions: 0 },
@@ -196,6 +256,7 @@ it("treats remaining files as all selected when an excluded file disappears", as
     ]);
   } finally {
     act(() => root.unmount());
+    clearGitTextGeneration("environment", capabilityOwner);
     state.files = initialFiles;
   }
 });

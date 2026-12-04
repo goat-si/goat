@@ -65,6 +65,66 @@ struct FakeText {
     answers: Mutex<Vec<Result<Value, GitActionError>>>,
     prompts: Mutex<Vec<String>>,
 }
+
+#[tokio::test]
+async fn configured_commit_policy_is_applied_without_repository_examples() {
+    for (style, instructions, expected) in [
+        (
+            goat2_contracts::SourceControlWritingStyle::ConventionalCommits,
+            "",
+            "Use Conventional Commits",
+        ),
+        (
+            goat2_contracts::SourceControlWritingStyle::Custom,
+            "Use issue identifiers",
+            "Use issue identifiers",
+        ),
+    ] {
+        let (_dir, cwd) = repo();
+        let text = FakeText::new(vec![Ok(json!({"subject":"Improve files","body":""}))]);
+        let options = GitTextOptions {
+            style,
+            custom_instructions: instructions.into(),
+            ..Default::default()
+        };
+        run_stacked_action_with_text_options(
+            &Git::default(),
+            &FakePr::default(),
+            Some(&text),
+            input(cwd),
+            &options,
+        )
+        .await
+        .unwrap();
+        let prompts = text.prompts.lock().unwrap();
+        assert!(prompts[0].contains(expected));
+        assert!(!prompts[0].contains("Recent commit subjects from this repository:"));
+    }
+}
+
+#[tokio::test]
+async fn forge_host_uses_configured_text_generator() {
+    use crate::forge::host::{ForgeHost, ForgeHostConfig};
+    use std::sync::Arc;
+    let (dir, cwd) = repo();
+    let text = Arc::new(FakeText::new(vec![Ok(
+        json!({"subject":"Generated via host","body":""}),
+    )]));
+    let host = ForgeHost::open(
+        dir.path().join("data"),
+        Some(ForgeHostConfig {
+            text_generator: Some(text.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+    host.git_run_action(input(cwd.clone()), None).await.unwrap();
+    assert_eq!(
+        git(&cwd, &["log", "-1", "--format=%s"]),
+        "Generated via host"
+    );
+    assert_eq!(text.prompts.lock().unwrap().len(), 1);
+}
 impl FakeText {
     fn new(answers: Vec<Result<Value, GitActionError>>) -> Self {
         Self {
@@ -246,6 +306,45 @@ async fn generated_pr_receives_template() {
     assert_eq!(pr.created.lock().unwrap()[0].title, "New title");
     assert_eq!(pr.created.lock().unwrap()[0].body, "## Checklist\n- done");
     assert!(text.prompts.lock().unwrap()[0].contains("## Checklist"));
+}
+
+#[tokio::test]
+async fn pr_options_include_thread_and_can_disable_template() {
+    let (_dir, cwd) = repo();
+    std::fs::create_dir_all(cwd.join(".github")).unwrap();
+    std::fs::write(
+        cwd.join(".github/pull_request_template.md"),
+        "template sentinel",
+    )
+    .unwrap();
+    git(&cwd, &["add", ".github/pull_request_template.md"]);
+    git(&cwd, &["commit", "-m", "Add template"]);
+    git(&cwd, &["push"]);
+    git(&cwd, &["checkout", "-b", "feature/test"]);
+    let text = FakeText::new(vec![Ok(json!({"title":"Title","body":"Body"}))]);
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CommitPushPr;
+    action.commit_message = Some("Commit".into());
+    let options = GitTextOptions {
+        style: goat2_contracts::SourceControlWritingStyle::Custom,
+        custom_instructions: "specific style".into(),
+        follow_templates: false,
+        thread_context: Some("thread sentinel".into()),
+        ..Default::default()
+    };
+    run_stacked_action_with_text_options(
+        &Git::default(),
+        &FakePr::default(),
+        Some(&text),
+        action,
+        &options,
+    )
+    .await
+    .unwrap();
+    let prompts = text.prompts.lock().unwrap();
+    assert!(prompts[0].contains("thread sentinel"));
+    assert!(prompts[0].contains("specific style"));
+    assert!(!prompts[0].contains("template sentinel"));
 }
 
 #[tokio::test]

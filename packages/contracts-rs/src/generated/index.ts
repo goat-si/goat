@@ -763,6 +763,7 @@ export type * from "./SnoozePresetDayKnown.ts";
 export type * from "./SnoozePresetInput.ts";
 export type * from "./SourceControlCloneProtocol.ts";
 export type * from "./SourceControlRepositoryInfo.ts";
+export type * from "./SourceControlWritingStyle.ts";
 export type * from "./SshHostPrepareResult.ts";
 export type * from "./SshHostPrepareStage.ts";
 export type * from "./SshHostPrepareStatus.ts";

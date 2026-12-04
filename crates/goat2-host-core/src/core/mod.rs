@@ -813,7 +813,7 @@ pub struct Inner {
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
-    pub providers: crate::providers::Providers,
+    pub providers: Arc<crate::providers::Providers>,
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
@@ -821,7 +821,7 @@ pub struct Inner {
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
-    pub settings: crate::settings::SettingsStore,
+    pub settings: Arc<crate::settings::SettingsStore>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -1057,7 +1057,7 @@ impl Host {
         stall: StallRecorder,
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
-        let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
         )
@@ -1073,7 +1073,7 @@ impl Host {
             opts.clone_git_bin.clone(),
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
-        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         let initial_settings = settings.get();
         let _ = std::fs::create_dir_all(&opts.data_dir);
@@ -1176,10 +1176,14 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
-        let forge = crate::forge::host::ForgeHost::open(
+        let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
             Some(secret_reader.clone()),
+            Some(Arc::new(crate::git_text::EngineGitTextGenerator::new(
+                providers.clone(),
+                settings.clone(),
+            ))),
         );
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
