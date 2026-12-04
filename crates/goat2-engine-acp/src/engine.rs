@@ -1235,7 +1235,12 @@ impl Shared {
             )
         };
         let is_wake = self.flavor.is_wake_notification(params);
-        if !replay && is_wake && quarantined {
+        if !replay
+            && is_wake
+            && quarantined
+            && child.is_none()
+            && session.as_deref() == self.session_id.get().map(String::as_str)
+        {
             return false;
         }
         if !replay
@@ -6471,6 +6476,18 @@ mod protocol_v2_tests {
             std::iter::from_fn(|| events.try_recv().ok())
                 .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
         );
+    }
+
+    #[test]
+    fn quarantine_keeps_child_session_progress() {
+        let (shared, mut events) = test_shared();
+        shared.state.lock().unwrap().turn = Some(active_turn(1, ""));
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"spawn-1","title":"Task","status":"pending","rawInput":{"prompt":"count","description":"Counter"}}}));
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"spawn-1","status":"completed","rawOutput":{"text":"Subagent started in background.\nsubagent_id: 11111111-2222-3333-4444-555555555555"}}}));
+        while events.try_recv().is_ok() {}
+        shared.state.lock().unwrap().stopped_wake_quarantine = true;
+        shared.on_session_update(&json!({"sessionId":"11111111-2222-3333-4444-555555555555","_meta":{"promptId":"task-completed-child"},"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child progress"}}}));
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, EngineEvent::SubagentUpdate { progress: Some(text), .. } if text.contains("child progress"))));
     }
 
     fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
