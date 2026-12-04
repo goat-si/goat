@@ -1459,6 +1459,20 @@ export interface AboutUpdateStatusProps {
   readonly installPolicy?: AboutUpdateInstallPolicy;
   readonly installPolicyDisabled?: boolean;
   readonly onInstallPolicyChange?: (policy: AboutUpdateInstallPolicy) => void;
+  /** Notes of the offered update, newest first (desktop releaseNotes.ts). Empty or absent: nothing is shown. */
+  readonly releaseNotes?: ReadonlyArray<AboutUpdateReleaseNote>;
+  /** Releases between the running and the offered version whose notes were cut off. */
+  readonly omittedReleaseCount?: number;
+  /** After a failed install or download: the version's release page, to install it by hand (GOAT 1 #3993). */
+  readonly manualDownload?: { readonly version: string; readonly url: string };
+}
+/** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
+export interface AboutUpdateReleaseNote {
+  readonly version: string;
+  readonly items: ReadonlyArray<string>;
+  readonly totalItems: number;
+  readonly intro?: string;
+  readonly stats?: string;
 }
 export declare const AboutSettingsScreen: ComponentType<{
   readonly updateStatus?: AboutUpdateStatusProps;

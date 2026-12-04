@@ -135,14 +135,63 @@ describe("FileUpdateStorage", () => {
     // Same app version still running -> reports not-applied target version.
     assert.equal(await storageV1.readNotAppliedInstallVersion(), "1.1.0");
 
-    // Upgraded app version -> clears record and returns null.
+    // Upgraded app version -> nothing to report, but the record waits for the workspace to mount (GOAT 1 #3992).
     const storageV2 = createFileUpdateStorage(dir, "1.1.0");
     assert.equal(await storageV2.readNotAppliedInstallVersion(), null);
-    assert.equal(existsSync(join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE)), false);
+    assert.equal(existsSync(join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE)), true);
 
     await storageV2.writeInstallRecord("1.2.0");
     await storageV2.removeInstallRecord();
     assert.equal(existsSync(join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE)), false);
+  });
+
+  // P1-04.3 item 3 (GOAT 1 #3992): startup used to delete the record of an applied update before any window opened, so
+  // an update whose window stayed blank left nothing behind. It now waits in an awaiting-workspace phase until the
+  // workspace confirms it mounted.
+  it("keeps an applied update's install record until the workspace confirms it mounted", async () => {
+    const dir = await makeTempDir();
+    const recordPath = join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE);
+    await createFileUpdateStorage(dir, "1.0.0").writeInstallRecord("1.1.0");
+
+    const updated = createFileUpdateStorage(dir, "1.1.0");
+    assert.equal(await updated.readNotAppliedInstallVersion(), null);
+    assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), {
+      fromVersion: "1.0.0",
+      targetVersion: "1.1.0",
+      phase: "awaiting-workspace",
+    });
+
+    // A relaunch whose window never mounted keeps the record for diagnosis.
+    const relaunched = createFileUpdateStorage(dir, "1.1.0");
+    assert.equal(await relaunched.readNotAppliedInstallVersion(), null);
+    assert.equal(existsSync(recordPath), true);
+
+    assert.equal(await relaunched.confirmWorkspaceMounted(), true);
+    assert.equal(existsSync(recordPath), false);
+    // A repeated acknowledgement is harmless.
+    assert.equal(await relaunched.confirmWorkspaceMounted(), false);
+  });
+
+  it("never lets a late workspace acknowledgement remove the next install's record", async () => {
+    const dir = await makeTempDir();
+    const recordPath = join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE);
+    await createFileUpdateStorage(dir, "1.0.0").writeInstallRecord("1.1.0");
+    const updated = createFileUpdateStorage(dir, "1.1.0");
+    await updated.readNotAppliedInstallVersion();
+
+    await updated.writeInstallRecord("1.2.0");
+    assert.equal(await updated.confirmWorkspaceMounted(), false);
+    assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), { fromVersion: "1.1.0", targetVersion: "1.2.0" });
+  });
+
+  it("does not confirm a record that is not awaiting this version's workspace", async () => {
+    const dir = await makeTempDir();
+    const recordPath = join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE);
+    const running = createFileUpdateStorage(dir, "1.1.0");
+    assert.equal(await running.confirmWorkspaceMounted(), false);
+    await writeFile(recordPath, "{not json");
+    assert.equal(await running.confirmWorkspaceMounted(), false);
+    assert.equal(existsSync(recordPath), true);
   });
 
   it("persists, validates, and cleans up saved channel preferences", async () => {

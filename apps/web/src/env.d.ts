@@ -270,6 +270,8 @@ export interface Goat2DesktopBridge {
   checkForUpdate?(): Promise<{ readonly checked: boolean; readonly state: DesktopUpdateState }>;
   downloadUpdate?(): Promise<UpdateActionResult>;
   installUpdate?(): Promise<UpdateActionResult>;
+  /** The workspace mounted after an update applied (GOAT 1 #3992). True when the desktop cleared its install record. */
+  confirmUpdateWorkspace?(): Promise<boolean>;
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
   captureMacSnapShot?(options: DesktopSnapShotOptions): Promise<DesktopSnapShotCaptureResult>;
   getSnapShotState?(): Promise<DesktopSnapShotState>;

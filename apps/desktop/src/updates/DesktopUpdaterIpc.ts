@@ -37,6 +37,8 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   readonly beforeInstall?: () => Promise<unknown>;
   readonly onChannelChanged?: (channel: DesktopUpdateChannel) => Promise<void> | void;
   readonly onInstallPolicyChanged?: (policy: DesktopUpdateInstallPolicy) => Promise<void> | void;
+  /** The workspace window mounted after an update applied (GOAT 1 #3992): clears the awaiting-workspace install record. */
+  readonly confirmWorkspaceMounted?: () => Promise<boolean>;
   readonly onDispose?: () => void;
   readonly log?: (line: string) => void;
 }
@@ -54,6 +56,7 @@ const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_CHECK,
   IPC_CHANNELS.UPDATE_DOWNLOAD,
   IPC_CHANNELS.UPDATE_INSTALL,
+  IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE,
 ] as const;
 
 export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent>(
@@ -150,6 +153,11 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
       return updates.install();
     },
   );
+
+  ipcMain.handle(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, async (event): Promise<boolean> => {
+    assertTrusted(event);
+    return (await options.confirmWorkspaceMounted?.()) ?? false;
+  });
 
   const sendStateToTarget = (target: UpdaterBroadcastTarget, state: DesktopUpdateState): void => {
     try {

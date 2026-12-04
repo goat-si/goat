@@ -32,6 +32,7 @@ export const IPC_CHANNELS = Object.freeze({
   TRAY_MENU: "goat2:tray-menu",
   TRAY_ACTION: "goat2:tray-action",
   UPDATE_CHECK: "goat2:update-check",
+  UPDATE_CONFIRM_WORKSPACE: "goat2:update-confirm-workspace",
   UPDATE_DOWNLOAD: "goat2:update-download",
   UPDATE_GET_STATE: "goat2:update-get-state",
   UPDATE_INSTALL: "goat2:update-install",

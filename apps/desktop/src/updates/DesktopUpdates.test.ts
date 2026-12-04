@@ -834,3 +834,31 @@ test("scheduleRestartWhenIdle never calls askInstall when refresh sees work or w
   assert.equal(storage2.installTarget, "1.1.0");
   assert.equal(feed2.calls.filter(c => c === "install").length, 1);
 });
+
+// P1-04.3 item 4 (GOAT 1 #3993): an installer's filesystem refusal is explained instead of passed through raw.
+for (const [code, expected] of [
+  ["EACCES", /denied access/],
+  ["EPERM", /denied access/],
+  ["EROFS", /read-only file system/],
+] as const) {
+  test(`an installer ${code} failure explains itself and keeps the download for a retry`, async () => {
+    const feed = new FakeUpdateFeed(); const storage = new FakeUpdateStorage(); const work = new Work();
+    feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+    feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    feed.install = async () => { throw Object.assign(new Error(`${code}: operation refused, rename '/Applications/App.app'`), { code }); };
+    const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, storage, runningWork: work, askInstall: async () => "now", autoDownload: false });
+    updates.configure(); await updates.check(); await updates.download(); const result = await updates.install();
+    assert.equal(result.state.status, "downloaded"); assert.equal(result.state.errorContext, "install"); assert.equal(result.state.canRetry, true);
+    assert.match(result.state.message ?? "", expected); updates.dispose();
+  });
+}
+
+test("an installer failure without a filesystem code keeps its redacted cause", async () => {
+  const feed = new FakeUpdateFeed(); const storage = new FakeUpdateStorage(); const work = new Work();
+  feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+  feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  feed.install = async () => { throw new Error("installer failed"); };
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, storage, runningWork: work, askInstall: async () => "now", autoDownload: false });
+  updates.configure(); await updates.check(); await updates.download(); const result = await updates.install();
+  assert.match(result.state.message ?? "", /installer failed/); updates.dispose();
+});

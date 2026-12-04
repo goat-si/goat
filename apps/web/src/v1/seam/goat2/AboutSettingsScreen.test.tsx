@@ -132,3 +132,60 @@ describe("AboutSettingsScreen", () => {
     expect(row?.textContent).toContain("일시 중지");
   });
 });
+
+describe("AboutSettingsScreen release notes (P1-04.3 item 2, GOAT 1 #3991)", () => {
+  // GOAT 1 showed an offered update's notes in the sidebar update pill (SidebarUpdateReleaseNotes.tsx @ 916b5ccc1b2);
+  // GOAT 2 has no pill, so the About page's Updates row is the only place an offered update appears.
+  const offered: AboutUpdateStatusView = {
+    description: "Update v1.3.0 is available.",
+    actionLabel: "Download update",
+    busy: false,
+    onAction: () => {},
+    releaseNotes: [
+      { version: "1.3.0", items: ["Faster startup", "Fix the stop button"], totalItems: 5, intro: "A quicker launch." },
+      { version: "1.2.9", items: ["Fix a crash"], totalItems: 1 },
+    ],
+    omittedReleaseCount: 2,
+  };
+
+  it("shows what changed in an offered update, newest first, in EN and KO", () => {
+    const el = mountScreen(offered);
+    const notes = el.querySelector('[aria-label="Update release notes"]');
+    expect(notes).not.toBeNull();
+    expect(notes?.textContent).toContain("What's changed");
+    expect(notes?.textContent).toContain("A quicker launch.");
+    expect([...(notes?.querySelectorAll("li") ?? [])].map((li) => li.textContent)).toEqual([
+      "Faster startup",
+      "Fix the stop button",
+      "Fix a crash",
+    ]);
+    expect(notes?.textContent).toContain("Changes in 1.2.9");
+    expect(notes?.textContent).toContain("3 more changes");
+    expect(notes?.textContent).toContain("2 earlier releases");
+
+    act(() => {
+      setWebLocaleForTest("ko");
+    });
+    expect(notes?.textContent).toContain("변경 사항");
+  });
+
+  it("shows no release notes when the update state has none", () => {
+    const el = mountScreen({ ...offered, releaseNotes: [], omittedReleaseCount: 0 });
+    expect(el.querySelector('[aria-label="Update release notes"]')).toBeNull();
+  });
+});
+
+describe("AboutSettingsScreen manual download (P1-04.3 item 4, GOAT 1 #3993)", () => {
+  it("links the release page after a failed install", () => {
+    const el = mountScreen({
+      description: "Could not install update v1.3.0. The installer was denied access.",
+      actionLabel: "Retry install",
+      busy: false,
+      onAction: () => {},
+      manualDownload: { version: "1.3.0", url: "https://github.com/goat-si/goat2-releases/releases/tag/goat2-v1.3.0" },
+    });
+    const link = el.querySelector<HTMLAnchorElement>('a[href="https://github.com/goat-si/goat2-releases/releases/tag/goat2-v1.3.0"]');
+    expect(link?.textContent).toBe("Download v1.3.0 from GitHub");
+    expect(link?.target).toBe("_blank");
+  });
+});

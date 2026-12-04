@@ -13,6 +13,7 @@ interface ExposedUpdatesBridge {
   readonly checkForUpdate?: () => Promise<{ checked: boolean; state: DesktopUpdateState }>;
   readonly downloadUpdate?: () => Promise<unknown>;
   readonly installUpdate?: () => Promise<unknown>;
+  readonly confirmUpdateWorkspace?: () => Promise<boolean>;
   readonly onUpdateState?: (listener: (state: DesktopUpdateState) => void) => () => void;
 }
 
@@ -74,6 +75,7 @@ describe("preload desktop updater bridge", () => {
     assert.equal(typeof desktop.checkForUpdate, "function");
     assert.equal(typeof desktop.downloadUpdate, "function");
     assert.equal(typeof desktop.installUpdate, "function");
+    assert.equal(typeof desktop.confirmUpdateWorkspace, "function");
     assert.equal(typeof desktop.onUpdateState, "function");
 
     await desktop.getUpdateState?.();
@@ -82,6 +84,7 @@ describe("preload desktop updater bridge", () => {
     await desktop.checkForUpdate?.();
     await desktop.downloadUpdate?.();
     await desktop.installUpdate?.();
+    await desktop.confirmUpdateWorkspace?.();
 
     assert.deepEqual(invokes, [
       { channel: IPC_CHANNELS.UPDATE_GET_STATE, args: [] },
@@ -90,6 +93,7 @@ describe("preload desktop updater bridge", () => {
       { channel: IPC_CHANNELS.UPDATE_CHECK, args: [] },
       { channel: IPC_CHANNELS.UPDATE_DOWNLOAD, args: [] },
       { channel: IPC_CHANNELS.UPDATE_INSTALL, args: [] },
+      { channel: IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, args: [] },
     ]);
   });
 

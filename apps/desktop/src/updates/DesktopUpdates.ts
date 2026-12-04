@@ -2,7 +2,7 @@
 import { compareSemverVersions } from "./semver.ts";
 import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
-import { checkFailureMessage, describeUpdateErrorCause, downloadFailureMessage } from "./updateFailures.ts";
+import { checkFailureMessage, describeUpdateErrorCause, downloadFailureMessage, installFailureMessage } from "./updateFailures.ts";
 import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
 import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import { available, checkFailure, checkStart, downloadFailure, initialState, noUpdate, type DesktopUpdateState } from "./updateMachine.ts";
@@ -530,7 +530,7 @@ export class DesktopUpdates {
       return this.result(true, true);
     } catch (error) {
       try { await this.options.storage.removeInstallRecord(); } catch (cleanupError) { this.set({ ...this.state, message: describeUpdateErrorCause(cleanupError), errorContext: "install", canRetry: true }); return this.result(true); }
-      this.set({ ...this.state, status: "downloaded", message: describeUpdateErrorCause(error), errorContext: "install", canRetry: true });
+      this.set({ ...this.state, status: "downloaded", message: installFailureMessage(error, describeUpdateErrorCause(error)), errorContext: "install", canRetry: true });
       return this.result(true);
     } finally {
       this.action = null;
