@@ -579,7 +579,9 @@ mod pty {
                     Ok(())
                 });
             }
-            let child = command.spawn()?;
+            // Under the host's spawn lock (goat2_engine_api::spawn_guard); the pre_exec hook runs in the
+            // forked child and never touches the lock.
+            let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())?;
             // The parent's copies of the terminal's other end close with `command`.
             drop(command);
             let pid = child.id() as i32;
