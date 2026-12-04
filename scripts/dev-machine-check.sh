@@ -57,8 +57,8 @@ else
   fi
   daemon_running() { kache daemon status --json 2>/dev/null | grep -q '"daemon_running": *true'; }
   if ! daemon_running; then
-    # On hosts without a login service (the cc VMs have no systemd user session) the daemon exits to reload its
-    # config whenever ~/.config/kache/config.toml changes and nothing brings it back (cc-08, 2026-12-04). Start it
+    # On hosts without a login service (cloud VMs without systemd) the daemon exits to reload its
+    # config whenever ~/.config/kache/config.toml changes and nothing brings it back (2026-12-04). Start it
     # once; "kache daemon start" waits until it is ready. Never installs a service or edits config.
     if kache daemon start >/dev/null 2>&1 && daemon_running; then
       echo "dev-machine-check: the kache daemon was not running on $host: started the kache daemon (kache daemon start)"
@@ -86,7 +86,7 @@ else
 fi
 
 # cargo must run rustc through kache, and dev builds must not be incremental (MERGE_BACKLOG 3B.1, 2026-12-04: on
-# cc-01..cc-10 the kache daemon ran with these settings and cached 0 B, because no cargo config named kache, while
+# every cloud lane VM the kache daemon ran with these settings and cached 0 B, because no cargo config named kache, while
 # target/debug/incremental grew to 14-40 GB per checkout; kache cannot cache incremental crates). Read what cargo
 # reads, in cargo's order: environment, then .cargo/config(.toml) from the working directory (where the caller runs
 # cargo) up to /, then CARGO_HOME; the [profile.dev] fallback is the workspace root's Cargo.toml.

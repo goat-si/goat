@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Harness for scripts/dev-machine-check.sh: runs it in a scratch HOME with a stub kache (daemon state in a file) and
 # pkg-config on PATH, and checks two things:
-# - the kache daemon: on the cc VMs there is no systemd user session, so the daemon exits to reload its config and
-#   nothing restarts it (cc-08 lane-merge preflight 2026-12-04); the check starts it once and fails only if it stays down;
+# - the kache daemon: on cloud VMs without systemd, so the daemon exits to reload its config and
+#   nothing restarts it (a lane-merge preflight, 2026-12-04); the check starts it once and fails only if it stays down;
 # - cargo itself: a machine where cargo does not run rustc through kache, or builds incrementally, is refused
-#   (MERGE_BACKLOG 3B.1: cc-01..cc-10 had a healthy kache daemon caching 0 B while target/debug/incremental grew).
+#   (MERGE_BACKLOG 3B.1: every cloud lane VM had a healthy kache daemon caching 0 B while target/debug/incremental grew).
 #
 # usage: scripts/test-dev-machine-check.sh [<script under test>]   (default: scripts/dev-machine-check.sh)
 # Checks read "cond && ok ... || fail ...": ok only echoes, so fail runs exactly when cond is false (SC2015).
