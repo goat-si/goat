@@ -1848,6 +1848,11 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "forge flag should be omitted when unconfigured: {hs_off}"
     );
     assert!(hs_off.get("pullRequestMethods").is_none(), "{hs_off}");
+    let off_workspace = tempfile::tempdir().unwrap();
+    let _off_thread = start_thread(&host_off, off_workspace.path()).await;
+    send_json(&mut ws_off, json!({"type":"pull_request_list","reqId":"off-list","clientRequestId":"off-list","cwd":off_workspace.path(),"host":"github.com","repository":"owner/repo","state":"all","involvement":"all","limit":20})).await;
+    let off_list = recv_until(&mut ws_off, |v| v["reqId"] == "off-list").await;
+    assert_eq!(off_list["error"]["reason"], "forge_disabled", "{off_list}");
     host_off.shutdown().await;
     server_off.abort();
 

@@ -425,6 +425,20 @@ pub async fn serve_read(host: &dyn WsHost, taken: TakenRead) -> HostFrame {
         return HostFrame::command_err(taken.req_id, error);
     }
     let Some(forge) = host.forge() else {
+        if matches!(
+            taken.request,
+            ForgeReadRequest::PullRequestList { .. }
+                | ForgeReadRequest::PullRequestGet { .. }
+                | ForgeReadRequest::PrRead { .. }
+                | ForgeReadRequest::ThreadPullRequest { .. }
+        ) {
+            return HostFrame::command_err(
+                taken.req_id,
+                map_forge_error(ForgeHostError::Disabled(
+                    "forge service is not configured on this host".into(),
+                )),
+            );
+        }
         return HostFrame::command_err(
             taken.req_id,
             command_error(Reason::NotAvailable, "forge is not available on this host"),
@@ -459,6 +473,11 @@ pub async fn execute_read(
             refresh,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), None).await?;
+            if !forge.serves_forge() {
+                return Err(map_forge_error(ForgeHostError::Disabled(
+                    "forge service is not configured on this host".into(),
+                )));
+            }
             let input = PullRequestListInput {
                 cwd,
                 host: requested_host,
