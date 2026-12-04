@@ -182,6 +182,10 @@ impl SshTransport for ProcessSshTransport {
             "PasswordAuthentication=no",
             "-o",
             "KbdInteractiveAuthentication=no",
+            // Fail closed on an unknown or changed host key, also where ~/.ssh/config says otherwise (GOAT 1
+            // floor: packages/ssh/src/probeOptions.ts:8-24 @ 916b5ccc1b2); Add a machine pins approved keys.
+            "-o",
+            "StrictHostKeyChecking=yes",
             "-o",
             "ConnectTimeout=10",
             "-o",
@@ -236,6 +240,8 @@ impl SshTransport for ProcessSshTransport {
             "-B",
             "-o",
             "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
             "-o",
             "PasswordAuthentication=no",
             "-o",

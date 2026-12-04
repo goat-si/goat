@@ -4109,14 +4109,49 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        // Contract-first (lane goat2_ssh_fleet_connect): the host half lands next; host_status.sshConnect stays
-        // false until then, so no client sends these.
-        Command::SshHostsList { .. } | Command::SshConnect { .. } | Command::SshForget { .. } => {
-            Err(command_error(
-                Reason::NotAvailable,
-                "Add a machine over SSH is not on this host yet.",
-            )
-            .into())
+        Command::SshHostsList { .. } => {
+            let connector = host.ssh_connector();
+            let list = tokio::task::spawn_blocking(move || connector.list())
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("ssh hosts: {e}")))?;
+            Ok(CommandValue {
+                ssh_hosts: Some(Box::new(list)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshConnect {
+            target,
+            user,
+            port,
+            trust_token,
+            ..
+        } => {
+            let connector = host.ssh_connector();
+            let join = crate::ssh_connect::HostFleetJoin { host };
+            let result = connector
+                .connect(
+                    &join,
+                    &target,
+                    user.as_deref(),
+                    port,
+                    trust_token.as_deref(),
+                )
+                .await;
+            Ok(CommandValue {
+                ssh_connect: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshForget { alias, .. } => {
+            let connector = host.ssh_connector();
+            let forgotten = tokio::task::spawn_blocking(move || connector.forget(&alias))
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("ssh forget: {e}")))?
+                .map_err(|m| command_error(Reason::InvalidRequest, m))?;
+            Ok(CommandValue {
+                ssh_forget: Some(Box::new(forgotten)),
+                ..CommandValue::default()
+            })
         }
         Command::ImportFromDev { .. } => {
             let host_clone = host.clone();
@@ -8275,6 +8310,9 @@ impl WsHost for Host {
         Host::serves_secrets(self)
     }
     fn serves_remote_thread_context(&self) -> bool {
+        true
+    }
+    fn serves_ssh_connect(&self) -> bool {
         true
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {

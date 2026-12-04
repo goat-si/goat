@@ -1,0 +1,546 @@
+use std::sync::Mutex as StdMutex;
+
+use goat2_contracts::{SshHostPrepareStage, SshHostPrepareStatus};
+
+use super::super::host_prepare::{SshExecOutput, SshTransportError};
+use super::super::pin::hosts_dir;
+use super::*;
+
+const KEY_A: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+const KEY_B: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIA6Ze0Q3ROCVCLRfuWSMJr1sbzdEoTLAnjedXg3kWl4P";
+
+/// A scripted OpenSSH: `-G` answers from `hosts`, probes answer from `key_state`, collection writes `key`, sign-in
+/// answers from `sign_in_ok`. GOAT's own aliases resolve to their pin once written.
+struct FakeSsh {
+    home: PathBuf,
+    hosts: StdMutex<HashMap<String, (String, u16, String)>>,
+    key_state: StdMutex<&'static str>,
+    key: StdMutex<&'static str>,
+    sign_in_ok: StdMutex<bool>,
+    calls: StdMutex<Vec<Vec<String>>>,
+}
+
+impl FakeSsh {
+    fn new(home: &std::path::Path) -> Arc<Self> {
+        Arc::new(Self {
+            home: home.to_path_buf(),
+            hosts: StdMutex::new(HashMap::from([
+                (
+                    "devbox".to_owned(),
+                    ("10.0.0.5".to_owned(), 2222, "jun".to_owned()),
+                ),
+                (
+                    "jun@10.0.0.5".to_owned(),
+                    ("10.0.0.5".to_owned(), 2222, "jun".to_owned()),
+                ),
+                (
+                    "goat2-pen-mini".to_owned(),
+                    ("goat2-pen-mini".to_owned(), 22, "jun".to_owned()),
+                ),
+            ])),
+            key_state: StdMutex::new("unknown"),
+            key: StdMutex::new(KEY_A),
+            sign_in_ok: StdMutex::new(true),
+            calls: StdMutex::default(),
+        })
+    }
+    fn calls_with(&self, needle: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.iter().any(|a| a == needle))
+            .count()
+    }
+}
+
+fn ok(stdout: String) -> SshExecOutput {
+    SshExecOutput {
+        exit_code: 0,
+        stdout,
+        stderr: String::new(),
+    }
+}
+fn err(stderr: &str) -> SshExecOutput {
+    SshExecOutput {
+        exit_code: 255,
+        stdout: String::new(),
+        stderr: stderr.into(),
+    }
+}
+
+#[async_trait]
+impl SshRunner for FakeSsh {
+    async fn ssh(
+        &self,
+        args: Vec<String>,
+        _t: Duration,
+    ) -> Result<SshExecOutput, SshTransportError> {
+        self.calls.lock().unwrap().push(args.clone());
+        let dest = args
+            .iter()
+            .skip_while(|a| *a != "--")
+            .nth(1)
+            .cloned()
+            .unwrap_or_default();
+        if args.first().map(String::as_str) == Some("-G") {
+            let pin = hosts_dir(&self.home).join(format!("{dest}.known_hosts"));
+            if dest.starts_with("goat2-") && !dest.starts_with("goat2-pen-") {
+                let conf =
+                    std::fs::read_to_string(hosts_dir(&self.home).join(format!("{dest}.conf")))
+                        .unwrap_or_default();
+                let get = |k: &str| {
+                    conf.lines()
+                        .find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_owned()))
+                        .unwrap_or_default()
+                };
+                return Ok(ok(format!(
+                    "hostname {}\nport {}\nuser {}\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile /dev/null\nstricthostkeychecking true\nupdatehostkeys false\n",
+                    get("HostName "),
+                    get("Port "),
+                    get("User "),
+                    pin.display()
+                )));
+            }
+            let hosts = self.hosts.lock().unwrap();
+            let Some((h, p, u)) = hosts.get(&dest) else {
+                return Ok(err("bad"));
+            };
+            return Ok(ok(format!(
+                "hostname {h}\nport {p}\nuser {u}\nhostkeyalias none\nstricthostkeychecking ask\n"
+            )));
+        }
+        if args
+            .last()
+            .is_some_and(|a| a.ends_with("goat2-pen identity --json"))
+        {
+            let node = if dest == "goat2-pen-mini" {
+                "pen-mini"
+            } else {
+                "pen-new"
+            };
+            return Ok(ok(format!("{{\"nodeId\":\"{node}\",\"signPub\":\"x\"}}\n")));
+        }
+        let pinned = dest.starts_with("goat2-") && !dest.starts_with("goat2-pen-");
+        if let Some(path) = args
+            .iter()
+            .find_map(|a| a.strip_prefix("UserKnownHostsFile="))
+        {
+            let (h, p, _) = self.hosts.lock().unwrap().get(&dest).cloned().unwrap();
+            let name = if p == 22 { h } else { format!("[{h}]:{p}") };
+            let key = *self.key.lock().unwrap();
+            std::fs::write(
+                path.trim_matches('"'),
+                format!("{name} ssh-ed25519 {key}\n"),
+            )
+            .unwrap();
+            return Ok(err("Permission denied (none)."));
+        }
+        let state = if pinned {
+            let pinned_key =
+                std::fs::read_to_string(hosts_dir(&self.home).join(format!("{dest}.known_hosts")))
+                    .unwrap_or_default();
+            if pinned_key.contains(*self.key.lock().unwrap()) {
+                "trusted"
+            } else {
+                "changed"
+            }
+        } else {
+            *self.key_state.lock().unwrap()
+        };
+        let no_auth = args.iter().any(|a| a == "PreferredAuthentications=none");
+        Ok(match state {
+            "unknown" => err(
+                "No ED25519 host key is known for x and you have requested strict checking.\nHost key verification failed.\n",
+            ),
+            "changed" => err(
+                "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.\n",
+            ),
+            "unreachable" => err("ssh: connect to host 10.0.0.5 port 2222: Connection refused\n"),
+            _ if no_auth => err("jun@x: Permission denied (publickey)."),
+            _ if *self.sign_in_ok.lock().unwrap() => ok(String::new()),
+            _ => err("jun@x: Permission denied (publickey)."),
+        })
+    }
+}
+
+#[derive(Default)]
+struct FakeJoin {
+    members: StdMutex<Vec<(String, MachineRef)>>,
+    joins: StdMutex<Vec<(String, Option<String>)>>,
+    joins_fleet: bool,
+}
+
+#[async_trait]
+impl FleetJoin for FakeJoin {
+    async fn invite(&self) -> Result<String, String> {
+        Ok("join-code-secret".into())
+    }
+    async fn prepare(&self, alias: &str, join_code: Option<String>) -> SshHostPrepareResult {
+        self.joins
+            .lock()
+            .unwrap()
+            .push((alias.to_owned(), join_code));
+        if self.joins_fleet {
+            let mut members = self.members.lock().unwrap();
+            if !members.iter().any(|(pen, _)| pen == "pen-new") {
+                members.push((
+                    "pen-new".into(),
+                    goat2_fleet::machine_ref("dev-new", "devbox").unwrap(),
+                ));
+            }
+        }
+        SshHostPrepareResult {
+            host: alias.into(),
+            status: SshHostPrepareStatus::Ready,
+            stage: SshHostPrepareStage::Complete,
+            version: Some("0.1.20".into()),
+            os: Some("linux".into()),
+            arch: Some("x64".into()),
+            server_healthy: true,
+            providers_diagnosed: vec![],
+            error: None,
+        }
+    }
+    fn members(&self) -> Vec<(String, MachineRef)> {
+        self.members.lock().unwrap().clone()
+    }
+}
+
+fn setup() -> (tempfile::TempDir, Arc<FakeSsh>, SshConnector, FakeJoin) {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    std::fs::write(home.path().join(".ssh/config"), "Host devbox\n  HostName 10.0.0.5\n  Port 2222\n  User jun\nInclude ~/.ssh/goat2-pen/config\n").unwrap();
+    std::fs::create_dir_all(home.path().join(".ssh/goat2-pen")).unwrap();
+    std::fs::write(
+        home.path().join(".ssh/goat2-pen/config"),
+        "Host goat2-pen-mini\n",
+    )
+    .unwrap();
+    let ssh = FakeSsh::new(home.path());
+    let connector = SshConnector::new(
+        ssh.clone(),
+        home.path().to_path_buf(),
+        home.path().join("scratch"),
+    );
+    let join = FakeJoin {
+        joins_fleet: true,
+        ..FakeJoin::default()
+    };
+    (home, ssh, connector, join)
+}
+
+#[tokio::test]
+async fn an_address_is_reviewed_pinned_installed_and_joined() {
+    let (home, ssh, connector, join) = setup();
+    let first = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await;
+    assert_eq!(first.outcome, SshConnectOutcome::NeedsTrust, "{first:?}");
+    let key = first.host_key.clone().unwrap();
+    assert_eq!(
+        key.fingerprint,
+        "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
+    );
+    assert_eq!(key.algorithm, "ssh-ed25519");
+    let token = first.trust_token.clone().unwrap();
+    assert_eq!(token.len(), 32);
+    let alias = first.alias.clone().unwrap();
+    assert!(alias.starts_with("goat2-10-0-0-5-"));
+    assert!(
+        join.joins.lock().unwrap().is_empty(),
+        "nothing installed before approval"
+    );
+    assert!(
+        !hosts_dir(home.path())
+            .join(format!("{alias}.known_hosts"))
+            .exists(),
+        "nothing pinned before approval"
+    );
+
+    let done = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&token))
+        .await;
+    assert_eq!(done.outcome, SshConnectOutcome::Connected, "{done:?}");
+    assert_eq!(done.alias.as_deref(), Some(alias.as_str()));
+    assert_eq!(done.machine.unwrap().node_id, "dev-new");
+    assert_eq!(done.host_key, None);
+    assert_eq!(
+        *join.joins.lock().unwrap(),
+        vec![(alias.clone(), Some("join-code-secret".to_owned()))]
+    );
+    let pin = std::fs::read_to_string(hosts_dir(home.path()).join(format!("{alias}.known_hosts")))
+        .unwrap();
+    assert_eq!(pin, format!("{alias} ssh-ed25519 {KEY_A}\n"));
+    assert!(
+        std::fs::read_to_string(home.path().join(".ssh/config"))
+            .unwrap()
+            .starts_with("# Added by GOAT")
+    );
+    // Every collection and probe ran without signing in.
+    assert_eq!(ssh.calls_with("StrictHostKeyChecking=accept-new"), 2);
+    assert!(
+        std::fs::read_dir(home.path().join("scratch"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "scratch cleaned"
+    );
+
+    // The token was used once.
+    let again = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&token))
+        .await;
+    assert_eq!(again.failure, Some(SshConnectFailure::HostKeyUnverified));
+    // A later connect reuses the pin without a new review.
+    let reuse = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await;
+    assert_eq!(reuse.outcome, SshConnectOutcome::Connected, "{reuse:?}");
+}
+
+#[tokio::test]
+async fn approval_is_refused_for_another_request_endpoint_or_key_and_pins_nothing() {
+    let (home, ssh, connector, join) = setup();
+    // Another request.
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    let r = connector
+        .connect(&join, "devbox", None, None, Some(&t))
+        .await;
+    assert_eq!(
+        r.failure,
+        Some(SshConnectFailure::HostKeyUnverified),
+        "{r:?}"
+    );
+    // The token is spent even by a refused use.
+    let r = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await;
+    assert_eq!(r.failure, Some(SshConnectFailure::HostKeyUnverified));
+    // Another endpoint (the config changed between review and approval).
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    ssh.hosts.lock().unwrap().insert(
+        "jun@10.0.0.5".into(),
+        ("10.0.0.6".into(), 2222, "jun".into()),
+    );
+    let r = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await;
+    assert_eq!(
+        r.failure,
+        Some(SshConnectFailure::HostKeyUnverified),
+        "{r:?}"
+    );
+    ssh.hosts.lock().unwrap().insert(
+        "jun@10.0.0.5".into(),
+        ("10.0.0.5".into(), 2222, "jun".into()),
+    );
+    // Another key between review and approval.
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    *ssh.key.lock().unwrap() = KEY_B;
+    let r = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await;
+    assert_eq!(
+        r.failure,
+        Some(SshConnectFailure::HostKeyUnverified),
+        "{r:?}"
+    );
+    // A token that was never issued.
+    let r = connector
+        .connect(
+            &join,
+            "jun@10.0.0.5",
+            None,
+            None,
+            Some("ffffffffffffffffffffffffffffffff"),
+        )
+        .await;
+    assert_eq!(r.failure, Some(SshConnectFailure::HostKeyUnverified));
+    assert!(
+        !hosts_dir(home.path()).exists()
+            || std::fs::read_dir(hosts_dir(home.path()))
+                .unwrap()
+                .next()
+                .is_none()
+    );
+    assert!(join.joins.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_review_token_expires_after_ten_minutes() {
+    let (_home, _ssh, connector, join) = setup();
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    tokio::time::advance(TRUST_TOKEN_TTL + Duration::from_secs(1)).await;
+    let r = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await;
+    assert_eq!(r.failure, Some(SshConnectFailure::HostKeyUnverified));
+    assert_eq!(
+        r.message.as_deref(),
+        Some("This approval expired or was already used. Check the host again.")
+    );
+}
+
+#[tokio::test]
+async fn a_changed_key_is_refused_and_never_re_pinned() {
+    let (home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "changed";
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(r.failure, Some(SshConnectFailure::HostKeyChanged));
+    assert!(r.fix.unwrap().contains("Verify the new fingerprint"));
+    assert_eq!(
+        ssh.calls_with("StrictHostKeyChecking=accept-new"),
+        0,
+        "no collection after a change"
+    );
+
+    // A pinned alias whose host now shows another key.
+    *ssh.key_state.lock().unwrap() = "unknown";
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    let alias = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await
+        .alias
+        .unwrap();
+    *ssh.key.lock().unwrap() = KEY_B;
+    let r = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await;
+    assert_eq!(r.failure, Some(SshConnectFailure::HostKeyChanged), "{r:?}");
+    let pin = std::fs::read_to_string(hosts_dir(home.path()).join(format!("{alias}.known_hosts")))
+        .unwrap();
+    assert!(pin.contains(KEY_A) && !pin.contains(KEY_B));
+}
+
+#[tokio::test]
+async fn a_trusted_config_alias_connects_without_review_or_pin() {
+    let (home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(r.outcome, SshConnectOutcome::Connected, "{r:?}");
+    assert_eq!(r.alias.as_deref(), Some("devbox"));
+    assert!(!hosts_dir(home.path()).exists());
+    assert_eq!(join.joins.lock().unwrap()[0].0, "devbox");
+}
+
+#[tokio::test]
+async fn sign_in_refusal_says_how_to_add_the_key() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    *ssh.sign_in_ok.lock().unwrap() = false;
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(r.failure, Some(SshConnectFailure::AuthFailed));
+    assert_eq!(r.step, SshConnectStep::SignIn);
+    assert_eq!(r.fix.as_deref(), Some("ssh-copy-id devbox"));
+    assert!(join.joins.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unreachable_and_bad_addresses_fail_early() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "unreachable";
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(r.failure, Some(SshConnectFailure::Unreachable));
+    assert!(r.message.unwrap().contains("Connection refused"));
+    let r = connector
+        .connect(&join, "-oProxyCommand=x", None, None, None)
+        .await;
+    assert_eq!(r.failure, Some(SshConnectFailure::InvalidTarget));
+    assert_eq!(ssh.calls_with("-oProxyCommand=x"), 0, "never reaches ssh");
+}
+
+#[tokio::test]
+async fn a_pen_alias_attaches_without_a_new_invite() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    let join = FakeJoin {
+        joins_fleet: false,
+        ..join
+    };
+    join.members.lock().unwrap().push((
+        "pen-other".into(),
+        goat2_fleet::machine_ref("dev-other", "other").unwrap(),
+    ));
+    join.members.lock().unwrap().push((
+        "pen-mini".into(),
+        goat2_fleet::machine_ref("dev-mini", "mini").unwrap(),
+    ));
+    let r = connector
+        .connect(&join, "goat2-pen-mini", None, None, None)
+        .await;
+    assert_eq!(r.outcome, SshConnectOutcome::Connected, "{r:?}");
+    assert_eq!(r.machine.unwrap().node_id, "dev-mini");
+    assert_eq!(
+        *join.joins.lock().unwrap(),
+        vec![("goat2-pen-mini".to_owned(), None)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_never_joins_times_out() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    let join = FakeJoin {
+        joins_fleet: false,
+        ..join
+    };
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(r.failure, Some(SshConnectFailure::JoinTimedOut));
+    assert!(r.prepare.is_some());
+}
+
+#[tokio::test]
+async fn forget_drops_the_pin_and_its_pending_reviews() {
+    let (home, _ssh, connector, join) = setup();
+    let first = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await;
+    let alias = first.alias.unwrap();
+    let t = first.trust_token.unwrap();
+    assert_eq!(
+        connector.forget(&alias).unwrap(),
+        SshForgetResult {
+            alias: alias.clone(),
+            removed: false
+        }
+    );
+    let r = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await;
+    assert_eq!(r.failure, Some(SshConnectFailure::HostKeyUnverified));
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await;
+    assert!(connector.forget(&alias).unwrap().removed);
+    assert!(
+        !hosts_dir(home.path())
+            .join(format!("{alias}.conf"))
+            .exists()
+    );
+}

@@ -218,6 +218,20 @@ pub struct SshConnectResult {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(rename = "SshConnectResult")]
+#[schemars(extend("allOf" = [
+    {
+        "if": {"properties": {"outcome": {"const": "needs_trust"}}},
+        "then": {"required": ["hostKey", "trustToken"], "not": {"anyOf": [{"required": ["failure"]}, {"required": ["machine"]}]}}
+    },
+    {
+        "if": {"properties": {"outcome": {"const": "connected"}}},
+        "then": {"required": ["machine"], "not": {"anyOf": [{"required": ["failure"]}, {"required": ["hostKey"]}, {"required": ["trustToken"]}]}}
+    },
+    {
+        "if": {"properties": {"outcome": {"const": "failed"}}},
+        "then": {"required": ["failure"], "not": {"anyOf": [{"required": ["machine"]}, {"required": ["hostKey"]}, {"required": ["trustToken"]}]}}
+    }
+]))]
 struct SshConnectResultWire {
     target: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -228,8 +242,12 @@ struct SshConnectResultWire {
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     #[schemars(with = "SshHostKey")]
     host_key: Option<SshHostKey>,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
-    #[schemars(with = "String")]
+    #[serde(default, deserialize_with = "ssh_trust_token_opt")]
+    #[schemars(
+        with = "String",
+        length(min = 16, max = 128),
+        regex(pattern = r"^[A-Za-z0-9_-]+$")
+    )]
     trust_token: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     #[schemars(with = "SshConnectFailure")]

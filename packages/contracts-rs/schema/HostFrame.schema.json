@@ -15873,6 +15873,103 @@
     },
     "SshConnectResult": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "needs_trust"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "machine"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "hostKey",
+              "trustToken"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "connected"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "hostKey"
+                  ]
+                },
+                {
+                  "required": [
+                    "trustToken"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "machine"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "machine"
+                  ]
+                },
+                {
+                  "required": [
+                    "hostKey"
+                  ]
+                },
+                {
+                  "required": [
+                    "trustToken"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "failure"
+            ]
+          }
+        }
+      ],
       "description": "Result of `ssh_connect`. Closed, absent-only optional members; decoding refuses a result whose members do not\nfit its outcome (needs_trust carries `hostKey` and `trustToken` and nothing else does; connected carries\n`machine`; failed carries `failure`).",
       "properties": {
         "alias": {
@@ -15914,6 +16011,9 @@
         },
         "trustToken": {
           "default": null,
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         }
       },

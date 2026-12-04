@@ -314,3 +314,35 @@ fn host_status_advertises_ssh_connect_only_when_true() {
         json!(true)
     );
 }
+
+/// The schema states the same outcome rules serde enforces, and both refuse an unusable trust token.
+#[test]
+fn schema_and_serde_agree_on_outcome_rules_and_token_bounds() {
+    let validator = validator_for::<SshConnectResult>();
+    let base = serde_json::to_value(needs_trust()).unwrap();
+    let mut cases = vec![];
+    let mut v = base.clone();
+    v.as_object_mut().unwrap().remove("hostKey");
+    cases.push(v);
+    let mut v = base.clone();
+    v.as_object_mut().unwrap().remove("trustToken");
+    cases.push(v);
+    let mut v = base.clone();
+    v["trustToken"] = json!("x");
+    cases.push(v);
+    let mut v = base.clone();
+    v["outcome"] = json!("failed");
+    v["failure"] = json!("unreachable");
+    cases.push(v);
+    cases.push(json!({"target": "h", "outcome": "connected", "step": "done"}));
+    cases.push(json!({"target": "h", "outcome": "failed", "step": "address"}));
+    cases.push(json!({"target": "h", "outcome": "connected", "step": "done", "machine": {"nodeId": "d", "name": "n"}, "failure": "unreachable"}));
+    for bad in cases {
+        assert!(!validator.is_valid(&bad), "schema accepted {bad}");
+        assert!(
+            serde_json::from_value::<SshConnectResult>(bad.clone()).is_err(),
+            "serde accepted {bad}"
+        );
+    }
+    assert!(validator.is_valid(&base));
+}
