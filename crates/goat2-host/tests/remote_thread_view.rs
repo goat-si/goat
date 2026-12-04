@@ -1374,3 +1374,21 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     drop(ws);
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn locate_remote_thread_without_a_card() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"locate_thread","reqId":"locate","clientRequestId":"locate-key","threadId":id})).await;
+    let result = command_result(&mut ws, "locate").await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["machine"]["nodeId"],
+        "device-b"
+    );
+    mesh.close().await;
+}

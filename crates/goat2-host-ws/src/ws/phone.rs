@@ -1046,7 +1046,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
         // Desktop live preview frame streams stay local UI only.
-        | ClientFrame::SubscribePreviewFrames { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::SubscribePreviewFrames { .. }
+        | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 
