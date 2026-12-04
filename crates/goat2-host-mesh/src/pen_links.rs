@@ -57,8 +57,19 @@ const OPEN_MACHINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounded wait for a single Pen 2 `host.status` peer RPC (strict per-peer deadline so dead peers never stall callers).
 pub const HOST_STATUS_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Minimum post-gate remote wait required before a caller timeout on `fetch_host_status_for_member`
+/// may mark the peer `host_unreachable`. Prevents local `DialGate` / `dial_lock` waits, retries,
+/// or legacy fallbacks that leave only milliseconds of caller budget from falsely poisoning a
+/// healthy peer to `MachineState::GoatOff`.
+const MIN_REMOTE_TIMEOUT_OBSERVATION: Duration = Duration::from_secs(2);
+
 /// Periodic refresh cadence for live status of machines with active UI interest (`Focus`/`Visible`).
 const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Periodic reachability probe cadence for bound, Pen-online, unlinked peers (Summary or LRU-evicted),
+/// so a dead GOAT host flips to `MachineState::GoatOff` and a late-starting GOAT host recovers to
+/// `MachineState::Online` without keeping persistent links or pooled mux streams open.
+const DEFAULT_UNLINKED_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Most recently opened machines retained per UI connection (docs/design/remote-commands.md §1).
 const MAX_OPENED_PER_CONN: usize = 2;
@@ -613,13 +624,33 @@ impl CardSource for PenCardSource {
         &mut self,
         after: Option<(goat2_contracts::Epoch, u64)>,
     ) -> Result<Self::Conn, LinkError> {
-        let mut socket = dial_path(&self.transport, &self.target, PEER_CARDS_PATH).await?;
+        let mut socket = match dial_path(&self.transport, &self.target, PEER_CARDS_PATH).await {
+            Ok(s) => s,
+            Err(err) => {
+                if let Some(links) = self.pen_links.upgrade() {
+                    links.on_card_unreachable(&self.target.node_id, &self.device, self.link_gen);
+                }
+                return Err(err);
+            }
+        };
         let check = HelloCheck {
             expect_device: Some(self.device.clone()),
         };
         match read_hello(&mut socket, &check).await {
             Ok(hello) => {
-                let conn = start_cards(socket, after).await?;
+                let conn = match start_cards(socket, after).await {
+                    Ok(c) => c,
+                    Err(err) => {
+                        if let Some(links) = self.pen_links.upgrade() {
+                            links.on_card_unreachable(
+                                &self.target.node_id,
+                                &self.device,
+                                self.link_gen,
+                            );
+                        }
+                        return Err(err);
+                    }
+                };
                 let Some(links) = self.pen_links.upgrade() else {
                     return Err(LinkError::Refused);
                 };
@@ -659,7 +690,12 @@ impl CardSource for PenCardSource {
                 }
                 Err(LinkError::Refused)
             }
-            Err(_) => Err(LinkError::Refused),
+            Err(_) => {
+                if let Some(links) = self.pen_links.upgrade() {
+                    links.on_card_unreachable(&self.target.node_id, &self.device, self.link_gen);
+                }
+                Err(LinkError::Refused)
+            }
         }
     }
 }
@@ -1026,6 +1062,33 @@ enum MuxFetchOutcome {
     FallbackLegacy,
     Error(PeerStatusError),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordStatusOutcome {
+    Applied,
+    Superseded,
+    InvalidIncarnation,
+}
+
+#[derive(Default)]
+struct RemoteAttemptTracker {
+    started_at: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl RemoteAttemptTracker {
+    fn reset(&self) {
+        *self.started_at.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn mark_started(&self) {
+        *self.started_at.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(tokio::time::Instant::now());
+    }
+
+    fn started_at(&self) -> Option<tokio::time::Instant> {
+        *self.started_at.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
@@ -1056,6 +1119,9 @@ pub struct PenLinks {
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    unlinked_probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pending_rechecks: Mutex<HashMap<String, String>>,
+    probe_wake: Arc<tokio::sync::Notify>,
     /// Serializes link lifecycle transitions (`sync`, `reconcile_links`, `evict_idle_links`,
     /// `forget`, `trust`, `stop`) so `has_link` checks, `wanted_tx` updates, detaches, and
     /// `attach_link` calls never race across concurrent UI / phone / snapshot tasks.
@@ -1079,6 +1145,14 @@ struct Member {
     last_seen_at: Option<String>,
     last_status: Option<PeerHostStatus>,
     version_mismatch: bool,
+    /// Set when dialing or streaming this member's `goat2` service fails or drops unexpectedly
+    /// (not on clean LRU/interest detach), so an unlinked Pen-online peer whose GOAT host is down
+    /// reports `MachineState::GoatOff` instead of `MachineState::Online` with stale counters.
+    host_unreachable: bool,
+    /// Monotonic observation sequence allocated from `PenLinks::next_gen` on every authoritative
+    /// reachability transition (connect, disconnect, card unreachable) and applied status/probe
+    /// outcome, fencing out-of-order stale RPC replies and timeouts within the same `member_gen`.
+    reachability_seq: u64,
     status_task: Option<tokio::task::JoinHandle<()>>,
     last_activity_at: std::time::Instant,
     last_activity_seq: u64,
@@ -1172,6 +1246,9 @@ impl PenLinks {
             lru_evictions: AtomicU64::new(0),
             peer_access: Mutex::new(None),
             reaper_task: Mutex::new(None),
+            unlinked_probe_task: Mutex::new(None),
+            pending_rechecks: Mutex::new(HashMap::new()),
+            probe_wake: Arc::new(tokio::sync::Notify::new()),
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
         });
@@ -1182,8 +1259,39 @@ impl PenLinks {
             let weak = Arc::downgrade(&this);
             let task = handle.spawn(idle_reaper(weak, interval));
             *this.reaper_task.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
+
+            let probe_weak = Arc::downgrade(&this);
+            let probe_wake = Arc::clone(&this.probe_wake);
+            let probe_task = handle.spawn(unlinked_probe_loop(
+                probe_weak,
+                DEFAULT_UNLINKED_PROBE_INTERVAL,
+                probe_wake,
+            ));
+            *this
+                .unlinked_probe_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(probe_task);
         }
         this
+    }
+
+    /// Override the background reachability probe interval for bound, unlinked peers.
+    pub fn set_unlinked_probe_interval(self: &Arc<Self>, interval: Duration) {
+        let mut slot = self
+            .unlinked_probe_task
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = slot.take() {
+            prev.abort();
+        }
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(self);
+            let wake = Arc::clone(&self.probe_wake);
+            *slot = Some(handle.spawn(unlinked_probe_loop(weak, interval, wake)));
+        }
     }
 
     /// Telemetry for persistent multiplexed Pen 2 stream reuse and R5 LRU evictions.
@@ -1477,6 +1585,7 @@ impl PenLinks {
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding
     /// stays, see the module doc).
     pub fn sync(self: &Arc<Self>, members: &[SnapshotMember]) {
+        let mut recheck_nodes: Vec<(String, String)> = Vec::new();
         {
             let _reconcile = self
                 .reconcile_lock
@@ -1512,12 +1621,15 @@ impl PenLinks {
                 let mut rotated: Vec<String> = Vec::new();
                 for (node, info) in now {
                     if let Some(existing) = held.get_mut(node) {
+                        let was_online = existing.info.online;
                         let key_changed = existing.info.noise_pub != info.noise_pub;
                         existing.info = info.clone();
                         if key_changed {
                             existing.member_gen = self.next_gen();
                             existing.link_gen = self.next_gen();
                             existing.connected = false;
+                            existing.host_unreachable = false;
+                            existing.reachability_seq = self.next_gen();
                             existing.task.abort();
                             existing.task = tokio::spawn(member(
                                 Arc::downgrade(self),
@@ -1528,6 +1640,13 @@ impl PenLinks {
                                 self.links.remove(&device);
                             }
                             rotated.push(node.to_owned());
+                        } else if !was_online
+                            && info.online
+                            && existing.host_unreachable
+                            && let Some(device) = self.bindings.device_of(node)
+                            && !self.links.has_link(&device)
+                        {
+                            recheck_nodes.push((node.to_owned(), device));
                         }
                     } else {
                         let seq = self.next_activity_seq();
@@ -1548,6 +1667,8 @@ impl PenLinks {
                                 last_seen_at: None,
                                 last_status: None,
                                 version_mismatch: false,
+                                host_unreachable: false,
+                                reachability_seq: self.next_gen(),
                                 status_task: None,
                                 last_activity_at: std::time::Instant::now(),
                                 last_activity_seq: seq,
@@ -1590,6 +1711,22 @@ impl PenLinks {
             self.reconcile_links_locked();
         }
         self.notify_change();
+        // When a previously unreachable unlinked peer returns online in Pen (e.g. after reboot),
+        // queue a coalesced recheck through `unlinked_probe_loop` (capped at 4 concurrent probes,
+        // deduplicated per node across rapid flaps); if GOAT has not finished starting yet,
+        // periodic sweeps continue retrying automatically.
+        if !recheck_nodes.is_empty() {
+            {
+                let mut pending = self
+                    .pending_rechecks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                for (nid, did) in recheck_nodes {
+                    pending.insert(nid, did);
+                }
+            }
+            self.probe_wake.notify_one();
+        }
     }
 
     /// `open_machine`: authorize `device_id`, record it in `conn_id`'s recently opened list, connect or
@@ -1603,6 +1740,13 @@ impl PenLinks {
         let (pen_node_id, _info) = self
             .resolve_authorized_member(device_id)
             .ok_or(MachineOpError::NotFound)?;
+        let member_gen = self
+            .members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&pen_node_id)
+            .map(|m| m.member_gen);
+        let obs_seq = self.next_gen();
         {
             let mut interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
             if conn_alive.is_some_and(|alive| !alive.load(Ordering::SeqCst)) {
@@ -1656,7 +1800,12 @@ impl PenLinks {
             }
             match tokio::time::timeout_at(deadline, state_rx.changed()).await {
                 Ok(Ok(())) => continue,
-                Ok(Err(_)) | Err(_) => return Err(MachineOpError::Unreachable),
+                Ok(Err(_)) | Err(_) => {
+                    if let Some(mgen) = member_gen {
+                        self.on_rpc_unreachable(&pen_node_id, device_id, mgen, obs_seq);
+                    }
+                    return Err(MachineOpError::Unreachable);
+                }
             }
         }
     }
@@ -1843,6 +1992,8 @@ impl PenLinks {
                 pool.legacy_no_mux.insert(pen_node_id.to_owned());
             }
         }
+        let obs_seq = AtomicU64::new(self.next_gen());
+        let tracker = RemoteAttemptTracker::default();
         let deadline = tokio::time::Instant::now() + HOST_STATUS_RPC_TIMEOUT;
         let run = async {
             match self
@@ -1850,6 +2001,8 @@ impl PenLinks {
                     pen_node_id,
                     device_id,
                     member_gen,
+                    &obs_seq,
+                    &tracker,
                     &target,
                     count_as_activity,
                 )
@@ -1857,10 +2010,15 @@ impl PenLinks {
             {
                 Ok(status) => Ok(status),
                 Err(MuxFetchOutcome::FallbackLegacy) => {
+                    tracker.reset();
+                    let legacy_seq = self.next_gen();
+                    obs_seq.store(legacy_seq, Ordering::SeqCst);
                     self.fetch_host_status_legacy(
                         pen_node_id,
                         device_id,
                         member_gen,
+                        legacy_seq,
+                        &tracker,
                         &target,
                         count_as_activity,
                     )
@@ -1869,21 +2027,129 @@ impl PenLinks {
                 Err(MuxFetchOutcome::Error(err)) => Err(err),
             }
         };
-        tokio::time::timeout_at(deadline, run)
-            .await
-            .unwrap_or_else(|_| {
-                Err(PeerStatusError::Unreachable(
-                    "remote host status request timed out".into(),
-                ))
-            })
+        // Only mark the peer unreachable when an actual remote refusal/error arrived after gate
+        // admission, OR when the remote itself failed to answer for at least
+        // `MIN_REMOTE_TIMEOUT_OBSERVATION` after gate admission. Local DialGate/dial_lock delays,
+        // retries, or legacy fallbacks that leave inadequate remote budget never poison a healthy peer.
+        let (result, should_mark_unreachable) = match tokio::time::timeout_at(deadline, run).await {
+            Ok(Ok(status)) => (Ok(status), false),
+            Ok(Err(err)) => {
+                let mark = matches!(err, PeerStatusError::Unreachable(_))
+                    && tracker.started_at().is_some();
+                (Err(err), mark)
+            }
+            Err(_) => {
+                let mark = tracker
+                    .started_at()
+                    .is_some_and(|started| started.elapsed() >= MIN_REMOTE_TIMEOUT_OBSERVATION);
+                (
+                    Err(PeerStatusError::Unreachable(
+                        "remote host status request timed out".into(),
+                    )),
+                    mark,
+                )
+            }
+        };
+        if should_mark_unreachable {
+            self.on_rpc_unreachable(
+                pen_node_id,
+                device_id,
+                member_gen,
+                obs_seq.load(Ordering::SeqCst),
+            );
+        }
+        result
     }
 
+    /// One-shot reachability & status probe for a bound, Pen-online, unlinked peer.
+    ///
+    /// Uses `/mesh/host_status` directly (never inserts into `mux_pool` and never counts as UI
+    /// activity) so R5 `max_active_links` / `active_streams` and idle eviction stay untouched.
+    /// Waiting on the local shared `DialGate` is bounded separately from the remote dial timeout
+    /// so local gate saturation skips the probe cleanly without falsely marking a healthy peer
+    /// `MachineState::GoatOff`.
+    async fn probe_unlinked_host_status(self: &Arc<Self>, pen_node_id: &str, device_id: &str) {
+        if self.stopped.load(Ordering::SeqCst)
+            || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.alerts.claimed(pen_node_id).is_some()
+            || self.links.has_link(device_id)
+        {
+            return;
+        }
+        let Ok(slot) = tokio::time::timeout(
+            HOST_STATUS_RPC_TIMEOUT,
+            self.links.gate().admit(DialRank::Direct),
+        )
+        .await
+        else {
+            return;
+        };
+        if self.stopped.load(Ordering::SeqCst)
+            || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.alerts.claimed(pen_node_id).is_some()
+            || self.links.has_link(device_id)
+        {
+            return;
+        }
+        let (target, member_gen) = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(m) = held.get(pen_node_id) else {
+                return;
+            };
+            if !m.info.online || m.connected {
+                return;
+            }
+            (
+                ServiceTarget {
+                    node_id: m.info.node_id.clone(),
+                    noise_pub: m.info.noise_pub.clone(),
+                },
+                m.member_gen,
+            )
+        };
+        let obs_seq = self.next_gen();
+        let result = tokio::time::timeout(
+            HOST_STATUS_RPC_TIMEOUT,
+            self.fetch_host_status_legacy_admitted(
+                pen_node_id,
+                device_id,
+                member_gen,
+                obs_seq,
+                &target,
+                false,
+                slot,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(PeerStatusError::Unreachable(
+                "unlinked host reachability probe timed out".into(),
+            ))
+        });
+        if matches!(result, Err(PeerStatusError::Unreachable(_))) {
+            self.on_rpc_unreachable(pen_node_id, device_id, member_gen, obs_seq);
+        }
+    }
+
+    #[cfg(test)]
     async fn get_or_dial_mux_conn(
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
         member_gen: u64,
         target: &ServiceTarget,
+    ) -> Result<(Arc<MuxPeerConn>, bool), MuxFetchOutcome> {
+        self.get_or_dial_mux_conn_tracked(pen_node_id, device_id, member_gen, target, None)
+            .await
+    }
+
+    async fn get_or_dial_mux_conn_tracked(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+        target: &ServiceTarget,
+        tracker: Option<&RemoteAttemptTracker>,
     ) -> Result<(Arc<MuxPeerConn>, bool), MuxFetchOutcome> {
         // Fast path: reuse an already open, healthy persistent mux stream without taking the dial lock.
         let dial_lock = {
@@ -1958,6 +2224,9 @@ impl PenLinks {
         };
 
         let _slot = self.links.gate().admit(DialRank::Direct).await;
+        if let Some(tracker) = tracker {
+            tracker.mark_started();
+        }
         let mut socket = match dial_path(&self.transport, target, PEER_MUX_PATH).await {
             Ok(s) => s,
             Err(LinkError::Refused) => {
@@ -2068,23 +2337,40 @@ impl PenLinks {
         Ok((conn, false))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_host_status_via_mux(
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
         member_gen: u64,
+        obs_seq: &AtomicU64,
+        tracker: &RemoteAttemptTracker,
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, MuxFetchOutcome> {
         for attempt in 0..2 {
+            if attempt > 0 {
+                tracker.reset();
+                obs_seq.store(self.next_gen(), Ordering::SeqCst);
+            }
+            let current_obs_seq = obs_seq.load(Ordering::SeqCst);
             let (conn, reused) = self
-                .get_or_dial_mux_conn(pen_node_id, device_id, member_gen, target)
+                .get_or_dial_mux_conn_tracked(
+                    pen_node_id,
+                    device_id,
+                    member_gen,
+                    target,
+                    Some(tracker),
+                )
                 .await?;
             let seq = if count_as_activity {
                 self.touch_member_activity(pen_node_id)
             } else {
                 self.next_activity_seq()
             };
+            if reused {
+                tracker.mark_started();
+            }
             match conn.request(PeerMuxOp::HostStatus, seq).await {
                 Ok(MuxReply {
                     resp,
@@ -2112,15 +2398,19 @@ impl PenLinks {
                         );
                         return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
                     }
-                    if !self.record_host_status(
-                        pen_node_id,
-                        device_id,
-                        member_gen,
-                        conn.hello.clone(),
-                        &status,
-                        bytes_in,
-                        bytes_out,
-                        count_as_activity,
+                    if matches!(
+                        self.record_host_status(
+                            pen_node_id,
+                            device_id,
+                            member_gen,
+                            current_obs_seq,
+                            conn.hello.clone(),
+                            &status,
+                            bytes_in,
+                            bytes_out,
+                            count_as_activity,
+                        ),
+                        RecordStatusOutcome::InvalidIncarnation
                     ) {
                         return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
                     }
@@ -2154,15 +2444,42 @@ impl PenLinks {
         )))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_host_status_legacy(
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
         member_gen: u64,
+        obs_seq: u64,
+        tracker: &RemoteAttemptTracker,
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let slot = self.links.gate().admit(DialRank::Direct).await;
+        tracker.mark_started();
+        self.fetch_host_status_legacy_admitted(
+            pen_node_id,
+            device_id,
+            member_gen,
+            obs_seq,
+            target,
+            count_as_activity,
+            slot,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_host_status_legacy_admitted(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+        obs_seq: u64,
+        target: &ServiceTarget,
+        count_as_activity: bool,
+        _slot: goat2_mesh::connect::DialSlot,
+    ) -> Result<PeerHostStatus, PeerStatusError> {
         let mut socket = dial_path(&self.transport, target, PEER_HOST_STATUS_PATH)
             .await
             .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
@@ -2215,15 +2532,19 @@ impl PenLinks {
             );
             return Err(PeerStatusError::IdentityMismatch);
         }
-        if !self.record_host_status(
-            pen_node_id,
-            device_id,
-            member_gen,
-            hello,
-            &status,
-            payload_bytes,
-            0,
-            count_as_activity,
+        if matches!(
+            self.record_host_status(
+                pen_node_id,
+                device_id,
+                member_gen,
+                obs_seq,
+                hello,
+                &status,
+                payload_bytes,
+                0,
+                count_as_activity,
+            ),
+            RecordStatusOutcome::InvalidIncarnation
         ) {
             return Err(PeerStatusError::NotFound);
         }
@@ -2267,31 +2588,37 @@ impl PenLinks {
         pen_node_id: &str,
         device_id: &str,
         member_gen: u64,
+        obs_seq: u64,
         hello: PeerHello,
         status: &PeerHostStatus,
         bytes_in: u64,
         bytes_out: u64,
         count_as_activity: bool,
-    ) -> bool {
+    ) -> RecordStatusOutcome {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let seq = count_as_activity.then(|| self.next_activity_seq());
-        let recorded = {
+        let outcome = {
             let _reconcile = self
                 .reconcile_lock
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if !self.is_valid_rpc_incarnation_locked(pen_node_id, device_id, member_gen) {
-                return false;
+                return RecordStatusOutcome::InvalidIncarnation;
             }
             {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(m) = held.get_mut(pen_node_id) else {
-                    return false;
+                    return RecordStatusOutcome::InvalidIncarnation;
                 };
+                if obs_seq <= m.reachability_seq {
+                    return RecordStatusOutcome::Superseded;
+                }
+                m.reachability_seq = obs_seq;
                 m.last_hello = Some(hello);
                 m.last_seen_at = Some(now);
                 m.last_status = Some(status.clone());
                 m.version_mismatch = false;
+                m.host_unreachable = false;
                 if let Some(seq) = seq {
                     m.last_activity_at = std::time::Instant::now();
                     m.last_activity_seq = seq;
@@ -2313,12 +2640,12 @@ impl PenLinks {
                     map.insert(device_id.to_owned(), reported_drain);
                 }
             }
-            true
+            RecordStatusOutcome::Applied
         };
-        if recorded {
+        if outcome == RecordStatusOutcome::Applied {
             self.notify_change();
         }
-        recorded
+        outcome
     }
 
     fn focus_pen_nodes(&self) -> HashSet<String> {
@@ -2571,6 +2898,14 @@ impl PenLinks {
             } else if has_link {
                 // Wanted/subscribed link currently disconnected.
                 MachineState::Offline
+            } else if m.host_unreachable {
+                // Unlinked peer whose GOAT host failed to answer (dropped link or failed dial/status):
+                // report `goat_off` when Pen still sees the machine online, never `online` with stale counters.
+                if m.info.online {
+                    MachineState::GoatOff
+                } else {
+                    MachineState::Offline
+                }
             } else if m.info.online {
                 MachineState::Online
             } else {
@@ -2583,7 +2918,7 @@ impl PenLinks {
                 .or_else(|| m.last_hello.as_ref().map(|h| h.hello.host_version.clone()));
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
-            let cached = (!connected && sample.is_some()).then_some(true);
+            let cached = (!connected && (sample.is_some() || work.is_some())).then_some(true);
             let path = connected.then(|| {
                 self.active_path_for_node(node_id)
                     .unwrap_or(MachinePath::Direct)
@@ -2631,6 +2966,8 @@ impl PenLinks {
                     m.last_hello = None;
                     m.last_status = None;
                     m.version_mismatch = false;
+                    m.host_unreachable = false;
+                    m.reachability_seq = self.next_gen();
                     if let Some(st) = m.status_task.take() {
                         st.abort();
                     }
@@ -2677,6 +3014,8 @@ impl PenLinks {
                             m.connected = false;
                             m.last_status = None;
                             m.version_mismatch = false;
+                            m.host_unreachable = false;
+                            m.reachability_seq = self.next_gen();
                             if let Some(st) = m.status_task.take() {
                                 st.abort();
                             }
@@ -3026,6 +3365,8 @@ impl PenLinks {
             m.conn_gen = conn_gen;
             m.connected = true;
             m.version_mismatch = false;
+            m.host_unreachable = false;
+            m.reachability_seq = self.next_gen();
             m.last_hello = Some(hello);
             m.last_seen_at = Some(now);
             m.last_activity_at = std::time::Instant::now();
@@ -3064,6 +3405,8 @@ impl PenLinks {
                     && m.connected
                 {
                     m.connected = false;
+                    m.host_unreachable = true;
+                    m.reachability_seq = self.next_gen();
                     true
                 } else {
                     false
@@ -3073,6 +3416,73 @@ impl PenLinks {
                 self.record_connection_disconnected(pen_node_id);
             }
             matched
+        };
+        if changed {
+            self.notify_change();
+        }
+    }
+
+    fn on_card_unreachable(&self, pen_node_id: &str, device_id: &str, link_gen: u64) {
+        let changed = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(m) = held.get_mut(pen_node_id)
+                && m.link_gen == link_gen
+                && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+                && !m.connected
+            {
+                m.reachability_seq = self.next_gen();
+                if !m.host_unreachable {
+                    m.host_unreachable = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify_change();
+        }
+    }
+
+    fn on_rpc_unreachable(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+        obs_seq: u64,
+    ) {
+        let changed = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !self.is_valid_rpc_incarnation_locked(pen_node_id, device_id, member_gen) {
+                return;
+            }
+            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(m) = held.get_mut(pen_node_id)
+                && !m.connected
+                && obs_seq > m.reachability_seq
+            {
+                m.reachability_seq = obs_seq;
+                if !m.host_unreachable {
+                    m.host_unreachable = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         };
         if changed {
             self.notify_change();
@@ -3340,6 +3750,18 @@ impl PenLinks {
             {
                 reaper.abort();
             }
+            if let Some(probe) = self
+                .unlinked_probe_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                probe.abort();
+            }
+            self.pending_rechecks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             self.close_all_mux();
             let drained: Vec<(String, Member)> = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
@@ -3488,6 +3910,74 @@ async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: S
                 .fetch_host_status_for_member_inner(&pen_node_id, &device_id, false)
                 .await;
         }
+    }
+}
+
+/// Periodically probes bound, Pen-online, unlinked peers via one-shot `/mesh/host_status` so:
+/// 1. A Summary or LRU-evicted peer whose GOAT host is down (at startup or later) flips to `GoatOff`
+///    automatically without waiting for an explicit status query.
+/// 2. A peer whose Pen came online before GOAT finished starting after a reboot automatically
+///    recovers to `Online` once GOAT listens.
+/// 3. Reboot recheck wakeups from `sync()` run through this same bounded concurrency-4 worker and
+///    coalesce per node across repeated flaps.
+///
+/// Holds only a [Weak] reference across sleeps so it never prevents [PenLinks] from dropping.
+async fn unlinked_probe_loop(
+    links: Weak<PenLinks>,
+    interval: Duration,
+    wake: Arc<tokio::sync::Notify>,
+) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let full_sweep = tokio::select! {
+            _ = tick.tick() => true,
+            _ = wake.notified() => false,
+        };
+        let Some(links) = links.upgrade() else {
+            return;
+        };
+        if links.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let targets: Vec<(String, String)> = if full_sweep {
+            links
+                .pending_rechecks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+            let held = links.members.lock().unwrap_or_else(|p| p.into_inner());
+            held.iter()
+                .filter_map(|(node_id, m)| {
+                    if !m.info.online || m.connected || links.alerts.claimed(node_id).is_some() {
+                        return None;
+                    }
+                    let device_id = links.bindings.device_of(node_id)?;
+                    if links.links.has_link(&device_id) {
+                        return None;
+                    }
+                    Some((node_id.clone(), device_id))
+                })
+                .collect()
+        } else {
+            links
+                .pending_rechecks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .drain()
+                .collect()
+        };
+        if targets.is_empty() {
+            continue;
+        }
+        futures_util::stream::iter(targets)
+            .for_each_concurrent(4, |(nid, did)| {
+                let links = links.clone();
+                async move {
+                    links.probe_unlinked_host_status(&nid, &did).await;
+                }
+            })
+            .await;
     }
 }
 
