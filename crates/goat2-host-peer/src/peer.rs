@@ -52,6 +52,9 @@ pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
 /// Peer answers a person's `rescan_global_skills` for one of its threads through
 /// [MESH_CAP_UI_REMOTE_PANELS] (its own global and workspace skill roots).
 pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
+/// Peer serves a person's `subscribe_preview_frames` for one of its threads on
+/// `/mesh/panel_stream` (latest-only, its own Pause/Private/Stop gate applied before each write).
+pub const MESH_CAP_UI_REMOTE_PREVIEW: &str = "ui_remote_panels.preview/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -70,7 +73,7 @@ pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 28] = [
+pub const MESH_CAPABILITIES: [&str; 29] = [
     "cards",
     "host_status",
     "usage",
@@ -91,6 +94,7 @@ pub const MESH_CAPABILITIES: [&str; 28] = [
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
+    MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
