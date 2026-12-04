@@ -1165,6 +1165,9 @@ struct Actor {
     preparation_gen: u64,
     /// Stops the running preparation (Stop, task cancel): cooperative, see `prepare_cancellable`.
     preparation_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    /// When the orphan check of a `preparing` delegated child is due
+    /// ([Actor::watch_orphaned_preparation]).
+    orphan_check_at: Option<Instant>,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -1298,6 +1301,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         preparing: false,
         preparation_gen: 0,
         preparation_cancel: None,
+        orphan_check_at: None,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -2408,7 +2412,10 @@ impl Actor {
                     self.on_engine(event).await;
                 }
             }
-            Msg::Tick => self.maybe_start(),
+            Msg::Tick => {
+                self.watch_orphaned_preparation();
+                self.maybe_start();
+            }
             Msg::Settled => {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
@@ -3790,6 +3797,113 @@ impl Actor {
         }
     }
 
+    /// P0-03.3 (v1 #3595): a delegated child (a worker with a parent, not a fork) that reads
+    /// `preparing` with no preparation running and has never accepted an input: the start that
+    /// created it stopped before its first input (e.g. `thread.start` returning for an archived
+    /// bot), so nothing would ever prepare it or settle it while the host runs, and its parent
+    /// counts it as running. Startup covers a host stop ([Self::settle_interrupted_preparation]);
+    /// this is the live half, run on every Tick (the host's preparation watchdog Ticks such
+    /// cards). The start's own lease decides, never elapsed time alone: a child start holds its
+    /// parent's child reservation from before it creates the child until the child accepted its
+    /// first input ([Host::reserve_child]). Only with no reservation of the parent in flight, and
+    /// after [ORPHANED_PREPARATION_GRACE] as a margin, is the card settled failed with Retry, and
+    /// the parent (or a waiter) learns the child did not start, as after a restart (settle.rs).
+    /// A thread whose preparation waits for a person's first message (a worktree fork, a start
+    /// without a message) is not a delegated child and is never settled here.
+    fn watch_orphaned_preparation(&mut self) {
+        let card = self.host.inner.store.card(&self.id);
+        // Only a child an agent's `thread.start` created (its parent item is the MCP call,
+        // `mcp:<run>:thread.start...`): that start sends the first input itself. A child a person
+        // starts from the UI (`ui:<request>`) may wait for its first message on purpose.
+        let parent = card
+            .as_ref()
+            .filter(|c| c.kind == ThreadKind::Worker && c.forked_from.is_none())
+            .and_then(|c| c.parent.as_ref())
+            .filter(|p| {
+                let by = p.by_item_id.as_str();
+                by.starts_with("mcp:") && by.contains(":thread.start")
+            })
+            .map(|p| p.thread_id.clone());
+        let workspace = card
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing));
+        let orphaned = workspace.is_some()
+            && parent.is_some()
+            && matches!(self.phase, Phase::Idle)
+            && !self.preparing
+            && self
+                .host
+                .inner
+                .store
+                .fold(&self.id)
+                .is_some_and(|f| f.counters.inputs == 0);
+        let (Some(workspace), Some(parent)) = (workspace.filter(|_| orphaned), parent) else {
+            self.orphan_check_at = None;
+            return;
+        };
+        let now = Instant::now();
+        let admitting = self
+            .host
+            .inner
+            .child_reservations
+            .lock()
+            .expect("reservations")
+            .get(&parent)
+            .is_some_and(|n| *n > 0);
+        let due = self.orphan_check_at.is_some_and(|at| now >= at);
+        if !due || admitting {
+            // First sighting, or a start of this parent may still be admitting this child:
+            // look again after the grace.
+            if self.orphan_check_at.is_none() || due {
+                let at = now + ORPHANED_PREPARATION_GRACE;
+                self.orphan_check_at = Some(at);
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(at.into()).await;
+                    let _ = tx.send(Msg::Tick);
+                });
+            }
+            return;
+        }
+        self.orphan_check_at = None;
+        let events = crate::worktree::wiring::prepared_events(
+            &self.id,
+            Some(workspace),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error: "This thread's first message never reached it, so its worktree was not prepared. Retry prepares it."
+                    .into(),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+                setup_script_approval: None,
+            }),
+        );
+        if self.append(events).is_none() {
+            return;
+        }
+        let store = &self.host.inner.store;
+        let outcome = ChildOutcome {
+            child_thread_id: self.id.clone(),
+            child_run_id: None,
+            status: ChildResultStatus::NotStarted,
+            summary: "Child did not start: no input was accepted.".into(),
+            cursor: ThreadCursor {
+                epoch: store
+                    .thread_epoch(&self.id)
+                    .unwrap_or_else(|| goat2_contracts::Epoch::new("")),
+                seq: store.last_seq(&self.id).unwrap_or(0),
+            },
+        };
+        self.host.send(
+            &parent,
+            Msg::ChildResult {
+                outcome,
+                delivered_in_wait: false,
+            },
+        );
+    }
+
     fn on_prepared(
         &mut self,
         result: Result<
@@ -4249,6 +4363,19 @@ impl Actor {
         // Retry asks to continue the same queued input, also after a Stop ended the preparation.
         self.set_held(false);
         self.maybe_start();
+        // Nothing queued (a start whose first input never came, P0-03.3): Retry prepares the
+        // workspace itself, so the card does not sit `preparing` with nothing behind it.
+        if !self.preparing
+            && let Some(workspace) = self
+                .host
+                .inner
+                .store
+                .card(&self.id)
+                .and_then(|c| c.workspace)
+                .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing))
+        {
+            self.start_preparation(&workspace);
+        }
         Ok(())
     }
 
@@ -9275,6 +9402,9 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a card may read `preparing` with no preparation and no input before it is settled
+/// failed (P0-03.3); a start delivers its first input within moments of creating the thread.
+const ORPHANED_PREPARATION_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 /// Queued work held by the session's terminal UI looks again this often when no terminal event
 /// arrives (core offline or an event missed); normally a `finished` event wakes it at once.
 const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -9805,6 +9935,236 @@ mod preparation_fence_tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    /// A host with a person's thread `parent` and its delegated child `child` (a worker).
+    async fn host_with_child(
+        dir: &std::path::Path,
+        parent: &ThreadId,
+        child: &ThreadId,
+        by: &str,
+    ) -> Host {
+        let (store, _) = LaneAStore::open(dir).unwrap();
+        let fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        for (id, kind, parent_ref) in [
+            (parent, ThreadKind::User, None),
+            (
+                child,
+                ThreadKind::Worker,
+                Some(goat2_contracts::ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: goat2_contracts::ItemId::new(by),
+                }),
+            ),
+        ] {
+            store
+                .create(
+                    id,
+                    ThreadCreated {
+                        kind,
+                        title: "preparation".into(),
+                        project_id: None,
+                        bot_id: None,
+                        parent: parent_ref,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: None,
+                        client_request_id: None,
+                        request_hash: None,
+                        engine: fixture.engine.clone(),
+                        follow_up_mode: FollowUpMode::Followup,
+                    },
+                )
+                .unwrap();
+        }
+        let host = Host::open(
+            HostOptions::new(dir.to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    /// What the actor holds about an orphaned preparation: (card preparation, orphan check
+    /// armed, preparation attempt). `due` makes an armed check due now.
+    async fn orphan_state(
+        actor: &mpsc::UnboundedSender<Msg>,
+        due: bool,
+    ) -> (Option<WorktreePreparation>, bool, u64) {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                if due && let Some(at) = actor.orphan_check_at.as_mut() {
+                    *at = Instant::now() - std::time::Duration::from_millis(1);
+                }
+                tx.send((
+                    card_workspace(actor).preparation,
+                    actor.orphan_check_at.is_some(),
+                    actor.preparation_gen,
+                ))
+                .unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap()
+    }
+
+    /// P0-03.3 (v1 #3595): a delegated child left `preparing` that never accepted an input
+    /// (its start stopped after creating it) is settled failed with Retry once no start of its
+    /// parent is admitting a child and the grace passed; the parent records child.reported
+    /// not_started and a live wait gets it; Retry with nothing queued prepares it. Before the fix
+    /// the card read `preparing` for as long as the host ran.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_orphaned_child_settles_failed_and_reports_not_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, id) = (
+            ThreadId::new("orphan-parent"),
+            ThreadId::new("orphan-child"),
+        );
+        let host = host_with_child(dir.path(), &parent, &id, MCP_START).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        let waiter = host.add_waiter(&id, RunId::new("parent-run"));
+        // First sighting: nothing is settled, a check is armed.
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Preparing), true, 0)
+        );
+        // A start of the parent holds its child reservation: still admitting, not settled.
+        let reservation = host.reserve_child(&parent).unwrap();
+        orphan_state(&actor, true).await;
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Preparing), true, 0)
+        );
+        // The start ended without an input reaching the child: the due check settles it.
+        drop(reservation);
+        orphan_state(&actor, true).await;
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Failed), false, 0)
+        );
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
+            .await
+            .expect("the parent reports the child")
+            .unwrap();
+        assert_eq!(outcome.status, ChildResultStatus::NotStarted);
+        assert_eq!(outcome.child_run_id, None);
+        // Retry with nothing queued starts a preparation itself.
+        let (retry_tx, retry_rx) = oneshot::channel();
+        actor
+            .send(Msg::RetryPreparation(false, None, retry_tx))
+            .unwrap();
+        retry_rx.await.unwrap().unwrap();
+        assert_eq!(orphan_state(&actor, false).await.2, 1);
+        host.shutdown().await;
+    }
+
+    /// P0-03.3: a child whose preparation starts (its input arrived) is no longer watched.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_child_whose_input_arrives_is_not_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, id) = (ThreadId::new("live-parent"), ThreadId::new("live-child"));
+        let host = host_with_child(dir.path(), &parent, &id, MCP_START).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        actor.send(Msg::Tick).unwrap();
+        assert!(orphan_state(&actor, false).await.1);
+        let (tx, rx) = oneshot::channel();
+        let workspace = preparing_workspace(dir.path());
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor.start_preparation(&workspace);
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+        orphan_state(&actor, true).await;
+        actor.send(Msg::Tick).unwrap();
+        let (_, watching, generation) = orphan_state(&actor, false).await;
+        assert!(!watching);
+        assert_eq!(generation, 1);
+        host.shutdown().await;
+    }
+
+    /// The parent item of a child an agent's `thread.start` created.
+    const MCP_START: &str = "mcp:parent-run:thread.start:c";
+
+    /// Final review R2 P1: a worker child a person starts from the UI (`start_thread` with a
+    /// parent and no first message) waits for its first message on purpose: never settled.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_ui_started_child_without_input_is_left_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, id) = (ThreadId::new("ui-parent"), ThreadId::new("ui-child"));
+        let host = host_with_child(dir.path(), &parent, &id, "ui:req-1").await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, true).await,
+            (Some(WorktreePreparation::Preparing), false, 0)
+        );
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Preparing), false, 0)
+        );
+        host.shutdown().await;
+    }
+
+    /// P0-03.3: a person's thread whose worktree waits for its first message (a worktree fork,
+    /// a start without a message) is never settled as an orphan.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_persons_preparing_thread_without_input_is_left_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("waits-for-message");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, true).await,
+            (Some(WorktreePreparation::Preparing), false, 0)
+        );
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Preparing), false, 0)
+        );
+        host.shutdown().await;
+    }
+
+    /// P0-03.3: the host watchdog wakes `preparing` cards that no preparation task serves.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_preparation_watchdog_wakes_only_unserved_preparing_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-watchdog");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        assert!(super::super::settle::wake_unprepared(&host).is_empty());
+        stage_preparing(&host, &actor, dir.path()).await;
+        assert_eq!(
+            super::super::settle::wake_unprepared(&host),
+            vec![id.clone()]
+        );
+        host.inner
+            .preparations
+            .lock()
+            .unwrap()
+            .insert(id.clone(), tokio::spawn(async {}));
+        assert!(super::super::settle::wake_unprepared(&host).is_empty());
+        host.inner.preparations.lock().unwrap().remove(&id);
+        host.shutdown().await;
     }
 
     /// P0-03.3: a preparation task that panics settles as a failed preparation with Retry (it
