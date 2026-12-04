@@ -2,18 +2,19 @@
 //! keep resolving.
 //!
 //! Glue that needs the facade stays here: the `search_threads` WebSocket frame ([ws], served through
-//! `WsHost`), the host's search entry points (the `impl Host` block in `search/host.rs`) and the
-//! Pen-backed peer client (`search/pen_peer.rs`, at its old path [federated::PenPeerSearchClient]).
+//! `WsHost`) and the host's search entry points (the `impl Host` block in `search/host.rs`). The
+//! Pen-backed peer client moved to goat2-host-mesh (PART_HOT Wave 2 W2-mesh) and keeps its old path
+//! [federated::PenPeerSearchClient].
 
 pub use goat2_host_search::*;
 
 mod host;
-mod pen_peer;
 pub mod ws;
 
-/// Federated thread search: the crate's fan-out and wire types plus the facade's Pen-backed client.
+/// Federated thread search: the crate's fan-out and wire types plus the Pen-backed client from
+/// goat2-host-mesh.
 pub mod federated {
-    pub use super::pen_peer::PenPeerSearchClient;
+    pub use goat2_host_mesh::search::PenPeerSearchClient;
     pub use goat2_host_search::federated::*;
 }
 

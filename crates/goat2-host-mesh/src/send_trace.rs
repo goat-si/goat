@@ -16,10 +16,10 @@ struct Trace {
     slow_lock_holder: Mutex<Option<(&'static str, u64)>>,
 }
 
-tokio::task_local! { pub(crate) static ACTIVE: SendTrace; }
+tokio::task_local! { pub static ACTIVE: SendTrace; }
 
 impl SendTrace {
-    pub(crate) fn new(id: String) -> Option<Self> {
+    pub fn new(id: String) -> Option<Self> {
         // IDs can be supplied by any authenticated caller, so never retain or log them as text.
         if id.is_empty() || id.encode_utf16().count() > 256 {
             return None;
@@ -33,7 +33,7 @@ impl SendTrace {
         })))
     }
 
-    pub(crate) fn mark(&self, stage: &'static str) {
+    pub fn mark(&self, stage: &'static str) {
         let elapsed = self.0.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         self.0
             .stages
@@ -42,7 +42,7 @@ impl SendTrace {
             .push((stage, elapsed));
     }
 
-    pub(crate) fn finish(&self, diagnostics: Option<&HostDiagnostics>) {
+    pub fn finish(&self, diagnostics: Option<&HostDiagnostics>) {
         self.mark("command_done");
         if let Some(diagnostics) = diagnostics {
             let elapsed = self.0.started.elapsed();
@@ -67,13 +67,13 @@ impl SendTrace {
     }
 }
 
-pub(crate) fn lock_holder_at_wait(holder: Option<&'static str>) {
+pub fn lock_holder_at_wait(holder: Option<&'static str>) {
     if let Some(trace) = current() {
         *trace.0.lock_holder.lock().expect("send trace holder") = holder;
     }
 }
 
-pub(crate) fn slow_lock_holder(holder: Option<(&'static str, u64)>) {
+pub fn slow_lock_holder(holder: Option<(&'static str, u64)>) {
     if let Some(trace) = current() {
         *trace
             .0
@@ -83,10 +83,10 @@ pub(crate) fn slow_lock_holder(holder: Option<(&'static str, u64)>) {
     }
 }
 
-pub(crate) fn current() -> Option<SendTrace> {
+pub fn current() -> Option<SendTrace> {
     ACTIVE.try_with(Clone::clone).ok()
 }
-pub(crate) fn mark(stage: &'static str) {
+pub fn mark(stage: &'static str) {
     if let Some(trace) = current() {
         trace.mark(stage);
     }

@@ -1,7 +1,8 @@
 //! The production federated-search peer client over the host's Pen links: the part of
-//! `search/federated.rs` that reaches `pen_links` and `remote_links`, which stays in the facade when
-//! the rest of search moved to goat2-host-search (PART_HOT Wave 1c). Re-exported at its old path
-//! `crate::search::federated::PenPeerSearchClient`.
+//! `search/federated.rs` that reaches `pen_links` and `remote_links`, which stayed in the facade when
+//! the rest of search moved to goat2-host-search (PART_HOT Wave 1c) and moved to goat2-host-mesh in
+//! Wave 2 W2-mesh. goat2-host re-exports it at its old path
+//! `goat2_host::search::federated::PenPeerSearchClient`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

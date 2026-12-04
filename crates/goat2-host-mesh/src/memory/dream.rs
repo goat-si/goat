@@ -1,7 +1,7 @@
 //! Host half of `memory/dream.rs` (PART_HOT_W2 W2-memA, split file). The dreaming engine moved to
 //! goat2-host-memory and is re-exported here, so `crate::memory::dream::...` keeps resolving. The
-//! leader oracle stays in the facade because it reads the control plane and Pen links; W2-mesh moves
-//! it to goat2-host-mesh.
+//! leader oracle reads the control plane and Pen links, so it lives in goat2-host-mesh (W2-mesh) and
+//! goat2-host re-exports this module at `goat2_host::memory::dream`.
 
 pub use goat2_host_memory::dream::*;
 
