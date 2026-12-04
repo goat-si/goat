@@ -10,9 +10,9 @@
     "start": "node dist/main.js",
     "test": "node --import ../../packages/v1/shared/src/testing/gitEnv.setup.ts --test test/*.test.ts && node --import ../../packages/v1/shared/src/testing/gitEnv.setup.ts --import ./test/support/v1Hooks.ts --test test/host/*.test.ts test/v1/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.v1.json --noEmit",
-    "build": "../../scripts/disk-preflight.sh && vite build",
+    "build": "bash ../../scripts/disk-preflight.sh && vite build",
     "check:v1": "node scripts/check-v1.ts",
-    "smoke": "../../scripts/disk-preflight.sh && vite build && node scripts/smoke-bundle.ts"
+    "smoke": "bash ../../scripts/disk-preflight.sh && vite build && node scripts/smoke-bundle.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.2",

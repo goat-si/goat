@@ -617,6 +617,8 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /RequestExecutionLevel user/u);
       assert.match(nsiScript, /\$LOCALAPPDATA\\Programs\\GOAT 2/u);
       assert.match(nsiScript, /WriteUninstaller/u);
+      // makensis cannot open paths over MAX_PATH: stage under a short folder, not the 70-character setup name.
+      assert.match(nsiScript, /File \/r "[^"]*[\\/]stage[\\/]app\\\*\.\*"/u);
       // R3-P2-2: Never emit wildcards or RMDir /r anywhere in Uninstall; delete only exact staged files/dirs.
       assert.doesNotMatch(nsiScript, /RMDir \/r/u);
       assert.doesNotMatch(nsiScript, /Delete "\$INSTDIR\\[^"]*\*/u);
