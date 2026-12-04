@@ -12961,6 +12961,7 @@ for raw in sys.stdin:
                     "window_bounds": {{"x": 0, "y": 0, "width": 400, "height": 200}},
                     "screenshot_width": 1,
                     "screenshot_height": 1,
+                    "window_basis": {{"snapshot_id": "snap-1", "pid": 42, "window_id": 7, "capture_width": 1, "capture_height": 1}},
                     "tree_markdown": "- [0] AXWindow \"Doc\"",
                     "elements_complete": True
                 }},

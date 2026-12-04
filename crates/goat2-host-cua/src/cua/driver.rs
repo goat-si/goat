@@ -2164,6 +2164,8 @@ pub struct CuaDriver {
     helper: Option<HelperHello>,
     abort_tx: tokio::sync::watch::Sender<bool>,
     abort_rx: tokio::sync::watch::Receiver<bool>,
+    #[cfg(not(target_os = "macos"))]
+    transport_eof: tokio::sync::watch::Receiver<bool>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     overlay_seq: std::sync::atomic::AtomicU64,
     overlay_acks: PendingOverlayAcks,
@@ -2175,6 +2177,37 @@ pub struct CuaDriver {
     #[cfg(target_os = "macos")]
     child_lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
     _active_helper: Option<ActiveHelperGuard>,
+}
+
+#[cfg(not(target_os = "macos"))]
+// Report EOF before rmcp waits for its child cleanup, so in-flight calls can fence promptly.
+struct EofTransport {
+    inner: TokioChildProcess,
+    eof: tokio::sync::watch::Sender<bool>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl rmcp::transport::Transport<RoleClient> for EofTransport {
+    type Error = std::io::Error;
+
+    fn send(
+        &mut self,
+        item: rmcp::service::TxJsonRpcMessage<RoleClient>,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+        self.inner.send(item)
+    }
+
+    async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleClient>> {
+        let message = self.inner.receive().await;
+        if message.is_none() {
+            self.eof.send_replace(true);
+        }
+        message
+    }
+
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        self.inner.close().await
+    }
 }
 
 /// A child started as the leader of its own process group: dropping this sends SIGKILL to the
@@ -2349,7 +2382,7 @@ impl CuaDriver {
         };
 
         #[cfg(not(target_os = "macos"))]
-        let (pid, overlay_tx, overlay_tasks, client) = {
+        let (pid, overlay_tx, overlay_tasks, client, transport_eof) = {
             let mut command = tokio::process::Command::new(&launch.executable);
             if let Some(helper) = launch.helper.as_ref() {
                 command
@@ -2440,11 +2473,15 @@ impl CuaDriver {
             if let Some(stderr) = stderr {
                 spawn_stderr_reader(stderr, hello.clone());
             }
+            let (eof, transport_eof) = tokio::sync::watch::channel(false);
             let client = ()
-                .serve(transport)
+                .serve(EofTransport {
+                    inner: transport,
+                    eof,
+                })
                 .await
                 .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
-            (pid, overlay_tx, overlay_tasks, client)
+            (pid, overlay_tx, overlay_tasks, client, transport_eof)
         };
 
         #[cfg(target_os = "macos")]
@@ -2492,6 +2529,8 @@ impl CuaDriver {
             helper,
             abort_tx,
             abort_rx,
+            #[cfg(not(target_os = "macos"))]
+            transport_eof,
             overlay_tx,
             overlay_seq: std::sync::atomic::AtomicU64::new(0),
             overlay_acks,
@@ -2623,6 +2662,10 @@ impl CuaDriver {
 
     /// True when the driver transport or child process is dead/closed/aborted.
     pub fn is_connection_lost(&self) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        if *self.transport_eof.borrow() {
+            return true;
+        }
         #[cfg(target_os = "macos")]
         if self
             .child_lifecycle
@@ -2898,13 +2941,13 @@ impl CuaDriver {
             .child_lifecycle
             .as_ref()
             .map(|lifecycle| lifecycle.subscribe_transport_eof());
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "macos"))]
+        let mut eof_rx = Some(self.transport_eof.clone());
         if eof_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
             return lost(format!("{tool}: driver stdout closed"), true);
         }
         let call_fut = self.client.call_tool(params);
         let wait_eof = async {
-            #[cfg(target_os = "macos")]
             if let Some(rx) = eof_rx.as_mut() {
                 let _ = rx.wait_for(|closed| *closed).await;
                 return;
