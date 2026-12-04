@@ -321,6 +321,76 @@ async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
     t.host.shutdown().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn git_branch_record_refuses_a_retargeted_symlink() {
+    use std::os::unix::fs::symlink;
+    let data = tempfile::tempdir().unwrap();
+    let fixtures = tempfile::tempdir().unwrap();
+    let repo_a = fixtures.path().join("repo-a");
+    let repo_b = fixtures.path().join("repo-b");
+    for repo in [&repo_a, &repo_b] {
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let out = goat2_host_testkit::git()
+                .current_dir(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        git(&["branch", "feature"]);
+    }
+    let alias = fixtures.path().join("alias");
+    symlink(&repo_a, &alias).unwrap();
+    let cwd = alias.join("sub");
+    let t = open(data.path(), 1, None).await;
+    let id = start_thread(&t, "symlink-rebind", None).await;
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+        "mode":"local", "root":cwd, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
+    })).unwrap();
+    t.host
+        .append(
+            &id,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                workspace.clone(),
+            )],
+        )
+        .unwrap();
+    let before = t.host.store().last_seq(&id).unwrap();
+    let new_link = fixtures.path().join("replacement");
+    *t.before_append_if.lock().unwrap() = Some(Box::new(move |_, _| {
+        symlink(&repo_b, &new_link).unwrap();
+        std::fs::rename(&new_link, &alias).unwrap();
+    }));
+    let checkout = frame(
+        "git_checkout_branch",
+        "symlink-checkout",
+        &id,
+        serde_json::json!({"cwd":cwd, "branch":"feature"}),
+    );
+    t.host.command(checkout).await.unwrap();
+    assert!(t.before_append_if.lock().unwrap().is_none());
+    assert_eq!(card(&t, &id).workspace, Some(workspace));
+    assert_eq!(t.host.store().last_seq(&id), Some(before));
+    t.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn concurrent_checkout_holds_repo_lock_until_card_recorded() {
     let data = tempfile::tempdir().unwrap();
