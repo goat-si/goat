@@ -19,6 +19,8 @@ use super::host::{
 };
 use crate::api::{Reason, WsHost, command_error};
 
+mod pr_reads;
+
 #[cfg(test)]
 mod error_reason_tests {
     use super::*;
@@ -33,6 +35,25 @@ mod error_reason_tests {
         ));
         assert_eq!(disabled.reason, "forge_disabled");
         assert_eq!(credentials.reason, "not_available");
+    }
+
+    #[test]
+    fn pr_read_frames_are_taken_for_dispatch() {
+        for kind in [
+            "pull_request_timeline",
+            "pull_request_diff",
+            "pull_request_linked_threads",
+            "pull_request_diff_file_contents",
+        ] {
+            let mut value = serde_json::json!({"type": kind, "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_diff_file_contents" {
+                value["changeType"] = "change".into();
+                value["oldPath"] = "a".into();
+                value["newPath"] = "a".into();
+            }
+            let frame = serde_json::from_value(value).unwrap();
+            assert!(take_read_frame(frame).is_ok(), "{kind}");
+        }
     }
 }
 
@@ -261,6 +282,11 @@ pub async fn validate_cwd_and_thread(
 }
 
 pub enum ForgeReadRequest {
+    PrRead {
+        cwd: PathBuf,
+        thread_id: Option<ThreadId>,
+        read: pr_reads::PrRead,
+    },
     PullRequestList {
         cwd: PathBuf,
         host: Option<String>,
@@ -270,6 +296,7 @@ pub enum ForgeReadRequest {
         involvement: goat2_contracts::PullRequestInvolvement,
         limit: u8,
         cursor: Option<goat2_contracts::PullRequestListCursor>,
+        refresh: bool,
     },
     GitStatus {
         cwd: PathBuf,
@@ -318,6 +345,10 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::ForgeProviders { .. }
             | ClientFrame::PullRequestList { .. }
             | ClientFrame::PullRequestGet { .. }
+            | ClientFrame::PullRequestTimeline { .. }
+            | ClientFrame::PullRequestDiff { .. }
+            | ClientFrame::PullRequestDiffFileContents { .. }
+            | ClientFrame::PullRequestLinkedThreads { .. }
             | ClientFrame::ThreadPullRequest { .. }
     ) {
         return Err(frame);
@@ -368,6 +399,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             involvement,
             limit,
             cursor,
+            refresh,
             ..
         } => Ok(TakenRead {
             req_id,
@@ -382,6 +414,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 involvement,
                 limit,
                 cursor,
+                refresh: refresh == Some(true),
             },
         }),
         ClientFrame::PullRequestGet {
@@ -418,7 +451,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 refresh: refresh == Some(true),
             },
         }),
-        other => Err(other),
+        other => pr_reads::take(other, args),
     }
 }
 
@@ -445,6 +478,11 @@ pub async fn execute_read(
     request: ForgeReadRequest,
 ) -> Result<CommandValue, CommandError> {
     match request {
+        ForgeReadRequest::PrRead {
+            cwd,
+            thread_id,
+            read,
+        } => pr_reads::execute(host, forge, cwd, thread_id, read).await,
         ForgeReadRequest::PullRequestList {
             cwd,
             host: requested_host,
@@ -454,21 +492,25 @@ pub async fn execute_read(
             involvement,
             limit,
             cursor,
+            refresh,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), None).await?;
-            let page = forge
-                .pull_request_list(PullRequestListInput {
-                    cwd,
-                    host: requested_host,
-                    repository,
-                    query,
-                    state,
-                    involvement,
-                    limit,
-                    cursor,
-                })
-                .await
-                .map_err(map_list_error)?;
+            let input = PullRequestListInput {
+                cwd,
+                host: requested_host,
+                repository,
+                query,
+                state,
+                involvement,
+                limit,
+                cursor,
+            };
+            let page = if refresh {
+                forge.pull_request_list_refresh(input).await
+            } else {
+                forge.pull_request_list(input).await
+            }
+            .map_err(map_list_error)?;
             Ok(CommandValue {
                 pull_request_list: Some(page),
                 ..Default::default()

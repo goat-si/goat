@@ -96,6 +96,10 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestDiff { .. }
+        | ClientFrame::PullRequestDiffFileContents { .. }
+        | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
@@ -636,11 +640,19 @@ async fn execute_forge_panel(
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestDiff { .. }
+        | ClientFrame::PullRequestDiffFileContents { .. }
+        | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }) => {
             let cwd_opt = match &frame {
                 ClientFrame::GitStatus { cwd, .. }
                 | ClientFrame::PullRequestList { cwd, .. }
-                | ClientFrame::PullRequestGet { cwd, .. } => Some(cwd.as_str()),
+                | ClientFrame::PullRequestGet { cwd, .. }
+                | ClientFrame::PullRequestTimeline { cwd, .. }
+                | ClientFrame::PullRequestDiff { cwd, .. }
+                | ClientFrame::PullRequestDiffFileContents { cwd, .. }
+                | ClientFrame::PullRequestLinkedThreads { cwd, .. } => Some(cwd.as_str()),
                 ClientFrame::ForgeProviders { cwd, .. } => cwd.as_ref().map(|c| c.as_str()),
                 ClientFrame::ThreadPullRequest { .. } => None,
                 _ => None,
@@ -653,7 +665,11 @@ async fn execute_forge_panel(
                 match &mut frame {
                     ClientFrame::GitStatus { cwd, .. }
                     | ClientFrame::PullRequestList { cwd, .. }
-                    | ClientFrame::PullRequestGet { cwd, .. } => *cwd = canonical,
+                    | ClientFrame::PullRequestGet { cwd, .. }
+                    | ClientFrame::PullRequestTimeline { cwd, .. }
+                    | ClientFrame::PullRequestDiff { cwd, .. }
+                    | ClientFrame::PullRequestDiffFileContents { cwd, .. }
+                    | ClientFrame::PullRequestLinkedThreads { cwd, .. } => *cwd = canonical,
                     ClientFrame::ForgeProviders { cwd, .. } => *cwd = Some(canonical),
                     _ => {}
                 }

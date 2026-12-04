@@ -30,6 +30,10 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_timeline",
+    "pull_request_diff",
+    "pull_request_diff_file_contents",
+    "pull_request_linked_threads",
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
@@ -87,6 +91,10 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::ForgeProviders { thread_id, .. }
         | ClientFrame::PullRequestList { thread_id, .. }
         | ClientFrame::PullRequestGet { thread_id, .. }
+        | ClientFrame::PullRequestTimeline { thread_id, .. }
+        | ClientFrame::PullRequestDiff { thread_id, .. }
+        | ClientFrame::PullRequestDiffFileContents { thread_id, .. }
+        | ClientFrame::PullRequestLinkedThreads { thread_id, .. }
         | ClientFrame::SubscribePullRequest { thread_id, .. } => thread_id.as_ref(),
         ClientFrame::WorkspaceWriteFile { thread_id, .. }
         | ClientFrame::TerminalOpen { thread_id, .. }
@@ -131,6 +139,10 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::PullRequestTimeline { machine, .. }
+        | ClientFrame::PullRequestDiff { machine, .. }
+        | ClientFrame::PullRequestDiffFileContents { machine, .. }
+        | ClientFrame::PullRequestLinkedThreads { machine, .. }
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }

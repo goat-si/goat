@@ -31,7 +31,7 @@ use goat2_host::forge::protocol::{
 };
 use goat2_host::forge::{
     DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeOperation, ForgeRead,
-    ForgeService, PullRequestRef, ScopedForgeBackend,
+    ForgeService, PrReadParams, PullRequestRef, ScopedForgeBackend,
 };
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
@@ -118,6 +118,17 @@ impl MockForgeBackend {
 
 #[async_trait]
 impl ForgeBackend for MockForgeBackend {
+    async fn read_pr(
+        &self,
+        _: &PullRequestRef,
+        params: &PrReadParams,
+    ) -> Result<ForgeRead, ForgeBackendError> {
+        Ok(match params {
+            PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
+            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
+            PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
+        })
+    }
     async fn read_pull_request(
         &self,
         _request: &PullRequestRef,
@@ -842,6 +853,49 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
     assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 1);
 
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, workspace.path()).await;
+    for (kind, field) in [
+        ("pull_request_timeline", "pullRequestTimeline"),
+        ("pull_request_diff", "pullRequestDiff"),
+        (
+            "pull_request_diff_file_contents",
+            "pullRequestDiffFileContents",
+        ),
+        ("pull_request_linked_threads", "pullRequestLinkedThreads"),
+    ] {
+        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}});
+        if kind == "pull_request_diff_file_contents" {
+            frame["changeType"] = "change".into();
+            frame["oldPath"] = "a".into();
+            frame["newPath"] = "a".into();
+        }
+        send_json(&mut ws, frame.clone()).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(response["value"].get(field).is_some(), "{response}");
+        frame["reqId"] = format!("{kind}-replay").into();
+        send_json(&mut ws, frame.clone()).await;
+        let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;
+        assert_eq!(replay["ok"], true, "{replay}");
+        frame["reqId"] = format!("{kind}-outside").into();
+        frame["clientRequestId"] = format!("{kind}-outside").into();
+        frame["cwd"] = json!(outside.path());
+        send_json(&mut ws, frame).await;
+        let denied = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-outside")).await;
+        assert_eq!(denied["ok"], false, "{denied}");
+    }
     host.shutdown().await;
     server.abort();
 }

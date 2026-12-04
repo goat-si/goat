@@ -37,6 +37,10 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::PullRequestTimeline { machine, .. }
+        | ClientFrame::PullRequestDiff { machine, .. }
+        | ClientFrame::PullRequestDiffFileContents { machine, .. }
+        | ClientFrame::PullRequestLinkedThreads { machine, .. }
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }

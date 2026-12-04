@@ -1109,6 +1109,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::ForgeProviders { .. }
                                 | ClientFrame::PullRequestList { .. }
                                 | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestDiff { .. }
+                                | ClientFrame::PullRequestDiffFileContents { .. }
+                                | ClientFrame::PullRequestLinkedThreads { .. }
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
@@ -1125,6 +1129,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
                                     | ClientFrame::PullRequestGet { .. }
+                                    | ClientFrame::PullRequestTimeline { .. }
+                                    | ClientFrame::PullRequestDiff { .. }
+                                    | ClientFrame::PullRequestDiffFileContents { .. }
+                                    | ClientFrame::PullRequestLinkedThreads { .. }
                                     | ClientFrame::ThreadPullRequest { .. }
                             ) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");

@@ -28,7 +28,11 @@ pub fn require_local_thread_for_command(
         | Command::ListRefs { thread_id, .. }
         | Command::ForgeProviders { thread_id, .. }
         | Command::PullRequestList { thread_id, .. }
-        | Command::PullRequestGet { thread_id, .. } => thread_id.as_ref(),
+        | Command::PullRequestGet { thread_id, .. }
+        | Command::PullRequestTimeline { thread_id, .. }
+        | Command::PullRequestDiff { thread_id, .. }
+        | Command::PullRequestDiffFileContents { thread_id, .. }
+        | Command::PullRequestLinkedThreads { thread_id, .. } => thread_id.as_ref(),
         Command::GitStatus { thread_id, .. }
         | Command::GitRunAction { thread_id, .. }
         | Command::GitCreateBranch { thread_id, .. }

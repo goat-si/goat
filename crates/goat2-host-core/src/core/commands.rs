@@ -3457,6 +3457,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
+        | Command::PullRequestTimeline { .. }
+        | Command::PullRequestDiff { .. }
+        | Command::PullRequestDiffFileContents { .. }
+        | Command::PullRequestLinkedThreads { .. }
         | Command::ThreadPullRequest { .. }
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
