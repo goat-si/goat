@@ -493,8 +493,59 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
         );
         let lines = host.store().read_after(&id, before).unwrap();
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].event.type_tag(), "thread.changed");
+        let goat2_contracts::LogEvent::ThreadChanged(change) = &lines[0].event else {
+            panic!("expected thread.changed")
+        };
+        assert_eq!(
+            change
+                .workspace
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("feature")
+        );
     }
+    send_json(&mut ws, json!({"type":"git_create_branch", "reqId":"create-no-checkout", "clientRequestId":"create-no-checkout", "cwd":cwd, "threadId":thread, "branch":"unselected", "checkout":false})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "create-no-checkout").await["ok"],
+        true
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
+    send_json(&mut ws, json!({"type":"git_create_branch", "reqId":"create", "clientRequestId":"create", "cwd":cwd, "threadId":thread, "branch":"created"})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "create").await["ok"],
+        true
+    );
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("created")
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 2);
+    std::fs::write(work.join("change.txt"), "change\n").unwrap();
+    send_json(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "commit-feature").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["branch"]["status"], "created");
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("commit-feature")
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 3);
     server.abort();
 }
 
