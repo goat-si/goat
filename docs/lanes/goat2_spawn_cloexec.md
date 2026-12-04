@@ -56,7 +56,8 @@ tokio's SIGCHLD and signal pipes, and third-party crates that spawn or make pipe
 | # | Scope | State |
 |---|---|---|
 | 1 | engine-api spawn_guard + tests, ratchet + allowlist, goat2-host-cua cua/driver.rs overlay socket and its 3 spawns | in review |
-| 2+ | one crate per slice after its active lane lands (agent stdio first: engine-acp, -claude, -codex, -sdk, host-engines) | planned |
+| 2 | goat2-host-memory: the 5 OS metered-network probes spawn under the lock (`run_metered_probe`); allowlist entry removed | in review |
+| 3+ | one crate per slice after its active lane lands (agent stdio first: engine-acp, -claude, -codex, -sdk, host-engines) | planned |
 
 ## Verdicts
 | Row | Verdict |

@@ -42,7 +42,6 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-engines/src/providers/usage_ledger/pricing_catalog.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-engines slice)" },
   "crates/goat2-host-forge/src/forge/helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-forge slice)" },
   "crates/goat2-host-forge/src/forge/host.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-forge slice)" },
-  "crates/goat2-host-memory/src/memory/model_manager.rs": { maxMatches: 5, reason: "not migrated yet (goat2-host-memory slice)" },
   "crates/goat2-host-projects/src/projects/clone.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-projects slice)" },
   "crates/goat2-host-projects/src/projects/named.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-projects slice)" },
   "crates/goat2-host-screen/src/screen/browser_helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-screen slice)" },
