@@ -2359,6 +2359,19 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     .await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
     for method in [
+        "pull_request_capabilities",
+        "pull_request_run_action",
+        "pull_request_update",
+        "pull_request_comment",
+        "pull_request_update_comment",
+        "pull_request_submit_review",
+        "pull_request_reply_thread",
+        "pull_request_set_thread_resolution",
+        "pull_request_set_reaction",
+        "pull_request_reviewer_candidates",
+        "pull_request_request_reviewers",
+        "pull_request_label_candidates",
+        "pull_request_set_labels",
         "pull_request_timeline",
         "pull_request_diff",
         "pull_request_diff_file_contents",
