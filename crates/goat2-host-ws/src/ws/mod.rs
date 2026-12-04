@@ -2529,6 +2529,8 @@ async fn host_status(
                         forge: host.serves_forge(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
+                        // S4a: Slack settings and the Socket Mode bridge.
+                        slack_channel: host.serves_slack_channel(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).

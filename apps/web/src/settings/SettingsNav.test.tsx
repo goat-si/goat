@@ -207,12 +207,12 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_ACCOUNT_PATH);
   });
 
-  it("renders ChannelsSettingsMain as an honest read-only overview for Slack, Telegram, and Discord", () => {
+  it("renders ChannelsSettingsMain: Slack asks for a host connection, Telegram and Discord stay read-only", () => {
     const host = render(createElement(ChannelsSettingsMain));
     expect(host.querySelector('[data-channel-card="slack"]')).not.toBeNull();
     expect(host.querySelector('[data-channel-card="telegram"]')).not.toBeNull();
     expect(host.querySelector('[data-channel-card="discord"]')).not.toBeNull();
-    expect(host.querySelector('[data-channels-readonly-note]')).not.toBeNull();
+    expect(host.querySelector('[data-channel-note="slack"]')?.textContent).toBe("Connect to the host to set up Slack.");
     expect(host.textContent).toContain("Not connected · Host connector not available yet");
     expect(host.querySelectorAll('button[role="switch"]').length).toBe(0);
   });

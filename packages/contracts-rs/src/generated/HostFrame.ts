@@ -185,6 +185,11 @@ forge?: boolean,
  */
 secrets?: boolean,
 /**
+ * True when this host serves the `slack_channel` command (Slack settings and the Socket
+ * Mode bridge). Omitted when false; Settings > Channels then says Slack is unavailable.
+ */
+slackChannel?: boolean,
+/**
  * True when this host resolves remote `@thread` composer context records
  * (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
  * false, as a host before this field sends.

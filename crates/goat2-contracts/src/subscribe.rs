@@ -1546,6 +1546,17 @@ pub enum ClientFrame {
         client_request_id: String,
         id: String,
     },
+    /// Slack channel settings (Settings > Channels > Slack); served when `host_status.slackChannel`.
+    /// A `configure` op carries write-only tokens: never log or persist this frame.
+    SlackChannel {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        request: crate::slack::SlackChannelOp,
+    },
     UpdateBot {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -5418,6 +5429,9 @@ impl ClientFrame {
             | Self::RevokeSecret {
                 client_request_id, ..
             }
+            | Self::SlackChannel {
+                client_request_id, ..
+            }
             | Self::StartThread {
                 client_request_id, ..
             }
@@ -6390,6 +6404,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub revoked_secret_id: Option<Box<String>>,
+    /// Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SlackChannelResult")]
+    pub slack_channel: Option<Box<crate::SlackChannelResult>>,
     /// Result of `ssh_host_prepare`.
     #[serde(
         default,
@@ -6800,6 +6823,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         secrets: bool,
+        /// True when this host serves the `slack_channel` command (Slack settings and the Socket
+        /// Mode bridge). Omitted when false; Settings > Channels then says Slack is unavailable.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        slack_channel: bool,
         /// True when this host resolves remote `@thread` composer context records
         /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
         /// false, as a host before this field sends.

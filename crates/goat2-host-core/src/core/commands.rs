@@ -1160,6 +1160,7 @@ fn dedupe_args(frame: &Command) -> Value {
             | Command::CreateSecret { .. }
             | Command::RotateSecret { .. }
             | Command::RevokeSecret { .. }
+            | Command::SlackChannel { .. }
     ) {
         return Value::Null;
     }
@@ -1327,10 +1328,38 @@ pub(crate) async fn handle_for_connection(
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     frame: Command,
 ) -> CommandReply {
+    if matches!(frame, Command::SlackChannel { .. }) {
+        return Box::pin(slack_channel_command(host, frame)).await;
+    }
     if is_managed_secret_command(&frame) {
         return box_managed_secret_command(host, frame).await;
     }
     box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive).await
+}
+
+/// `slack_channel` (S4a): Slack settings and the Socket Mode bridge. Its `configure` op carries
+/// write-only tokens, so it never enters the dedupe cache or the command log; every op is safe to
+/// repeat (settings are written whole, the bridge restart is idempotent).
+async fn slack_channel_command(host: &Host, frame: Command) -> CommandReply {
+    match frame {
+        Command::SlackChannel {
+            client_request_id,
+            request,
+            ..
+        } => {
+            if client_request_id.is_empty() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "clientRequestId is empty",
+                ));
+            }
+            crate::channels::slack_runtime::handle_command(host, request).await
+        }
+        _ => Err(command_error(
+            Reason::Internal,
+            "not a slack_channel command",
+        )),
+    }
 }
 
 pub(crate) async fn handle_merge_back_for(
@@ -1341,6 +1370,9 @@ pub(crate) async fn handle_merge_back_for(
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
+    if matches!(frame, Command::SlackChannel { .. }) {
+        return Box::pin(slack_channel_command(host, frame)).await;
+    }
     if is_managed_secret_command(&frame) {
         return box_managed_secret_command(host, frame).await;
     }
@@ -3613,6 +3645,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }
         | Command::RevokeSecret { .. }
+        | Command::SlackChannel { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
         | Command::SubscribeThread { .. }
@@ -8526,6 +8559,9 @@ impl WsHost for Host {
     }
     fn serves_secrets(&self) -> bool {
         Host::serves_secrets(self)
+    }
+    fn serves_slack_channel(&self) -> bool {
+        crate::channels::slack_runtime::runtime(self).is_some_and(|rt| rt.serves())
     }
     fn serves_remote_thread_context(&self) -> bool {
         true

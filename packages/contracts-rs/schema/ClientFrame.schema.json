@@ -1744,6 +1744,22 @@
       "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
     },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "RuntimeModeKnown": {
       "enum": [
         "approval-required",
@@ -2469,6 +2485,258 @@
         "webhook"
       ],
       "type": "string"
+    },
+    "SlackAuthMode": {
+      "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
+      "oneOf": [
+        {
+          "const": "linked",
+          "description": "Only Slack users whose account has been linked to GOAT may start or continue work.",
+          "type": "string"
+        },
+        {
+          "const": "workspace",
+          "description": "Any user in the connected Slack workspace may start work up to\n`unlinkedRuntimeModeCeiling`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlackBotBinding": {
+      "description": "Maps a Slack channel ID to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channelId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    "SlackChannelOp": {
+      "description": "One Slack settings operation, carried by the `slack_channel` command (Settings > Channels >\nSlack). A host serves it when `host_status.slackChannel` is true.",
+      "oneOf": [
+        {
+          "description": "The saved connection (none before the first save) and its linked Slack users.",
+          "properties": {
+            "op": {
+              "const": "get_settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Create or update the connection; enabling it starts the Socket Mode bridge.",
+          "properties": {
+            "allowedChannelIds": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "authMode": {
+              "$ref": "#/$defs/SlackAuthMode"
+            },
+            "botBindings": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/SlackBotBinding"
+              },
+              "type": "array"
+            },
+            "channelScope": {
+              "$ref": "#/$defs/SlackChannelScope"
+            },
+            "connectionId": {
+              "description": "Absent: this host's one Slack connection.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "credentials": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlackCredentialsInput"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "configure",
+              "type": "string"
+            },
+            "unlinkedRuntimeModeCeiling": {
+              "$ref": "#/$defs/RuntimeMode"
+            }
+          },
+          "required": [
+            "op",
+            "enabled",
+            "authMode",
+            "unlinkedRuntimeModeCeiling",
+            "channelScope"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Verify the stored tokens with Slack and report readiness.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "test_ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Drop and re-establish the Socket Mode connection.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "reconnect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop the bridge and disable the connection (credentials stay).",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "disconnect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A one-time code a Slack user sends the bot in a DM (`link <code>`) to link their account.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "issue_link_code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "unlink_user",
+              "type": "string"
+            },
+            "slackUserId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "connectionId",
+            "slackUserId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SlackChannelScope": {
+      "description": "Which channels a Slack connection accepts inbound messages from.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every channel the Slack bot is a member of.",
+          "type": "string"
+        },
+        {
+          "const": "listed",
+          "description": "Only channel IDs explicitly listed in `allowedChannelIds`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlackCredentialsInput": {
+      "description": "Write-only Slack credentials on a `configure` op. Omitted values keep the stored secret;\n`clearCredentials` removes all three first. Never returned on any host frame.",
+      "properties": {
+        "appToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "botToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clearCredentials": {
+          "default": false,
+          "type": "boolean"
+        },
+        "signingSecret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
     },
     "SnoozePresetDayKnown": {
       "enum": [
@@ -4472,6 +4740,35 @@
         "reqId",
         "clientRequestId",
         "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Slack channel settings (Settings > Channels > Slack); served when `host_status.slackChannel`.\nA `configure` op carries write-only tokens: never log or persist this frame.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/SlackChannelOp"
+        },
+        "type": {
+          "const": "slack_channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },

@@ -386,6 +386,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_secrets(&self) -> bool {
         self.files_internal_dir().is_some()
     }
+    /// True when this host serves the `slack_channel` command (Slack settings plus the Socket Mode
+    /// bridge through the engine helper): sent as `host_status.slackChannel`.
+    fn serves_slack_channel(&self) -> bool {
+        false
+    }
     /// True when this host resolves remote `@thread` composer context records
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
     /// `host_status.remoteThreadContext`.

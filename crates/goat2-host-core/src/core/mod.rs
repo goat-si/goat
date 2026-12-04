@@ -838,6 +838,9 @@ pub struct Inner {
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
     /// run end; `None` on host shutdown).
     pub secret_events: broadcast::Sender<Option<ThreadId>>,
+    /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
+    /// before start or when its state could not open.
+    pub(crate) slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
     /// In-flight `AnswerSecretRequest` counts by `(thread_id, request_id)` so a waiting
     /// `handoff.create` never reads `saved_ref` before `SecretRequests::answer` clears
     /// `unconfirmed`.
@@ -1428,6 +1431,7 @@ impl Host {
                 secret_clock,
                 secret_requests: OnceLock::new(),
                 secret_events,
+                slack: Mutex::new(None),
                 secret_answers_in_flight: Mutex::new(HashMap::new()),
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
@@ -1802,6 +1806,7 @@ impl Host {
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
         crate::bot::start(self);
+        crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
         if let Err(err) = fork::merge_receipt::reconcile_startup(
@@ -2305,6 +2310,7 @@ impl Host {
         // run's end makes are included), off the async workers.
         let host = self.clone();
         let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
+        crate::channels::slack_runtime::shutdown(self).await;
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();

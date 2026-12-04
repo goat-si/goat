@@ -1,0 +1,15 @@
+{
+  "type": "slack_channel",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "request": {
+    "op": "configure",
+    "enabled": true,
+    "authMode": "linked",
+    "unlinkedRuntimeModeCeiling": "approval-required",
+    "channelScope": "listed",
+    "allowedChannelIds": ["C0123456789"],
+    "botBindings": [{ "channelId": "C0123456789", "botId": "goat" }],
+    "credentials": { "botToken": "xoxb-fixture", "clearCredentials": false }
+  }
+}

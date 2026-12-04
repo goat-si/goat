@@ -2,6 +2,15 @@
  * Public exports for the Slack Socket Mode sidecar module.
  */
 export {
+  classifySlackPostFailure,
+  createSlackIpc,
+  SLACK_INBOUND_HANDOFF_MS,
+  SlackIpc,
+  type SlackIpcOptions,
+  type SlackPostOutcome,
+} from "./ipc.ts";
+
+export {
   DEFAULT_MAX_ATTACHMENT_BYTES,
   DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE,
   DEFAULT_MAX_TOTAL_ATTACHMENT_BYTES,

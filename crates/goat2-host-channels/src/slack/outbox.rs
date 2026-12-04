@@ -5,6 +5,8 @@
 //! - Monotonic `lease_seq` fencing persisted in SQLite so stale holders cannot claim or mutate rows
 //! - Exponential backoff + explicit HTTP 429 `Retry-After` override
 //! - Automatic transition to `dead_letter` once `attempts >= max_attempts`
+//! - `ambiguous` for a send whose outcome is unknown (timeout, dropped connection, or a holder that
+//!   stopped while the row was `in_flight`): never claimed again, so a reply is never posted twice
 //! - Mandatory secret redaction on every persisted `last_error`
 
 use std::path::Path;
@@ -464,9 +466,50 @@ impl SlackOutboxLedger {
         Ok(updated)
     }
 
-    /// Requeues any `in_flight` rows left behind by an older lease (`lease_seq < current_lease_seq`).
-    /// Rows that already exhausted `max_attempts` transition to `dead_letter`.
-    pub fn requeue_stale_in_flight(
+    /// Marks an entry `ambiguous`: the send may have reached Slack, so it is never claimed again.
+    pub fn mark_ambiguous(
+        &self,
+        outbox_id: &str,
+        lease_seq: u64,
+        raw_error: &str,
+        extra_secrets: &[&str],
+        now_ms: u64,
+    ) -> Result<SlackOutboxEntry, OutboxError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing =
+            fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
+        check_row_fence(&tx, &existing, lease_seq)?;
+
+        let redacted = redact_slack_error(raw_error, extra_secrets);
+        tx.execute(
+            "UPDATE slack_outbox
+             SET status = 'ambiguous',
+                 lease_seq = ?2,
+                 last_error = ?3,
+                 updated_at_ms = ?4
+             WHERE outbox_id = ?1",
+            params![
+                outbox_id,
+                u64_to_i64(lease_seq),
+                redacted,
+                u64_to_i64(now_ms),
+            ],
+        )?;
+        let updated =
+            fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
+        tx.commit()?;
+        self.maybe_maintain_locked(&conn);
+        Ok(updated)
+    }
+
+    /// Settles `in_flight` rows left behind by an older lease (`lease_seq < current_lease_seq`):
+    /// that holder may have posted them before it stopped, so they become `ambiguous` and are
+    /// never sent again. Returns how many rows changed.
+    pub fn mark_stale_in_flight_ambiguous(
         &self,
         connection_id: &str,
         current_lease_seq: u64,
@@ -478,37 +521,26 @@ impl SlackOutboxLedger {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_and_advance_fence(&tx, connection_id, current_lease_seq)?;
-
-        let now_i64 = u64_to_i64(now_ms);
-        let fence_i64 = u64_to_i64(current_lease_seq);
-        let dead = tx.execute(
+        let changed = tx.execute(
             "UPDATE slack_outbox
-             SET status = 'dead_letter',
+             SET status = 'ambiguous',
                  lease_seq = ?2,
+                 last_error = 'delivery outcome unknown: the previous holder stopped mid-send',
                  updated_at_ms = ?3
              WHERE connection_id = ?1
                AND status = 'in_flight'
-               AND lease_seq < ?2
-               AND attempts >= max_attempts",
-            params![connection_id, fence_i64, now_i64],
-        )?;
-        let requeued = tx.execute(
-            "UPDATE slack_outbox
-             SET status = 'pending',
-                 lease_seq = ?2,
-                 next_attempt_at_ms = ?3,
-                 updated_at_ms = ?3
-             WHERE connection_id = ?1
-               AND status = 'in_flight'
-               AND lease_seq < ?2
-               AND attempts < max_attempts",
-            params![connection_id, fence_i64, now_i64],
+               AND lease_seq < ?2",
+            params![
+                connection_id,
+                u64_to_i64(current_lease_seq),
+                u64_to_i64(now_ms)
+            ],
         )?;
         tx.commit()?;
-        if dead + requeued > 0 {
+        if changed > 0 {
             self.maybe_maintain_locked(&conn);
         }
-        Ok(dead + requeued)
+        Ok(changed)
     }
 
     pub fn get(&self, outbox_id: &str) -> Result<Option<SlackOutboxEntry>, OutboxError> {
@@ -697,6 +729,7 @@ fn status_to_str(status: SlackOutboxStatus) -> &'static str {
         SlackOutboxStatus::Delivered => "delivered",
         SlackOutboxStatus::Failed => "failed",
         SlackOutboxStatus::DeadLetter => "dead_letter",
+        SlackOutboxStatus::Ambiguous => "ambiguous",
     }
 }
 
@@ -707,6 +740,7 @@ fn str_to_status(s: &str) -> Result<SlackOutboxStatus, OutboxError> {
         "delivered" => Ok(SlackOutboxStatus::Delivered),
         "failed" => Ok(SlackOutboxStatus::Failed),
         "dead_letter" => Ok(SlackOutboxStatus::DeadLetter),
+        "ambiguous" => Ok(SlackOutboxStatus::Ambiguous),
         other => Err(OutboxError::InvalidInput(format!(
             "unknown outbox status {other}"
         ))),

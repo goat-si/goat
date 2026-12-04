@@ -1,0 +1,777 @@
+//! Host tests for the Slack runtime: the capability switch, the settings command over a fake
+//! helper, inbound Slack messages into conversation bot threads (commit before ACK, one thread per
+//! conversation, redelivery deduped) and bot notifications back out (ambiguous never resent).
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    InputSource, LogEvent, NotifyKind, SlackAuthMode, SlackChannelOp, SlackChannelScope,
+    SlackConnectionStatus, SlackCredentialsInput, SlackOutboxStatus, ThreadKind, UserNotified,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::super::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError};
+use super::{
+    DEFAULT_CONNECTION_ID, TransportFactory, flush_once, handle_command, install, runtime,
+    scan_thread,
+};
+use crate::api::{CommandValue, Reason, WsHost};
+use crate::core::{Host, HostOptions};
+use crate::stall::StallRecorder;
+
+const APP_TOKEN: &str = concat!("xap", "p-1-A0TEST-1234567890-abcdefabcdef0123456789");
+const BOT_TOKEN: &str = concat!("xox", "b-1234567890-1234567890123-SecretBotTokenValue");
+
+type Answer = Box<dyn Fn(&str, &Value) -> Result<Value, SlackTransportError> + Send + Sync>;
+
+/// Stands in for the engine-helper: records every request, answers from [Answer].
+struct FakeHelper {
+    calls: Mutex<Vec<(String, Value)>>,
+    answer: Mutex<Answer>,
+    /// How long slack/start takes (to hold a start open while something races it).
+    start_delay: Mutex<Duration>,
+}
+
+#[async_trait]
+impl SlackTransport for FakeHelper {
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        _timeout: Duration,
+    ) -> Result<Value, SlackTransportError> {
+        let answer = (self.answer.lock().unwrap())(method, &params);
+        self.calls.lock().unwrap().push((method.to_owned(), params));
+        let delay = *self.start_delay.lock().unwrap();
+        if method == "slack/start" && !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        answer
+    }
+}
+
+fn default_answer(method: &str, _params: &Value) -> Result<Value, SlackTransportError> {
+    Ok(match method {
+        "slack/auth_test" => json!({ "teamId": "T0123", "botUserId": "U0BOT", "teamName": "Acme" }),
+        "slack/start" => json!({ "state": "connected" }),
+        "slack/post" => json!({ "outcome": "delivered", "ts": "1700000500.000100" }),
+        _ => json!({}),
+    })
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    host: Host,
+    helper: Arc<FakeHelper>,
+    events: Arc<Mutex<Option<mpsc::UnboundedSender<SlackBridgeEvent>>>>,
+}
+
+impl Harness {
+    fn calls(&self, method: &str) -> Vec<Value> {
+        self.helper
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+
+    fn emit(&self, event: SlackBridgeEvent) {
+        let sender = self.events.lock().unwrap().clone().expect("helper started");
+        sender.send(event).unwrap();
+    }
+}
+
+async fn open_host(dir: &std::path::Path) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
+async fn harness() -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let helper = Arc::new(FakeHelper {
+        calls: Mutex::default(),
+        answer: Mutex::new(Box::new(default_answer)),
+        start_delay: Mutex::new(Duration::ZERO),
+    });
+    let events: Arc<Mutex<Option<mpsc::UnboundedSender<SlackBridgeEvent>>>> = Arc::default();
+    let factory: TransportFactory = {
+        let helper = helper.clone();
+        let events = events.clone();
+        Arc::new(move |tx| {
+            *events.lock().unwrap() = Some(tx);
+            Ok(helper.clone() as Arc<dyn SlackTransport>)
+        })
+    };
+    install(&host, Some(factory)).expect("slack runtime opens");
+    Harness {
+        _dir: dir,
+        host,
+        helper,
+        events,
+    }
+}
+
+fn slack(value: CommandValue) -> goat2_contracts::SlackChannelResult {
+    *value.slack_channel.expect("slack_channel result")
+}
+
+fn configure(enabled: bool) -> SlackChannelOp {
+    SlackChannelOp::Configure {
+        connection_id: None,
+        enabled,
+        auth_mode: SlackAuthMode::Linked,
+        unlinked_runtime_mode_ceiling: goat2_contracts::RuntimeMode::ApprovalRequired,
+        channel_scope: SlackChannelScope::All,
+        allowed_channel_ids: Vec::new(),
+        bot_bindings: Vec::new(),
+        credentials: Some(SlackCredentialsInput {
+            app_token: Some(APP_TOKEN.into()),
+            bot_token: Some(BOT_TOKEN.into()),
+            signing_secret: None,
+            clear_credentials: false,
+        }),
+    }
+}
+
+fn mention(event_id: &str, ts: &str, user: &str, lease_seq: u64) -> Value {
+    json!({
+        "connectionId": DEFAULT_CONNECTION_ID,
+        "leaseSeq": lease_seq,
+        "envelopeId": format!("env-{event_id}"),
+        "isDirectMessage": false,
+        "surface": "mention",
+        "text": "deploy staging",
+        "replyAddress": { "channelId": "C0123456789", "teamId": "T0123", "threadTs": ts },
+        "dedup": {
+            "eventId": event_id,
+            "messageTs": ts,
+            "channelId": "C0123456789",
+            "userId": user,
+            "teamId": "T0123",
+        },
+    })
+}
+
+async fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..500 {
+        if let Some(found) = probe() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("condition not reached within 5 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_an_engine_helper_the_host_does_not_serve_slack_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    install(&host, None).expect("state opens");
+    assert!(
+        !host.serves_slack_channel(),
+        "host_status.slackChannel stays false"
+    );
+    let err = handle_command(&host, SlackChannelOp::GetSettings)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, Reason::NotAvailable.as_str());
+    assert!(err.message.contains("engine helper"), "{}", err.message);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configure_verifies_stores_tokens_write_only_and_starts_the_bridge() {
+    let h = harness().await;
+    assert!(
+        h.host.serves_slack_channel(),
+        "host_status.slackChannel is true with a helper"
+    );
+
+    let before = slack(
+        handle_command(&h.host, SlackChannelOp::GetSettings)
+            .await
+            .unwrap(),
+    );
+    assert!(before.config.is_none(), "nothing saved yet");
+
+    let saved = slack(handle_command(&h.host, configure(true)).await.unwrap());
+    let config = saved.config.expect("saved connection");
+    assert!(config.has_app_token && config.has_bot_token);
+    assert_eq!(config.team_id.as_deref(), Some("T0123"));
+    assert_eq!(config.bot_user_id.as_deref(), Some("U0BOT"));
+    assert_eq!(config.status, SlackConnectionStatus::Connected);
+    assert_eq!(
+        config.auth_mode,
+        SlackAuthMode::Linked,
+        "linked stays the default policy"
+    );
+    let reply = serde_json::to_string(&saved_value(&h).await).unwrap();
+    assert!(
+        !reply.contains(BOT_TOKEN) && !reply.contains(APP_TOKEN),
+        "tokens never come back"
+    );
+
+    let started = h.calls("slack/start");
+    assert_eq!(started.len(), 1);
+    assert_eq!(
+        started[0]["botToken"], BOT_TOKEN,
+        "the helper gets the token on stdin params"
+    );
+    assert_eq!(started[0]["teamId"], "T0123");
+    assert!(started[0]["leaseSeq"].as_u64().unwrap() >= 1);
+    assert_eq!(h.calls("slack/auth_test").len(), 1);
+
+    let code = slack(
+        handle_command(
+            &h.host,
+            SlackChannelOp::IssueLinkCode {
+                connection_id: DEFAULT_CONNECTION_ID.into(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .link_code
+    .expect("link code");
+    assert!(!code.code.is_empty());
+
+    let off = slack(
+        handle_command(
+            &h.host,
+            SlackChannelOp::Disconnect {
+                connection_id: DEFAULT_CONNECTION_ID.into(),
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let off = off.config.unwrap();
+    assert!(!off.enabled);
+    assert_eq!(off.status, SlackConnectionStatus::Disabled);
+    assert_eq!(h.calls("slack/stop").len(), 1);
+    h.host.shutdown().await;
+}
+
+async fn saved_value(h: &Harness) -> CommandValue {
+    handle_command(&h.host, SlackChannelOp::GetSettings)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt
+        .running_lease(DEFAULT_CONNECTION_ID)
+        .expect("bridge running");
+
+    // An unlinked user gets the how-to-link reply and the event is ACKed (no retry storm).
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-unlinked".into(),
+        envelope: mention("EvUnlinked1", "1700000100.000100", "U0STRANGER", lease_seq),
+    });
+    let answer = wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-unlinked")
+    })
+    .await;
+    assert_eq!(answer["ok"], true);
+    let notices = rt
+        .manager()
+        .outbox()
+        .list_by_connection(DEFAULT_CONNECTION_ID)
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("link"), "{}", notices[0].text);
+
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
+        .unwrap();
+    let envelope = mention("EvLinked1", "1700000200.000100", "U0ALICE", lease_seq);
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-1".into(),
+        envelope: envelope.clone(),
+    });
+    let answer = wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-1")
+    })
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+
+    let conversation = rt
+        .conversations()
+        .by_key(DEFAULT_CONNECTION_ID, "T0123:C0123456789:1700000200.000100")
+        .unwrap()
+        .expect("conversation recorded");
+    let thread = goat2_contracts::ThreadId::new(conversation.thread_id.clone());
+    let card = h
+        .host
+        .inner
+        .store
+        .card(&thread)
+        .expect("bot thread created");
+    assert_eq!(card.kind, ThreadKind::Bot);
+    let main = h
+        .host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.bot_id.as_str() == "goat")
+        .unwrap();
+    assert_eq!(
+        card.parent.as_ref().map(|p| p.thread_id.clone()),
+        Some(main.session_thread_id)
+    );
+    let inputs = |host: &Host| {
+        host.inner
+            .store
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                LogEvent::InputAccepted(input) => Some(input),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let accepted = inputs(&h.host);
+    assert_eq!(accepted.len(), 1);
+    assert!(
+        matches!(accepted[0].from, InputSource::Slack { ref user_id, .. } if user_id == "U0ALICE")
+    );
+    assert_eq!(accepted[0].text, "deploy staging");
+    assert_eq!(
+        h.calls("slack/track").len(),
+        1,
+        "thread replies route without a mention"
+    );
+
+    // Slack redelivers the same event: no second input, still ACKed.
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-2".into(),
+        envelope,
+    });
+    let answer = wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-2")
+    })
+    .await;
+    assert_eq!(answer["ok"], true);
+    assert_eq!(inputs(&h.host).len(), 1);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resent() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
+        .unwrap();
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-1".into(),
+        envelope: mention("EvOut1", "1700000300.000100", "U0ALICE", lease_seq),
+    });
+    wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-1")
+    })
+    .await;
+    let conversation = rt
+        .conversations()
+        .by_key(DEFAULT_CONNECTION_ID, "T0123:C0123456789:1700000300.000100")
+        .unwrap()
+        .unwrap();
+    let thread = goat2_contracts::ThreadId::new(conversation.thread_id.clone());
+
+    // The first post times out after the helper took it: ambiguous.
+    *h.helper.answer.lock().unwrap() = Box::new(|method, params| {
+        if method == "slack/post" {
+            return Err(SlackTransportError::Timeout(Duration::from_secs(60)));
+        }
+        default_answer(method, params)
+    });
+    h.host
+        .append(
+            &thread,
+            vec![LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: NotifyKind::Result,
+                text: "Staging is deployed.".into(),
+                source: None,
+            })],
+        )
+        .unwrap();
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
+    // The bridge's own flush loop may be the one that sent it: wait for the row to settle.
+    let row_of = |text: &str| {
+        rt.manager()
+            .outbox()
+            .list_by_connection(DEFAULT_CONNECTION_ID)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.text == text)
+    };
+    let reply = wait_for(|| {
+        row_of("Staging is deployed.").filter(|r| r.status != SlackOutboxStatus::InFlight)
+    })
+    .await;
+    assert_eq!(reply.status, SlackOutboxStatus::Ambiguous);
+    assert_eq!(
+        reply.reply_address.thread_ts.as_deref(),
+        Some("1700000300.000100")
+    );
+
+    // Later flushes never post it again, and a rescan queues nothing new.
+    *h.helper.answer.lock().unwrap() = Box::new(default_answer);
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
+    let posts = h.calls("slack/post");
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|p| p["text"] == "Staging is deployed.")
+            .count(),
+        1,
+        "the ambiguous reply was attempted exactly once"
+    );
+    let config = rt
+        .manager()
+        .get_connection(DEFAULT_CONNECTION_ID, super::now_ms())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        config.last_delivery_error.map(|e| e.code).as_deref(),
+        Some("ambiguous")
+    );
+
+    // A later notification goes out normally.
+    h.host
+        .append(
+            &thread,
+            vec![LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: NotifyKind::Result,
+                text: "Done.".into(),
+                source: None,
+            })],
+        )
+        .unwrap();
+    scan_thread(&h.host, &rt, thread.as_str()).await;
+    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
+    let delivered =
+        wait_for(|| row_of("Done.").filter(|r| r.status != SlackOutboxStatus::InFlight)).await;
+    assert_eq!(delivered.status, SlackOutboxStatus::Delivered);
+    h.host.shutdown().await;
+}
+
+#[test]
+fn delivery_of_maps_helper_failures_to_outbox_outcomes() {
+    use super::delivery_of;
+    use goat2_host_channels::slack::SlackDeliveryResult as D;
+    assert!(matches!(
+        delivery_of(Err(SlackTransportError::Timeout(Duration::from_secs(1)))),
+        D::Ambiguous { .. }
+    ));
+    assert!(matches!(
+        delivery_of(Err(SlackTransportError::Lost("exited".into()))),
+        D::Ambiguous { .. }
+    ));
+    assert!(matches!(
+        delivery_of(Err(SlackTransportError::NotSent("no helper".into()))),
+        D::RetryableError { .. }
+    ));
+    assert!(matches!(
+        delivery_of(Ok(json!({"outcome": "ambiguous", "message": "drop"}))),
+        D::Ambiguous { .. }
+    ));
+    assert!(matches!(
+        delivery_of(Ok(
+            json!({"outcome": "retryable", "message": "429", "retryAfterMs": 3000})
+        )),
+        D::RetryableError {
+            retry_after_ms: Some(3000),
+            ..
+        }
+    ));
+    assert!(matches!(
+        delivery_of(Ok(
+            json!({"outcome": "permanent", "code": "not_in_channel", "message": "x"})
+        )),
+        D::PermanentError { .. }
+    ));
+    assert!(matches!(
+        delivery_of(Ok(json!({"outcome": "delivered", "ts": "1.2"}))),
+        D::Delivered { .. }
+    ));
+}
+
+#[test]
+fn a_direct_message_is_one_conversation_per_dm_channel_even_in_a_thread() {
+    use goat2_host_channels::slack::SlackInboundEvent;
+    let event = |thread_ts: Option<&str>, dm: bool| SlackInboundEvent {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        holder_machine_id: "h".into(),
+        lease_seq: 1,
+        event_id: None,
+        client_msg_id: None,
+        team_id: "T0123".into(),
+        channel_id: "D0123456789".into(),
+        is_direct_message: dm,
+        user_id: "U0ALICE".into(),
+        bot_id: None,
+        app_id: None,
+        thread_ts: thread_ts.map(str::to_owned),
+        message_ts: "1700000900.000200".into(),
+        reply_broadcast: false,
+        text: "hi".into(),
+        requested_runtime_mode: None,
+    };
+    let (top, top_address) = super::flow::conversation_of(&event(None, true));
+    let (threaded, threaded_address) =
+        super::flow::conversation_of(&event(Some("1700000900.000100"), true));
+    assert_eq!(top, "T0123:D0123456789:dm");
+    assert_eq!(threaded, top);
+    assert_eq!(top_address.thread_ts, None);
+    assert_eq!(threaded_address.thread_ts, None);
+    let (channel, address) = super::flow::conversation_of(&event(None, false));
+    assert_eq!(channel, "T0123:D0123456789:1700000900.000200");
+    assert_eq!(address.thread_ts.as_deref(), Some("1700000900.000200"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_lease_ends_the_old_bridge_and_starts_again_under_a_new_lease() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_millis(200));
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    h.emit(SlackBridgeEvent::Sidecar {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        event: json!({ "type": "lease_lost", "connectionId": DEFAULT_CONNECTION_ID, "leaseSeq": first, "reason": "expired" }),
+    });
+    // Allow 15 s on a loaded machine.
+    let mut restarted = None;
+    for _ in 0..1_500 {
+        if h.calls("slack/start").len() == 2 {
+            restarted = rt.running_lease(DEFAULT_CONNECTION_ID);
+            if restarted.is_some() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let second = restarted.expect("bridge restarted");
+    assert!(
+        second > first,
+        "a new lease ({second}) above the lost one ({first})"
+    );
+    assert!(
+        !h.calls("slack/stop").is_empty(),
+        "the old sidecar was stopped"
+    );
+    h.host.shutdown().await;
+}
+
+fn lease_lost_event(seq: u64) -> SlackBridgeEvent {
+    SlackBridgeEvent::Sidecar {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        event: json!({ "type": "lease_lost", "connectionId": DEFAULT_CONNECTION_ID, "leaseSeq": seq, "reason": "expired" }),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_during_the_restart_delay_never_starts_the_bridge_again() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_millis(1_500));
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    h.emit(lease_lost_event(first));
+    // The old bridge is down and the restart is waiting.
+    wait_for(|| {
+        rt.running_lease(DEFAULT_CONNECTION_ID)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    h.host.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(h.calls("slack/start").len(), 1, "no start after shutdown");
+    assert!(rt.running_lease(DEFAULT_CONNECTION_ID).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_and_stale_lease_loss_notices_restart_once_and_never_stop_the_new_bridge() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_millis(300));
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    h.emit(lease_lost_event(first + 50)); // about a lease this bridge never had
+    h.emit(lease_lost_event(first));
+    h.emit(lease_lost_event(first));
+    let second = wait_for(|| {
+        rt.running_lease(DEFAULT_CONNECTION_ID)
+            .filter(|seq| *seq != first)
+    })
+    .await;
+    let methods: Vec<String> = h
+        .helper
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(m, p)| format!("{m} {}", p.get("leaseSeq").cloned().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        h.calls("slack/start").len(),
+        2,
+        "exactly one restart: {methods:?}"
+    );
+
+    // A late notice about the old lease, and a manual reconnect racing nothing: the new bridge stays.
+    h.emit(lease_lost_event(first));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(rt.running_lease(DEFAULT_CONNECTION_ID), Some(second));
+    assert_eq!(h.calls("slack/start").len(), 2);
+    h.host.shutdown().await;
+}
+
+fn reconnect_op() -> SlackChannelOp {
+    SlackChannelOp::Reconnect {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_racing_a_command_start_leaves_no_bridge_and_no_activity() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    *h.helper.start_delay.lock().unwrap() = Duration::from_millis(400);
+    let host = h.host.clone();
+    let reconnect = tokio::spawn(async move { handle_command(&host, reconnect_op()).await });
+    // The reconnect is inside its helper start (between its closing check and registration).
+    wait_for(|| (h.calls("slack/start").len() == 2).then_some(())).await;
+    h.host.shutdown().await;
+    let _ = reconnect.await.unwrap();
+    assert!(
+        rt.running_lease(DEFAULT_CONNECTION_ID).is_none(),
+        "no bridge survives shutdown"
+    );
+    let after = h.helper.calls.lock().unwrap().len();
+    let last = h
+        .helper
+        .calls
+        .lock()
+        .unwrap()
+        .last()
+        .map(|(m, _)| m.clone());
+    assert_eq!(
+        last.as_deref(),
+        Some("slack/stop"),
+        "the sidecar it started was stopped"
+    );
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(
+        h.helper.calls.lock().unwrap().len(),
+        after,
+        "no helper request after shutdown"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_loss_notice_never_stops_the_bridge_a_reconnect_started() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_millis(100));
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    *h.helper.start_delay.lock().unwrap() = Duration::from_millis(400);
+    let host = h.host.clone();
+    let reconnect = tokio::spawn(async move { handle_command(&host, reconnect_op()).await });
+    wait_for(|| (h.calls("slack/start").len() == 2).then_some(())).await;
+    // The old lease's loss arrives while the reconnect is registering its new bridge.
+    h.emit(lease_lost_event(first));
+    reconnect.await.unwrap().unwrap();
+    let second = rt
+        .running_lease(DEFAULT_CONNECTION_ID)
+        .expect("reconnected");
+    assert_ne!(second, first);
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(
+        rt.running_lease(DEFAULT_CONNECTION_ID),
+        Some(second),
+        "the new bridge stays"
+    );
+    assert_eq!(
+        h.calls("slack/start").len(),
+        2,
+        "no restart for the old lease"
+    );
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnecting_during_the_restart_delay_keeps_slack_off() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_millis(500));
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    h.emit(lease_lost_event(first));
+    wait_for(|| {
+        rt.running_lease(DEFAULT_CONNECTION_ID)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    handle_command(
+        &h.host,
+        SlackChannelOp::Disconnect {
+            connection_id: DEFAULT_CONNECTION_ID.into(),
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(rt.running_lease(DEFAULT_CONNECTION_ID).is_none());
+    assert_eq!(
+        h.calls("slack/start").len(),
+        1,
+        "a disconnected connection is not restarted"
+    );
+    h.host.shutdown().await;
+}

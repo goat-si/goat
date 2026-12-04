@@ -3,4 +3,4 @@
 /**
  * Lifecycle state of an outbound Slack message in the durable outbox ledger.
  */
-export type SlackOutboxStatus = "pending" | "in_flight" | "delivered" | "failed" | "dead_letter";
+export type SlackOutboxStatus = "pending" | "in_flight" | "delivered" | "failed" | "dead_letter" | "ambiguous";

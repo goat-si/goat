@@ -71,6 +71,7 @@ import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
+import type { SlackChannelOp } from "./SlackChannelOp.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
 import type { StartMode } from "./StartMode.ts";
@@ -284,7 +285,7 @@ includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, cl
  * machine only, over the direct peer link, before any cache (host status
  * `remoteSecretAnswers`). A host before it refuses the field.
  */
-machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "slack_channel", reqId: string, clientRequestId: string, request: SlackChannelOp, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */

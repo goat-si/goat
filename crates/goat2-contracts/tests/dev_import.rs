@@ -88,6 +88,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         screen_relay_ready: false,
         forge: false,
         secrets: false,
+        slack_channel: false,
         remote_thread_context: false,
         dev_import: Some(DevImportStatus {
             available: true,

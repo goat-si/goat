@@ -2101,6 +2101,32 @@ export const client_frame__settle_thread = {
   "type": "settle_thread"
 } satisfies ClientFrame;
 
+export const client_frame__slack_channel = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "request": {
+    "allowedChannelIds": [
+      "C0123456789"
+    ],
+    "authMode": "linked",
+    "botBindings": [
+      {
+        "botId": "goat",
+        "channelId": "C0123456789"
+      }
+    ],
+    "channelScope": "listed",
+    "credentials": {
+      "botToken": "xoxb-fixture",
+      "clearCredentials": false
+    },
+    "enabled": true,
+    "op": "configure",
+    "unlinkedRuntimeModeCeiling": "approval-required"
+  },
+  "type": "slack_channel"
+} satisfies ClientFrame;
+
 export const client_frame__snooze_thread = {
   "clientRequestId": "c",
   "reqId": "r",

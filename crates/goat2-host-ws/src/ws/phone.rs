@@ -1003,6 +1003,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }
         | ClientFrame::RevokeSecret { .. }
+        // - Slack channel settings (write-only Slack tokens, link codes): local UI only
+        | ClientFrame::SlackChannel { .. }
         // - Provider install, auth, and instance management
         | ClientFrame::ProviderInstallStart { .. }
         | ClientFrame::ProviderInstallCancel { .. }

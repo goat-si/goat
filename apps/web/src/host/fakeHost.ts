@@ -2729,6 +2729,9 @@ export class FakeHost implements Transport {
         this.managedSecrets.splice(idx, 1);
         return this.ok({ revokedSecretId: frame.id });
       }
+      case "slack_channel":
+        // The demo host never advertises host_status.slackChannel, so the web never sends this.
+        return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
       case "import_from_dev": {
         if (this.devImportStatus === null || !this.devImportStatus.available) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
