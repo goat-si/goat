@@ -1567,6 +1567,66 @@ async fn live_host_status_advertises_secrets_capability() {
     host.shutdown().await;
 }
 
+/// push/1 (lane goat2_perf_host_push): host_status.push is true only on a host that serves it, and only there does
+/// set_push take effect.
+#[tokio::test]
+async fn ws_host_status_push_follows_the_switch() {
+    for push in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let options = crate::ws::WsOptions {
+            push,
+            ..Default::default()
+        };
+        let router = crate::ws::router_with(host.clone(), options);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut ws = connect(&format!("ws://{addr}/ws")).await;
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+        write(&mut ws, json!({"type": "set_push", "coalesceMs": 300})).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_host_status", "subId": "s"}),
+        )
+        .await;
+        let mut frame = read(&mut ws).await;
+        if !push {
+            assert_eq!(
+                (frame["type"].as_str(), frame["code"].as_str()),
+                (Some("error"), Some("not_available")),
+                "{frame}"
+            );
+            frame = read(&mut ws).await;
+        }
+        assert_eq!(frame["type"], "host_status", "{frame}");
+        assert_eq!(
+            frame.get("push").cloned(),
+            push.then_some(json!(true)),
+            "{frame}"
+        );
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
     let dir = tempfile::tempdir().unwrap();

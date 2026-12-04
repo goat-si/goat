@@ -168,6 +168,49 @@
       ],
       "type": "object"
     },
+    "CardKey": {
+      "additionalProperties": false,
+      "description": "One card on a cards subscription: a thread and the machine it lives on.",
+      "properties": {
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "CardsOptions": {
+      "additionalProperties": false,
+      "description": "What a `subscribe_cards` asks for beyond today's cards stream (capability [PUSH_CAPABILITY]).\nEvery field is absent-only (null is invalid); an empty object asks for nothing.",
+      "properties": {
+        "foldLaunched": {
+          "description": "Fold launched threads under their launcher (see [ROUTINE_CARD_FIELDS] and `launch_fold`).",
+          "type": "boolean"
+        },
+        "known": {
+          "$ref": "#/$defs/KnownCards",
+          "description": "Resume a cursorless subscription from the card versions the client holds."
+        },
+        "open": {
+          "description": "The launch groups and threads open at subscribe (as `set_cards_open`).",
+          "items": {
+            "$ref": "#/$defs/CardKey"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ChatAttachmentInput": {
       "properties": {
         "blob": {
@@ -778,6 +821,85 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "KnownCard": {
+      "additionalProperties": false,
+      "description": "One card version a client holds.",
+      "properties": {
+        "cardSeq": {
+          "description": "The card's `cardSeq` as the client got it.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodeId": {
+          "description": "As [CardKey::node_id].",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "cardSeq"
+      ],
+      "type": "object"
+    },
+    "KnownCards": {
+      "additionalProperties": false,
+      "description": "The cards a client holds without a cursor (`subscribe_cards.options.known`, with `after: null`).\n\nThe host sends, before the first `cards_caught_up`: every card it would send a cursorless\nsubscription except those listed here at the same `cardSeq` under the same generation\n(`epoch` for this host's cards, `remotes[].epoch` for a machine's); and `card_removed` for\neach listed card it no longer has under that generation. A listed card of another generation,\nor of a machine absent from the first `cards_caught_up` cursor, is not confirmed: the client\ndrops each such card it was not sent again before that `cards_caught_up`. The rest of the\nsubscription is a cursorless one's: the first `cards_caught_up` carries the whole cursor.",
+      "properties": {
+        "cards": {
+          "description": "At most [KNOWN_CARDS_MAX], one per card.",
+          "items": {
+            "$ref": "#/$defs/KnownCard"
+          },
+          "maxItems": 20000,
+          "type": "array"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "This host's card generation (`CardCursor.epoch`) the local entries belong to."
+        },
+        "remotes": {
+          "description": "One per machine with entries, sorted by `nodeId`, no repeats, at most\n[KNOWN_REMOTES_MAX]; absent when empty.",
+          "items": {
+            "$ref": "#/$defs/KnownRemote"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "required": [
+        "epoch",
+        "cards"
+      ],
+      "type": "object"
+    },
+    "KnownRemote": {
+      "additionalProperties": false,
+      "description": "The generation a remote machine's known cards belong to (the `epoch` of its\n`RemoteCardCursor` when the client got them).",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "epoch"
+      ],
+      "type": "object"
     },
     "MachineInterest": {
       "anyOf": [
@@ -5659,6 +5781,10 @@
           "description": "`true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local\ncards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and\n`after.remotes` is ignored.",
           "type": "boolean"
         },
+        "options": {
+          "$ref": "#/$defs/CardsOptions",
+          "description": "Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only\n(null is invalid); a host without the capability ignores it."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5672,6 +5798,53 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "This connection's push policy (capability [crate::PUSH_CAPABILITY]): `coalesceMs` 0 (off,\nthe default) or [crate::PUSH_COALESCE_MIN_MS]..=[crate::PUSH_COALESCE_MAX_MS]. While on, every\ncards subscription of the connection holds a card frame for at most `coalesceMs` and sends\nonly the newest version of each card (machine, thread), several of them as one `cards_changed`;\nany other frame of that subscription sends what it holds first, so frames keep their order\nacross types (card frames of different cards may go out in either order). A card of a thread this\nconnection has a `subscribe_thread` for is never held: it goes out at once, possibly before\nother cards' held versions.\nThe fleet, fleet summary, host status and usage feeds send at most one frame per `coalesceMs`,\nthe latest (a fleet delta then covers every change since the previous one). No `command_result`; a bad value or a host without the capability answers `error`.",
+      "properties": {
+        "coalesceMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "set_push",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "coalesceMs"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The launch groups and launched threads the client shows open on a `foldLaunched` cards\nsubscription (capability [crate::PUSH_CAPABILITY]); replaces the set (at most\n[crate::CARDS_OPEN_MAX]). A launched thread whose launcher or itself is open is not folded; on\nopening, the host sends the newest card of each such thread whose newest version this\nsubscription has not sent, or whose version the client holds it does not know (a card an answer\nfor the client's cursor did not send). No `command_result`; an unknown `subId` or a host without the capability answers `error`.",
+      "properties": {
+        "open": {
+          "items": {
+            "$ref": "#/$defs/CardKey"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "set_cards_open",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "open"
       ],
       "type": "object"
     },

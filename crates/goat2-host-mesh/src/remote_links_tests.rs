@@ -92,6 +92,7 @@ async fn fake_remote() -> (String, tokio::sync::mpsc::UnboundedReceiver<Seen>) {
                         sub_id: sub_id.clone(),
                         cursor: CardCursor::local(Epoch::new("r1"), 7),
                         remotes_truncated: Vec::new(),
+                        delta: false,
                     })
                     .unwrap(),
                     serde_json::to_string(&HostFrame::Ping {

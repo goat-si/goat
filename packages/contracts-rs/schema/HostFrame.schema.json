@@ -651,6 +651,26 @@
       ],
       "type": "object"
     },
+    "CardKey": {
+      "additionalProperties": false,
+      "description": "One card on a cards subscription: a thread and the machine it lives on.",
+      "properties": {
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ChannelAttentionEvent": {
       "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
       "properties": {
@@ -6809,6 +6829,89 @@
           "type": "string"
         }
       ]
+    },
+    "LaunchDot": {
+      "description": "One folded launched thread in a launch group's dot row.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/CardKey"
+        },
+        "state": {
+          "$ref": "#/$defs/LaunchDotState"
+        }
+      },
+      "required": [
+        "card",
+        "state"
+      ],
+      "type": "object"
+    },
+    "LaunchDotState": {
+      "anyOf": [
+        {
+          "enum": [
+            "attention",
+            "working",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "LaunchFoldSummary": {
+      "description": "How the threads folded under one launcher stand (`launch_fold`). Counts cover every folded\nthread; `dots` the first [LAUNCH_FOLD_DOTS_MAX] in GOAT 1's order (attention, working,\nfinished; then newest `createdAt` first).",
+      "properties": {
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dots": {
+          "items": {
+            "$ref": "#/$defs/LaunchDot"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "finished": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "description": "Folded threads with `unread` set.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "attention",
+        "working",
+        "finished",
+        "unread",
+        "dots"
+      ],
+      "type": "object"
     },
     "LaunchLineage": {
       "properties": {
@@ -21800,6 +21903,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "push": {
+          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`set_cards_open`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
+        },
         "remoteAssets": {
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
           "type": "boolean"
@@ -22173,6 +22280,63 @@
       "type": "object"
     },
     {
+      "description": "Several changed cards at once, each as one `card_changed` would carry it, in the order they\nwould have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned\ncoalescing on (`set_push`).",
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "cards_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cards"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent\nafter the launcher's own card for every launcher with folded threads (again after each answer\nfor the client's cursor), then whenever the summary changes; `summary` absent when none is\nfolded under it any more.",
+      "properties": {
+        "launcher": {
+          "$ref": "#/$defs/CardKey"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchFoldSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "launch_fold",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "launcher"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A deleted thread.",
       "properties": {
         "cardSeq": {
@@ -22210,6 +22374,10 @@
       "properties": {
         "cursor": {
           "$ref": "#/$defs/CardCursor"
+        },
+        "delta": {
+          "description": "`true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's\nprevious `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it\nholds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),\nwhere every flush of held cards ends with one `cards_caught_up`; never on the first one of a\nsubscription, nor on the first one after a machine left it, after any `cards_reset` (this\nhost's or a machine's) or after an answer for the client's cursor (those carry the whole\ncursor). Omitted when false.",
+          "type": "boolean"
         },
         "remotesTruncated": {
           "description": "Remote machines whose cards the client gets only in part (R-D; the host caps each machine's\nprojection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).",

@@ -1,0 +1,35 @@
+{
+  "type": "launch_fold",
+  "subId": "cards",
+  "launcher": {
+    "threadId": "launcher"
+  },
+  "summary": {
+    "total": 3,
+    "attention": 1,
+    "working": 1,
+    "finished": 1,
+    "unread": 1,
+    "dots": [
+      {
+        "card": {
+          "threadId": "a"
+        },
+        "state": "attention"
+      },
+      {
+        "card": {
+          "threadId": "b",
+          "nodeId": "machine-a"
+        },
+        "state": "working"
+      },
+      {
+        "card": {
+          "threadId": "c"
+        },
+        "state": "finished"
+      }
+    ]
+  }
+}

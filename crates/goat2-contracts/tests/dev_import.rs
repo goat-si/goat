@@ -49,6 +49,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
     let status_frame = HostFrame::HostStatus {
         remote_thread_commands: false,
         remote_secret_answers: false,
+        push: false,
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,

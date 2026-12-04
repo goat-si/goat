@@ -1,0 +1,34 @@
+{
+  "type": "subscribe_cards",
+  "subId": "cards",
+  "after": null,
+  "includeRemote": true,
+  "options": {
+    "foldLaunched": true,
+    "open": [
+      {
+        "threadId": "launcher"
+      }
+    ],
+    "known": {
+      "epoch": "local-epoch",
+      "remotes": [
+        {
+          "nodeId": "machine-a",
+          "epoch": "epoch-a"
+        }
+      ],
+      "cards": [
+        {
+          "threadId": "t1",
+          "cardSeq": 4
+        },
+        {
+          "threadId": "t2",
+          "nodeId": "machine-a",
+          "cardSeq": 9
+        }
+      ]
+    }
+  }
+}

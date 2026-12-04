@@ -433,6 +433,7 @@ impl HostClient {
             sub_id: sub_id.clone(),
             after: None,
             include_remote: None,
+            options: None,
         })
         .await?;
 

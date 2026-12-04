@@ -3648,6 +3648,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SlackChannel { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
+        | Command::SetPush { .. }
+        | Command::SetCardsOpen { .. }
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }

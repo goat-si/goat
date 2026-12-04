@@ -378,6 +378,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
         remote_thread_commands: false,
         remote_secret_answers: false,
+        push: false,
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,

@@ -4,6 +4,8 @@ mod locate_thread;
 pub mod peer;
 mod peer_open;
 pub mod phone;
+mod push;
+mod push_fold;
 pub mod remote_panel;
 pub mod remote_settings;
 mod remote_thread;
@@ -78,6 +80,10 @@ pub struct WsOptions {
     /// How long the first cards_caught_up of a cursorless includeRemote subscription may wait for remote machines
     /// ([FIRST_REMOTE_CAUGHT_UP_WAIT]; tests set their own so a loaded machine cannot race it).
     pub first_remote_wait: Duration,
+    /// Serve the push budget (capability [goat2_contracts::PUSH_CAPABILITY]: `set_push`,
+    /// `set_cards_open`, `subscribe_cards.options`). Off unless `GOAT2_PUSH=1` until the phone side
+    /// lands (lane goat2_perf_host_push).
+    pub push: bool,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -87,6 +93,7 @@ impl Default for WsOptions {
             coalesce: Duration::from_millis(25),
             coalesce_bytes: 4096,
             first_remote_wait: FIRST_REMOTE_CAUGHT_UP_WAIT,
+            push: std::env::var("GOAT2_PUSH").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -154,6 +161,10 @@ struct Sub {
     handle: JoinHandle<()>,
     resync: Option<mpsc::UnboundedSender<ItemId>>,
     live: Option<Arc<AtomicBool>>,
+    /// A thread subscription's hold on its thread as the connection's focus ([push::PushPolicy]).
+    _focus: Option<push::FocusGuard>,
+    /// A push/1 cards subscription's `set_cards_open` input.
+    cards_open: Option<mpsc::UnboundedSender<Vec<goat2_contracts::CardKey>>>,
 }
 impl Sub {
     fn new(
@@ -165,7 +176,13 @@ impl Sub {
             handle,
             resync,
             live,
+            _focus: None,
+            cards_open: None,
         }
+    }
+    fn with_focus(mut self, focus: push::FocusGuard) -> Self {
+        self._focus = Some(focus);
+        self
     }
 }
 impl Drop for Sub {
@@ -996,6 +1013,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
+    // This connection's set_push and open threads (lane goat2_perf_host_push).
+    let push_policy = Arc::new(push::PushPolicy::default());
     // Dropping the set aborts this connection's outstanding location probes.
     let mut locate_tasks = tokio::task::JoinSet::new();
     if let Some(pause) = &app.pause {
@@ -1301,11 +1320,27 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
-                            ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
+                            ClientFrame::SubscribeCards { include_remote, sub_id, after, options } => {
+                                // A host without push/1 ignores options, as an older host does.
+                                let options = options.filter(|_| app.options.push);
+                                if let Some(Err(reason)) = options.as_ref().map(|o| o.check(after.is_some())) { error(&tx,Some(sub_id),None,"bad_frame",reason); continue; }
                                 subs.remove(&sub_id);
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
                                 if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
-                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                let (open_tx, open_rx) = mpsc::unbounded_channel();
+                                let push = app.options.push.then(|| CardsPush { policy: push_policy.clone(), options: options.unwrap_or_default(), open: open_rx });
+                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,push).await }); let mut sub=Sub::new(handle,None,live); if app.options.push { sub.cards_open=Some(open_tx); } subs.insert(sub_id,sub);
+                            }
+                            ClientFrame::SetCardsOpen { sub_id, open } => {
+                                if !app.options.push { error(&tx,Some(sub_id),None,"not_available","this host does not serve push/1"); }
+                                else if open.len() > goat2_contracts::CARDS_OPEN_MAX { error(&tx,Some(sub_id),None,"bad_frame","too many open cards"); }
+                                else if let Some(sender) = subs.get(&sub_id).and_then(|s| s.cards_open.as_ref()) { let _ = sender.send(open); }
+                                else { error(&tx,Some(sub_id),None,"bad_frame","no cards subscription with this subId"); }
+                            }
+                            ClientFrame::SetPush { coalesce_ms } => {
+                                if !app.options.push { error(&tx,None,None,"not_available","this host does not serve push/1"); }
+                                else if !goat2_contracts::valid_coalesce_ms(coalesce_ms) { error(&tx,None,None,"bad_frame","coalesceMs must be 0 or 100..=2000"); }
+                                else { push_policy.set(coalesce_ms); }
                             }
                             ClientFrame::SubscribeThread {
                                 sub_id,
@@ -1322,12 +1357,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
                                 let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                                 let accept_batches = accept_batches == Some(true);
+                                // The open thread is the connection's focus: its card is never held (push/1).
+                                let focus = push_policy.focus((remote_thread::is_remote(&*app.host, machine.as_ref()).then(|| machine.as_ref().map(|m| m.node_id.clone())).flatten(), thread_id.clone()));
                                 let handle=tokio::spawn(async move {
                                     if remote_thread::is_remote(&*host, machine.as_ref()) {
                                         let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
                                         remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
                                     } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce).await }
-                                }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live));
+                                }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
@@ -1445,7 +1482,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let tx = tx.tagged();
                                         let live = tx.live.clone();
                                         let id = sub_id.clone();
-                                        let handle = tokio::spawn(async move { usage_feed(rx, tx, id).await });
+                                        let policy = push_policy.clone();
+                                        let handle = tokio::spawn(async move { usage_feed(rx, tx, id, policy).await });
                                         subs.insert(sub_id, Sub::new(handle, None, live));
                                     }
                                     None => error(&tx, Some(sub_id), None, "not_available", "usage ledger is not available on this host"),
@@ -1566,7 +1604,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { fleet(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -1576,7 +1614,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { fleet_summary(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -1586,7 +1624,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { host_status(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let push=app.options.push; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -1880,6 +1918,7 @@ async fn usage_feed(
     mut rx: tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>,
     tx: Tx,
     sub_id: String,
+    policy: Arc<push::PushPolicy>,
 ) {
     loop {
         let snapshot = rx.borrow_and_update().clone();
@@ -1890,6 +1929,7 @@ async fn usage_feed(
                 snapshot: Box::new(snapshot),
             },
         );
+        policy.pace().await;
         if rx.changed().await.is_err() {
             return;
         }
@@ -2470,6 +2510,8 @@ async fn host_status(
     mut rx: tokio::sync::watch::Receiver<u64>,
     tx: Tx,
     sub_id: String,
+    push: bool,
+    policy: Arc<push::PushPolicy>,
 ) {
     let mut last: Option<(
         crate::api::HostStatusValue,
@@ -2502,6 +2544,8 @@ async fn host_status(
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
                         remote_secret_answers: true,
+                        // lane goat2_perf_host_push: the push budget (set_push, set_cards_open, subscribe_cards.options)
+                        push,
                         remote_assets: true,
                         remote_skills: true,
                         // backlog P1.md:318: goat2-host-checkpoint keeps the revert markers
@@ -2538,6 +2582,7 @@ async fn host_status(
                     },
                 );
                 last = Some(current);
+                policy.pace().await;
             }
         }
         if rx.changed().await.is_err() {
@@ -2657,6 +2702,7 @@ async fn fleet(
     mut rx: tokio::sync::watch::Receiver<u64>,
     tx: Tx,
     sub_id: String,
+    policy: Arc<push::PushPolicy>,
 ) {
     let mut last = None;
     loop {
@@ -2671,6 +2717,7 @@ async fn fleet(
                     },
                 );
                 last = Some(snapshot);
+                policy.pace().await;
             }
             // The feed is off on this host: refuse once with the reason, as an unserved feed does.
             Some(Err(reason)) => {
@@ -2793,6 +2840,7 @@ async fn fleet_summary(
     mut rx: tokio::sync::watch::Receiver<u64>,
     tx: Tx,
     sub_id: String,
+    policy: Arc<push::PushPolicy>,
 ) {
     let mut state: Option<(
         BTreeMap<String, goat2_contracts::FleetMachineSummary>,
@@ -2839,6 +2887,7 @@ async fn fleet_summary(
                             );
                             *prev_map = next_map;
                             *prev_alerts = alert_count;
+                            policy.pace().await;
                         }
                     }
                 }
@@ -2862,6 +2911,8 @@ async fn cards(
     after: Option<CardCursor>,
     // Some: the subscription asked for remote cards; the first caught_up's longest wait for them
     include_remote: Option<Duration>,
+    // Some: this host serves push/1 (the connection's policy and the subscription's options)
+    push: Option<CardsPush>,
 ) {
     let full = tx.unbounded();
     let mut rx = host.watch_cards();
@@ -2871,11 +2922,31 @@ async fn cards(
         host.remote_cards()
             .map(|hub| RemoteSide::new(hub, after.is_some(), wait))
     });
+    let (push, mut open_rx) = match push {
+        Some(CardsPush {
+            policy,
+            options,
+            open,
+        }) => (Some((policy, options)), Some(open)),
+        None => (None, None),
+    };
+    let fold = push
+        .as_ref()
+        .filter(|(_, o)| o.fold_launched == Some(true))
+        .map(|(_, o)| push_fold::LaunchFolds::new(host.this_machine().map(|m| m.node_id), &o.open));
     let mut client = CardsClient {
         cursor: after,
         bots: HashSet::new(),
+        policy: push.as_ref().map(|(p, _)| p.clone()),
+        held: push::HeldCards::default(),
+        local_sent: None,
+        known: push.and_then(|(_, o)| o.known),
+        fold,
+        answer_sent: Vec::new(),
+        whole_next: true,
     };
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+    client.refold(&host, remote.as_ref(), &tx, &sub_id);
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
     let _ = full.inner.send(Outgoing {
@@ -2892,8 +2963,19 @@ async fn cards(
         let mut remote_lag = false;
         if !lagged {
             let next_timer = remote.as_ref().and_then(RemoteSide::next_timer);
+            let held_until = client.held.deadline;
             let local = match remote.as_mut() {
-                None => Some(rx.recv().await),
+                None => tokio::select! {
+                    local = rx.recv() => Some(local),
+                    () = sleep_or_never(held_until) => {
+                        flush_push(&tx, &sub_id, &mut client, None);
+                        None
+                    }
+                    Some(open) = recv_or_never(&mut open_rx) => {
+                        client.set_open(&tx, &sub_id, &open);
+                        None
+                    }
+                },
                 // Unbiased: a steady local flood must not starve the remote receiver into its catch-up path
                 // (lane E P3 on 24168a6ca0). Order between sources is free; each source keeps its own.
                 Some(r) => tokio::select! {
@@ -2911,35 +2993,38 @@ async fn cards(
                         r.on_timer(&tx, &sub_id, &mut client);
                         None
                     }
+                    () = sleep_or_never(held_until) => {
+                        flush_push(&tx, &sub_id, &mut client, Some(r));
+                        None
+                    }
+                    Some(open) = recv_or_never(&mut open_rx) => {
+                        client.set_open(&tx, &sub_id, &open);
+                        None
+                    }
                 },
             };
             match local {
                 None => {}
                 Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
-                    send(
-                        &tx,
-                        HostFrame::CardChanged {
-                            sub_id: sub_id.clone(),
-                            card: Box::new(host.serve_card((*card).clone())),
-                        },
-                    );
+                    client.local_live(card.card_seq);
+                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()));
                 }
                 // The same card with host-derived state changed (unread after mark_read, fenced
                 // after a failed log write): re-sent once the subscriber has this version, never
                 // ahead of it.
                 Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
-                    send(
-                        &tx,
-                        HostFrame::CardChanged {
-                            sub_id: sub_id.clone(),
-                            card: Box::new(host.serve_card((*card).clone())),
-                        },
-                    );
+                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()));
                 }
                 Some(Ok(CardUpdate::Removed {
                     thread_id,
                     card_seq,
                 })) if seen.fresh(&thread_id, card_seq) => {
+                    client.local_live(card_seq);
+                    client.held.forget(&(None, thread_id.clone()));
+                    client.flush_held(&tx, &sub_id);
+                    if let Some(fold) = client.fold.as_mut() {
+                        fold.on_removed(&(None, thread_id.clone()));
+                    }
                     send(
                         &tx,
                         HostFrame::CardRemoved {
@@ -2949,8 +3034,11 @@ async fn cards(
                             card_seq,
                         },
                     );
+                    client.release_unfolded(&tx, &sub_id);
+                    client.send_folds(&tx, &sub_id);
                 }
                 Some(Ok(CardUpdate::BotChanged(bot))) => {
+                    client.flush_held(&tx, &sub_id);
                     client.bots.insert(bot.bot_id.clone());
                     send(
                         &tx,
@@ -2961,6 +3049,7 @@ async fn cards(
                     );
                 }
                 Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
+                    client.flush_held(&tx, &sub_id);
                     send(
                         &tx,
                         HostFrame::BotRemoved {
@@ -2984,6 +3073,9 @@ async fn cards(
             }
         }
         if lagged {
+            // The answer for the client's cursor covers what is held (and what was sent since it).
+            client.held.discard();
+            client.local_sent = None;
             tx.wait_drained().await;
             // A fresh receiver: the old one may have overflowed again while the queue drained,
             // which would send a second answer right after this one.
@@ -2992,8 +3084,12 @@ async fn cards(
                 r.rx = r.hub.subscribe();
             }
             seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+            client.refold(&host, remote.as_ref(), &tx, &sub_id);
             tx.burst_done();
         } else if remote_lag && let Some(r) = remote.as_mut() {
+            // the remote answer starts from the delivered marks, which count what is held: send it first
+            client.flush_held(&tx, &sub_id);
+            client.whole_next = true;
             // Behind on the remote source only (its receiver lagged, or a generation this subscription was never
             // answered for): answer the remote side from what this subscription already sent of each machine (its
             // delivered marks: nothing was dropped on the socket, so nothing is sent twice and no machine's seq goes
@@ -3010,10 +3106,12 @@ async fn cards(
                     cursor.remotes = r.delivered();
                     cursor
                 });
-            r.answer(&full, &sub_id, after.as_ref());
+            let sent = client.fold.is_some().then_some(&mut client.answer_sent);
+            r.answer(&full, &sub_id, after.as_ref(), None, sent);
             if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
                 r.caught_up(&full, &sub_id, &mut client);
             }
+            client.refold(&host, Some(&*r), &tx, &sub_id);
             tx.burst_done();
         }
     }
@@ -3080,7 +3178,14 @@ impl RemoteSide {
 
     /// The remote part of an answer for the client's cursor: per machine a machine-scoped reset when its entry
     /// cannot be served, then what changed after it (one range read per machine, copied under the hub's lock).
-    fn answer(&mut self, tx: &Tx, sub_id: &str, after: Option<&CardCursor>) {
+    fn answer(
+        &mut self,
+        tx: &Tx,
+        sub_id: &str,
+        after: Option<&CardCursor>,
+        known: Option<&goat2_contracts::KnownCards>,
+        mut sent: Option<&mut Vec<goat2_contracts::ThreadCard>>,
+    ) {
         let answer = self.hub.answer(after.map(|c| c.remotes.as_slice()));
         let had_entry =
             |node: &str| after.is_some_and(|c| c.remotes.iter().any(|r| r.node_id == node));
@@ -3100,6 +3205,11 @@ impl RemoteSide {
                 Some(reason) if self.may_reset => {
                     send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
                     for change in &m.changes {
+                        if let (Some(sent), CardChange::Changed(card)) =
+                            (sent.as_deref_mut(), change)
+                        {
+                            sent.push((**card).clone());
+                        }
                         send_remote_change(tx, sub_id, &m.machine, change);
                     }
                 }
@@ -3110,8 +3220,52 @@ impl RemoteSide {
                         .insert(m.cursor.node_id.clone(), reason);
                 }
                 _ => {
+                    // push/1 known cards of this machine's generation (only without a cursor)
+                    let held: HashMap<&ThreadId, u64> = known
+                        .filter(|_| after.is_none())
+                        .filter(|k| {
+                            k.remotes
+                                .iter()
+                                .any(|r| r.node_id == m.cursor.node_id && r.epoch == m.cursor.epoch)
+                        })
+                        .map(|k| {
+                            k.cards
+                                .iter()
+                                .filter(|c| c.node_id.as_deref() == Some(m.cursor.node_id.as_str()))
+                                .map(|c| (&c.thread_id, c.card_seq))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut present: HashSet<&ThreadId> = HashSet::new();
                     for change in &m.changes {
+                        if let (Some(sent), CardChange::Changed(card)) =
+                            (sent.as_deref_mut(), change)
+                        {
+                            sent.push((**card).clone());
+                        }
+                        if let CardChange::Changed(card) = change
+                            && !held.is_empty()
+                        {
+                            present.insert(&card.id);
+                            if held.get(&card.id) == Some(&card.card_seq) {
+                                continue;
+                            }
+                        }
                         send_remote_change(tx, sub_id, &m.machine, change);
+                    }
+                    let mut gone: Vec<&&ThreadId> =
+                        held.keys().filter(|id| !present.contains(**id)).collect();
+                    gone.sort();
+                    for thread_id in gone {
+                        send_remote_change(
+                            tx,
+                            sub_id,
+                            &m.machine,
+                            &CardChange::Removed {
+                                thread_id: (*thread_id).clone(),
+                                card_seq: m.cursor.card_seq,
+                            },
+                        );
                     }
                 }
             }
@@ -3167,6 +3321,7 @@ impl RemoteSide {
                     std::collections::btree_map::Entry::Vacant(e) => {
                         if may_reset {
                             new_to_client = true;
+                            client.machine_reset(tx, sub_id, &machine.node_id);
                             send_machine_reset(
                                 tx,
                                 sub_id,
@@ -3185,7 +3340,7 @@ impl RemoteSide {
                 };
                 for change in changes.iter() {
                     if change_seq(change) > m.delivered {
-                        send_remote_change(tx, sub_id, &machine, change);
+                        client.remote_change(tx, sub_id, &machine, change);
                     }
                 }
                 m.delivered = m.delivered.max(seq);
@@ -3219,6 +3374,7 @@ impl RemoteSide {
                     let node = machine.node_id.clone();
                     if self.may_reset {
                         // then a caught_up without its entry (lane C (a), 2026-11-30)
+                        client.machine_reset(tx, sub_id, &machine.node_id);
                         send_machine_reset(
                             tx,
                             sub_id,
@@ -3297,12 +3453,30 @@ impl RemoteSide {
     /// never got would make the recovery skip the very cards that were dropped. The recovery answer then sends the
     /// caught_up (lane C flake report on the_first_caught_up_waits_for_a_slow_machine_but_local_cards_do_not).
     fn caught_up(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        self.caught_up_with(tx, sub_id, client, false);
+    }
+
+    /// The caught_up that ends a push/1 flush: not sent when it would repeat the client's cursor.
+    fn caught_up_from_flush(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        self.caught_up_with(tx, sub_id, client, true);
+    }
+
+    fn caught_up_with(
+        &mut self,
+        tx: &Tx,
+        sub_id: &str,
+        client: &mut CardsClient,
+        from_flush: bool,
+    ) {
+        // every card the cursor below counts goes out first (push/1 holds card frames)
+        client.flush_held(tx, sub_id);
         if tx.behind() {
             return;
         }
         let Some(mut cursor) = self.local.clone() else {
             return;
         };
+        client.advance_local(&mut cursor);
         // machines that left before the first caught_up and have rejoined under a new generation since: the old
         // generation's cards must go too (review of e13fc1e2575, P2 3), so they start over below
         let left_early = std::mem::take(&mut self.left_early);
@@ -3318,25 +3492,39 @@ impl RemoteSide {
         cursor
             .remotes
             .retain(|r| !self.restart_after_first.contains_key(&r.node_id));
-        send(
-            tx,
-            HostFrame::CardsCaughtUp {
-                remotes_truncated: goat2_mesh::remote::truncated(
-                    self.machines
-                        .iter()
-                        .filter(|(node, _)| !self.restart_after_first.contains_key(*node))
-                        .map(|(node, m)| (node.as_str(), m.omitted)),
-                ),
-                sub_id: sub_id.to_owned(),
-                cursor: cursor.clone(),
-            },
-        );
-        if tx.behind() {
-            // dropped on the queue: the recovery answer sends it (with every card dropped before it)
-            self.left_early = left_early;
-            return;
+        let first = self.waiting.is_some();
+        // push/1: a later caught_up that would repeat the client's cursor is not sent
+        let wire = client.delta_from(&cursor, first, from_flush);
+        let sends = !matches!(wire, Some(None));
+        if sends {
+            let (wire_cursor, delta) = match wire {
+                Some(Some(moved)) => (moved, true),
+                _ => (cursor.clone(), false),
+            };
+            send(
+                tx,
+                HostFrame::CardsCaughtUp {
+                    remotes_truncated: goat2_mesh::remote::truncated(
+                        self.machines
+                            .iter()
+                            .filter(|(node, _)| !self.restart_after_first.contains_key(*node))
+                            .map(|(node, m)| (node.as_str(), m.omitted)),
+                    ),
+                    sub_id: sub_id.to_owned(),
+                    cursor: wire_cursor,
+                    delta,
+                },
+            );
+            if tx.behind() {
+                // dropped on the queue: the recovery answer sends it (with every card dropped before it)
+                self.left_early = left_early;
+                return;
+            }
         }
         client.cursor = Some(cursor);
+        if sends {
+            client.whole_next = false;
+        }
         self.waiting = None;
         self.later = None;
         self.may_reset = true;
@@ -3344,6 +3532,7 @@ impl RemoteSide {
         // (lane C (a))
         for (machine, epoch) in left_early {
             if !self.machines.contains_key(&machine.node_id) {
+                client.machine_reset(tx, sub_id, &machine.node_id);
                 send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
                 self.caught_up_soon();
             }
@@ -3356,9 +3545,13 @@ impl RemoteSide {
             let Some(m) = self.hub.answer_one(&node) else {
                 continue;
             };
+            client.machine_reset(tx, sub_id, &m.machine.node_id);
             send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
             for change in &m.changes {
                 send_remote_change(tx, sub_id, &m.machine, change);
+                if let (Some(fold), CardChange::Changed(card)) = (client.fold.as_mut(), change) {
+                    fold.note_sent(card);
+                }
             }
             self.machines.insert(
                 node,
@@ -3371,6 +3564,17 @@ impl RemoteSide {
             );
             self.caught_up_soon();
         }
+    }
+}
+
+/// The next frame on an optional channel; never when there is none or it closed.
+async fn recv_or_never<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
+    match rx {
+        Some(rx) => match rx.recv().await {
+            Some(v) => Some(v),
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
     }
 }
 
@@ -3440,6 +3644,305 @@ struct CardsClient {
     cursor: Option<CardCursor>,
     /// Bots the client may still show: every bot sent, less the removals that were queued.
     bots: HashSet<BotId>,
+    /// push/1: the connection's policy (None on a host without push/1 and on peer streams).
+    policy: Option<Arc<push::PushPolicy>>,
+    /// push/1: card frames held back under the policy.
+    held: push::HeldCards,
+    /// push/1 with coalescing on: every local change up to this cardSeq since the last answer went
+    /// out or is held, so a caught_up may carry it as the local cursor.
+    local_sent: Option<u64>,
+    /// push/1: the card versions a cursorless client holds (answered while it has no cursor).
+    known: Option<goat2_contracts::KnownCards>,
+    /// push/1 `foldLaunched`: which launched threads fold, what they were sent, their summaries.
+    fold: Option<push_fold::LaunchFolds>,
+    /// push/1 `foldLaunched`: the cards the last answer sent (or confirmed through `known`), the
+    /// only versions the fold may treat as the client's after it ([CardsClient::refold]).
+    answer_sent: Vec<goat2_contracts::ThreadCard>,
+    /// push/1: the next caught_up goes whole, never as a delta: an answer for the client's cursor (it may
+    /// have sent a cards_reset) or a machine-scoped reset came since the last one, so the client's cursor
+    /// may have dropped entries a delta would leave out (goat2_perf_mobile_fleet P2).
+    whole_next: bool,
+}
+
+/// push/1 on one cards subscription: the connection's policy and the subscription's options.
+struct CardsPush {
+    policy: Arc<push::PushPolicy>,
+    options: goat2_contracts::CardsOptions,
+    /// `set_cards_open` frames for this subscription.
+    open: mpsc::UnboundedReceiver<Vec<goat2_contracts::CardKey>>,
+}
+
+impl CardsClient {
+    fn coalescing(&self) -> bool {
+        self.policy.as_ref().is_some_and(|p| p.window().is_some())
+    }
+
+    /// A local change (card or removal) at this cardSeq went out or is held.
+    fn local_live(&mut self, card_seq: u64) {
+        if self.coalescing() {
+            self.local_sent = Some(self.local_sent.unwrap_or(0).max(card_seq));
+        }
+    }
+
+    /// The local part of a caught_up moves up to what went out live (push/1); never back.
+    fn advance_local(&self, cursor: &mut CardCursor) {
+        if let Some(seq) = self.local_sent {
+            cursor.card_seq = cursor.card_seq.max(seq);
+        }
+    }
+
+    /// One card frame: held under the policy, else sent now (after dropping an older held one).
+    fn card_frame(&mut self, tx: &Tx, sub_id: &str, card: goat2_contracts::ThreadCard) {
+        let key = push::key_of(&card);
+        if let Some(fold) = self.fold.as_mut() {
+            let focused = self.policy.as_ref().is_some_and(|p| p.focused(&key));
+            if fold.on_card(&card, focused) == push_fold::Verdict::Withhold {
+                return;
+            }
+        }
+        self.send_card(tx, sub_id, key, card);
+        self.release_unfolded(tx, sub_id);
+        // a summary waits for the flush only while cards are held (it follows them)
+        if !self.coalescing() || self.held.is_empty() {
+            self.send_folds(tx, sub_id);
+        }
+    }
+
+    /// A card frame past the fold: held under the policy, else sent now.
+    fn send_card(
+        &mut self,
+        tx: &Tx,
+        sub_id: &str,
+        key: push::CardKey,
+        card: goat2_contracts::ThreadCard,
+    ) {
+        match self
+            .policy
+            .as_ref()
+            .filter(|p| p.holds(&key))
+            .and_then(|p| p.window())
+        {
+            Some(window) => self.held.hold(card, window),
+            None => {
+                self.held.forget(&key);
+                send(
+                    tx,
+                    HostFrame::CardChanged {
+                        sub_id: sub_id.to_owned(),
+                        card: Box::new(card),
+                    },
+                );
+            }
+        }
+    }
+
+    /// A live remote change: a card as [CardsClient::card_frame]; a removal after what is held.
+    fn remote_change(
+        &mut self,
+        tx: &Tx,
+        sub_id: &str,
+        machine: &Arc<MachineRef>,
+        change: &CardChange,
+    ) {
+        match change {
+            CardChange::Changed(card) => self.card_frame(tx, sub_id, (**card).clone()),
+            CardChange::Removed { thread_id, .. } => {
+                let key = (Some(machine.node_id.clone()), thread_id.clone());
+                self.held.forget(&key);
+                self.flush_held(tx, sub_id);
+                send_remote_change(tx, sub_id, machine, change);
+                if let Some(fold) = self.fold.as_mut() {
+                    fold.on_removed(&key);
+                }
+                self.release_unfolded(tx, sub_id);
+                self.send_folds(tx, sub_id);
+            }
+        }
+    }
+
+    /// A machine-scoped reset is about to go out: what is held goes first, and the fold forgets
+    /// that machine's cards.
+    fn machine_reset(&mut self, tx: &Tx, sub_id: &str, node: &str) {
+        self.flush_held(tx, sub_id);
+        self.whole_next = true;
+        if let Some(fold) = self.fold.as_mut() {
+            fold.drop_machine(node);
+        }
+        self.release_unfolded(tx, sub_id);
+        self.send_folds(tx, sub_id);
+    }
+
+    /// Launched threads that just stopped being folded (their launcher snoozed, settled, removed, or an
+    /// answer started over) get the version the client lacks, through the same hold rules.
+    fn release_unfolded(&mut self, tx: &Tx, sub_id: &str) {
+        let Some(fold) = self.fold.as_mut() else {
+            return;
+        };
+        for card in fold.release() {
+            let key = push::key_of(&card);
+            self.send_card(tx, sub_id, key, card);
+        }
+    }
+
+    /// `launch_fold` for every launcher whose summary changed (after what is held).
+    fn send_folds(&mut self, tx: &Tx, sub_id: &str) {
+        let Some(fold) = self.fold.as_mut() else {
+            return;
+        };
+        let changed = fold.take_changed();
+        if changed.is_empty() {
+            return;
+        }
+        if !self.held.is_empty() {
+            self.held.flush(tx, sub_id);
+        }
+        for (launcher, summary) in changed {
+            send(
+                tx,
+                HostFrame::LaunchFold {
+                    sub_id: sub_id.to_owned(),
+                    launcher,
+                    summary,
+                },
+            );
+        }
+    }
+
+    /// After an answer: the fold starts over from every card the client now holds.
+    fn refold(
+        &mut self,
+        host: &Arc<dyn WsHost>,
+        remote: Option<&RemoteSide>,
+        tx: &Tx,
+        sub_id: &str,
+    ) {
+        let sent = std::mem::take(&mut self.answer_sent);
+        let Some(fold) = self.fold.as_mut() else {
+            return;
+        };
+        let mut all: Vec<goat2_contracts::ThreadCard> = host
+            .store()
+            .cards_after(None)
+            .cards
+            .into_iter()
+            .map(|card| host.serve_card(card))
+            .collect();
+        if let Some(r) = remote {
+            for m in r.hub.answer(None).machines {
+                if !r.machines.contains_key(&m.cursor.node_id) {
+                    continue;
+                }
+                for change in m.changes {
+                    if let CardChange::Changed(card) = change {
+                        all.push((*card).clone());
+                    }
+                }
+            }
+        }
+        fold.reset(all.iter(), &sent);
+        self.release_unfolded(tx, sub_id);
+        self.send_folds(tx, sub_id);
+    }
+
+    /// `set_cards_open`: threads that stop being folded get their newest version now.
+    fn set_open(&mut self, tx: &Tx, sub_id: &str, open: &[goat2_contracts::CardKey]) {
+        let Some(fold) = self.fold.as_mut() else {
+            error(
+                tx,
+                Some(sub_id.to_owned()),
+                None,
+                "bad_frame",
+                "set_cards_open needs foldLaunched",
+            );
+            return;
+        };
+        for card in fold.set_open(open) {
+            let key = push::key_of(&card);
+            self.send_card(tx, sub_id, key, card);
+        }
+        self.send_folds(tx, sub_id);
+    }
+
+    /// Send what is held before any other frame of the subscription.
+    fn flush_held(&mut self, tx: &Tx, sub_id: &str) {
+        if !self.held.is_empty() {
+            self.held.flush(tx, sub_id);
+        }
+    }
+
+    /// How a later caught_up goes out under push/1. None: whole, as without push/1. Some(None):
+    /// not at all (a flush's caught_up that would repeat the client's cursor). Some(Some(c)): as
+    /// a delta, `c.remotes` only the entries that moved. Never for the first caught_up, nor when
+    /// a machine left the cursor or the local epoch changed.
+    fn delta_from(
+        &self,
+        cursor: &CardCursor,
+        first: bool,
+        from_flush: bool,
+    ) -> Option<Option<CardCursor>> {
+        if first || self.whole_next || !self.coalescing() {
+            return None;
+        }
+        let prev = self.cursor.as_ref()?;
+        if prev == cursor {
+            return from_flush.then_some(None);
+        }
+        if prev.epoch != cursor.epoch
+            || prev
+                .remotes
+                .iter()
+                .any(|p| !cursor.remotes.iter().any(|c| c.node_id == p.node_id))
+        {
+            return None;
+        }
+        Some(Some(CardCursor {
+            epoch: cursor.epoch.clone(),
+            card_seq: cursor.card_seq,
+            remotes: cursor
+                .remotes
+                .iter()
+                .filter(|c| !prev.remotes.contains(c))
+                .cloned()
+                .collect(),
+        }))
+    }
+}
+
+/// push/1: the held cards go out, then one caught_up that carries them (when it moves the cursor).
+fn flush_push(tx: &Tx, sub_id: &str, client: &mut CardsClient, remote: Option<&mut RemoteSide>) {
+    client.flush_held(tx, sub_id);
+    client.send_folds(tx, sub_id);
+    match remote {
+        Some(r) => {
+            if r.waiting.is_none() {
+                r.caught_up_from_flush(tx, sub_id, client);
+            }
+        }
+        None => {
+            if tx.behind() {
+                return;
+            }
+            let Some(prev) = client.cursor.clone() else {
+                return;
+            };
+            let mut next = prev.clone();
+            client.advance_local(&mut next);
+            if next != prev {
+                send(
+                    tx,
+                    HostFrame::CardsCaughtUp {
+                        remotes_truncated: Vec::new(),
+                        sub_id: sub_id.to_owned(),
+                        cursor: next.clone(),
+                        delta: false,
+                    },
+                );
+                if !tx.behind() {
+                    client.cursor = Some(next);
+                }
+            }
+        }
+    }
 }
 
 /// The answer for the client's cursor: what a new subscription gets, and what a subscription gets
@@ -3459,6 +3962,7 @@ fn cards_answer(
     mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
     let read = host.store().cards_after(client.cursor.as_ref());
+    client.whole_next = true;
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
         (None, Some(cursor)) => cursor.card_seq,
         _ => 0,
@@ -3474,16 +3978,61 @@ fn cards_answer(
             },
         );
     }
+    // push/1 known cards: a client without a cursor names what it holds; same epoch and cardSeq is
+    // not sent again, and a listed card the store no longer has is removed.
+    let known = client
+        .cursor
+        .is_none()
+        .then(|| client.known.clone())
+        .flatten();
+    let known_local: HashMap<ThreadId, u64> = known
+        .as_ref()
+        .filter(|k| k.epoch == read.cursor.epoch)
+        .map(|k| {
+            k.cards
+                .iter()
+                .filter(|c| c.node_id.is_none())
+                .map(|c| (c.thread_id.clone(), c.card_seq))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut present: HashSet<ThreadId> = HashSet::new();
     for card in read.cards {
+        if !known_local.is_empty() {
+            present.insert(card.id.clone());
+        }
         if seen.fresh(&card.id, card.card_seq) {
+            let card = host.serve_card(card);
+            if client.fold.is_some() {
+                client.answer_sent.push(card.clone());
+            }
+            if known_local.get(&card.id) == Some(&card.card_seq) {
+                continue;
+            }
             send(
                 tx,
                 HostFrame::CardChanged {
                     sub_id: sub_id.to_owned(),
-                    card: Box::new(host.serve_card(card)),
+                    card: Box::new(card),
                 },
             );
         }
+    }
+    let mut gone_known: Vec<&ThreadId> = known_local
+        .keys()
+        .filter(|id| !present.contains(*id))
+        .collect();
+    gone_known.sort();
+    for thread_id in gone_known {
+        send(
+            tx,
+            HostFrame::CardRemoved {
+                machine: None,
+                sub_id: sub_id.to_owned(),
+                thread_id: thread_id.clone(),
+                card_seq: read.cursor.card_seq,
+            },
+        );
     }
     // The store answers only cards changed after the cursor. A fenced thread's card at or below
     // it is in the client's cache without its fence (a fence moves no cardSeq): send it now, same
@@ -3512,7 +4061,8 @@ fn cards_answer(
         }
     }
     if let Some(r) = remote.as_deref_mut() {
-        r.answer(tx, sub_id, client.cursor.as_ref());
+        let sent = client.fold.is_some().then_some(&mut client.answer_sent);
+        r.answer(tx, sub_id, client.cursor.as_ref(), known.as_ref(), sent);
     }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
@@ -3551,6 +4101,7 @@ fn cards_answer(
                     remotes_truncated: Vec::new(),
                     sub_id: sub_id.to_owned(),
                     cursor: read.cursor.clone(),
+                    delta: false,
                 },
             );
             client.cursor = Some(read.cursor);
@@ -4998,6 +5549,9 @@ mod tests {
     }
     mod phones_feed {
         include!("phones_feed_tests.rs");
+    }
+    mod push_budget {
+        include!("push_tests.rs");
     }
     use super::*;
 

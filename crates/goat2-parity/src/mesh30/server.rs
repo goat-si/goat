@@ -453,6 +453,7 @@ pub fn answer_frames(sub_id: &str, answer: &super::world::Answer) -> Vec<HostFra
         remotes_truncated: Vec::new(),
         sub_id: sub_id.to_owned(),
         cursor: answer.cursor.clone(),
+        delta: false,
     });
     frames
 }
@@ -641,6 +642,7 @@ fn handle_text(
             include_remote: _,
             sub_id,
             after,
+            ..
         } => {
             if let Some((old, state)) = subs.remove(&sub_id) {
                 // Frames the old subscription already queued are dropped unsent, never delivered late.

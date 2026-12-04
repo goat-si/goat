@@ -1517,7 +1517,7 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             let (host, sub_tx, id) = (app.host.clone(), tx.for_subscription(), sub_id.clone());
                             let live = sub_tx.live.clone();
                             // includeRemote is forced off: a peer gets this host's own cards only
-                            let handle = tokio::spawn(async move { cards(host, sub_tx, id, after, None).await });
+                            let handle = tokio::spawn(async move { cards(host, sub_tx, id, after, None, None).await });
                             subs.insert(sub_id, super::Sub::new(handle, None, live));
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
