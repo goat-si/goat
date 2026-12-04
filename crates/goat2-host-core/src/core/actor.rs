@@ -12542,6 +12542,124 @@ kind: project
         }
     }
 
+    /// P0-01.8, ACP review R1 P3: a refusal for the turn's own memory is resent without it on
+    /// the same session, through the ungated start_turn. An engine that passes that turn through
+    /// the session's own gate (ACP's first prompt carrying the preamble, the SDK helper's and
+    /// Pi's turn starts) refuses the resend too when memory went off in between: the session's
+    /// memory is then withdrawn, so the run ends unsent, its inputs go back to the queue and
+    /// run on a fresh session without memory (never the generic declined-resend hold).
+    #[tokio::test]
+    async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(&mem_root).unwrap();
+        std::fs::write(
+            mem_root.join("USER.md"),
+            "- Prefers Rust and strict gates.\n",
+        )
+        .unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        fake.ungated_turns_use_the_session_gate();
+        // The first (gated) turn start is refused for its own memory only.
+        fake.refuse_next_gated_turn();
+        let resend_hold = fake.hold_ungated_turns();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+        let created = host
+            .command(ClientFrame::StartThread {
+                context_records: None,
+                interaction_mode: None,
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "resend-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Resend refused".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = created.thread_id.unwrap();
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: "resend-in-1".into(),
+            thread_id: tid.clone(),
+            text: "hello".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.ungated_turns_held() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the resend without the turn's memory reached the engine");
+        // The person turns memory off while the engine holds the resend before its session gate.
+        let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r",
+            "clientRequestId": "resend-memory-off",
+            "memoryEnabled": false
+        }))
+        .unwrap();
+        host.command(memory_off).await.unwrap();
+        resend_hold.release();
+        let ran = tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            ran.is_ok(),
+            "the inputs never ran on a fresh session: {:?}",
+            fake.calls()
+        );
+        assert_eq!(
+            fake.refused_sends(),
+            2,
+            "the turn's refusal and the resend's"
+        );
+        assert_turn_on_a_fresh_session_without_memory(&fake, &tid);
+        host.shutdown().await;
+    }
+
     /// P0-01.8 (coordinator decision 2026-12-04): the thread's only turn went out on a second
     /// engine session, started after the first one (which carried `<goat_memory>`) was shut
     /// down, resuming the same conversation without that memory.

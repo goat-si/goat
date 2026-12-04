@@ -441,4 +441,38 @@ mod tests {
         );
         assert_eq!(read_line(&mut read).await, None);
     }
+
+    /// Review R1 P3: once the writer begins a gated line the agent may read it, so a caller
+    /// whose deadline passes mid-write keeps its `$/cancel_request` (the agent saw that id).
+    #[tokio::test]
+    async fn a_cancel_for_a_gated_line_already_being_written_goes_out() {
+        use tokio::io::AsyncReadExt;
+        // A pipe shorter than the line: its write is still under way while the agent reads
+        // the first bytes.
+        let (stdin, mut agent) = tokio::io::duplex(64);
+        let gated = Arc::new(GatedRequests::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(write_lines(stdin, rx, Arc::clone(&gated), None));
+        let mut sink = Box::pin(sink(tx, Arc::clone(&gated)));
+        let allow = Arc::new(Semaphore::new(1));
+        let verdict = gated.register("\"g\"".into(), gate(&allow, false));
+        let long = serde_json::json!({
+            "jsonrpc": "2.0", "id": "g", "method": "session/prompt",
+            "params": {"text": "x".repeat(4096)}
+        })
+        .to_string();
+        sink.send(long).await.unwrap();
+        let mut first = [0u8; 16];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(10), agent.read(&mut first))
+            .await
+            .expect("the writer began the gated line in time")
+            .unwrap();
+        assert!(read > 0, "the writer began the gated line");
+        // The caller's deadline passes mid-write and the library cancels the request.
+        drop(verdict);
+        assert!(
+            matches!(gated.classify(&cancel("g")), Line::Plain),
+            "the agent is reading the request: its cancel must go out"
+        );
+    }
 }
