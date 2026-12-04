@@ -106,6 +106,28 @@ it.each([
   },
 );
 
+it("opened offline before Home ever read the work list, the chat keeps the work card so it is not lost from both (S2b P2-2)", async () => {
+  setupTaskNavigation();
+  screenSession.supportsTaskThreads = true;
+  Object.assign(screenSession, { homeConnected: false, homeListsWork: false, availability: "home_offline" });
+  screenSession.rows = [card({ kind: "none", label: "Unavailable" })];
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(cardButton(view.container)).toBeDefined();
+    // Home gets nothing to list it from, so the chat is its one place.
+    expect(screenSession.chatTasks).toEqual([]);
+    // Once a list is known (connected, or read before a drop), Home lists it and the chat drops it.
+    Object.assign(screenSession, { homeConnected: true, homeListsWork: true, availability: "ready" });
+    await view.rerender(<GoatBotScreen visible />);
+    expect(cardButton(view.container)).toBeUndefined();
+    expect(screenSession.chatTasks.map((task) => task.key)).toEqual(["task-1"]);
+  } finally {
+    await view.unmount();
+    setupTaskNavigation();
+    screenSession.availability = "ready";
+  }
+});
+
 it("offline, a card without Open task still opens its reachable work thread", async () => {
   setupTaskNavigation();
   remote.connected = ["remote"];

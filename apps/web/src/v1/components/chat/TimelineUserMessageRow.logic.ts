@@ -5,10 +5,13 @@ import {
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkEnableOrderedListNumbers,
 } from "@goat/shared/markdownPipeline";
+import { remarkLinkFileMentions } from "../../seam/goat2/timeline/messageFileMentions";
 
+// GOAT 2: a bare `@path` file mention links to the file like a composer-picked one (messageFileMentions.ts).
 export const USER_MESSAGE_REMARK_PLUGINS = [
   ...CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkEnableOrderedListNumbers,
+  remarkLinkFileMentions,
 ];
 
 export function resolvePreviewAnnotationImage(input: {
