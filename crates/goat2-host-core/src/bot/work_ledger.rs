@@ -161,6 +161,10 @@ pub struct RunWatch {
     /// (the run before it ended then): a report tied to the run by time alone does not count.
     #[serde(default = "exact_by_default")]
     pub start_exact: bool,
+    /// When the worker's next run started (set once one did): a report tied to this run by
+    /// time alone must be older than that, or it is the later run's.
+    #[serde(default)]
+    pub until_ms: Option<i64>,
 }
 
 fn exact_by_default() -> bool {
@@ -362,9 +366,49 @@ impl WorkLedger {
     }
 
     pub fn entry_for_thread(&self, thread: &ThreadId) -> Option<&WorkEntry> {
-        self.entries
-            .iter()
-            .find(|e| e.thread_id.as_ref() == Some(thread))
+        self.index_of(thread).map(|i| &self.entries[i])
+    }
+
+    /// The thread's queued or running entry (at most one per thread).
+    fn live_index(&self, thread: &ThreadId) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            e.thread_id.as_ref() == Some(thread)
+                && matches!(e.state, WorkState::Queued | WorkState::Running)
+        })
+    }
+
+    /// The thread's live entry, else its newest ended one. A worker can hold several ended
+    /// entries, one per run that still waits for its report ([Self::record_ended]).
+    fn index_of(&self, thread: &ThreadId) -> Option<usize> {
+        self.live_index(thread).or_else(|| {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.thread_id.as_ref() == Some(thread))
+                .max_by_key(|(_, e)| e.seq)
+                .map(|(i, _)| i)
+        })
+    }
+
+    /// Whether the thread has a queued or running entry.
+    pub fn has_live(&self, thread: &ThreadId) -> bool {
+        self.live_index(thread).is_some()
+    }
+
+    /// A run of the worker started at `started_at_ms`: every earlier run of it that still
+    /// waits for its report is bounded there ([RunWatch::until_ms]).
+    pub fn bound_older_runs(&mut self, thread: &ThreadId, started_at_ms: i64) {
+        for e in &mut self.entries {
+            if e.thread_id.as_ref() != Some(thread) || e.state != WorkState::Ended {
+                continue;
+            }
+            if let Some(run) = &mut e.run
+                && run.until_ms.is_none()
+                && run.started_at_ms.is_none_or(|s| s < started_at_ms)
+            {
+                run.until_ms = Some(started_at_ms);
+            }
+        }
     }
 
     /// Until when the person's stop blocks this key (None = not blocked at `now_ms`).
@@ -562,18 +606,31 @@ impl WorkLedger {
         target_machine: Option<String>,
         now_ms: i64,
     ) -> Observed {
-        if let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.thread_id.as_ref() == Some(thread))
-        {
-            if e.state != WorkState::Running {
-                e.state = WorkState::Running;
-                e.ended_at_ms = None;
-                e.silent_alerted = false;
-                e.stall_alerted = false;
-                e.last_progress_at_ms = now_ms;
-            }
+        if let Some(i) = self.live_index(thread) {
+            self.entries[i].state = WorkState::Running;
+            return Observed::Known;
+        }
+        if let Some(i) = self.index_of(thread) {
+            // The worker runs again. Its earlier runs that still wait for their reports keep
+            // their own entries; this run gets a new one (a continuation: no fan-out count).
+            let before = self.entries[i].clone();
+            let seq = self.next_seq();
+            self.entries.push(WorkEntry {
+                seq,
+                state: WorkState::Running,
+                requested_at_ms: now_ms,
+                started_at_ms: Some(now_ms),
+                last_progress_at_ms: now_ms,
+                ended_at_ms: None,
+                stall_alerted: false,
+                silent_alerted: false,
+                asks: BTreeMap::new(),
+                run: None,
+                last_card_seq: 0,
+                report_checked_seq: 0,
+                notes: Vec::new(),
+                ..before
+            });
             return Observed::Known;
         }
         let key = normalize_work_key(work_key);
@@ -630,13 +687,10 @@ impl WorkLedger {
     /// its report search from scratch: the launcher lines searched for the run before may hold
     /// this run's report.
     pub fn set_run(&mut self, thread: &ThreadId, run: RunWatch) -> bool {
-        let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.thread_id.as_ref() == Some(thread))
-        else {
+        let Some(i) = self.live_index(thread) else {
             return false;
         };
+        let e = &mut self.entries[i];
         if e.run.as_ref() == Some(&run) {
             return false;
         }
@@ -649,13 +703,10 @@ impl WorkLedger {
 
     /// A card version of a tracked worker: true when it is newer than the last one seen.
     pub fn note_card(&mut self, thread: &ThreadId, card_seq: u64) -> bool {
-        let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.thread_id.as_ref() == Some(thread))
-        else {
+        let Some(i) = self.live_index(thread) else {
             return false;
         };
+        let e = &mut self.entries[i];
         if card_seq <= e.last_card_seq {
             return false;
         }
@@ -687,8 +738,9 @@ impl WorkLedger {
         self.ended_runs.drain(..over);
     }
 
-    /// A worker run that started and ended while the supervisor was not looking (stream lag)
-    /// and whose report is missing: tracked as ended, so the silent-death grace applies.
+    /// A worker run that ended unseen (stream lag) or after another run of the same worker, and
+    /// whose report is missing: its own ended entry (keyed by thread and run), so the
+    /// silent-death grace applies to it until its report or its alert.
     pub fn record_ended(
         &mut self,
         bot: &BotId,
@@ -697,7 +749,10 @@ impl WorkLedger {
         run: RunWatch,
         ended_at_ms: i64,
     ) {
-        if self.entry_for_thread(thread).is_some() {
+        if self.entries.iter().any(|e| {
+            e.thread_id.as_ref() == Some(thread)
+                && e.run.as_ref().is_some_and(|r| r.run_id == run.run_id)
+        }) {
             return;
         }
         let seq = self.next_seq();
@@ -725,12 +780,20 @@ impl WorkLedger {
     }
 
     pub fn set_report_checked(&mut self, thread: &ThreadId, seq: u64) {
-        if let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.thread_id.as_ref() == Some(thread))
-        {
+        if let Some(i) = self.index_of(thread) {
+            let e = &mut self.entries[i];
             e.report_checked_seq = e.report_checked_seq.max(seq);
+        }
+    }
+
+    /// An ended entry (by its seq) was checked for its report: done when `reported`, else
+    /// searched up to `scanned`.
+    pub fn settle_ended(&mut self, seq: u64, reported: bool, scanned: u64) {
+        if reported {
+            self.entries
+                .retain(|e| !(e.seq == seq && e.state == WorkState::Ended));
+        } else if let Some(e) = self.entries.iter_mut().find(|e| e.seq == seq) {
+            e.report_checked_seq = e.report_checked_seq.max(scanned);
         }
     }
 
@@ -751,13 +814,10 @@ impl WorkLedger {
     /// Set the worker's open asks to `open`: new ones start their clock at `now_ms`, closed
     /// ones are dropped. Returns whether anything changed.
     pub fn sync_asks(&mut self, thread: &ThreadId, open: &[String], now_ms: i64) -> bool {
-        let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.thread_id.as_ref() == Some(thread))
-        else {
+        let Some(i) = self.live_index(thread) else {
             return false;
         };
+        let e = &mut self.entries[i];
         let before = e.asks.len();
         e.asks.retain(|id, _| open.contains(id));
         let mut changed = e.asks.len() != before;
@@ -780,10 +840,7 @@ impl WorkLedger {
     /// leaves the ledger. Otherwise it waits for the report ([Self::reported]) until the
     /// watchdog's silent-death grace runs out. Either way its lane is free.
     pub fn ended(&mut self, thread: &ThreadId, reported: bool, now_ms: i64) -> Option<Promotion> {
-        let i = self
-            .entries
-            .iter()
-            .position(|e| e.thread_id.as_ref() == Some(thread))?;
+        let i = self.live_index(thread)?;
         let bot = self.entries[i].bot_id.clone();
         let held_lane = self.entries[i].state == WorkState::Running;
         if reported {
@@ -801,11 +858,15 @@ impl WorkLedger {
         }
     }
 
-    /// The ended worker's report reached the bot.
-    pub fn reported(&mut self, thread: &ThreadId) -> bool {
+    /// The report of the worker's run `run_id` (None: a run the ledger never knew the id of)
+    /// reached the bot: that run's ended entry is done; other runs still wait for theirs.
+    pub fn reported(&mut self, thread: &ThreadId, run_id: Option<&str>) -> bool {
         let before = self.entries.len();
-        self.entries
-            .retain(|e| !(e.thread_id.as_ref() == Some(thread) && e.state == WorkState::Ended));
+        self.entries.retain(|e| {
+            !(e.thread_id.as_ref() == Some(thread)
+                && e.state == WorkState::Ended
+                && e.run.as_ref().map(|r| r.run_id.as_str()) == run_id)
+        });
         self.entries.len() != before
     }
 

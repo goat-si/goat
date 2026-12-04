@@ -391,6 +391,7 @@ fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
         run_id,
         start_exact: started_at_ms.is_some(),
         started_at_ms,
+        until_ms: None,
     })
 }
 
@@ -401,19 +402,23 @@ fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
 /// <status>` ([crate::mcp::remote_dispatch::frame_remote_report_block]); the summary below it
 /// is quoted, so it cannot start a header line. An `origin.report` names no run: it is tied to
 /// `run` only by its time, so it counts only when the run's start is exact
-/// ([work_ledger::RunWatch::start_exact]); with an inferred start only the run-id wake does.
+/// ([work_ledger::RunWatch::start_exact]) and it was written (`at_ms`) before the worker's next
+/// run started ([work_ledger::RunWatch::until_ms]); otherwise only the run-id wake does.
 pub(crate) fn is_final_report(
     a: &goat2_contracts::InputAccepted,
     run: Option<&work_ledger::RunWatch>,
+    at_ms: Option<i64>,
 ) -> bool {
     if let Some(rest) = a.client_request_id.strip_prefix("local-complete:") {
         return run.is_some_and(|r| rest.ends_with(&format!(":{}", r.run_id)));
     }
-    run.is_none_or(|r| r.start_exact)
-        && a.text.lines().any(|line| {
-            line.starts_with("Report")
-                && (line.contains("]: completed") || line.contains("]: failed"))
-        })
+    run.is_none_or(|r| {
+        r.start_exact
+            && r.until_ms
+                .is_none_or(|until| at_ms.is_some_and(|at| at < until))
+    }) && a.text.lines().any(|line| {
+        line.starts_with("Report") && (line.contains("]: completed") || line.contains("]: failed"))
+    })
 }
 
 /// Whether the bot has the worker's result. A registered child (`parent`) is off the parent's
@@ -462,7 +467,7 @@ fn report_seen(
             }
             if let LogEvent::InputAccepted(a) = &line.event
                 && matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id)
-                && is_final_report(a, run)
+                && is_final_report(a, run, rfc3339_ms(&line.at))
             {
                 return (true, newest);
             }
@@ -596,7 +601,13 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         if let Some(run) = run_of(card) {
             // The run a launched worker's report must belong to (from the card, so a report
             // written before this card was processed still counts).
-            structural |= work_ledger::with(host, |l| l.set_run(thread, run));
+            let start = run.started_at_ms;
+            structural |= work_ledger::with(host, |l| {
+                if let Some(start) = start {
+                    l.bound_older_runs(thread, start);
+                }
+                l.set_run(thread, run)
+            });
         }
     } else if tracked == Some(WorkState::Running) {
         structural = true;
@@ -817,6 +828,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
                 run_id: e.run_id.clone(),
                 started_at_ms: e.started_at_ms,
                 start_exact: e.start_exact,
+                until_ms: None,
             };
             let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
             (watch, reported, scanned)
@@ -824,6 +836,10 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
     work_ledger::with(host, |l| {
         for e in &fresh {
             l.remember_run_end(&card.id, &e.run_id);
+            // Each later run bounds the earlier ones still waiting for their reports.
+            if let Some(start) = e.started_at_ms {
+                l.bound_older_runs(&card.id, start);
+            }
             if e.by_person {
                 for p in l.stop_by_person(&bot, &card.title, Some(&card.id), e.at_ms) {
                     enqueue_promotion(l, p, now_ms);
@@ -831,9 +847,9 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
             }
         }
         if let Some((watch, reported, scanned)) = judged {
-            if l.entry_for_thread(&card.id).is_some() {
-                // A tracked worker: this run's end decides its entry (lane freed, done or
-                // waiting for its report).
+            if l.has_live(&card.id) {
+                // A tracked running worker: this run's end decides its live entry (lane freed,
+                // done or waiting for its report). Earlier runs' ended entries stay as they are.
                 l.set_run(&card.id, watch);
                 l.set_report_checked(&card.id, scanned);
                 if let Some(p) = l.ended(&card.id, reported, now_ms) {
@@ -901,7 +917,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     if work_ledger::with(host, |l| l.catch_up_retry) {
         reconcile(host, now_ms);
     }
-    type Pending = (ThreadId, Option<work_ledger::RunWatch>, u64);
+    type Pending = (u64, ThreadId, Option<work_ledger::RunWatch>, u64);
     let ended: Vec<Pending> = work_ledger::with(host, |l| {
         l.entries
             .iter()
@@ -909,11 +925,12 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
             .filter_map(|e| {
                 e.thread_id
                     .clone()
-                    .map(|t| (t, e.run.clone(), e.report_checked_seq))
+                    .map(|t| (e.seq, t, e.run.clone(), e.report_checked_seq))
             })
             .collect()
     });
-    for (thread, run, checked) in ended {
+    // Each ended run is settled by its own report (a later run's report does not settle it).
+    for (seq, thread, run, checked) in ended {
         let Some(card) = host.store().card(&thread) else {
             continue;
         };
@@ -921,13 +938,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
             continue;
         };
         let (reported, scanned) = report_seen(host, &parent, &card, run.as_ref(), checked);
-        work_ledger::with(host, |l| {
-            if reported {
-                l.reported(&thread);
-            } else {
-                l.set_report_checked(&thread, scanned);
-            }
-        });
+        work_ledger::with(host, |l| l.settle_ended(seq, reported, scanned));
     }
     let alerts = work_ledger::with(host, |l| {
         let alerts = scan(l, now_ms);

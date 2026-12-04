@@ -318,14 +318,29 @@ fn a_worker_that_ends_without_its_report_is_a_silent_death_after_the_grace() {
     // A report inside the grace: no alert.
     started(&mut l, "b", "w2", "t2", T0);
     l.ended(&thread("t2"), false, T0 + MIN);
-    assert!(l.reported(&thread("t2")));
+    assert!(l.reported(&thread("t2"), None));
     assert!(scan(&mut l, T0 + HOUR).is_empty());
-    // A worker that runs again is alive.
+    // A worker that runs again: the new run is alive (its own entry), and the earlier run's
+    // missing report is still due.
     started(&mut l, "b", "w3", "t3", T0);
     l.ended(&thread("t3"), false, T0 + MIN);
     l.observe_worker(&bot("b"), "w3", &thread("t3"), None, T0 + 2 * MIN);
-    assert_eq!(l.entries[0].state, WorkState::Running);
-    assert!(scan(&mut l, T0 + 5 * MIN).is_empty());
+    assert_eq!(
+        l.entry_for_thread(&thread("t3")).map(|e| e.state),
+        Some(WorkState::Running)
+    );
+    assert_eq!(l.running(&bot("b")), 1);
+    let alerts = scan(&mut l, T0 + 5 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, ended_at_ms, .. }]
+            if thread_id == &thread("t3") && *ended_at_ms == T0 + MIN),
+        "{alerts:?}"
+    );
+    assert_eq!(
+        l.entry_for_thread(&thread("t3")).map(|e| e.state),
+        Some(WorkState::Running),
+        "the new run is still watched"
+    );
 }
 
 #[test]
@@ -1363,6 +1378,7 @@ fn a_new_run_searches_for_its_report_from_scratch() {
         run_id: id.into(),
         started_at_ms: Some(T0),
         start_exact: true,
+        until_ms: None,
     };
     assert!(l.set_run(&thread("t1"), run("r1")));
     l.set_report_checked(&thread("t1"), 500);
@@ -1694,23 +1710,44 @@ async fn an_inferred_start_takes_only_the_run_id_wake_as_the_report() {
         run_id: run.into(),
         started_at_ms: Some(T0),
         start_exact: exact,
+        until_ms: None,
     };
     assert!(watchdog::is_final_report(
         agent,
-        Some(&watch("run-x", true))
+        Some(&watch("run-x", true)),
+        Some(T0)
     ));
     assert!(
-        !watchdog::is_final_report(agent, Some(&watch("run-x", false))),
+        !watchdog::is_final_report(agent, Some(&watch("run-x", false)), Some(T0)),
         "a timed report is not tied to a run whose start is a guess"
     );
     assert!(watchdog::is_final_report(
         wake,
-        Some(&watch("run-x", false))
+        Some(&watch("run-x", false)),
+        Some(T0)
     ));
     assert!(!watchdog::is_final_report(
         wake,
-        Some(&watch("run-y", true))
+        Some(&watch("run-y", true)),
+        Some(T0)
     ));
+    // A report written once the worker's next run had started is that run's.
+    let mut bounded = watch("run-x", true);
+    bounded.until_ms = Some(T0 + 10);
+    assert!(watchdog::is_final_report(
+        agent,
+        Some(&bounded),
+        Some(T0 + 9)
+    ));
+    assert!(!watchdog::is_final_report(
+        agent,
+        Some(&bounded),
+        Some(T0 + 10)
+    ));
+    assert!(
+        watchdog::is_final_report(wake, Some(&bounded), Some(T0 + 99)),
+        "run-id wake"
+    );
     host.shutdown().await;
 }
 
@@ -1836,5 +1873,91 @@ async fn a_stopped_run_behind_an_ended_runs_idle_card_is_kept_live_and_on_reconc
         2,
         "{alerts:?}"
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn each_run_waits_for_its_own_report() {
+    use crate::api::OriginReportStatus::Completed;
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let pending = |host: &Host, t: &ThreadId| {
+        work_ledger::with(host, |l| {
+            let mut runs: Vec<String> = l
+                .entries
+                .iter()
+                .filter(|e| e.thread_id.as_ref() == Some(t) && e.state == WorkState::Ended)
+                .filter_map(|e| e.run.as_ref().map(|r| r.run_id.clone()))
+                .collect();
+            runs.sort();
+            runs
+        })
+    };
+    // Two launched workers; run 1 of each ends without a report (watched during its grace).
+    let (bot_thread, a) = launched(&host, "Reported later");
+    let (_, b) = launched(&host, "Never reported");
+    for card in [&a, &b] {
+        watchdog::observe(&host, &running_since_now(card, "run-1"), now);
+        tick_ms().await;
+        whole_run(
+            &host,
+            &card.id,
+            "run-1",
+            finished("run-1", RunOutcome::Completed, false),
+        );
+        watchdog::observe(&host, &host.store().card(&card.id).unwrap(), now + 1);
+        assert_eq!(pending(&host, &card.id), ["run-1"]);
+        tick_ms().await;
+    }
+    // Inside the grace and a forwarder gap: A's run 2 runs and reports; B's run 2 runs and
+    // does not. One idle card each.
+    started_line(&host, &a.id, "run-2");
+    child_report(&host, &bot_thread, &a.id, Completed, None).await;
+    host.append(
+        &a.id,
+        vec![LogEvent::RunFinished(finished(
+            "run-2",
+            RunOutcome::Completed,
+            false,
+        ))],
+    )
+    .unwrap();
+    whole_run(
+        &host,
+        &b.id,
+        "run-2",
+        finished("run-2", RunOutcome::Completed, false),
+    );
+    for card in [&a, &b] {
+        watchdog::observe(&host, &host.store().card(&card.id).unwrap(), now + 2);
+    }
+    assert_eq!(
+        pending(&host, &a.id),
+        ["run-1"],
+        "run 2's report is not run 1's"
+    );
+    assert_eq!(pending(&host, &b.id), ["run-1", "run-2"]);
+    // A late report for B now: it is run 2's (written after run 2 started), not run 1's.
+    child_report(&host, &bot_thread, &b.id, Completed, None).await;
+    assert!(
+        watchdog::tick(&host, now + 3).is_empty(),
+        "inside the grace"
+    );
+    assert_eq!(pending(&host, &b.id), ["run-1"]);
+    let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
+    let mut dead: Vec<ThreadId> = alerts
+        .iter()
+        .filter_map(|a| match a {
+            WatchdogAlert::SilentDeath { thread_id, .. } => Some(thread_id.clone()),
+            _ => None,
+        })
+        .collect();
+    dead.sort();
+    let mut want = vec![a.id.clone(), b.id.clone()];
+    want.sort();
+    assert_eq!(dead, want, "both run 1s: {alerts:?}");
     host.shutdown().await;
 }
