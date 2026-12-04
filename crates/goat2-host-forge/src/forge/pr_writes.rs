@@ -3,8 +3,8 @@
 use super::super::credentials::{CredentialIdentity, CredentialSnapshot};
 use super::super::{
     AdmittedValue, Backend, DispatchFence, ExecutionContext, ForgeError, ForgeOperation, ForgeRead,
-    ForgeService, PullRequestRef, State, map_backend_error, map_credential_error,
-    request_matches_origin, valid_repository,
+    ForgeService, PullRequestRef, RequestKey, State, invalidate_matching, map_backend_error,
+    map_credential_error, request_matches_origin, valid_repository,
 };
 use super::{ForgeHost, ForgeHostError, LOCAL_EXECUTION_CONTEXT};
 use goat2_contracts::{
@@ -116,7 +116,41 @@ struct InvalidateAfterDispatch<'a> {
 }
 impl Drop for InvalidateAfterDispatch<'_> {
     fn drop(&mut self) {
-        self.host.invalidate_pr(self.request);
+        let mut requests = vec![self.request.clone()];
+        if let Some(service) = &self.host.service {
+            let same = |host: &str, repository: &str| {
+                host.eq_ignore_ascii_case(&self.request.host)
+                    && repository.eq_ignore_ascii_case(&self.request.repository)
+            };
+            {
+                let state = service.state.lock().expect("forge state poisoned");
+                let references = state
+                    .surfaces
+                    .values()
+                    .map(|surface| &surface.request)
+                    .chain(state.cache.keys().map(|key| &key.request))
+                    .chain(state.flights.keys().map(|key| &key.request))
+                    .chain(state.generations.keys().map(|key| &key.request));
+                for candidate in references {
+                    if let RequestKey::Single(candidate) = candidate
+                        && candidate.number == self.request.number
+                        && same(&candidate.host, &candidate.repository)
+                        && !requests.contains(candidate)
+                    {
+                        requests.push(candidate.clone());
+                    }
+                }
+            }
+            invalidate_matching(&service.state, |key| match &key.request {
+                RequestKey::Single(pr) => {
+                    pr.number == self.request.number && same(&pr.host, &pr.repository)
+                }
+                RequestKey::List(list) => same(&list.host, &list.repository),
+            });
+        }
+        for request in requests {
+            self.host.invalidate_pr(&request);
+        }
     }
 }
 

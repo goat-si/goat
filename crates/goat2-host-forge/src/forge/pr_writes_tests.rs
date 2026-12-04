@@ -386,11 +386,25 @@ async fn successful_write_invalidates_cached_read() {
                 execution: "local".into(),
                 operation: crate::forge::ForgeOperation::PullRequestSummary,
             },
+            source.clone(),
+        )
+        .unwrap();
+    let mut second_request = request.clone();
+    second_request.cwd = "/other".into();
+    let second = service
+        .open_scoped_surface(
+            second_request,
+            ExecutionContext {
+                execution: "local".into(),
+                operation: crate::forge::ForgeOperation::PullRequestSummary,
+            },
             source,
         )
         .unwrap();
+    let mut invalidations = host.subscribe_invalidations();
     assert_eq!(service.read(surface).await.unwrap().title, "read-1");
     assert_eq!(service.read(surface).await.unwrap().title, "read-1");
+    assert_eq!(service.read(second).await.unwrap().title, "read-2");
     let pr = goat2_contracts::PullRequestRef {
         host: request.host,
         repository: request.repository,
@@ -399,9 +413,17 @@ async fn successful_write_invalidates_cached_read() {
     host.pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
         .await
         .unwrap();
-    assert_eq!(service.read(surface).await.unwrap().title, "read-2");
-    assert_eq!(backend.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(service.read(surface).await.unwrap().title, "read-3");
+    assert_eq!(service.read(second).await.unwrap().title, "read-4");
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 4);
+    let mut cwds = [
+        invalidations.try_recv().unwrap().cwd,
+        invalidations.try_recv().unwrap().cwd,
+    ];
+    cwds.sort();
+    assert_eq!(cwds, [PathBuf::from("/other"), PathBuf::from("/repo")]);
     service.close_surface(surface);
+    service.close_surface(second);
 }
 
 #[tokio::test]
@@ -636,6 +658,196 @@ async fn merge_on_hold_is_refused_before_mutation() {
         Err(ForgeHostError::Precondition(_))
     ));
     assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+}
+
+struct AllWrites(std::sync::Mutex<Vec<String>>);
+impl ScopedForgeBackend for AllWrites {
+    fn dispatch(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: &SecretValue,
+    ) -> Result<
+        BoxFuture<'static, Result<goat2_contracts::PullRequestSummary, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        AllowedWrites {
+            writes: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            fail: false,
+            barrier: None,
+        }
+        .dispatch(request, context, identity, value)
+    }
+    fn dispatch_operation(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        _: DispatchFence,
+    ) -> Result<
+        BoxFuture<'static, Result<crate::forge::ForgeRead, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        let future = self.dispatch(request, context, identity, value.unwrap())?;
+        Ok(async move {
+            Ok(crate::forge::ForgeRead::Detail(
+                crate::forge::protocol::PullRequestDetail {
+                    summary: future.await?,
+                    body: Some("ready".into()),
+                    head_sha: Some("abcdef123".into()),
+                    reviewers: None,
+                    checks: None,
+                    merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
+                        merge: true,
+                        squash: true,
+                        rebase: true,
+                        fast_forward: None,
+                    }),
+                },
+            ))
+        }
+        .boxed())
+    }
+    fn dispatch_pr_write(
+        &self,
+        _: &PullRequestRef,
+        method: &str,
+        _: &Value,
+        _: &CredentialIdentity,
+        _: Option<&SecretValue>,
+        _: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        if method == "pr.capabilities" {
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true}})) }.boxed());
+        }
+        self.0.lock().unwrap().push(method.to_owned());
+        let candidate = method == "pr.reviewer_candidates" || method == "pr.label_candidates";
+        Ok(async move {
+            Ok(if candidate {
+                json!({"candidates":[],"truncated":false})
+            } else {
+                json!({})
+            })
+        }
+        .boxed())
+    }
+}
+
+#[tokio::test]
+async fn each_host_write_method_dispatches_the_matching_operation() {
+    let dir = scratch();
+    let backend = Arc::new(AllWrites(std::sync::Mutex::new(Vec::new())));
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let cwd = PathBuf::from("/repo");
+    let capabilities = host
+        .pull_request_capabilities(cwd.clone(), pr.clone())
+        .await
+        .unwrap();
+    assert!(capabilities.capabilities.comment);
+    assert!(capabilities.viewer_permissions.comment);
+    host.pull_request_run_action(cwd.clone(), pr.clone(), json!({"action":"close"}))
+        .await
+        .unwrap();
+    host.pull_request_update(cwd.clone(), pr.clone(), json!({"title":"title"}))
+        .await
+        .unwrap();
+    host.pull_request_comment(cwd.clone(), pr.clone(), json!({"body":"hello"}))
+        .await
+        .unwrap();
+    host.pull_request_update_comment(
+        cwd.clone(),
+        pr.clone(),
+        json!({"commentId":"c","kind":"issue-comment","body":"hello"}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_submit_review(
+        cwd.clone(),
+        pr.clone(),
+        json!({"verdict":"approve","body":"","comments":[]}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_reply_thread(
+        cwd.clone(),
+        pr.clone(),
+        json!({"threadId":"t","body":"hello"}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_set_thread_resolution(
+        cwd.clone(),
+        pr.clone(),
+        json!({"threadId":"t","resolved":true}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_set_reaction(
+        cwd.clone(),
+        pr.clone(),
+        json!({"content":"heart","reacted":true}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_reviewer_candidates(cwd.clone(), pr.clone(), json!({}))
+        .await
+        .unwrap();
+    host.pull_request_request_reviewers(
+        cwd.clone(),
+        pr.clone(),
+        json!({"reviewers":[{"id":"a","kind":"user"}],"requested":true}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_label_candidates(cwd.clone(), pr.clone(), json!({}))
+        .await
+        .unwrap();
+    host.pull_request_set_labels(cwd, pr, json!({"labels":["a"],"applied":true}))
+        .await
+        .unwrap();
+    assert_eq!(
+        *backend.0.lock().unwrap(),
+        [
+            "pr.run_action",
+            "pr.update",
+            "pr.comment",
+            "pr.update_comment",
+            "pr.submit_review",
+            "pr.reply_thread",
+            "pr.set_thread_resolution",
+            "pr.set_reaction",
+            "pr.reviewer_candidates",
+            "pr.request_reviewers",
+            "pr.label_candidates",
+            "pr.set_labels"
+        ]
+    );
 }
 
 #[tokio::test]
