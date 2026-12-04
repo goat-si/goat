@@ -1,3 +1,4 @@
+import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
@@ -6,11 +7,7 @@ import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 // Strictly gated on host forge capability (`host_status.forge === true`, PART1.md rule 6).
 import { useEffect, useRef, useState } from "react";
 import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "../newThreadDraft";
-import type {
-  GitStackedAction,
-  GitStatusResult,
-  PullRequestSummary,
-} from "@goat2/contracts-rs";
+import type { GitStackedAction, GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { ArrowDownIcon, ChevronDownIcon, FileDiffIcon } from "../../../components/solar";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import {
@@ -334,7 +331,7 @@ function LocalGitActionsControl({
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const shortLabel = changeRequestShortLabel(gitStatus?.pr?.host);
   const menuItems = buildGitActionMenuItems(gitStatus, isBusy, hasPrimaryRemote);
-  const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote);
+  const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote, port.supportsGitPull?.() === true);
   const quickDisabledReason = draftWriteBlocked ? draftWriteReason : quickAction.disabled
     ? (quickAction.hint ?? "This action is currently unavailable.")
     : null;
@@ -443,14 +440,15 @@ function LocalGitActionsControl({
     }
   }
   function handleQuickActionClick() {
-    if (quickAction.disabled || draftWriteBlocked) return;
-    if (quickAction.kind === "run_action" && quickAction.action) {
-      void executeGitAction({ action: quickAction.action });
+    if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
+    if (quickAction.kind === "run_pull" && port.pullGit) {
+      void runGitPull(port.pullGit, { cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: draftId ? "local_draft" : "project" }) }, setIsBusy, () => setReloadTick((tick) => tick + 1));
+      return;
     }
+    if (quickAction.kind === "run_action" && quickAction.action) void executeGitAction({ action: quickAction.action });
   }
   function handleMenuSelect(item: GitActionMenuItem) {
-    if (item.disabled || draftWriteBlocked) return;
-    setActiveDialog(item.dialogAction);
+    if (!item.disabled && !draftWriteBlocked) setActiveDialog(item.dialogAction);
   }
   function handleDialogSubmit(featureBranch: boolean) {
     if (activeDialog === "commit") {

@@ -1,3 +1,4 @@
+import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "./gitPullCapability.ts";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
@@ -766,7 +767,16 @@ export const makeGoat2RpcSession = (
         Effect.forkIn(sessionScope),
       );
       yield* getHello.pipe(
-        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+        Effect.flatMap((hello) => Effect.scoped(Effect.gen(function* () {
+          const owner = {};
+          yield* Effect.sync(() => registerGitPullCapability(hello.environmentId, owner));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearGitPullCapability(hello.environmentId, owner)));
+          yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
+            Stream.runForEach((frame) => Effect.sync(() => {
+              if (frame.type === "host_status") setGitPullCapability(hello.environmentId, owner, frame.gitPull === true);
+            })),
+          );
+        }))),
         Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );

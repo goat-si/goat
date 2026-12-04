@@ -1,3 +1,4 @@
+import { useGitPullCapability } from "./git/useGitPullCapability";
 import {
   InspectorPaneRoleActivation,
   type ThreadInspectorSelection,
@@ -880,7 +881,9 @@ function ThreadRouteContent(
       terminalId: targetTerminalId,
     });
   };
+  const gitPullSupported = useGitPullCapability(environmentIdRaw ?? "");
   const threadGitControlProps = {
+    gitPullSupported,
     environmentId: environmentIdRaw ?? "",
     threadId: threadId ?? "",
     auxiliaryPaneControl:

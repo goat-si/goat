@@ -757,17 +757,12 @@ export function removeGoat2VcsWorktree(
     );
 }
 
-/** GOAT 1 `VcsPullResult`, packages/contracts/src/git.ts:358-363 @ 064e2b2814d. */
-type PendingGitPullResult = VcsPullResult;
-
 /** A host must explicitly opt in; missing or malformed capability fails closed. */
-export function hostSupportsGitPull(frame: unknown): boolean {
-  return (
-    typeof frame === "object" && frame !== null && "gitPull" in frame && frame.gitPull === true
-  );
+export function hostSupportsGitPull(frame: Extract<import("./frames.ts").HostFrame, { type: "host_status" }>): boolean {
+  return frame.gitPull === true;
 }
 
-function parseGitPullResult(value: unknown): PendingGitPullResult | null {
+function parseGitPullResult(value: unknown): VcsPullResult | null {
   if (typeof value !== "object" || value === null || !("gitPull" in value)) return null;
   const result = value.gitPull;
   if (
@@ -789,14 +784,12 @@ export function pullGoat2VcsBranch(
 ): Effect.Effect<VcsPullResult, GitCommandError> {
   return Effect.gen(function* () {
     const status = yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runHead);
-    if (Option.isNone(status) || !hostSupportsGitPull(status.value)) {
+    if (Option.isNone(status) || status.value.type !== "host_status" || !hostSupportsGitPull(status.value)) {
       return yield* Effect.fail(
         new Error("Branch is behind upstream. Pull or rebase in a terminal first."),
       );
     }
-    // The wire variant lands with W2; the capability check prevents sending it to older hosts.
-    const body = { type: "git_pull", cwd: input.cwd } as unknown as Parameters<Wire["command"]>[0];
-    const value = yield* wire.command(body);
+    const value = yield* wire.command({ type: "git_pull", cwd: input.cwd, cwdOnlyIntent: "project" });
     const result = parseGitPullResult(value);
     if (!result) return yield* Effect.fail(new Error("Invalid git pull response from host."));
     return result;
