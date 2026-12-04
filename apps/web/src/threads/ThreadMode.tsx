@@ -294,6 +294,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
+  // An open thread on another machine whose card has not arrived: its machine and raw id (RemoteThreadPending).
+  const pendingParts = selected === null && ui.threadId !== null ? threadKeyParts(ui.threadId) : null;
+  const pendingMachine = pendingParts !== null && ui.threadId !== null ? keyMachine(snap.cards, ui.threadId) : null;
+  const pendingRemote = pendingParts !== null && pendingMachine !== null ? { machine: pendingMachine, threadId: pendingParts.threadId } : null;
   const manualUnread = useManualUnreadThreads();
   const markUnreadRef = useRef<(id: string) => void>(() => {});
   useEffect(() => {
@@ -799,8 +803,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
-          : selected === null && ui.threadId !== null && threadKeyNodeId(ui.threadId) !== null
-          ? <RemoteThreadPending key={ui.threadId} machine={keyMachine(snap.cards, ui.threadId)!} threadId={threadKeyParts(ui.threadId)!.threadId} settled={snap.cardsCaughtUp} />
+          : selected === null && pendingRemote !== null
+          ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} />
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} stamp={stamp}
