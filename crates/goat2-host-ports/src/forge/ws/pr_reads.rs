@@ -149,7 +149,12 @@ pub async fn execute(
                         project_id,
                         title: card.title,
                         archived_at: card.archived_at,
-                        settled: Some(card.settled_at.is_some()),
+                        // v1 apps/server/src/pullRequest/linkedThreads.ts:40-41.
+                        settled: Some(
+                            card.settled_at.is_some()
+                                || card.settled_override
+                                    == Some(goat2_contracts::SettledOverride::Settled),
+                        ),
                     })
                 })
                 .collect();

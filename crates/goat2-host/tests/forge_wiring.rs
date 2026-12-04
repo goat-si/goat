@@ -959,12 +959,24 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
         workspace.path().to_path_buf(),
         sample_detail(PullRequestChecksState::Passing, "success").summary,
     );
+    host.store()
+        .append(
+            &thread_id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    settled_override: Some(Some(goat2_contracts::SettledOverride::Settled)),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    assert!(host.store().card(&thread_id).unwrap().settled_at.is_none());
     send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
     let reply = recv_until(&mut ws, |v| v["reqId"] == "links").await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         reply["value"]["pullRequestLinkedThreads"]["threads"],
-        json!([{"id":thread_id,"projectId":project,"title":"Linked thread","archivedAt":null,"settled":false}])
+        json!([{"id":thread_id,"projectId":project,"title":"Linked thread","archivedAt":null,"settled":true}])
     );
     host.shutdown().await;
     server.abort();
