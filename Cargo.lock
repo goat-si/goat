@@ -1423,6 +1423,33 @@ dependencies = [
 [[package]]
 name = "goat2-host-cli"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-engines",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-secrets",
+ "goat2-host-service",
+ "goat2-mesh",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-core"

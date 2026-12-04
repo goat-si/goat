@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::api::{Caller, CommandError, SurfaceError, SurfaceResult};
 use crate::core::Host;
-// Moved to goat2-host-secrets (PART_HOT Wave 2 W2-ports); callers keep `crate::control::redact_value`.
+// Moved to goat2-host-secrets (PART_HOT Wave 2 W2-ports). Its last non-test caller, the CLI, moved to
+// goat2-host-cli (W2-cli); the control tests keep `super::redact_value`.
+#[cfg(test)]
 pub(crate) use crate::secrets::redact::redact_value;
 use crate::secrets::redact::{redact_text_with_sorted, redact_value_with_sorted};
 
