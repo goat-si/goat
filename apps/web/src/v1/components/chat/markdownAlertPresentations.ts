@@ -7,10 +7,14 @@ import {
   TriangleAlertIcon,
 } from "~/components/solar";
 
-export const GITHUB_ALERT_PRESENTATIONS: Record<
-  string,
-  { label: string; Icon: typeof InfoIcon; borderClassName: string; titleClassName: string }
-> = {
+type GithubAlertPresentation = {
+  label: string;
+  Icon: typeof InfoIcon;
+  borderClassName: string;
+  titleClassName: string;
+};
+
+const PRESENTATIONS: Record<string, GithubAlertPresentation> = {
   insight: {
     label: "Insight",
     Icon: StarIcon,
@@ -48,3 +52,10 @@ export const GITHUB_ALERT_PRESENTATIONS: Record<
     titleClassName: "text-destructive-foreground",
   },
 };
+
+// GOAT 2 adaptation (P0-03.1, GOAT 1 #3302): ChatMarkdown indexes this table with the rendered data-alert value, so it
+// has no prototype; "constructor" or "toString" finds nothing instead of an Object.prototype member.
+export const GITHUB_ALERT_PRESENTATIONS: Record<string, GithubAlertPresentation | undefined> = Object.assign(
+  Object.create(null) as Record<string, GithubAlertPresentation | undefined>,
+  PRESENTATIONS,
+);
