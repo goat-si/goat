@@ -11654,6 +11654,8 @@ mod paging_tests {
             woke_at: None,
             context_usage: None,
             open_resends: None,
+            pull_requests: None,
+            background_wake: false,
             title_regeneration: None,
             last_title_regeneration: None,
             machine: None,

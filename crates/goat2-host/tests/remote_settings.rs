@@ -1357,6 +1357,8 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             snooze_presets: None,
             snooze_limited_threads: None,
             auto_resume_limited_threads: None,
+            sidebar_auto_settle_on_merge: None,
+            sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
             computer_use_enabled: Some(false),
             show_agent_cursor: None,

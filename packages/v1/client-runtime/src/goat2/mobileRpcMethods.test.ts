@@ -1060,6 +1060,8 @@ describe("GOAT 2 mobile RPC methods", () => {
               snoozePresets: [],
               snoozeLimitedThreads: false,
               autoResumeLimitedThreads: false,
+              sidebarAutoSettleOnMerge: true,
+              sidebarAutoSettleKeepPullRequests: false,
               keepAwakeWhileAgentsWork: true,
               computerUseEnabled: false,
             },

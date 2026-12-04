@@ -225,6 +225,9 @@ impl ForgePrDriver for MockPrDriver {
             checks_state: Some(PullRequestChecksState::Pending),
             mergeability: None,
             rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
         };
         *self.existing.lock().unwrap() = Some(summary.clone());
         Ok(summary)
@@ -253,6 +256,9 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             checks_state: Some(checks_state),
             mergeability: None,
             rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
         },
         body: Some("PR description".into()),
         head_sha: Some("deadbeef".into()),

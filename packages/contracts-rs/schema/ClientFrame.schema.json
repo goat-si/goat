@@ -4062,6 +4062,14 @@
           "description": "Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "sidebarAutoSettleKeepPullRequests": {
+          "description": "Sets [crate::HostSettings::sidebar_auto_settle_keep_pull_requests]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "sidebarAutoSettleOnMerge": {
+          "description": "Sets [crate::HostSettings::sidebar_auto_settle_on_merge]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
         "snoozeLimitedThreads": {
           "description": "Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
@@ -6539,6 +6547,72 @@
         "clientRequestId",
         "threadId",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Toggle explicit host watch on a pull request for a thread (v1 `thread.pull-request.watch`,\n`apps/server/src/pullRequest/PullRequestWatchService.ts:105-178` @ `064e2b2814d`).\nAnswer: `command_result` with `threadPullRequest`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "watch_thread_pull_request",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "watching": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest",
+        "watching"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to host-wide pull request refresh epochs (`HostFrame::PullRequestRefreshes`),\nemitted on subscribe and whenever PR links, watches, or forge caches invalidate.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_pull_request_refreshes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
       ],
       "type": "object"
     },
