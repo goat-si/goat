@@ -52,6 +52,11 @@ struct HelperSafetyTests {
     check("a window marked on screen is on screen", HelperSafety.isOnScreen([kCGWindowIsOnscreen as String: true]))
     check("a minimized or other-Space window (no on-screen key) is not on screen", !HelperSafety.isOnScreen([:]))
     check("a window marked off screen is not on screen", !HelperSafety.isOnScreen([kCGWindowIsOnscreen as String: false]))
+    check("missing window record is unknown", HelperSafety.windowVisibility(nil) == nil)
+    check("missing on-screen key is off screen", HelperSafety.windowVisibility([:]) == false)
+    check("explicit false is off screen", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: false]) == false)
+    check("malformed on-screen value is unknown", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: "false"]) == nil)
+    check("numeric on-screen value is unknown", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: 0]) == nil)
 
     check(
       "post-capture check refuses a missing window as windowGone",

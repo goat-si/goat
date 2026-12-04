@@ -1,13 +1,11 @@
 // Native window border overlay for GOAT 2 computer use: a click-through panel ordered directly
-// above the window an agent acts on. Cursor rendering is owned exclusively by cua-driver's
-// native overlay (theme goat.default); this helper draws only the native window border and
-// optional concise status badge, and confirms window-server removal before acking a hide.
+// above the window an agent acts on. Draws the cursor, border and optional status badge,
+// and confirms window-server removal before acking a hide.
 
 import AppKit
 import QuartzCore
 
-/// Draws only the native window border and optional concise status badge.
-/// Never draws a cursor arrow or thinking indicator (single-cursor invariant).
+/// Draws the native window border, optional status badge, and agent cursor.
 final class AgentOverlayView: NSView {
   // Redraw only on a change: a follow tick that finds nothing new must not repaint the border.
   var windowRect = NSRect.zero {
@@ -22,8 +20,29 @@ final class AgentOverlayView: NSView {
   var statusText = "" {
     didSet { if statusText != oldValue { needsDisplay = true } }
   }
+  var cursorPoint: CGPoint? {
+    didSet { if cursorPoint != oldValue { needsDisplay = true } }
+  }
 
   override func draw(_ dirtyRect: NSRect) {
+    if let cursorPoint {
+      let point = OverlayCursorProtocol.location(cursorPoint, in: windowRect)
+      NSGraphicsContext.saveGraphicsState()
+      NSBezierPath(rect: windowRect).addClip()
+      // Arrow geometry and colors lifted from GOAT 1's cursor layer (Overlay.swift @ 916b5ccc1b2).
+      let arrow = NSBezierPath()
+      arrow.move(to: point)
+      arrow.line(to: NSPoint(x: point.x, y: point.y - 22))
+      arrow.line(to: NSPoint(x: point.x + 6, y: point.y - 16))
+      arrow.line(to: NSPoint(x: point.x + 15, y: point.y - 17))
+      arrow.close()
+      NSColor(srgbRed: 0.27, green: 0.52, blue: 1, alpha: 1).setFill()
+      arrow.fill()
+      NSColor.white.setStroke()
+      arrow.lineWidth = 2
+      arrow.stroke()
+      NSGraphicsContext.restoreGraphicsState()
+    }
     let strokeVisible = showsBorder && borderStyle.visible
     if strokeVisible {
       let borderColor = NSColor(
@@ -81,12 +100,12 @@ final class AgentOverlayView: NSView {
 }
 
 /// Thread-safe window-server visibility check using CoreGraphics only (safe off the main thread).
-func overlayWindowIsOnScreen(_ windowId: CGWindowID) -> Bool {
+func overlayWindowIsOnScreen(_ windowId: CGWindowID) -> Bool? {
   guard windowId != kCGNullWindowID,
     let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]],
     let info = list.first
-  else { return false }
-  return HelperSafety.isOnScreen(info)
+  else { return nil }
+  return HelperSafety.windowVisibility(info)
 }
 
 /// The window server's frame of a window, in Cocoa screen coordinates. Bounds need no Screen
@@ -131,6 +150,7 @@ final class AgentOverlay {
   private let view = AgentOverlayView(frame: .zero)
   private var targetWindowId: CGWindowID?
   private var borderRequested = true
+  private var cursorRequested = false
   private lazy var follow = OverlayFollowController(
     scheduler: OverlayTimerScheduler(),
     frame: { overlayWindowFrame($0) },
@@ -175,7 +195,7 @@ final class AgentOverlay {
   }
 
   /// One command from the host:
-  /// - {op:"show", windowId, phase, showBorder?, showsBorder?, needsYou?, pid?, escEnabled?}
+  /// - {op:"show", windowId, cursorEnabled?, point?:{x,y}|null, phase, showBorder?, showsBorder?, needsYou?, pid?, escEnabled?}
   /// - {op:"status", message}
   /// - {op:"hide"}
   /// Returns true when the command hid the overlay (requiring window-server sync before ack).
@@ -189,6 +209,10 @@ final class AgentOverlay {
       hide()
       return true
     }
+    if let point = command["point"], !(point is NSNull), OverlayCursorProtocol.point(point) == nil {
+      hide()
+      return true
+    }
     let phase = command["phase"] as? String ?? "resting"
     if OverlayBorderStyle.isHiddenPhase(phase) {
       hide()
@@ -199,6 +223,8 @@ final class AgentOverlay {
     let needsYou =
       (command["needsYou"] as? Bool == true) || OverlayBorderStyle.isWaitingPhase(phase)
     borderRequested = showBorder
+    cursorRequested = command["cursorEnabled"] as? Bool == true
+    view.cursorPoint = cursorRequested ? OverlayCursorProtocol.point(command["point"]) : nil
     let resolved = OverlayBorderStyle.resolve(
       phase: phase, needsYou: needsYou, showBorder: showBorder)
     view.borderStyle = resolved
@@ -222,16 +248,17 @@ final class AgentOverlay {
       view.statusText = "Agent controlling \(app) · \(stopHint)"
     }
 
+    if !showBorder && view.cursorPoint == nil {
+      hide()
+      return true
+    }
+
     let previous = targetWindowId
     let targetId = CGWindowID(windowId)
     targetWindowId = targetId
     let followPhase: OverlayFollowPhase =
       (phase == "resting" && !needsYou) ? .resting : .active
     follow.show(windowId: targetId, phase: followPhase)
-    if !showBorder {
-      panel.orderOut(nil)
-      return true
-    }
     if let frame = overlayWindowFrame(targetId) {
       place(frame: frame)
     } else if previous != targetId {
@@ -245,7 +272,9 @@ final class AgentOverlay {
   func hide() {
     follow.hide()
     targetWindowId = nil
+    cursorRequested = false
     view.showsBorder = false
+    view.cursorPoint = nil
     view.statusText = ""
     panel.orderOut(nil)
   }
@@ -253,10 +282,12 @@ final class AgentOverlay {
   /// Flushes AppKit / CoreAnimation transactions on the main thread, then confirms window-server
   /// removal asynchronously on `queue` (never blocking or sleeping on the main thread).
   /// Calls `completion(true)` only when both AppKit and the window server confirm the panel is
-  /// off screen; calls `completion(false)` if it remains visible past the bounded deadline.
+  /// off screen and no newer overlay command superseded this hide; calls `completion(false)` if
+  /// it remains visible, visibility is unknown, or a newer command superseded the hide.
   func confirmHidden(
     on queue: DispatchQueue,
     isCancelled: @escaping () -> Bool = { false },
+    isSuperseded: @escaping () -> Bool = { false },
     completion: @escaping (Bool) -> Void
   ) {
     CATransaction.flush()
@@ -265,30 +296,31 @@ final class AgentOverlay {
     let panelWindowId = panel.windowNumber > 0 ? CGWindowID(panel.windowNumber) : kCGNullWindowID
     queue.async {
       guard !isCancelled() else { return }
-      if appKitVisible {
+      if appKitVisible || isSuperseded() {
         completion(false)
         return
       }
       let confirmed = OverlayHideSync.waitUntilHidden(
         isStillVisible: {
           guard panelWindowId != kCGNullWindowID else { return false }
-          return overlayWindowIsOnScreen(panelWindowId)
+          return overlayWindowIsOnScreen(panelWindowId) ?? true
         },
-        shouldCancel: isCancelled,
+        shouldCancel: { isCancelled() || isSuperseded() },
         sleep: { Thread.sleep(forTimeInterval: $0) })
       guard !isCancelled() else { return }
-      completion(confirmed)
+      completion(confirmed && !isSuperseded())
     }
   }
 
   private func hideOnIdle() {
     targetWindowId = nil
     view.showsBorder = false
+    view.cursorPoint = nil
     panel.orderOut(nil)
   }
 
   private func place(frame: NSRect?) {
-    guard targetWindowId != nil, borderRequested, let frame else {
+    guard targetWindowId != nil, (borderRequested || (cursorRequested && view.cursorPoint != nil)), let frame else {
       panel.orderOut(nil)
       return
     }
@@ -306,7 +338,7 @@ final class AgentOverlay {
   /// Orders the panel above the target only when it is not there already, so a steady window
   /// costs one window list read per tick and no reordering.
   private func keepStacked() {
-    guard let targetId = targetWindowId, borderRequested else { return }
+    guard let targetId = targetWindowId, (borderRequested || (cursorRequested && view.cursorPoint != nil)) else { return }
     let windows = overlayListedWindows()
     let ownPid = Int(getpid())
     if panel.isVisible,
@@ -338,13 +370,25 @@ final class OverlayChannel: SessionOverlay {
   private let closesChannel: Bool
   private let writes = DispatchQueue(label: "si.goat.goat2.computer-use.overlay-writes")
   private var closed = false
-  /// Guards closed and ended across the reader, the writer queue, main and end().
+  /// Guards closed, ended and showGeneration across the reader, the writer queue, main and end().
   private let state = NSLock()
   private var ended = false
+  private var showGeneration: UInt64 = 0
   private let overlay: AgentOverlay
   private var input: InputActivity?
 
   private var isEnded: Bool { state.lock(); defer { state.unlock() }; return ended }
+  private var currentShowGeneration: UInt64 {
+    state.lock()
+    defer { state.unlock() }
+    return showGeneration
+  }
+  private func nextShowGeneration() -> UInt64 {
+    state.lock()
+    defer { state.unlock() }
+    showGeneration &+= 1
+    return showGeneration
+  }
 
   /// Call on the main thread. native names the session whose work a pausing hide interrupts.
   init(channel: Int32, closesChannel: Bool, native: @escaping () -> McpNativeSession?) {
@@ -385,11 +429,20 @@ final class OverlayChannel: SessionOverlay {
           if isEnded { continue }
           DispatchQueue.main.async {
             guard !self.isEnded else { return }
+            let op = command["op"] as? String
+            if op == "show" {
+              _ = self.nextShowGeneration()
+            }
+            let gen = self.currentShowGeneration
             let didHide = overlay.apply(command)
+            if !didHide {
+              _ = self.nextShowGeneration()
+            }
             if didHide {
               overlay.confirmHidden(
                 on: self.writes,
                 isCancelled: { self.isEnded },
+                isSuperseded: { self.currentShowGeneration != gen },
                 completion: { confirmed in
                   guard !self.closed, !self.isEnded else { return }
                   let line = OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: confirmed)
