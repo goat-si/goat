@@ -4,13 +4,14 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@goat/client-runtime/environment";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { TerminalContextSelection } from "../../lib/terminalContext";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { useExistingServerThreadKeys } from "../../state/entities";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { activeTerminalThreads, subscribeActiveTerminalThreads } from "../../state/terminal";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   reconcileMountedTerminalThreadIds,
@@ -63,6 +64,14 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     panelAnimationDurationMs,
   );
   const [mountedTerminalThreadKeys, setMountedTerminalThreadKeys] = useState<string[]>([]);
+  // PERF-P1-04: running or typed-into terminals keep their hidden drawers mounted (ChatView.logic.ts).
+  const activeThreadIds = useSyncExternalStore(subscribeActiveTerminalThreads, activeTerminalThreads, activeTerminalThreads);
+  const protectedThreadKeys = new Set(
+    mountedTerminalThreadKeys.filter((threadKey) => {
+      const threadId = parseScopedThreadKey(threadKey)?.threadId;
+      return threadId !== undefined && activeThreadIds.has(threadId);
+    }),
+  );
   const existingOpenTerminalThreadKeys = (() => {
     const existingThreadKeys = new Set<string>([...serverThreadKeys, ...draftThreadKeys]);
     return openTerminalThreadKeys.filter((nextThreadKey) => existingThreadKeys.has(nextThreadKey));
@@ -73,6 +82,7 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     activeThreadId: activeThreadKey,
     activeThreadTerminalOpen: activeTerminalDrawerPresence.present,
     maxHiddenThreadCount: MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
+    protectedThreadIds: protectedThreadKeys,
   });
   if (
     reconciledMountedTerminalThreadKeys.length !== mountedTerminalThreadKeys.length ||

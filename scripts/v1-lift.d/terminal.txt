@@ -34,7 +34,9 @@ apps/web/src/components/ThreadTerminalDrawer.tsx
 apps/web/src/components/ThreadTerminalDrawer.test.ts
 # GOAT 2 adaptation (100-machine scale perf): server thread keys come from useExistingServerThreadKeys(open keys) instead of
 # mapping every thread ref, so the drawer does not re-render on unrelated thread churn; one import + one line.
-adapted:apps/web/src/components/chat/ChatTerminalDrawers.tsx dff3b7b4d0f9b0142a965dd9c7ead90f7544ac5773b04f69e922e10d0387ed15
+# PERF-P1-04 (docs/lanes/goat2_perf_workers.md): threads whose terminal printed or took input in the last two minutes
+# (state/terminal.ts activeTerminalThreads) are passed as protectedThreadIds, so their hidden drawers stay mounted.
+adapted:apps/web/src/components/chat/ChatTerminalDrawers.tsx 036318b5ae3b05d2fecde47db95c7b9abe846a1e01034d95e3add6e5b0927809
 apps/web/src/terminalUiStateStore.ts
 apps/web/src/terminalUiStateStore.test.ts
 apps/web/src/state/terminalSessions.ts
