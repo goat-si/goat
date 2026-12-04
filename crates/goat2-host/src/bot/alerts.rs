@@ -46,16 +46,8 @@ pub const SEQ_BLOCK: u64 = 1000;
 /// the oldest is dropped with a warning and its sequence number skipped, so a client sees a gap.
 pub const QUEUE_LIMIT: usize = EVENT_LIMIT;
 
-/// Why the attention events cannot be served. Fixed texts: never a path, a value or an OS message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum AlertsError {
-    #[error("the attention events could not be read")]
-    Read,
-    #[error("the attention events file is damaged")]
-    Corrupt,
-    #[error("the attention sequence could not be reserved")]
-    Reserve,
-}
+// `AlertsError` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): McpHost names it.
+pub use goat2_host_ports::bot::alerts::AlertsError;
 
 /// What the store holds: the oldest kept sequence (None when nothing is kept) and the newest
 /// sequence ever handed out (0 when none), so a feed can tell "nothing new" from "pruned".

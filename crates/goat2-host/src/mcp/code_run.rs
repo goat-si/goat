@@ -29,17 +29,8 @@ use crate::screen::journal::{
 };
 use crate::screen::supervisor::SupervisorError;
 
-tokio::task_local! {
-    /// Per-call Code Mode context bound strictly to the future of one inner `Service::call`
-    /// (both parallel reads and serialized writes).
-    pub(crate) static ACTIVE_CODE_CELL_CALL: ActiveCodeCellCall;
-}
-
-/// Clone the task-local `ActiveCodeCellCall` for the current async task, if running inside a
-/// `goat_run` cell call. Must be read on the async task BEFORE entering `spawn_blocking`.
-pub(crate) fn current_active_code_cell() -> Option<ActiveCodeCellCall> {
-    ACTIVE_CODE_CELL_CALL.try_with(Clone::clone).ok()
-}
+// The code-cell task-local lives in goat2-host-ports (one copy: the router scopes it, the gates read it).
+pub(crate) use goat2_host_ports::mcp::code_run::{ACTIVE_CODE_CELL_CALL, current_active_code_cell};
 
 /// MCP progress sink bound around a `code.run` request when the client passes `_meta.progressToken`.
 #[derive(Clone)]

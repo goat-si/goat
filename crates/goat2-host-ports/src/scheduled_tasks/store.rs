@@ -38,7 +38,7 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
 /// Compute the half-period catch-up grace window for a due scheduled task.
 /// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
 /// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
-pub(crate) fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
+pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
     let schedule = effective_schedule(schedule);
     match &schedule {
         StoredSchedule::Interval { every_ms } => {
@@ -900,7 +900,7 @@ impl ScheduleStore {
     }
 
     /// Persist the delivery and its dispatch intent together before contacting an actor.
-    pub(crate) fn intake_webhook(
+    pub fn intake_webhook(
         &mut self,
         delivery: &WebhookDeliveryRecord,
     ) -> Result<(String, Option<String>), ScheduleError> {
@@ -918,12 +918,12 @@ impl ScheduleStore {
         Ok(state)
     }
 
-    pub(crate) fn webhook_target(&mut self, id: &str, target: &str) -> Result<(), ScheduleError> {
+    pub fn webhook_target(&mut self, id: &str, target: &str) -> Result<(), ScheduleError> {
         self.conn.execute("UPDATE webhook_admissions SET target_thread_id = ?2 WHERE delivery_id = ?1 AND state = 'pending'", params![id, target]).map_err(db_err)?;
         Ok(())
     }
 
-    pub(crate) fn finish_webhook(
+    pub fn finish_webhook(
         &mut self,
         id: &str,
         accepted: bool,
@@ -941,16 +941,12 @@ impl ScheduleStore {
         Ok(())
     }
 
-    pub(crate) fn fail_orphan_webhook(
-        &mut self,
-        id: &str,
-        task_id: &str,
-    ) -> Result<(), ScheduleError> {
+    pub fn fail_orphan_webhook(&mut self, id: &str, task_id: &str) -> Result<(), ScheduleError> {
         self.conn.execute("INSERT OR IGNORE INTO webhook_orphan_failures (delivery_id, task_id, error) VALUES (?1, ?2, 'scheduled task not found')", params![id, task_id]).map_err(db_err)?;
         Ok(())
     }
 
-    pub(crate) fn prepare_webhook(
+    pub fn prepare_webhook(
         &mut self,
         id: &str,
         missing: &[String],

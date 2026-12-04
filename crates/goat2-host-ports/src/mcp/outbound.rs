@@ -10,23 +10,23 @@ use serde_json::{Map, Value, json};
 use crate::api::{SurfaceResult, envelope::extract_paging_metadata};
 
 /// Default outbound byte cap for serialized MCP tool JSON payloads.
-pub(super) const DEFAULT_MCP_RESULT_MAX_BYTES: usize = 32 * 1024;
+pub const DEFAULT_MCP_RESULT_MAX_BYTES: usize = 32 * 1024;
 /// Tighter outbound byte cap for Antigravity callers to protect their tool context.
-pub(super) const ANTIGRAVITY_MCP_RESULT_MAX_BYTES: usize = 8 * 1024;
+pub const ANTIGRAVITY_MCP_RESULT_MAX_BYTES: usize = 8 * 1024;
 /// Safe per-page serialized JSON budget for MCP list/search tool payloads (`thread.list`,
 /// `project.list`, `thread.search`) so every page fits strictly below
 /// `ANTIGRAVITY_MCP_RESULT_MAX_BYTES` (8,192 bytes) even after the outer `SurfaceResult::Ok`
 /// envelope is wrapped, returning clean JSON with working cursors instead of hitting truncation.
-pub(crate) const MCP_LIST_PAGE_MAX_BYTES: usize = 7_200;
+pub const MCP_LIST_PAGE_MAX_BYTES: usize = 7_200;
 /// Hard safety ceiling even for write receipts so runaway multi-megabyte payloads cannot blow up
 /// a transport while normal write receipts remain untruncated.
-pub(super) const WRITE_RECEIPT_HARD_MAX_BYTES: usize = 256 * 1024;
+pub const WRITE_RECEIPT_HARD_MAX_BYTES: usize = 256 * 1024;
 /// Small responses up to this byte size keep both `content[0].text` and `structuredContent` so
 /// existing MCP callers and tests stay untouched. Larger responses carry the complete capped JSON
 /// in `content[0].text` (read by every MCP 2025-03-26 / 2025-06-18 client, including Pi, Claude,
 /// Antigravity, Codex, and `goat2-contracts::tool_output`) and omit `structuredContent` so
 /// serialized bytes are not doubled.
-pub(super) const STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES: usize = 2 * 1024;
+pub const STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES: usize = 2 * 1024;
 /// Maximum raw byte slice included in a truncated envelope's `preview` field.
 const TRUNCATED_PREVIEW_MAX_BYTES: usize = 1024;
 const TRUNCATED_HINT: &str = "Response exceeded outbound MCP byte cap and items on this page were omitted; re-read this page with a smaller limit/maxBytes (or narrower query) before advancing any preserved cursor.";
@@ -39,14 +39,14 @@ const CURSOR_KEYS: &[&str] = &[
     "cursor",
 ];
 
-pub(super) fn mcp_result_max_bytes(driver_kind: Option<&str>) -> usize {
+pub fn mcp_result_max_bytes(driver_kind: Option<&str>) -> usize {
     match driver_kind {
         Some("antigravity") => ANTIGRAVITY_MCP_RESULT_MAX_BYTES,
         _ => DEFAULT_MCP_RESULT_MAX_BYTES,
     }
 }
 
-pub(super) fn is_write_effect(entry: Option<&Value>) -> bool {
+pub fn is_write_effect(entry: Option<&Value>) -> bool {
     entry
         .and_then(|e| e.get("effect"))
         .and_then(Value::as_str)
@@ -58,7 +58,7 @@ pub(super) fn is_write_effect(entry: Option<&Value>) -> bool {
 /// and enforces its own per-call journal/receipts, so its outbound payload stays bounded by the
 /// caller's `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) whether called directly
 /// or through `goat_call`.
-pub(super) fn uses_write_receipt_cap(entry: Option<&Value>) -> bool {
+pub fn uses_write_receipt_cap(entry: Option<&Value>) -> bool {
     entry.is_some_and(|e| {
         e.get("path").and_then(Value::as_str) != Some("code.run") && is_write_effect(Some(e))
     })
@@ -76,7 +76,7 @@ fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Preserve the turn range while fitting the serialized envelope to the caller's cap.
-pub(super) fn clip_turn_diff(result: &mut SurfaceResult, max_bytes: usize) {
+pub fn clip_turn_diff(result: &mut SurfaceResult, max_bytes: usize) {
     if serde_json::to_vec(&*result).is_ok_and(|bytes| bytes.len() <= max_bytes) {
         return;
     }
@@ -349,13 +349,13 @@ fn truncate_value_to_cap(
 
 /// The MCP tool result for a surface result using the default outbound byte cap (read policy).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn tool_result(result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
+pub fn tool_result(result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
     tool_result_with_policy(result, DEFAULT_MCP_RESULT_MAX_BYTES, false)
 }
 
 /// The MCP tool result for a surface result using a custom read cap.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn tool_result_with_cap(
+pub fn tool_result_with_cap(
     result: SurfaceResult,
     max_bytes: usize,
 ) -> Result<CallToolResult, ErrorData> {
@@ -369,7 +369,7 @@ pub(crate) fn tool_result_with_cap(
 /// Write receipts (`is_write == true`) and `needs_human` handoffs are never truncated.
 /// Screenshots travel outside the JSON (never serialized) and are base64-encoded only here, at
 /// the edge.
-pub(super) fn tool_result_with_policy(
+pub fn tool_result_with_policy(
     mut result: SurfaceResult,
     max_bytes: usize,
     is_write: bool,

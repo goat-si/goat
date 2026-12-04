@@ -23,18 +23,9 @@ use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::actor::{Msg, Resolution};
 
-/// `decision.list`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DecisionListArgs {
-    /// Only `open` items are kept by GOAT 2; answered ones are in the asking thread's log.
-    #[serde(default)]
-    pub status: Option<DecisionStatus>,
-    #[serde(default)]
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
+// The argument types and `InboxError` live in goat2-host-ports (PART_HOT Wave 2 W2-ports): McpHost and the
+// inbox feed name them. This path keeps resolving them.
+pub use goat2_host_ports::bot::decisions::*;
 
 const DECISION_LIST_DEFAULT_LIMIT: u32 = 20;
 const DECISION_LIST_MAX_LIMIT: u32 = 100;
@@ -83,13 +74,6 @@ fn paginate_decisions(
         })
         .flatten();
     (items, truncated, next_cursor)
-}
-
-/// `decision.read`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DecisionReadArgs {
-    pub id: String,
 }
 
 fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
@@ -156,23 +140,6 @@ pub fn items_of(
     limit: Option<RuntimeMode>,
 ) -> Result<Vec<DecisionItem>, InboxError> {
     project(host, card, limit, false)
-}
-
-/// Why the decisions could not be read (fixed text, never a path or a value). A thread deleted
-/// while it is read is no error (it has no items). A read that failed this time (I/O, the card
-/// index) fails the whole read, so nobody is shown an item missing its question or its time and
-/// the caller retries (v1 DecisionFeed.ts:120). A thread the store holds as damaged (a corrupt
-/// or replaced log, a line from a newer build, a poisoned thread) stays so until a restart: it
-/// is [InboxError::Damaged], which costs only that thread's items and is reported beside the
-/// others ([InboxRead::unreadable]); v1 read one database snapshot and had no such case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum InboxError {
-    #[error("a thread's state could not be read")]
-    Fold,
-    #[error("a thread's log could not be read")]
-    Log,
-    #[error("a thread's log is damaged and cannot be read until the host restarts")]
-    Damaged,
 }
 
 /// The store holds this failure for the thread until a restart (not worth retrying now).

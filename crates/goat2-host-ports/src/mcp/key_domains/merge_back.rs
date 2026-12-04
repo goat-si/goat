@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 
 use super::super::keys::{KeyDomain, KeyStore};
 
-pub(crate) struct MergeBackDomain;
-pub(crate) static DOMAIN: MergeBackDomain = MergeBackDomain;
+pub struct MergeBackDomain;
+pub static DOMAIN: MergeBackDomain = MergeBackDomain;
 const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_ID_CHARS: usize = 256;
 
@@ -58,7 +58,7 @@ impl KeyDomain for MergeBackDomain {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Boundary {
+pub struct Boundary {
     pub epoch: String,
     pub lower_seq: u64,
     /// The canonical epoch of the checked thread-store incarnation.
@@ -97,7 +97,7 @@ impl Boundary {
 /// Fixed, reviewable rejection codes; never store free-text errors.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Rejection {
+pub enum Rejection {
     InvalidSource,
     InvalidTarget,
     InvalidLineage,
@@ -109,7 +109,7 @@ pub(crate) enum Rejection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum State {
+pub enum State {
     Reserved,
     Admitting {
         boundary: Boundary,
@@ -161,7 +161,7 @@ impl State {
 
 /// Complete observed identity, including every field that can authorize a transition.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Receipt {
+pub struct Receipt {
     pub key: String,
     pub digest: String,
     pub boot: String,
@@ -170,7 +170,7 @@ pub(crate) struct Receipt {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reservation {
+pub enum Reservation {
     Fresh(Receipt),
     Existing(Receipt),
     Conflict,
@@ -215,7 +215,7 @@ fn read(db: &Connection, key: &str) -> rusqlite::Result<Option<Receipt>> {
 }
 
 /// Key space is host-wide and separate from other key domains; the raw key is not stored.
-pub(crate) fn key(client_request_id: &str) -> String {
+pub fn key(client_request_id: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"goat2:merge-back:key:v1\0");
     hash.update(client_request_id.as_bytes());
@@ -223,15 +223,15 @@ pub(crate) fn key(client_request_id: &str) -> String {
 }
 
 /// Cover precisely the canonical arguments, with a domain tag under the file's salt.
-pub(crate) fn digest(store: &KeyStore, source: &str, target: &str, run: Option<&str>) -> String {
+pub fn digest(store: &KeyStore, source: &str, target: &str, run: Option<&str>) -> String {
     store.digest(&json!({"domain": "goat2:merge-back:args:v1", "source": source, "target": target, "run": run}))
 }
 
-pub(crate) fn lookup(store: &KeyStore, key: &str) -> rusqlite::Result<Option<Receipt>> {
+pub fn lookup(store: &KeyStore, key: &str) -> rusqlite::Result<Option<Receipt>> {
     store.with_db(|db| read(db, key))
 }
 
-pub(crate) fn active(store: &KeyStore) -> rusqlite::Result<Vec<Receipt>> {
+pub fn active(store: &KeyStore) -> rusqlite::Result<Vec<Receipt>> {
     store.with_db(|db| {
         let mut stmt = db.prepare("SELECT key, digest, state, expires_at, row FROM merge_back_receipts WHERE state IN ('reserved', 'admitting', 'unresolved')")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, String>(4)?)))?;
@@ -240,7 +240,7 @@ pub(crate) fn active(store: &KeyStore) -> rusqlite::Result<Vec<Receipt>> {
 }
 
 /// Atomically expire this key, reserve it, or compare the retained digest.
-pub(crate) fn reserve_digest(
+pub fn reserve_digest(
     store: &KeyStore,
     key: String,
     digest: String,
@@ -283,7 +283,7 @@ fn cas(store: &KeyStore, old: &Receipt, new: Option<&Receipt>) -> rusqlite::Resu
 }
 
 /// Admission may begin only after this CAS succeeds.
-pub(crate) fn admit(store: &KeyStore, old: &Receipt, boundary: Boundary) -> rusqlite::Result<bool> {
+pub fn admit(store: &KeyStore, old: &Receipt, boundary: Boundary) -> rusqlite::Result<bool> {
     if old.boot != store.boot() || !matches!(old.state, State::Reserved) || !boundary.valid() {
         return Err(invalid_data());
     }
@@ -294,7 +294,7 @@ pub(crate) fn admit(store: &KeyStore, old: &Receipt, boundary: Boundary) -> rusq
 
 /// Recovery is authorized only by externally established prior-owner fencing and, for an
 /// admitting/unresolved receipt, a complete negative scan of the checked incarnation.
-pub(crate) fn claim(
+pub fn claim(
     store: &KeyStore,
     old: &Receipt,
     prior_fenced: bool,
@@ -320,7 +320,7 @@ pub(crate) fn claim(
 
 /// Remove the exact fenced prior attempt after a complete negative scan (or before admission).
 /// A single CAS prevents a concurrent retry's new reservation from being removed.
-pub(crate) fn release_prior(
+pub fn release_prior(
     store: &KeyStore,
     old: &Receipt,
     negative_scan: bool,
@@ -339,7 +339,7 @@ pub(crate) fn release_prior(
 }
 
 /// Mark an uncertain current attempt; failure leaves the admitting row intact.
-pub(crate) fn unresolved(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool> {
+pub fn unresolved(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool> {
     if old.boot != store.boot() {
         return Err(invalid_data());
     }
@@ -355,7 +355,7 @@ pub(crate) fn unresolved(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bo
 
 /// A verified append or verified recovery match may settle an admitting/unresolved receipt.
 /// There is no boot check: a verified recovery match may settle an earlier-boot receipt.
-pub(crate) fn accept(
+pub fn accept(
     store: &KeyStore,
     old: &Receipt,
     target_id: String,
@@ -380,7 +380,7 @@ pub(crate) fn accept(
 }
 
 /// Caller must have proved no append; free-text failure details are never persisted.
-pub(crate) fn reject(
+pub fn reject(
     store: &KeyStore,
     old: &Receipt,
     code: Rejection,
@@ -398,7 +398,7 @@ pub(crate) fn reject(
 }
 
 /// Release a reservation before admission.
-pub(crate) fn release(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool> {
+pub fn release(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool> {
     if old.boot != store.boot() || !matches!(old.state, State::Reserved) {
         return Err(invalid_data());
     }
@@ -406,7 +406,7 @@ pub(crate) fn release(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool>
 }
 
 /// Release an admission only after the actor proves it applied nothing.
-pub(crate) fn release_admitting(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool> {
+pub fn release_admitting(store: &KeyStore, old: &Receipt) -> rusqlite::Result<bool> {
     if old.boot != store.boot() || !matches!(old.state, State::Admitting { .. }) {
         return Err(invalid_data());
     }
