@@ -32,7 +32,7 @@ pub const INPUT_QUEUE: usize = 1024;
 pub const INPUT_OVERFLOW: &str =
     ": input dropped: the terminal core is not keeping up; type or paste it again";
 /// How long a stream waits for a kept terminal's new shell before it looks again.
-const RESTART_WAIT: Duration = if cfg!(test) {
+const RESTART_WAIT: Duration = if cfg!(any(test, feature = "test-support")) {
     Duration::from_millis(300)
 } else {
     Duration::from_secs(30)
