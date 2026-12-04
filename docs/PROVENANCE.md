@@ -3785,5 +3785,5 @@ Thread-scoped workspace files adapt v1 `components/files/FileBrowserPanel.tsx`, 
 
 | GOAT 2 adaptation | GOAT 1 reference | Reason |
 |---|---|---|
-| `apps/web/src/v1/contextMenuFallback.ts` | `apps/web/src/contextMenuFallback.ts:129` and `:134` @ `916b5ccc1b2` | Keep unavailable remote actions in keyboard navigation with explanations and a shared caption; v1 only excludes native disabled buttons. |
+| `apps/web/src/v1/contextMenuFallback.ts` | `apps/web/src/contextMenuFallback.ts:129` and `:134` @ `916b5ccc1b2` | Keep unavailable remote actions in keyboard navigation with explanations and a shared caption; v1 only excludes native disabled buttons. Pointer-opened menus focus the labelled menu list so its caption is exposed and pending-question digit shortcuts do not fire. |
 | `apps/web/src/v1/seam/goat2/sidebar/threadMenu.ts`, `seam/state/threadTerminals.ts` | — | GOAT 2 remote-machine adaptation: preserve translated action details for the command palette while the sidebar menu displays its shared caption; translate terminal refusal through the existing remote-surface catalog. |

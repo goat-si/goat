@@ -235,7 +235,6 @@ export function showContextMenuFallback<T extends string>(
       menu.style.top = `${preferredTop}px`;
       menu.dataset.level = String(level);
       menu.dataset.contextMenu = "true";
-      menu.tabIndex = -1;
 
       const inner = document.createElement("div");
       inner.className =
@@ -243,6 +242,7 @@ export function showContextMenuFallback<T extends string>(
       inner.style.cssText =
         "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
       inner.setAttribute("role", "menu");
+      inner.tabIndex = -1;
       inner.setAttribute("aria-label", parentTrigger?.textContent ?? "Context menu");
       if (level === 0 && options?.caption) inner.setAttribute("aria-describedby", "context-menu-caption");
 
@@ -484,7 +484,7 @@ export function showContextMenuFallback<T extends string>(
     const firstAction = keyboardOpened
       ? menuStack[0]?.querySelector<HTMLButtonElement>("button")
       : null;
-    (firstAction ?? menuStack[0])?.focus({ preventScroll: true });
+    (firstAction ?? menuStack[0]?.querySelector<HTMLElement>('[role="menu"]'))?.focus({ preventScroll: true });
     document.addEventListener("focusin", onFocusIn);
     window.addEventListener("blur", onWindowBlur);
 
