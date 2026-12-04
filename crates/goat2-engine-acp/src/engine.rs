@@ -553,6 +553,8 @@ struct HeldWake {
     key: String,
     buffer: crate::wake::WakeBuffer,
     offered: bool,
+    last_generic_frame: Option<std::time::Instant>,
+    new_generic_cycle: bool,
 }
 
 fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
@@ -1131,6 +1133,9 @@ impl Shared {
                             && state.turn.is_none()
                         {
                             state.root_foreground_awakened = true;
+                            if let Some(wake) = state.wake.as_mut() {
+                                wake.new_generic_cycle = true;
+                            }
                         }
                         state.root_foreground_running = Some(running);
                         if !running
@@ -1299,20 +1304,34 @@ impl Shared {
                         key,
                         buffer: Default::default(),
                         offered: false,
+                        last_generic_frame: None,
+                        new_generic_cycle: false,
                     });
                 }
                 let wake = state.wake.as_mut().expect("wake");
+                if generic_wake && !is_wake {
+                    let now = std::time::Instant::now();
+                    if wake
+                        .last_generic_frame
+                        .is_some_and(|last| now.duration_since(last) >= self.deferred_finalize)
+                    {
+                        wake.new_generic_cycle = true;
+                    }
+                    wake.last_generic_frame = Some(now);
+                }
                 // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
                 // offer without notifying us, so a new wake replaces it with a fresh key.
                 let admitted = wake.buffer.append(params.clone(), result);
                 if result
                     && !background_running
-                    && ((!wake.offered && admitted) || (wake.offered && is_wake))
+                    && ((!wake.offered && admitted)
+                        || (wake.offered && (is_wake || wake.new_generic_cycle)))
                 {
                     if wake.offered {
                         wake.key = format!("wake:{}", uuid::Uuid::new_v4());
                     }
                     wake.offered = true;
+                    wake.new_generic_cycle = false;
                     emit(
                         self,
                         EngineEvent::ContinuationRequested {
@@ -6580,6 +6599,74 @@ mod protocol_v2_tests {
             std::iter::from_fn(|| events.try_recv().ok())
                 .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
         );
+    }
+
+    #[tokio::test]
+    async fn registry_wake_reoffers_only_after_quiet_cycle() {
+        let (mut shared, mut events) = registry_shared();
+        Arc::get_mut(&mut shared).unwrap().deferred_finalize = Duration::from_millis(40);
+        let frame = |text| json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+        shared.on_session_update(&frame("first"));
+        let EngineEvent::ContinuationRequested { key: first, .. } = events.try_recv().unwrap()
+        else {
+            panic!("first offer")
+        };
+        for text in [" two", " three"] {
+            shared.on_session_update(&frame(text));
+        }
+        assert!(events.try_recv().is_err());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        shared.on_session_update(&frame("new cycle"));
+        let EngineEvent::ContinuationRequested { key: second, .. } =
+            events.try_recv().expect("replacement offer")
+        else {
+            panic!("replacement offer")
+        };
+        assert_ne!(first, second);
+        shared.on_session_update(&frame(" more"));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn unrelated_flavor_does_not_offer_generic_wake() {
+        let (mut shared, mut events) = test_shared();
+        Arc::get_mut(&mut shared).unwrap().flavor = Arc::new(crate::agents::fx::Fx::default());
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ordinary"}}}));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn copilot_foreground_transition_starts_a_new_wake_cycle() {
+        let (mut shared, mut events) = registry_shared();
+        Arc::get_mut(&mut shared).unwrap().flavor =
+            Arc::new(crate::registry::RegistryAgentFlavor::new(
+                "github-copilot-cli",
+                crate::LaunchCommand::new("mock", Vec::<String>::new()),
+                false,
+            ));
+        let foreground = |running| FlavorEvent::ForegroundWork {
+            session_id: "sess-1".into(),
+            running,
+        };
+        let frame = json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}});
+        shared.on_flavor_event(foreground(false));
+        shared.on_flavor_event(foreground(true));
+        shared.on_session_update(&frame);
+        let EngineEvent::ContinuationRequested { key: first, .. } = events.try_recv().unwrap()
+        else {
+            panic!("first offer")
+        };
+        shared.on_flavor_event(foreground(false));
+        shared.on_flavor_event(foreground(true));
+        shared.on_session_update(&frame);
+        let EngineEvent::ContinuationRequested { key: second, .. } =
+            events.try_recv().expect("replacement offer")
+        else {
+            panic!("replacement offer")
+        };
+        assert_ne!(first, second);
+        shared.on_session_update(&frame);
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]
