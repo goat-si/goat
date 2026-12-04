@@ -2,6 +2,6 @@
 import type { SshHostEntry } from "./SshHostEntry.ts";
 
 /**
- * Result of `ssh_hosts_list`: sorted by alias, one entry per alias.
+ * Result of `ssh_hosts_list`: sorted by target, one entry per target.
  */
 export type SshHostList = { hosts: Array<SshHostEntry>, };

@@ -7,7 +7,9 @@ import type { SshHostKey } from "./SshHostKey.ts";
 import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 
 /**
- * Result of `ssh_connect`.
+ * Result of `ssh_connect`. Closed, absent-only optional members; decoding refuses a result whose members do not
+ * fit its outcome (needs_trust carries `hostKey` and `trustToken` and nothing else does; connected carries
+ * `machine`; failed carries `failure`).
  */
 export type SshConnectResult = {
 /**
@@ -19,9 +21,14 @@ target: string,
  */
 alias?: string, outcome: SshConnectOutcome, step: SshConnectStep,
 /**
- * The key to review (`needs_trust`). Never on an agent's result.
+ * The key to review (`needs_trust` only). Never on an agent's result.
  */
-hostKey?: SshHostKey, failure?: SshConnectFailure,
+hostKey?: SshHostKey,
+/**
+ * Single-use review id the host bound to this endpoint and key (`needs_trust` only); it expires after ten
+ * minutes. Never on an agent's result.
+ */
+trustToken?: string, failure?: SshConnectFailure,
 /**
  * One plain sentence for the person.
  */
@@ -31,7 +38,7 @@ message?: string,
  */
 fix?: string,
 /**
- * The machine that joined (`connected`).
+ * The machine that joined (`connected` only).
  */
 machine?: MachineRef,
 /**

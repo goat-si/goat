@@ -5212,8 +5212,10 @@ pub enum ClientFrame {
     },
     /// Connect a machine over SSH (Add a machine): check the host and its key, install GOAT there and join it to
     /// this fleet. `target` is a ssh alias or an address (`user@host`, `host:port`, `[v6]:port`); `user` and
-    /// `port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint; the
-    /// person connects again with `trustFingerprint` and GOAT pins exactly that key. Local UI socket only.
+    /// `port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint and a
+    /// single-use `trustToken` the host bound to the resolved endpoint and that key; the person connects again
+    /// with the same target and the token, and the host pins the key only when it re-resolves the same endpoint
+    /// and re-collects the same key. Each call takes a fresh `clientRequestId`. Local UI socket only.
     #[serde(deserialize_with = "closed_ssh_connect")]
     #[schemars(extend("additionalProperties" = false))]
     SshConnect {
@@ -5223,21 +5225,32 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
-        #[schemars(length(min = 1, max = 256))]
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
         target: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        #[schemars(with = "String", length(min = 1, max = 64))]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 64),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
         user: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "u16", range(min = 1, max = 65535))]
         port: Option<u16>,
-        /// The `SHA256:…` fingerprint the person approved.
+        /// The `trustToken` of the `needs_trust` result whose key the person approved.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        #[schemars(with = "String", length(min = 8, max = 128))]
-        trust_fingerprint: Option<String>,
+        #[schemars(
+            with = "String",
+            length(min = 16, max = 128),
+            regex(pattern = r"^[A-Za-z0-9_-]+$")
+        )]
+        trust_token: Option<String>,
     },
     /// Forget an SSH host GOAT added for an address: remove its alias and pinned key (`~/.ssh/goat2-hosts`). The
     /// machine stays in the fleet until it is forgotten there. Local UI socket only.
@@ -5250,7 +5263,10 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
-        #[schemars(length(min = 1, max = 256))]
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
         alias: String,
     },
     /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
@@ -8132,17 +8148,17 @@ closed_frame!(
     {
         #[serde(deserialize_with = "client_frame_id")] req_id: String,
         #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-        target: String,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] user: Option<String>,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] port: Option<u16>,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] trust_fingerprint: Option<String>,
+        #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] target: String,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_user_opt")] user: Option<String>,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_port_opt")] port: Option<u16>,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_trust_token_opt")] trust_token: Option<String>,
     },
-    |r: Raw| (r.req_id, r.client_request_id, r.target, r.user, r.port, r.trust_fingerprint)
+    |r: Raw| (r.req_id, r.client_request_id, r.target, r.user, r.port, r.trust_token)
 );
 closed_frame!(closed_ssh_forget, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    alias: String,
+    #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] alias: String,
 }, |r: Raw| (r.req_id, r.client_request_id, r.alias));
 closed_frame!(
     closed_import_from_dev,
