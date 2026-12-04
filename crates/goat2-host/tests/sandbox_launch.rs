@@ -12,6 +12,8 @@ use goat2_host::sandbox::{
     prepare_sandboxed_std_command, prepare_sandboxed_tokio_command,
 };
 use goat2_sandbox::{NetworkPolicy, SandboxPolicy};
+// Links the testkit's pre-main git isolation (goat2-host-testkit tests/links.rs).
+use goat2_host_testkit as _;
 
 /// Writes an executable fake launcher script.
 #[cfg(unix)]
