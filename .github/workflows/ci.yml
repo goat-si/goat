@@ -521,6 +521,25 @@ jobs:
             exit "$rc"
           fi
 
+      # The release script's local gate "v1-lift-check" (scripts/goat2-release.ts): a lifted v1 file must match GOAT 1
+      # or its recorded adaptation hash in scripts/v1-lift.d/*.txt. Nightly .2 was refused at 18f04601874 because
+      # landed lanes changed adapted files without recording new hashes; this catches that on the push instead.
+      # GOAT 1 lives in this repository, so the job fetches the pinned v1 commit (V1_REF in scripts/v1-lift.py) here.
+      - name: v1 lift check (scripts/v1-lift.py --check)
+        shell: bash
+        env:
+          V1_LIFT_REF_FULL: 916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4
+        run: |
+          set -euo pipefail
+          v1_ref="$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py)"
+          if [ -z "$v1_ref" ]; then echo "ERROR: V1_REF not found in scripts/v1-lift.py"; exit 1; fi
+          case "$V1_LIFT_REF_FULL" in
+            "$v1_ref"*) ;;
+            *) echo "ERROR: scripts/v1-lift.py V1_REF ($v1_ref) changed; update V1_LIFT_REF_FULL in ci.yml"; exit 1 ;;
+          esac
+          git fetch --no-tags --depth=1 origin "$V1_LIFT_REF_FULL"
+          GOAT_V1_LIFT_SOURCE="$GITHUB_WORKSPACE" python3 scripts/v1-lift.py --check
+
   # Fast subset (every push, pull request and dispatch; see the CI policy at the top). Names differ from every
   # REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
   fast-typescript:
