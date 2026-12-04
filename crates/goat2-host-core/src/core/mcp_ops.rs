@@ -11585,6 +11585,7 @@ mod paging_tests {
             card_seq: 1,
             open_asks: 0,
             unread: false,
+            woke_at: None,
             context_usage: None,
             open_resends: None,
             title_regeneration: None,
