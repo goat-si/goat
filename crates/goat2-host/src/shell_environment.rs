@@ -323,11 +323,11 @@ mod posix {
                 || Ok(()),
                 CLEANUP_TIMEOUT,
                 Child::try_wait,
-                // Under the host's spawn lock (goat2_engine_api::spawn_guard); the pre_exec hook runs
-                // in the forked child and never touches the lock.
-                |command: &mut Command| {
-                    goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-                },
+                // Deliberately outside the host's spawn lock (goat2_engine_api::spawn_guard): the caller
+                // abandons this worker at its deadline, and a spawn stuck in exec would then hold the
+                // process-wide lock and stall every guarded spawn. It runs once in main, before the
+                // runtime starts other spawning threads (allowlisted in scripts/lib/spawn-guard-allowlist.ts).
+                Command::spawn,
                 |child| {
                     let _ = sender.send(Err(RunError {
                         error: io::Error::other("probe cleanup incomplete"),

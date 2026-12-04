@@ -53,6 +53,7 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-worktree/src/worktree/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-worktree slice)" },
   "crates/goat2-host-worktree/src/worktree/handles.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-worktree slice)" },
   "crates/goat2-host-worktree/src/worktree/setup_script.rs": { maxMatches: 3, reason: "not migrated yet (goat2-host-worktree slice)" },
+  "crates/goat2-host/src/shell_environment.rs": { maxMatches: 1, reason: "kept outside the lock: the login-shell probe spawns on a worker its caller abandons at a deadline, and a spawn stuck in exec would hold the process-wide lock for every guarded spawn; runs once in main before the runtime starts (spawn_cloexec s23 review)" },
   "crates/goat2-mesh/src/pen/dial.rs": { maxMatches: 1, reason: "not migrated yet (goat2-mesh slice)" },
   "crates/goat2-parity/src/goat2_runner.rs": { maxMatches: 1, reason: "not migrated yet (goat2-parity slice)" },
   "crates/goat2-parity/src/mesh30/cpu.rs": { maxMatches: 3, reason: "not migrated yet (goat2-parity slice)" },
