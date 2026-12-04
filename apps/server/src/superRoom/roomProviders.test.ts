@@ -46,11 +46,17 @@ it("suggests only project-enabled accounts with a usable model and honors their 
     },
     [snapshot("devReplay", "Ready replay account"), work, personal, off, { ...work, installed: false }],
   );
+  const [acp] = roomProviders(project, null, {
+    ...DEFAULT_SERVER_SETTINGS,
+    defaultModelSelection: { instanceId: personal.instanceId, model: "review" },
+  }, [{ ...personal, driver: "acpRegistry" }]);
+  assert.equal(acp?.selectionSource, "client");
+  assert.equal(acp?.modelSelection.model, "hidden");
   assert.deepEqual(
-    result.map((p) => [p.handle, p.label, p.modelSelection.model]),
+    result.map((p) => [p.handle, p.label, p.modelSelection.model, p.selectionSource]),
     [
-      ["work", "Work account", "general"],
-      ["codex", "Personal account", "review"],
+      ["work", "Work account", "general", "manual"],
+      ["codex", "Personal account", "review", "project"],
     ],
   );
 });

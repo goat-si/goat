@@ -10,6 +10,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
+import { ModelCapabilities } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
 // Room member execution IDs are allocated before any directory subscription can arrive.
@@ -26,6 +27,18 @@ const Participant = Schema.Struct({ handle: Handle, modelSelection: ModelSelecti
 const RoomProvider = Schema.Struct({
   handle: ProviderInstanceId,
   label: Schema.String,
+  models: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        slug: Schema.String,
+        name: Schema.String,
+        capabilities: Schema.optionalKey(Schema.NullOr(ModelCapabilities)),
+      }),
+    ),
+  ),
+  selectionSource: Schema.optionalKey(
+    Schema.Literals(["client", "project", "connection", "manual"]),
+  ),
   modelSelection: ModelSelection,
 });
 export type RoomProvider = typeof RoomProvider.Type;
@@ -48,6 +61,7 @@ const RoomMessage = Schema.Struct({
 });
 export type RoomMessage = typeof RoomMessage.Type;
 const Delivery = Schema.Struct({
+  modelSelection: Schema.optionalKey(ModelSelection),
   seq: NonNegativeInt,
   handle: Handle,
   state: Schema.Literals(["queued", "running", "failed", "done", "stopped", "limited"]),
@@ -87,7 +101,11 @@ export const SuperRoomView = Schema.Struct({
 export type SuperRoomView = typeof SuperRoomView.Type;
 export const SuperRoomChange = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("settings"), enabled: Schema.Boolean, limit: HandoffLimit }),
-  Schema.Struct({ kind: Schema.Literal("create") }),
+  Schema.Struct({
+    kind: Schema.Literal("create"),
+    selections: Schema.optionalKey(Schema.Array(ModelSelection).check(Schema.isMinLength(1))),
+  }),
+  Schema.Struct({ kind: Schema.Literal("memberModel"), selection: ModelSelection }),
   Schema.Struct({
     kind: Schema.Literal("duplicate"),
     destination: Schema.String.check(Schema.isUUID()),
@@ -97,7 +115,12 @@ export const SuperRoomChange = Schema.Union([
     kind: Schema.Literal("rename"),
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
   }),
-  Schema.Struct({ kind: Schema.Literal("membership"), handle: Handle, active: Schema.Boolean }),
+  Schema.Struct({
+    kind: Schema.Literal("membership"),
+    handle: Handle,
+    active: Schema.Boolean,
+    selection: Schema.optionalKey(ModelSelection),
+  }),
   Schema.Struct({
     kind: Schema.Literal("moveQueued"),
     requestId: RequestId,

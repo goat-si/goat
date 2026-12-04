@@ -16,7 +16,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 206 });
+  yield* runMigrations({ toMigrationInclusive: 208 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -205,7 +205,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 206 });
+      yield* runMigrations({ toMigrationInclusive: 208 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),
@@ -909,5 +909,53 @@ it.effect("keeps later turns out of history until every member settles, then pub
     yield* store.fail(next!, "offline");
     yield* store.pending;
     assert.equal((yield* store.read(project))!.messages.at(-1)!.text, "@developer third");
+  }).pipe(Effect.provide(db)),
+);
+
+it.effect("pins each member selection and preserves the dispatched model after a room edit", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const p = roster[0]!;
+    const options = [{ id: "reasoningEffort", value: "high" }];
+    const available = [
+      {
+        ...p,
+        models: [
+          { slug: "model", name: "Base" },
+          {
+            slug: "review",
+            name: "Review",
+            capabilities: {
+              optionDescriptors: [
+                {
+                  type: "select" as const,
+                  id: "reasoningEffort",
+                  label: "Effort",
+                  options: [{ id: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const selection = { instanceId: p.handle, model: "review", options };
+    const change = (c: import("@goat/contracts").SuperRoomChange) => {
+      if (c.kind === "stopHandoff") throw new Error("unexpected");
+      return store.change(project, c, available, "configured");
+    };
+    assert.isTrue(
+      yield* Effect.isFailure(
+        change({ kind: "create", selections: [{ ...selection, model: "gone" }] }),
+      ),
+    );
+    yield* change({ kind: "create", selections: [selection] });
+    yield* change({ kind: "post", requestId: "question", text: "Hello", mode: "all" });
+    yield* change({ kind: "memberModel", selection: p.modelSelection });
+    const [job] = yield* store.pending;
+    assert.deepEqual(JSON.parse(job!.model), selection);
+    const view = yield* store.read(project, undefined, "configured");
+    assert.deepEqual(view?.deliveries[0]?.modelSelection, selection);
+    assert.deepEqual(view?.members[0]?.modelSelection, p.modelSelection);
   }).pipe(Effect.provide(db)),
 );

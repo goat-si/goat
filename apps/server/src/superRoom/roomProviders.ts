@@ -41,14 +41,42 @@ export function roomProviders(
         custom.some((m) => m.slug === preferred.model))
         ? preferred
         : null;
+    const connectionDefault = visible.find((m) => m.isDefault);
+    // ACP discovery marks its current session model as default. A concrete report
+    // takes precedence over a project preference for this instance.
+    const clientCurrent =
+      p.driver === "acpRegistry" && connectionDefault?.slug !== "default"
+        ? connectionDefault
+        : undefined;
     const model =
-      saved?.model ?? visible.find((m) => m.isDefault)?.slug ?? visible[0]?.slug ?? custom[0]?.slug;
+      clientCurrent?.slug ??
+      saved?.model ??
+      connectionDefault?.slug ??
+      visible[0]?.slug ??
+      custom[0]?.slug;
     return model
       ? [
           {
             handle: p.instanceId,
             label: config?.displayName ?? p.displayName ?? p.instanceId,
-            modelSelection: saved ?? { instanceId: p.instanceId, model },
+            models: [
+              ...visible.map(({ slug, name, capabilities }) => ({ slug, name, capabilities })),
+              ...custom
+                .filter((m) => !visible.some((v) => v.slug === m.slug))
+                .map((m) => ({
+                  slug: m.slug,
+                  name: m.name ?? m.slug,
+                  ...(m.capabilities ? { capabilities: m.capabilities } : {}),
+                })),
+            ],
+            selectionSource: clientCurrent
+              ? "client"
+              : saved
+                ? "project"
+                : connectionDefault
+                  ? "connection"
+                  : "manual",
+            modelSelection: saved?.model === model ? saved : { instanceId: p.instanceId, model },
           },
         ]
       : [];

@@ -27,6 +27,7 @@ interface Header {
   generation: number;
 }
 interface Member {
+  pinned: number;
   handle: string;
   thread: string;
   model: string;
@@ -48,6 +49,7 @@ export interface RoomWork {
   prompt: string | null;
 }
 const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
+const encodeTargets = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeModel = Schema.encodeEffect(Schema.fromJsonString(ModelSelection));
 const encodeReference = Schema.encodeEffect(Schema.fromJsonString(RoomReference));
 const decodeReference = Schema.decodeEffect(Schema.fromJsonString(RoomReference));
@@ -65,7 +67,7 @@ export const makeRoomStore = Effect.gen(function* () {
   const header = (p: string) =>
     sql<Header>`SELECT default_handle,enabled,handoff_limit,generation FROM super_rooms WHERE project=${p}`;
   const members = (p: string) =>
-    sql<Member>`SELECT handle,thread,model,cursor FROM super_room_members WHERE project=${p} AND active=1 ORDER BY rowid`;
+    sql<Member>`SELECT handle,thread,model,cursor,pinned FROM super_room_members WHERE project=${p} AND active=1 ORDER BY rowid`;
   const activeTurn = (p: string) => sql`SELECT 1 FROM super_room_deliveries d
     JOIN super_room_messages m ON m.seq=d.seq
     WHERE m.project=${p} AND d.state IN ('running','queued') LIMIT 1`;
@@ -137,10 +139,11 @@ export const makeRoomStore = Effect.gen(function* () {
       ? yield* sql<
           Omit<SuperRoomView["deliveries"][number], "retryable"> & {
             generation: number;
+            modelJson: string | null;
             previewRun: string | null;
           }
         >`
-          SELECT d.seq,d.handle,d.state,d.detail,d.tokens,d.generation,
+          SELECT d.seq,d.handle,d.state,d.detail,d.tokens,d.generation,d.model AS modelJson,
             CASE WHEN d.state='running' THEN d.run END AS previewRun,
             d.root AS rootSeq,reply.seq AS resultSeq,member.thread AS threadId,
             CASE WHEN d.state='queued' AND d.checked=0 THEN d.attempt END AS cancellableAttempt,
@@ -185,32 +188,41 @@ export const makeRoomStore = Effect.gen(function* () {
       ),
       messages: [...messages].reverse(),
       answers,
-      deliveries: deliveries.map(({ generation, ...d }) => ({
-        ...d,
-        retryable:
-          Boolean(room.enabled) &&
-          d.state === "failed" &&
-          generation === room.generation &&
-          roster.some((m) => m.handle === d.handle && m.cursor <= d.seq),
-      })),
+      deliveries: yield* Effect.forEach(deliveries, ({ generation, modelJson, ...d }) =>
+        Effect.gen(function* () {
+          return {
+            ...(modelJson ? { modelSelection: yield* decodeModel(modelJson) } : {}),
+            ...d,
+            retryable:
+              Boolean(room.enabled) &&
+              d.state === "failed" &&
+              generation === room.generation &&
+              roster.some((m) => m.handle === d.handle && m.cursor <= d.seq),
+          };
+        }),
+      ),
     } satisfies Omit<SuperRoomView, "providers">;
   });
-  const join = Effect.fn("SuperRoom.join")(function* (p: string, provider: RoomProvider) {
+  const join = Effect.fn("SuperRoom.join")(function* (p: string, provider: RoomProvider, selection?: ModelSelection) {
     const handle = provider.handle;
-    const model = yield* encodeModel(provider.modelSelection);
+    const model = yield* encodeModel(selection ?? provider.modelSelection);
     const [existing] = yield* sql<{
       model: string;
-    }>`SELECT model FROM super_room_members WHERE project=${p} AND handle=${handle}`;
+      pinned: number;
+    }>`SELECT model,pinned FROM super_room_members WHERE project=${p} AND handle=${handle}`;
     if (existing) {
       if ((yield* decodeModel(existing.model)).instanceId !== provider.modelSelection.instanceId)
         return yield* refused("This address belongs to a different provider in the existing room.");
-      if (existing.model !== model)
+      if (selection)
+        yield* sql`UPDATE super_room_members SET model=${model},pinned=1 WHERE project=${p} AND handle=${handle}`;
+      else if (!existing.pinned && provider.selectionSource !== "manual" && existing.model !== model)
         yield* sql`UPDATE super_room_members SET model=${model} WHERE project=${p} AND handle=${handle}`;
       return;
     }
+    if (!selection && provider.selectionSource === "manual") return yield* refused("Choose an available model.");
     const thread = roomMemberThreadId(yield* randomUuidV4);
-    yield* sql`INSERT INTO super_room_members(project,handle,thread,model)
-      VALUES (${p},${handle},${thread},${model})`;
+    yield* sql`INSERT INTO super_room_members(project,handle,thread,model,pinned)
+      VALUES (${p},${handle},${thread},${model},${selection ? 1 : 0})`;
   });
   const change = Effect.fn("SuperRoom.change")(function* (
     project: ProjectId,
@@ -219,6 +231,31 @@ export const makeRoomStore = Effect.gen(function* () {
     roomId?: string,
   ) {
     const p = keyFor(project, roomId);
+    const configure = Effect.fn(function* (selection: ModelSelection) {
+      const provider = providers.find(
+        (entry) => entry.handle === selection.instanceId && entry.handle !== DEV_REPLAY_INSTANCE_ID,
+      );
+      const model = provider?.models?.find((entry) => entry.slug === selection.model);
+      if (!model || !provider) return yield* refused("Choose an available model.");
+      const options = selection.options ?? [];
+      if (
+        new Set(options.map((o) => o.id)).size !== options.length ||
+        options.some((option) => {
+          const descriptor = model.capabilities?.optionDescriptors?.find((d) => d.id === option.id);
+          if (descriptor?.type === "select")
+            return !descriptor.options.some((v) => v.id === option.value);
+          if (descriptor?.type === "boolean") return typeof option.value !== "boolean";
+          return !(
+            provider.modelSelection.model === selection.model &&
+            provider.modelSelection.options?.some(
+              (v) => v.id === option.id && v.value === option.value,
+            )
+          );
+        })
+      )
+        return yield* refused("Choose an available model option.");
+      yield* join(p, provider, selection);
+    });
     if (input.kind === "duplicate") {
       const [source] = yield* header(p);
       if (!source) return yield* refused("Room unavailable.");
@@ -230,7 +267,7 @@ export const makeRoomStore = Effect.gen(function* () {
       if (inserted.length) {
         for (const member of yield* members(p)) {
           const thread = roomMemberThreadId(yield* randomUuidV4);
-          yield* sql`INSERT INTO super_room_members(project,handle,thread,model) VALUES (${dest},${member.handle},${thread},${member.model})`;
+          yield* sql`INSERT INTO super_room_members(project,handle,thread,model,pinned) VALUES (${dest},${member.handle},${thread},${member.model},${member.pinned})`;
         }
       }
       return;
@@ -242,6 +279,12 @@ export const makeRoomStore = Effect.gen(function* () {
         SELECT ${p},${project},${roomId},COALESCE(MAX(ordinal),0)+1,1,2 FROM super_rooms WHERE owner=${project}
         ON CONFLICT(project) DO NOTHING RETURNING project`;
       if (inserted.length) {
+        if (input.selections) {
+          if (new Set(input.selections.map((s) => s.instanceId)).size !== input.selections.length)
+            return yield* refused("Choose an available room member.");
+          for (const selection of input.selections) yield* configure(selection);
+          return;
+        }
         for (const provider of providers) {
           if (provider.modelSelection.instanceId !== DEV_REPLAY_INSTANCE_ID)
             yield* join(p, provider);
@@ -281,11 +324,21 @@ export const makeRoomStore = Effect.gen(function* () {
       yield* sql`UPDATE super_rooms SET default_handle=${input.handle} WHERE project=${p}`;
       return;
     }
+    if (input.kind === "memberModel") {
+      if (!(yield* members(p)).some((m) => m.handle === input.selection.instanceId))
+        return yield* refused("Choose an available room member.");
+      yield* configure(input.selection);
+      return;
+    }
     if (input.kind === "membership") {
       if (input.active) {
         const provider = providers.find((entry) => entry.handle === input.handle);
         if (!provider) return yield* refused("Provider is unavailable.");
-        yield* join(p, provider);
+        if (input.selection) {
+          if (input.selection.instanceId !== input.handle)
+            return yield* refused("Choose an available room member.");
+          yield* configure(input.selection);
+        } else yield* join(p, provider);
       }
       yield* sql`UPDATE super_room_members SET active=${Number(input.active)} WHERE project=${p} AND handle=${input.handle}`;
       if (!input.active && room.default_handle === input.handle)
@@ -342,6 +395,7 @@ export const makeRoomStore = Effect.gen(function* () {
       const provider = providers.find((entry) => entry.handle === input.handle);
       if (!provider) return yield* refused("This provider is no longer available in the project.");
       yield* join(p, provider);
+      yield* sql`UPDATE super_room_deliveries SET model=(SELECT model FROM super_room_members WHERE project=${p} AND handle=${provider.handle}) WHERE seq=${input.seq} AND handle=${provider.handle}`;
       return;
     }
     const request = "person:" + input.requestId;
@@ -413,7 +467,7 @@ export const makeRoomStore = Effect.gen(function* () {
         (yield* sql`SELECT 1 FROM super_room_outbox WHERE project=${p} LIMIT 1`).length)
     ) {
       yield* sql`INSERT INTO super_room_outbox(project,request,body,reply_mode,reference,targets,position)
-        VALUES(${p},${request},${input.text},${input.mode ?? null},${reference},${JSON.stringify([...targets].map((t) => t.handle))},(SELECT COALESCE(MAX(position),0)+1 FROM super_room_outbox WHERE project=${p}))`;
+        VALUES(${p},${request},${input.text},${input.mode ?? null},${reference},${yield* encodeTargets([...targets].map((t) => t.handle))},(SELECT COALESCE(MAX(position),0)+1 FROM super_room_outbox WHERE project=${p}))`;
       if (input.beforeQueued) yield* moveQueued(p, request, "person:" + input.beforeQueued, false);
       return;
     }
@@ -444,7 +498,7 @@ export const makeRoomStore = Effect.gen(function* () {
     if (!target) return yield* refused("This handoff is no longer running.");
     return target;
   });
-  const runnable = sql<RoomWork>`SELECT COALESCE(room.owner,m.project) AS project,m.project AS roomKey,d.seq,d.handle,d.root,d.generation,d.attempt,d.run,d.prompt,r.thread,r.model,r.cursor,s.thread AS sender
+  const runnable = sql<RoomWork>`SELECT COALESCE(room.owner,m.project) AS project,m.project AS roomKey,d.seq,d.handle,d.root,d.generation,d.attempt,d.run,d.prompt,r.thread,COALESCE(d.model,r.model) AS model,r.cursor,s.thread AS sender
     FROM super_room_deliveries d JOIN super_room_messages m USING(seq)
     JOIN super_rooms room ON room.project=m.project
     JOIN super_room_members r ON r.project=m.project AND r.handle=d.handle AND r.active=1
