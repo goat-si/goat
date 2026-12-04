@@ -1,5 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod locate_thread;
 pub mod peer;
 mod peer_open;
 pub mod phone;
@@ -92,6 +93,7 @@ impl Default for WsOptions {
 struct App {
     host: Arc<dyn WsHost>,
     options: WsOptions,
+    locate_cache: Arc<locate_thread::Cache>,
     /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
     inbox_wires: Arc<InboxWires>,
     /// Single-use short-TTL ticket store for browser WebSocket upgrades (`?ticket=`).
@@ -229,6 +231,7 @@ fn router_inner(
             host,
             options,
             inbox_wires: Arc::default(),
+            locate_cache: Arc::default(),
             ws_tickets,
             pause,
         })
@@ -268,6 +271,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
         host,
         options,
         inbox_wires,
+        locate_cache: Arc::default(),
         ws_tickets: None,
         pause: None,
     }
@@ -1207,6 +1211,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             Err(frame) => frame,
                         };
+                        if matches!(frame, ClientFrame::LocateThread { .. }) {
+                            let (tx, host, cache) = (tx.clone(), app.host.clone(), app.locate_cache.clone());
+                            tokio::spawn(async move { send(&tx, locate_thread::serve(host, cache, frame).await) });
+                            continue;
+                        }
                         // search_threads (P5-S) is an index read: answered by the search module, outside the command lock.
                         let frame = match crate::search::ws::take_frame(frame) {
                             Ok(taken) => {

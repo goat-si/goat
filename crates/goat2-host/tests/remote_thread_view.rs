@@ -73,6 +73,20 @@ impl WsHost for BoundHost {
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
     }
+    fn peer_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
+        self.host.peer_dialer()
+    }
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        Some(Ok(serde_json::from_value(json!({"machines":[{"status":{"machine":{"nodeId":"device-b","name":"device-b"},"state":"online"}}]})).unwrap()))
+    }
+    async fn reserve_read(
+        &self,
+        key: &str,
+        args: Value,
+    ) -> Result<(), goat2_contracts::CommandError> {
+        self.host.reserve_read(key, args).await
+    }
+
     fn peer_device_id(&self, node: &str) -> Option<String> {
         if node == "node-a" {
             self.binding.lock().unwrap().clone()
@@ -229,6 +243,10 @@ struct Mesh {
 
 impl Mesh {
     async fn new() -> Self {
+        Self::new_with_fleet(false).await
+    }
+
+    async fn new_with_fleet(locate: bool) -> Self {
         let a = host("device-a").await;
         let b = host("device-b").await;
         let bound = Arc::new(BoundHost {
@@ -258,7 +276,15 @@ impl Mesh {
         a.host.set_peer_dialer(dialer.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        let app = router(Arc::new(a.host.clone()));
+        let ui_host: Arc<dyn WsHost> = if locate {
+            Arc::new(BoundHost {
+                host: a.host.clone(),
+                binding: Mutex::new(None),
+            })
+        } else {
+            Arc::new(a.host.clone())
+        };
+        let app = router(ui_host);
         let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
             a,
@@ -1377,7 +1403,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
 
 #[tokio::test]
 async fn locate_remote_thread_without_a_card() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new_with_fleet(true).await;
     let id = start_thread(&mesh.b.host).await;
     let mut ws = mesh.connect().await;
     send(&mut ws, json!({"type":"locate_thread","reqId":"locate","clientRequestId":"locate-key","threadId":id})).await;
