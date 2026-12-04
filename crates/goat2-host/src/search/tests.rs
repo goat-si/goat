@@ -17,6 +17,193 @@ use super::rules::{self, MessageMatcher, build_search_snippet};
 use super::{SearchIndex, SearchRequest, SearchingStore};
 use crate::store::{Appended, CardsAfter, LaneAStore, StoreResult, ThreadStore};
 
+/// Hold the same mutex used by index writes. The bounded wait releases the lock even if the
+/// test fails before sending its release, preventing a stranded worker.
+fn hold_index_write(
+    index: Arc<SearchIndex>,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = index.write.lock().unwrap();
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(20));
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    (release_tx, holder)
+}
+
+fn eventually_searches(index: &SearchIndex, needle: &str, id: &ThreadId) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let found = index
+            .search(&SearchRequest {
+                query: needle.into(),
+                limit: 50,
+                ..SearchRequest::default()
+            })
+            .unwrap()
+            .matches
+            .iter()
+            .any(|hit| &hit.thread_id == id);
+        if found {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{needle} was not indexed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn index_lock_and_overflow_do_not_block_appends_and_reconcile_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.catch_up(&*inner).unwrap();
+    let a = ThreadId::from("blocked-index-a");
+    let b = ThreadId::from("blocked-index-b");
+    inner.create(&a, created("first", None)).unwrap();
+    inner.create(&b, created("second", None)).unwrap();
+    let store = Arc::new(SearchingStore::new(inner, index.clone()));
+    let (release, holder) = hold_index_write(index.clone());
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (overflow_tx, overflow_rx) = std::sync::mpsc::channel();
+    let writer = {
+        let store = store.clone();
+        let a = a.clone();
+        let b = b.clone();
+        std::thread::spawn(move || {
+            store
+                .append(
+                    &a,
+                    vec![
+                        input("overflow-input", "overflowuniquephrase"),
+                        run_started("overflow-run", &["overflow-input"]),
+                    ],
+                )
+                .unwrap();
+            store
+                .append(
+                    &b,
+                    vec![
+                        input("other-input", "otheruniquephrase"),
+                        run_started("other-run", &["other-input"]),
+                    ],
+                )
+                .unwrap();
+            done_tx.send(()).unwrap();
+            for n in 0..super::wrapper::INDEX_QUEUE_CAPACITY + 2 {
+                store
+                    .append(&a, vec![title(&format!("title {n}"))])
+                    .unwrap();
+            }
+            overflow_tx.send(()).unwrap();
+        })
+    };
+    let result = done_rx.recv_timeout(std::time::Duration::from_millis(500));
+    let overflowed = overflow_rx.recv_timeout(std::time::Duration::from_secs(10));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    writer.join().unwrap();
+    assert!(result.is_ok(), "durable appends waited on the index lock");
+    overflowed.expect("the writes used to overflow the bounded queue did not finish");
+    eventually_searches(&index, "overflowuniquephrase", &a);
+    eventually_searches(&index, "otheruniquephrase", &b);
+}
+
+#[test]
+fn late_append_after_incomplete_backfill_queue_is_reconciled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let store = SearchingStore::new(inner.clone(), index.clone());
+    // Keep one item queued so the incomplete pass stays open after capturing its snapshot.
+    inner
+        .create(&ThreadId::from("backfill-seed"), created("seed", None))
+        .unwrap();
+    index
+        .backfill_step(&*inner, &super::backfill::NoPressure, 0)
+        .unwrap();
+    assert!(!index.is_complete());
+    let id = ThreadId::from("late-backfill-thread");
+    store.create(&id, created("late", None)).unwrap();
+    store
+        .append(
+            &id,
+            vec![
+                input("late-input", "latebackfillunique"),
+                run_started("late-run", &["late-input"]),
+            ],
+        )
+        .unwrap();
+    index
+        .backfill_step(&*inner, &super::backfill::NoPressure, 1)
+        .unwrap();
+    eventually_searches(&index, "latebackfillunique", &id);
+    let (release, holder) = hold_index_write(index.clone());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let rebuild = {
+        let index = index.clone();
+        let inner = inner.clone();
+        std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            index.rebuild(&*inner).unwrap();
+        })
+    };
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    store
+        .append(
+            &id,
+            vec![
+                input("rebuild-input", "rebuilduniquephrase"),
+                run_started("rebuild-run", &["rebuild-input"]),
+            ],
+        )
+        .unwrap();
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    rebuild.join().unwrap();
+    eventually_searches(&index, "latebackfillunique", &id);
+    eventually_searches(&index, "rebuilduniquephrase", &id);
+}
+
+#[test]
+fn restart_catches_a_durable_write_without_a_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.catch_up(&*inner).unwrap();
+    let id = ThreadId::from("unnotified-thread");
+    inner.create(&id, created("unnotified", None)).unwrap();
+    inner
+        .append(
+            &id,
+            vec![
+                input("restart-input", "restartuniquephrase"),
+                run_started("restart-run", &["restart-input"]),
+            ],
+        )
+        .unwrap();
+    drop(index);
+    drop(inner);
+
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let report = index.catch_up(&lane).unwrap();
+    assert_eq!(report.failed, 0);
+    eventually_searches(&index, "restartuniquephrase", &id);
+}
+
 fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     ThreadCreated {
         kind: ThreadKind::User,

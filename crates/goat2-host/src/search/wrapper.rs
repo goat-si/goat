@@ -1,14 +1,16 @@
 //! [SearchingStore]: the thread store with search indexing on every write, and the host's search
 //! entry points.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::Duration;
 
 use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadCreated, ThreadId};
 
-use super::{
-    Delivered, Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults,
-    delivered_texts,
-};
+use super::{Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults};
 use crate::store::{Appended, CardsAfter, StoreResult, ThreadStore};
 
 /// The thread store with search indexing on every write (see the module docs). Reads pass
@@ -16,11 +18,60 @@ use crate::store::{Appended, CardsAfter, StoreResult, ThreadStore};
 pub struct SearchingStore {
     inner: Arc<dyn ThreadStore>,
     index: Arc<SearchIndex>,
+    notify: Option<mpsc::SyncSender<ThreadId>>,
+    overflow: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
+
+// Notifications are hints, not the source of truth. A full queue coalesces into one durable-log
+// reconciliation; no append ever waits for the index or for space in this queue.
+pub(super) const INDEX_QUEUE_CAPACITY: usize = 128;
+const INDEX_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 impl SearchingStore {
     pub fn new(inner: Arc<dyn ThreadStore>, index: Arc<SearchIndex>) -> Self {
-        Self { inner, index }
+        let (tx, rx) = mpsc::sync_channel(INDEX_QUEUE_CAPACITY);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let worker_store = inner.clone();
+        let worker_index = index.clone();
+        let worker_overflow = overflow.clone();
+        let worker = std::thread::Builder::new().name("search-indexer".into()).spawn(move || {
+            let mut retry_after = std::time::Instant::now();
+            loop {
+                match rx.recv_timeout(INDEX_RETRY_DELAY) {
+                    Ok(id) => {
+                        if let Err(why) = worker_index.reconcile_thread(&*worker_store, &id) {
+                            tracing::warn!(thread = %id, %why, "search indexing failed; retrying durable logs");
+                            worker_overflow.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                if std::time::Instant::now() >= retry_after && worker_overflow.swap(false, Ordering::SeqCst) {
+                    match worker_index.reconcile_all(&*worker_store) {
+                        Ok(report) if report.failed == 0 => {}
+                        Ok(report) => {
+                            tracing::warn!(failed = report.failed, "search reconciliation failed; retrying");
+                            worker_overflow.store(true, Ordering::SeqCst);
+                            retry_after = std::time::Instant::now() + INDEX_RETRY_DELAY;
+                        }
+                        Err(why) => {
+                            tracing::warn!(%why, "search reconciliation failed; retrying");
+                            worker_overflow.store(true, Ordering::SeqCst);
+                            retry_after = std::time::Instant::now() + INDEX_RETRY_DELAY;
+                        }
+                    }
+                }
+            }
+        }).expect("could not start search indexing worker");
+        Self {
+            inner,
+            index,
+            notify: Some(tx),
+            overflow,
+            worker: Some(worker),
+        }
     }
 
     pub fn index(&self) -> &Arc<SearchIndex> {
@@ -31,32 +82,26 @@ impl SearchingStore {
         &self.inner
     }
 
-    /// The waiting inputs' texts before an append that may deliver some (read from the fold the
-    /// store keeps in memory), so a delivery whose `input.accepted` the index lacks still
-    /// becomes searchable in that append.
-    fn delivered(&self, id: &ThreadId, events: Option<&[LogEvent]>) -> Delivered {
-        let delivers = events.is_none_or(|events| {
-            events
-                .iter()
-                .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::InputDelivered(_)))
-        });
-        if !delivers {
-            return Delivered::new();
+    fn notify(&self, id: &ThreadId) {
+        match self
+            .notify
+            .as_ref()
+            .expect("search worker stopped")
+            .try_send(id.clone())
+        {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => self.overflow.store(true, Ordering::SeqCst),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                // The log remains authoritative and startup catch-up will recover it, but a dead
+                // worker must not be mistaken for successful live indexing.
+                tracing::error!(thread = %id, "search indexing worker stopped unexpectedly");
+            }
         }
-        self.inner
-            .fold(id)
-            .map(|fold| delivered_texts(&fold))
-            .unwrap_or_default()
     }
 
-    fn indexed(
-        &self,
-        id: &ThreadId,
-        delivered: &Delivered,
-        appended: StoreResult<Appended>,
-    ) -> StoreResult<Appended> {
-        if let Ok(appended) = &appended {
-            self.index.appended(&*self.inner, id, appended, delivered);
+    fn indexed(&self, id: &ThreadId, appended: StoreResult<Appended>) -> StoreResult<Appended> {
+        if appended.is_ok() {
+            self.notify(id);
         }
         appended
     }
@@ -64,13 +109,23 @@ impl SearchingStore {
     fn indexed_opt(
         &self,
         id: &ThreadId,
-        delivered: &Delivered,
         appended: StoreResult<Option<Appended>>,
     ) -> StoreResult<Option<Appended>> {
-        if let Ok(Some(appended)) = &appended {
-            self.index.appended(&*self.inner, id, appended, delivered);
+        if matches!(&appended, Ok(Some(_))) {
+            self.notify(id);
         }
         appended
+    }
+}
+
+impl Drop for SearchingStore {
+    fn drop(&mut self) {
+        drop(self.notify.take());
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            tracing::error!("search indexing worker panicked");
+        }
     }
 }
 
@@ -93,12 +148,7 @@ impl ThreadStore for SearchingStore {
         boundary: &goat2_contracts::ThreadCursor,
         events: Vec<LogEvent>,
     ) -> StoreResult<Appended> {
-        let delivered = self.delivered(id, Some(&events));
-        self.indexed(
-            id,
-            &delivered,
-            self.inner.append_recovery_checked(id, boundary, events),
-        )
+        self.indexed(id, self.inner.append_recovery_checked(id, boundary, events))
     }
 
     fn append_recovery_decided(
@@ -107,10 +157,8 @@ impl ThreadStore for SearchingStore {
         boundary: &goat2_contracts::ThreadCursor,
         build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        // Do not read the fold inside build: the checked store holds its slot lock there.
-        let delivered = self.delivered(id, None);
         let appended = self.inner.append_recovery_decided(id, boundary, build);
-        self.indexed_opt(id, &delivered, appended)
+        self.indexed_opt(id, appended)
     }
 
     fn index_epoch(&self) -> goat2_contracts::Epoch {
@@ -118,12 +166,11 @@ impl ThreadStore for SearchingStore {
     }
 
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-        self.indexed(id, &Delivered::new(), self.inner.create(id, created))
+        self.indexed(id, self.inner.create(id, created))
     }
 
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        let delivered = self.delivered(id, Some(&events));
-        self.indexed(id, &delivered, self.inner.append(id, events))
+        self.indexed(id, self.inner.append(id, events))
     }
 
     fn append_if(
@@ -132,8 +179,7 @@ impl ThreadStore for SearchingStore {
         expected: &goat2_contracts::ThreadCursor,
         events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        let delivered = self.delivered(id, Some(&events));
-        self.indexed_opt(id, &delivered, self.inner.append_if(id, expected, events))
+        self.indexed_opt(id, self.inner.append_if(id, expected, events))
     }
 
     fn append_decided(
@@ -141,17 +187,8 @@ impl ThreadStore for SearchingStore {
         id: &ThreadId,
         build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        // The events are built under the thread's write lock: look at them there and take the
-        // waiting inputs' texts only for a batch that delivers one (the fold is not changing
-        // while the lock is held).
-        let mut delivered = Delivered::new();
-        let mut decide = |card: &ThreadCard| {
-            let events = build(card);
-            delivered = self.delivered(id, Some(&events));
-            events
-        };
-        let appended = self.inner.append_decided(id, &mut decide);
-        self.indexed_opt(id, &delivered, appended)
+        let appended = self.inner.append_decided(id, build);
+        self.indexed_opt(id, appended)
     }
 
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
@@ -194,14 +231,14 @@ impl ThreadStore for SearchingStore {
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.inner.delete(id)?;
-        self.index.remove(id);
+        self.notify(id);
         Ok(())
     }
 
     fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let (seq, result) = self.inner.delete_seq(id);
         if seq.is_some() {
-            self.index.remove(id);
+            self.notify(id);
         }
         (seq, result)
     }

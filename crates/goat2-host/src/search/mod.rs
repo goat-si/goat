@@ -5,8 +5,8 @@
 //!   engine (`run.started` / accepted `input.delivered`; a queued input is not yet a message and a
 //!   cancelled one never is) and assistant messages that finished streaming. Tool output never.
 //! - **When it is indexed:** [SearchingStore] wraps the thread store; every create / append /
-//!   delete indexes its own lines right after they are written, in the same call, and never fails
-//!   the write. At start [SearchIndex::catch_up] compares each card's `appliedSeq` with the index
+//!   delete notifies a bounded background indexer after the durable write. Overflow triggers a
+//!   durable-log reconciliation. At start [SearchIndex::catch_up] compares each card's `appliedSeq` with the index
 //!   and reads only the threads it is behind (lines the store wrote itself at open, a failed
 //!   index write, a new epoch).
 //! - **A new or emptied index** (first start, a deleted or unreadable file, [SearchIndex::rebuild])
@@ -740,10 +740,46 @@ impl SearchIndex {
         }
     }
 
+    /// Reconcile a notification from the durable log, including while backfill is incomplete.
+    /// Deletion is checked under the index lock so a re-created thread is not removed by a stale
+    /// notification.
+    pub(crate) fn reconcile_thread(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+    ) -> SearchResult<()> {
+        match store.card_checked(id).map_err(store_err)? {
+            Some(card) => {
+                self.apply(store, id, &card, None, &Delivered::new())?;
+            }
+            None => {
+                let conn = lock(&self.write);
+                if store.card_checked(id).map_err(store_err)?.is_none() {
+                    delete_thread_rows(&conn, id.as_str())?;
+                    self.maybe_maintain_locked(&conn);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Overflow and transient errors need a full reconciliation, including incomplete indexes.
+    pub(crate) fn reconcile_all(&self, store: &dyn ThreadStore) -> SearchResult<SyncReport> {
+        self.catch_up_impl(store, true)
+    }
+
     /// Start-up catch-up: compare each card's `appliedSeq` with the index and read only threads
     /// the index is behind; rows of threads that are gone are removed. Reads no thread an
     /// up-to-date index holds, and none the index lacks while it is incomplete (the backfill's).
     pub fn catch_up(&self, store: &dyn ThreadStore) -> SearchResult<SyncReport> {
+        self.catch_up_impl(store, false)
+    }
+
+    fn catch_up_impl(
+        &self,
+        store: &dyn ThreadStore,
+        reconcile_incomplete: bool,
+    ) -> SearchResult<SyncReport> {
         let started = std::time::Instant::now();
         let cards = store.cards();
         let mut report = SyncReport {
@@ -775,15 +811,20 @@ impl SearchIndex {
         let complete = self.is_complete();
         let live: HashSet<&str> = cards.iter().map(|c| c.id.as_str()).collect();
         for gone in rows.keys().filter(|id| !live.contains(id.as_str())) {
-            self.remove(&ThreadId::from(gone.as_str()));
-            report.removed += 1;
+            match self.reconcile_thread(store, &ThreadId::from(gone.as_str())) {
+                Ok(()) => report.removed += 1,
+                Err(why) => {
+                    report.failed += 1;
+                    tracing::warn!(thread = %gone, %why, "search index delete reconciliation failed");
+                }
+            }
         }
         for card in &cards {
             let row = rows.get(card.id.as_str());
             let lacking =
                 row.is_none_or(|(epoch, _, missing)| *missing > 0 || epoch != card.epoch.as_str());
             let behind = row.is_some_and(|(_, seq, _)| *seq < card.applied_seq);
-            if !complete && (lacking || behind) {
+            if !complete && !reconcile_incomplete && (lacking || behind) {
                 // An incomplete index reads nothing before the first cards frame: the backfill
                 // takes these threads (it queues the ones behind too).
                 report.not_indexed += 1;
@@ -810,7 +851,7 @@ impl SearchIndex {
                 tracing::warn!(thread = %card.id, %why, "search index catch-up failed");
             }
         }
-        if !complete {
+        if !complete && !reconcile_incomplete {
             self.set_progress(Progress {
                 indexed: report.threads - report.not_indexed,
                 total: report.threads,
