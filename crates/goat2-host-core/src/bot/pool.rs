@@ -19,7 +19,12 @@
 //! too (the record picks the name, see goat2-control `state::pool`).
 //!
 //! A worker or headless machine (`GOAT2_POOL_ROLE=worker`, remembered in the journal) never
-//! claims the main and never creates a local main bot (case D).
+//! claims the main and never creates a local main bot; a main bot it already has is removed or
+//! archived by the same rules at its first run (case D).
+//!
+//! Before its first Pool entry the machine records in the control record that it applies them;
+//! the record refuses Pool entries while any voter has not (goat2-control `state::pool`), and the
+//! join retries later with nothing changed here.
 //!
 //! Crash safety: every decision is written to `<dataDir>/pool/join.json` (atomic rename, fsync)
 //! before the change it decides, every change is idempotent, and the record's answers are the same
@@ -102,6 +107,8 @@ pub enum LocalMain {
 #[serde(rename_all = "camelCase")]
 pub struct MemberImport {
     pub pool_name: String,
+    /// The bot's name when it was imported: the rename applies only while it still has it.
+    pub source_name: String,
     pub renamed: bool,
 }
 
@@ -241,12 +248,22 @@ pub(crate) trait PoolRecord: Send + Sync {
     fn propose(&self, cmd: Command) -> impl Future<Output = Result<Response, String>> + Send;
     /// The Pool's main bot in this replica (may lag the leader).
     fn main(&self) -> impl Future<Output = Option<MainRef>> + Send;
+    /// Records that this machine applies Pool entries (the record writes none while a voter
+    /// has not).
+    fn prepare(&self) -> impl Future<Output = Result<(), String>> + Send;
 }
 
 /// The host's control node.
 pub(crate) struct NodeRecord(pub Arc<ControlNode>);
 
 impl PoolRecord for NodeRecord {
+    async fn prepare(&self) -> Result<(), String> {
+        self.0
+            .record_entry_format()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn propose(&self, cmd: Command) -> Result<Response, String> {
         self.0
             .propose_or_forward(cmd)
@@ -323,6 +340,7 @@ pub(crate) async fn reconcile_with(
         j.machine = Some(ctx.machine.clone());
         save(&data_dir, &j)?;
     }
+    record.prepare().await?;
     decide_main(host, record, ctx, &mut j, crash).await?;
     finish_main(host, ctx, &mut j, crash).await?;
     let renamed = if ctx.pooled {
@@ -387,7 +405,7 @@ async fn decide_main(
                         }
                         return Ok(());
                     }
-                    winner
+                    Some(winner)
                 }
                 Response::Unsupported => {
                     return Err("the control record's leader does not run Pool commands yet".into());
@@ -396,12 +414,16 @@ async fn decide_main(
             }
         }
         _ => match record.main().await {
-            Some(m) if m.machine != ctx.machine => m,
+            Some(m) if m.machine != ctx.machine => Some(m),
+            // A worker never holds the main: its own main bot goes whatever the record says.
+            _ if j.role == PoolRole::Worker && local.is_some() => None,
             // No main yet, or (after a restore) this machine's: nothing to decide.
             _ => return Ok(()),
         },
     };
-    j.main = Some(winner);
+    if let Some(winner) = winner {
+        j.main = Some(winner);
+    }
     save(&data_dir, j)?;
     if crash(Point::Claimed) {
         return Err(crashed(Point::Claimed));
@@ -412,7 +434,7 @@ async fn decide_main(
             bot_id: main.bot_id,
         },
         Some(main) => LocalMain::Archive {
-            name: archive_name(&main.name, &ctx.label),
+            name: archive_name_for(&main, &ctx.label),
             bot_id: main.bot_id,
             noticed: false,
         },
@@ -427,6 +449,15 @@ async fn decide_main(
 /// The archived main bot's name.
 pub(crate) fn archive_name(name: &str, label: &str) -> String {
     format!("{} archive ({})", name.trim(), label.trim())
+}
+
+/// [`archive_name`] for a main bot; a bot this join already demoted keeps the name it gave it.
+fn archive_name_for(bot: &BotProfile, label: &str) -> String {
+    if bot.role == BotRole::Main {
+        archive_name(&bot.name, label)
+    } else {
+        bot.name.clone()
+    }
 }
 
 /// The notice written into an archived main bot's thread.
@@ -507,7 +538,7 @@ async fn finish_main(
         // can land after that): a message that came in since the decision makes it an archive.
         if !is_empty_main(host, &bot).await? {
             j.local_main = LocalMain::Archive {
-                name: archive_name(&bot.name, &ctx.label),
+                name: archive_name_for(&bot, &ctx.label),
                 bot_id,
                 noticed: false,
             };
@@ -533,7 +564,7 @@ async fn finish_main(
                 return save(&data_dir, j);
             }
             j.local_main = LocalMain::Archive {
-                name: archive_name(&bot.name, &ctx.label),
+                name: archive_name_for(&bot, &ctx.label),
                 bot_id,
                 noticed: false,
             };
@@ -642,9 +673,9 @@ async fn import_members(
         .collect();
     for bot in members {
         let key = bot.bot_id.to_string();
-        let pool_name = match j.members.get(&key) {
+        let (pool_name, source) = match j.members.get(&key) {
             Some(done) if done.renamed => continue,
-            Some(pending) => pending.pool_name.clone(),
+            Some(pending) => (pending.pool_name.clone(), pending.source_name.clone()),
             None => {
                 // The record refuses longer fields before they commit; skip the bot, not the run.
                 let fields = [
@@ -684,6 +715,7 @@ async fn import_members(
                     key.clone(),
                     MemberImport {
                         pool_name: name.clone(),
+                        source_name: bot.name.clone(),
                         renamed: false,
                     },
                 );
@@ -691,11 +723,11 @@ async fn import_members(
                 if crash(Point::MemberProposed) {
                     return Err(crashed(Point::MemberProposed));
                 }
-                name
+                (name, bot.name.clone())
             }
         };
-        if pool_name != bot.name {
-            let source = bot.name.clone();
+        if pool_name != source {
+            let source = source.clone();
             let target = pool_name.clone();
             let changed = registry::update_bot_if(host, &bot.bot_id, |b| {
                 // Only the name it was imported under: a later rename by the person stays.
@@ -718,6 +750,7 @@ async fn import_members(
             key,
             MemberImport {
                 pool_name,
+                source_name: source,
                 renamed: true,
             },
         );
@@ -731,27 +764,40 @@ async fn import_members(
 pub(crate) fn start(host: &Host) {
     let h = host.clone();
     let task = tokio::spawn(async move {
-        let label = tokio::task::spawn_blocking(goat2_fleet::label::machine_label)
-            .await
-            .unwrap_or_else(|_| "GOAT environment".to_owned());
+        let mut label: Option<String> = None;
         let mut backoff = Duration::from_secs(2);
         loop {
+            // The server installs the control plane after host start: look often until it is
+            // there, so a machine that formed a Pool claims its main bot at once.
+            if h.inner.control_plane.get().is_none() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
             let cp = h.control_plane();
             let node = cp.is_active().then(|| cp.node()).flatten();
             let Some(node) = node else {
-                // Off (Pool not used) or not started yet: look again later, nothing changes.
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                // Off (Pool not used), failed or stopped: nothing changes; look again later.
+                tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             };
             let mut membership = cp.watch_membership();
             let health = cp.health_snapshot().await;
             let Some(machine) = health.machine_id.clone() else {
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             };
-            let label = <Host as crate::api::WsHost>::this_machine(&h)
-                .map(|m| m.name)
-                .unwrap_or_else(|| label.clone());
+            let label = match <Host as crate::api::WsHost>::this_machine(&h) {
+                Some(m) => m.name,
+                None => match &label {
+                    Some(l) => l.clone(),
+                    None => {
+                        let found = tokio::task::spawn_blocking(goat2_fleet::label::machine_label)
+                            .await
+                            .unwrap_or_else(|_| "GOAT environment".to_owned());
+                        label.insert(found).clone()
+                    }
+                },
+            };
             let ctx = JoinCtx {
                 machine,
                 label,

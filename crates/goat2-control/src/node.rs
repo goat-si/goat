@@ -13,8 +13,9 @@ use openraft::storage::RaftLogStorage;
 use openraft::{BasicNode, Config, Instant, ServerState};
 
 use crate::state::{
-    Command, ControlEntry, ControlState, LineageId, MAX_ENTRY_BYTES, MAX_INLINE_PAYLOAD_BYTES,
-    MAX_METADATA_STRING_BYTES, Response,
+    Command, ControlEntry, ControlState, ENTRY_VERSION, LineageId, MAX_ENTRY_BYTES,
+    MAX_INLINE_PAYLOAD_BYTES, MAX_METADATA_STRING_BYTES, POOL_ENTRY_VERSION, Response,
+    entry_format_key,
 };
 use crate::store::StateMachineStore;
 use crate::transport::{
@@ -143,6 +144,13 @@ pub enum ProposeError {
     /// Forwarding a proposal from a follower or non-voter failed.
     #[error(transparent)]
     Forward(#[from] ForwardError),
+    /// A voter (or the leader a proposal would go to) has not recorded that it applies entry
+    /// format `version`: a newer-format entry it would skip is not written (retry once it has).
+    #[error("node {node} has not recorded entry format {version}; not written")]
+    FormatNotReady { node: NodeId, version: u16 },
+    /// The voters are being changed: a newer-format entry waits until the change ends.
+    #[error("the voters are changing; entry format {version} not written")]
+    VotersChanging { version: u16 },
 }
 
 /// Control-plane operation requested by a peer via `ControlPropose` or `ControlWatch`.
@@ -513,11 +521,107 @@ impl ControlNode {
         if voters.len().is_multiple_of(2) {
             return Err(ProposeError::VoterCount(voters.len()));
         }
+        // Once the record holds Pool state, a voter that cannot apply Pool entries would read a
+        // different record (and, as leader, accept a second main): it may not vote.
+        let pool_used = self.state.read(|s| !s.pool.is_empty()).await;
+        if pool_used {
+            self.formats_at_least(voters.iter().copied(), POOL_ENTRY_VERSION)
+                .await?;
+        }
         self.raft
             .change_membership(ChangeMembers::ReplaceAllVoters(voters), true)
             .await
             .map(|_| ())
             .map_err(ProposeError::from)
+    }
+
+    /// Records in the record that this node applies entry format [`ENTRY_VERSION`] (through the
+    /// leader). The host calls it before it writes a newer-format entry; repeating it is free.
+    pub async fn record_entry_format(&self) -> Result<(), ProposeError> {
+        let key = entry_format_key(self.id);
+        let want = ENTRY_VERSION.to_string();
+        for _ in 0..3 {
+            let current = self
+                .state
+                .read(|s| {
+                    (
+                        s.entry_format_of(self.id),
+                        s.desired.get(&key).map(|d| d.generation),
+                    )
+                })
+                .await;
+            if current.0 >= ENTRY_VERSION {
+                return Ok(());
+            }
+            let cmd = Command::DesiredSet {
+                key: key.clone(),
+                spec_json: want.clone(),
+                expected: current.1,
+            };
+            match self.propose_or_forward(cmd).await? {
+                (_, Response::Desired { .. }) => return Ok(()),
+                // Written by an earlier try this replica has not applied yet: read again.
+                (index, Response::DesiredConflict { .. }) => self.wait_applied(index).await,
+                (_, _) => {
+                    return Err(ProposeError::FormatNotReady {
+                        node: self.id,
+                        version: ENTRY_VERSION,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits (bounded) until this replica applied log index `index`.
+    async fn wait_applied(&self, index: u64) {
+        let _ = self
+            .raft
+            .wait(Some(std::time::Duration::from_secs(5)))
+            .metrics(
+                |m| m.last_applied.is_some_and(|l| l.index() >= index),
+                "entry format applied",
+            )
+            .await;
+    }
+
+    /// Every one of `nodes` has recorded entry format `version` in this replica.
+    async fn formats_at_least(
+        &self,
+        nodes: impl IntoIterator<Item = NodeId>,
+        version: u16,
+    ) -> Result<(), ProposeError> {
+        let nodes: Vec<NodeId> = nodes.into_iter().collect();
+        let behind = self
+            .state
+            .read(|s| {
+                nodes
+                    .iter()
+                    .copied()
+                    .find(|n| s.entry_format_of(*n) < version)
+            })
+            .await;
+        match behind {
+            Some(node) => Err(ProposeError::FormatNotReady { node, version }),
+            None => Ok(()),
+        }
+    }
+
+    /// A newer-format entry is written only while every voter has recorded that format and no
+    /// voter change is under way: a voter that skipped it would hold another record.
+    async fn format_ready(&self, version: u16) -> Result<(), ProposeError> {
+        let membership = self
+            .raft
+            .metrics()
+            .borrow_watched()
+            .membership_config
+            .membership()
+            .clone();
+        if membership.get_joint_config().len() > 1 {
+            return Err(ProposeError::VotersChanging { version });
+        }
+        let voters: Vec<NodeId> = membership.voter_ids().collect();
+        self.formats_at_least(voters, version).await
     }
 
     /// This node's lineage.
@@ -642,6 +746,10 @@ impl ControlNode {
             }
             _ => {}
         }
+        let version = cmd.entry_version();
+        if version > 1 {
+            self.format_ready(version).await?;
+        }
         let entry = ControlEntry::new((self.clock)(), &cmd).from_lineage(origin);
         let entry_bytes = serde_json::to_vec(&entry).map_or(usize::MAX, |b| b.len());
         if entry_bytes > MAX_ENTRY_BYTES {
@@ -721,6 +829,11 @@ impl ControlNode {
                 };
                 if leader_id == self.id {
                     return Err(ForwardError::NoLeader { peer: self.id }.into());
+                }
+                // The leader appends what it is sent: never a format it has not recorded.
+                let version = cmd.entry_version();
+                if version > 1 {
+                    self.formats_at_least([leader_id], version).await?;
                 }
                 transport::forward_propose_via(
                     self.transport.as_ref(),

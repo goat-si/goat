@@ -12,9 +12,12 @@
 //! differ between Rust releases, and every voter must pick the same name.
 //!
 //! These commands are entry format 2 ([`POOL_ENTRY_VERSION`]): a build that reads only format 1
-//! answers them `Unsupported` and changes nothing. As with every entry format change, voters are
-//! updated before the leader (PRD part4/plan.md 4.5), and the host treats `Unsupported` as "the
-//! Pool is not ready yet" and changes nothing locally.
+//! answers them `Unsupported` and changes nothing, so such a voter would hold another record. The
+//! record therefore keeps which entry format each node applies (`entry_format_key`, written with
+//! format-1 `DesiredSet`), and a node writes a Pool entry only while every voter (and the leader it
+//! forwards to) has recorded format 2 and no voter change is under way; once the Pool is used, a
+//! node that has not recorded it cannot become a voter (`ControlNode::set_voters`). Going back to an
+//! older build after that is not supported.
 
 use std::collections::BTreeMap;
 

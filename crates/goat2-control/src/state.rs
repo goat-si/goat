@@ -33,6 +33,13 @@ pub use pool::{
     pool_member_key,
 };
 
+/// Desired-state key under which node `id` records the newest entry format its build applies
+/// ([`ControlState::entry_format_of`]). Written with `DesiredSet`, a format-1 command every build
+/// applies the same way, so the record itself knows which voters can read a newer format.
+pub fn entry_format_key(node: u64) -> String {
+    format!("control/format/{node}")
+}
+
 /// Snapshot format written by this build (v2 = `G2CS` binary zstd); a node reads snapshots up to
 /// this version (including legacy JSON v1) and refuses newer ones.
 pub const SNAPSHOT_VERSION: u16 = 2;
@@ -1320,6 +1327,16 @@ impl ControlState {
     /// after a linearizable barrier.
     pub fn lease_fence_ok(&self, key: &str, holder: &str, fence: u64, now_ms: u64) -> bool {
         self.lease_live(key, Some(holder), fence, now_ms)
+    }
+
+    /// The newest entry format node `node` has recorded it applies (1 when it recorded none: a
+    /// build from before the record kept formats).
+    pub fn entry_format_of(&self, node: u64) -> u16 {
+        self.desired
+            .get(&entry_format_key(node))
+            .and_then(|d| d.spec_json.trim().parse::<u16>().ok())
+            .unwrap_or(1)
+            .max(1)
     }
 
     fn lease_live(&self, key: &str, holder: Option<&str>, fence: u64, now_ms: u64) -> bool {

@@ -328,3 +328,32 @@ fn pool_entries_count_against_the_state_budget() {
     assert_eq!(full, refused);
     assert!(full.estimated_bytes() <= MAX_STATE_BUDGET_BYTES);
 }
+
+#[test]
+fn a_node_s_entry_format_is_read_from_the_record() {
+    let mut s = ControlState::default();
+    assert_eq!(
+        s.entry_format_of(3),
+        1,
+        "a node that recorded nothing reads format 1"
+    );
+    let set = |spec: &str, expected| {
+        ControlEntry::new(
+            1,
+            &Command::DesiredSet {
+                key: entry_format_key(3),
+                spec_json: spec.into(),
+                expected,
+            },
+        )
+    };
+    // Recorded with a format-1 command, so every build applies it alike.
+    assert_eq!(set("2", None).v, 1);
+    let Response::Desired { generation } = s.apply(5, &set("2", None)) else {
+        panic!("not recorded")
+    };
+    assert_eq!(s.entry_format_of(3), 2);
+    assert_eq!(s.entry_format_of(4), 1);
+    s.apply(6, &set("junk", Some(generation)));
+    assert_eq!(s.entry_format_of(3), 1);
+}
