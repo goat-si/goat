@@ -18,7 +18,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::elicitation::parse_elicitation_form;
-use crate::flavor::{ExtRequest, NativeElicitationForm};
+use crate::flavor::{BackgroundMutation, BackgroundStatus, ExtRequest, NativeElicitationForm};
 use crate::policy::{
     self, ACP_RAW_INPUT_PATH_KEYS, ChangedPaths, Disposition, RuntimePolicy,
     changed_paths_of_tool_call,
@@ -1113,7 +1113,7 @@ static BACKGROUND_TASK_ID_PATTERNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
 /// v1 `AntigravityProtocol.ts:91`: injected task completion message
 /// (`Task id "<id>/task-<n>" finished with result:` or `failed with error:`).
 static TASK_FINISHED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^Task id "([^"\r\n]+/task-\d+)" (?:finished with result|failed with error):"#)
+    Regex::new(r#"(?m)^Task id "([^"\r\n]+/task-\d+)" (finished with result|failed with error):"#)
         .expect("task finished pattern")
 });
 
@@ -1148,7 +1148,27 @@ pub fn is_native_schedule_tool(tool: &crate::items::ToolState) -> bool {
 /// Task id of a completed non-daemon Antigravity `run_command` call that returned early and
 /// continues running as a native background task holding `session/prompt` open until exit.
 pub fn background_command_task_id(tool: &crate::items::ToolState) -> Option<String> {
-    if is_mcp_tool(tool) || tool.status.as_deref() != Some("completed") {
+    if tool.status.as_deref() != Some("completed") {
+        return None;
+    }
+    background_ack(tool).map(|id| id.unwrap_or_else(|| tool.tool_call_id.clone()))
+}
+
+/// v1 #3823 `extractAntigravityBackgroundTaskId`: the native task a `run_command` handed off to
+/// (`Tool is running as a background task with task id: <session>/task-N`), whatever the call's
+/// status, so the turn waits for the task's report (GOAT 1 #3822). Only a named task: one
+/// without an id could never be matched to its report.
+pub fn background_task_id(tool: &crate::items::ToolState) -> Option<String> {
+    if tool.status.as_deref() == Some("failed") {
+        return None;
+    }
+    background_ack(tool).flatten()
+}
+
+/// The non-daemon native command call whose output says it went on as a background task, with
+/// the task id it names (if any).
+fn background_ack(tool: &crate::items::ToolState) -> Option<Option<String>> {
+    if is_mcp_tool(tool) {
         return None;
     }
     let is_command =
@@ -1182,7 +1202,26 @@ pub fn background_command_task_id(tool: &crate::items::ToolState) -> Option<Stri
             .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_owned())
             .filter(|id| !id.is_empty())
     });
-    Some(extracted.unwrap_or_else(|| tool.tool_call_id.clone()))
+    Some(extracted)
+}
+
+/// v1 #3823 `extractAntigravityBackgroundTaskCompletion`: a finished command call that reports
+/// on native background tasks (`Task id "<id>" finished with result:` / `failed with error:`).
+pub fn background_task_completions(tool: &crate::items::ToolState) -> Vec<BackgroundMutation> {
+    if is_mcp_tool(tool) || !tool.is_terminal() {
+        return Vec::new();
+    }
+    let Some(output) = crate::items::final_output_text(tool) else {
+        return Vec::new();
+    };
+    ended_background_command_tasks(&output)
+        .into_iter()
+        .map(|(task_id, status)| BackgroundMutation {
+            task_id,
+            status,
+            append_output: std::sync::Arc::from(""),
+        })
+        .collect()
 }
 
 /// Task id when a completed native `manage_task` call killed a specific background task.
@@ -1215,12 +1254,33 @@ pub fn cleared_background_command_task_id(tool: &crate::items::ToolState) -> Opt
 /// Native background task ids reported finished in an injected user message
 /// (v1 `AntigravityProtocol.ts:91`: `Task id "<id>" finished`).
 pub fn finished_background_command_task_ids(text: &str) -> Vec<String> {
+    ended_background_command_tasks(text)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// [finished_background_command_task_ids] with how each task ended.
+pub fn ended_background_command_tasks(text: &str) -> Vec<(String, BackgroundStatus)> {
     TASK_FINISHED_PATTERN
         .captures_iter(text)
         .filter_map(|caps| {
-            caps.get(1)
-                .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_owned())
-                .filter(|id| !id.is_empty())
+            let id = caps
+                .get(1)?
+                .as_str()
+                .trim_end_matches(['.', ',', ';', ')'])
+                .to_owned();
+            let failed = caps
+                .get(2)
+                .is_some_and(|m| m.as_str().starts_with("failed"));
+            (!id.is_empty()).then_some((
+                id,
+                if failed {
+                    BackgroundStatus::Failed
+                } else {
+                    BackgroundStatus::Completed
+                },
+            ))
         })
         .collect()
 }

@@ -755,9 +755,12 @@ fn meta_of(map: Option<Map<String, Value>>) -> Option<agent_client_protocol::v1:
 }
 
 /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43): background tasks the turn
-/// waits for, or subagents it started that still run.
+/// waits for, subagents it started that still run, or native background commands that have not
+/// reported yet (GOAT 1 #3822).
 fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
-    turn.projector.has_deferred_background_work() || state.subagents.blocks_turn(&turn.turn_id)
+    turn.projector.has_deferred_background_work()
+        || state.subagents.blocks_turn(&turn.turn_id)
+        || !turn.background_command_tasks.is_empty()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1497,8 +1500,12 @@ impl Shared {
                     }
                 }
                 if let Some(text) = user_wake_text.as_deref() {
-                    for task_id in flavor.finished_background_command_task_ids(text) {
+                    for (task_id, status) in flavor.ended_background_command_tasks(text) {
                         active.background_command_tasks.remove(&task_id);
+                        // The command handed to this task ends with it (GOAT 1 #3822).
+                        active
+                            .projector
+                            .background_task(&task_id, status, None, &mut out);
                     }
                 }
                 if let Some(tool_id) = updated_tool_id
