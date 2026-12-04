@@ -1637,6 +1637,7 @@ async fn handle_merge_back_inner(
                             host: &owned_host,
                             key: &key,
                             answered: Some(answered),
+                            persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
                         #[cfg(test)]
@@ -1737,6 +1738,7 @@ async fn handle_merge_back_inner(
                             host: &owned_host,
                             key: &key,
                             answered: Some(answered),
+                            persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
                         #[cfg(test)]
@@ -1955,6 +1957,7 @@ async fn handle_merge_back_inner(
             host,
             key: &key,
             answered: Some(answered),
+            persist_unknown_on_drop: false,
             unknown_on_drop: false,
         };
         let executed = Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await;
@@ -2079,6 +2082,7 @@ async fn handle_merge_back_inner(
                 host,
                 key: &key,
                 answered: Some(answered),
+                persist_unknown_on_drop: false,
                 unknown_on_drop: true,
             };
             finish.answer(reply.clone());
@@ -2093,6 +2097,7 @@ async fn handle_merge_back_inner(
                     host,
                     key: &key,
                     answered: Some(answered),
+                    persist_unknown_on_drop: false,
                     unknown_on_drop: true,
                 };
                 let reply = Err(command_error(
@@ -2108,6 +2113,7 @@ async fn handle_merge_back_inner(
                     host: &owned_host,
                     key: &task_key,
                     answered: Some(answered),
+                    persist_unknown_on_drop: false,
                     unknown_on_drop: true,
                 };
                 let executed = task.await;
@@ -2272,6 +2278,19 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
+        persist_unknown_on_drop: matches!(
+            &frame,
+            Command::PullRequestRunAction { .. }
+                | Command::PullRequestUpdate { .. }
+                | Command::PullRequestComment { .. }
+                | Command::PullRequestUpdateComment { .. }
+                | Command::PullRequestSubmitReview { .. }
+                | Command::PullRequestReplyThread { .. }
+                | Command::PullRequestSetThreadResolution { .. }
+                | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestRequestReviewers { .. }
+                | Command::PullRequestSetLabels { .. }
+        ),
         unknown_on_drop: remote_control
             || matches!(
                 frame,
@@ -2622,6 +2641,7 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
             host: &owned_host,
             key: &key,
             answered: Some(answered),
+            persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
         #[cfg(test)]
@@ -2861,6 +2881,7 @@ async fn refresh_command(
         host,
         key: &key,
         answered: Some(answered),
+        persist_unknown_on_drop: false,
         unknown_on_drop: false,
     };
     let executed = execute(host, frame, arrived, 0, None).await;
@@ -2874,6 +2895,7 @@ struct FinishInFlight<'a> {
     host: &'a Host,
     key: &'a str,
     answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+    persist_unknown_on_drop: bool,
     unknown_on_drop: bool,
 }
 
@@ -2893,6 +2915,40 @@ impl FinishInFlight<'_> {
 
 impl Drop for FinishInFlight<'_> {
     fn drop(&mut self) {
+        if self.persist_unknown_on_drop && self.answered.is_some() {
+            // Keep the in-flight entry until a command-lock turn has passed: a concurrent retry
+            // may already have read the cache and still needs to find this reservation.
+            let mut error = command_error(
+                Reason::UnknownOutcome,
+                "The change may have been applied. Check the pull request before trying again.",
+            );
+            error.retryable = false;
+            {
+                let mut dedupe = self.host.inner.dedupe.lock().expect("dedupe");
+                let in_flight = self.host.inner.in_flight.lock().expect("in flight");
+                if let Some(entry) = in_flight.get(self.key) {
+                    dedupe.insert(
+                        self.key.to_owned(),
+                        DedupeEntry {
+                            args: Some(entry.args.clone()),
+                            rebuilt: None,
+                            reply: Err(error.clone()),
+                            rerun: false,
+                        },
+                    );
+                }
+            }
+            if let Some(answered) = self.answered.take() {
+                let _ = answered.send(Some(Err(error)));
+            }
+            let host = self.host.clone();
+            let key = self.key.to_owned();
+            tokio::spawn(async move {
+                let _guard = host.inner.command_lock.lock("pr_write_cancelled").await;
+                host.inner.in_flight.lock().expect("in flight").remove(&key);
+            });
+            return;
+        }
         self.answer(Err(command_error(
             if self.unknown_on_drop {
                 Reason::UnknownOutcome

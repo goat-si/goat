@@ -3178,3 +3178,6 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
     host.shutdown().await;
     server.abort();
 }
+
+#[path = "forge_wiring_pr_writes.rs"]
+mod pr_write_wiring;
