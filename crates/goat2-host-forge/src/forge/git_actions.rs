@@ -2447,7 +2447,14 @@ pub async fn checkout_branch(
 }
 
 /// Initialize Git in the requested folder, matching v1 `GitVcsDriver.init`.
-pub async fn init_repository(git: &Git, cwd: &Path) -> Result<GitInitResult, GitActionError> {
+/// Runs git init in cwd (GOAT 1 GitVcsDriver.ts:823-827: 10 s, 64 KiB). hold stays alive until
+/// git has exited, also when the caller is cancelled, so the repository locks it carries never let a
+/// second write overlap a dying git init.
+pub async fn init_repository(
+    git: &Git,
+    cwd: &Path,
+    hold: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+) -> Result<GitInitResult, GitActionError> {
     git.run(
         "git_actions.init",
         cwd,
@@ -2457,6 +2464,7 @@ pub async fn init_repository(git: &Git, cwd: &Path) -> Result<GitInitResult, Git
             timeout: Some(Duration::from_secs(10)),
             max_stdout: Some(64 * 1024),
             max_stderr: Some(64 * 1024),
+            hold_until_exit: hold,
             ..Default::default()
         },
     )
