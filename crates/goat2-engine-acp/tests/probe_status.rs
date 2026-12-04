@@ -1199,3 +1199,34 @@ async fn registry_agent_without_a_full_access_mode_is_noted() {
     assert_eq!(full.status, ServerProviderState::Ready, "{full:?}");
     assert_eq!(full.message, None);
 }
+
+#[test]
+fn cli_version_result_prefers_stdout_falls_back_to_stderr_and_drops_blank() {
+    use goat2_engine_acp::probe::support::{CommandResult, parse_cli_version_result};
+    assert_eq!(
+        parse_cli_version_result(&CommandResult {
+            stdout: String::new(),
+            stderr: "grok 1.2.3\n".into(),
+            code: 0,
+        })
+        .as_deref(),
+        Some("1.2.3")
+    );
+    assert_eq!(
+        parse_cli_version_result(&CommandResult {
+            stdout: "grok 2.0.0\n".into(),
+            stderr: "warning 1.0.0\n".into(),
+            code: 0,
+        })
+        .as_deref(),
+        Some("2.0.0")
+    );
+    assert_eq!(
+        parse_cli_version_result(&CommandResult {
+            stdout: "   \n".into(),
+            stderr: "  ".into(),
+            code: 0,
+        }),
+        None
+    );
+}

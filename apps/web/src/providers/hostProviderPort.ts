@@ -197,12 +197,17 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
     latest = list;
     frames += 1;
     refusal = null;
-    for (const listener of [...listeners]) listener(list);
+    for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) continue;
+      try { listener(list); } catch (error) { console.warn("[goat2] provider port subscriber failed", error); }
+    }
   });
   const listen = (listener: (list: ServerProviderEntry[]) => void) => {
     if (disposed) return () => {};
     listeners.add(listener);
-    if (latest) listener(latest);
+    if (latest) {
+      try { listener(latest); } catch (error) { console.warn("[goat2] provider port subscriber failed", error); }
+    }
     return () => { listeners.delete(listener); };
   };
   /** The command's result, or a rejection as soon as the port is disposed. */
@@ -216,25 +221,40 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
   });
   const stopRefusal = client.onProvidersRefused((message) => {
     refusal = message;
-    for (const l of [...refusedListeners]) l(message);
+    for (const l of [...refusedListeners]) {
+      if (!refusedListeners.has(l)) continue;
+      try { l(message); } catch (error) { console.warn("[goat2] provider port refusal listener failed", error); }
+    }
   });
   let lastState: PortProviderState | null = null;
   const stateListeners = new Set<(state: PortProviderState) => void>();
   const stopState = client.watchProviderState((state) => {
     lastState = state;
-    for (const l of [...stateListeners]) if (stateListeners.has(l)) l(state);
+    for (const l of [...stateListeners]) {
+      if (!stateListeners.has(l)) continue;
+      try { l(state); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+    }
   });
   return {
     watchState: (listener) => {
-      if (disposed) { if (lastState) listener(lastState); return () => {}; }
+      if (disposed) {
+        if (lastState) {
+          try { listener(lastState); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+        }
+        return () => {};
+      }
       stateListeners.add(listener);
-      if (lastState) listener(lastState);
+      if (lastState) {
+        try { listener(lastState); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+      }
       return () => { stateListeners.delete(listener); };
     },
     onRefused: (listener) => {
       if (disposed) return () => {};
       refusedListeners.add(listener);
-      if (refusal) listener(refusal);
+      if (refusal) {
+        try { listener(refusal); } catch (error) { console.warn("[goat2] provider port refusal listener failed", error); }
+      }
       return () => { refusedListeners.delete(listener); };
     },
     subscribe: (listener) => listen(listener),
@@ -271,7 +291,9 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       stopState();
       if (lastState) {
         lastState = Object.freeze({ ...lastState, status: "disposed" as const });
-        for (const l of [...stateListeners]) l(lastState);
+        for (const l of [...stateListeners]) {
+          try { l(lastState); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+        }
       }
       stateListeners.clear();
       refusedListeners.clear();

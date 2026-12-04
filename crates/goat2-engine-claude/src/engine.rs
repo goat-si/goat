@@ -1065,11 +1065,14 @@ impl Inner {
         // (ClaudeAdapterV2.ts:2213-2223, 8970-8974).
         let mut subagents = SubagentPolicy::for_limit(self.subagent_limit);
         if let SubagentPolicy::Cap(_) = subagents {
-            let version = crate::probe::run(&self.launch, &["--version"])
+            let version = crate::probe::run_output(&self.launch, &["--version"])
                 .await
                 .ok()
-                .filter(|(ok, _)| *ok)
-                .and_then(|(_, stdout)| crate::probe::parse_version(&stdout));
+                .filter(|(ok, _, _)| *ok)
+                .and_then(|(_, stdout, stderr)| {
+                    crate::probe::parse_version(&stdout)
+                        .or_else(|| crate::probe::parse_version(&stderr))
+                });
             if crate::launch::ignores_subagent_cap(version.as_deref()) {
                 subagents = SubagentPolicy::Off;
             }

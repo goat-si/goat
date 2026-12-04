@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { V1ProviderSubagentRow } from "./V1ProviderSubagentRow";
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
 import { deriveProviderInstanceEntries } from "../../../providerInstances";
-import { toServerProvider } from "../providerPort";
+import { tryToServerProvider } from "../providerPort";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { Button } from "../../../components/ui/button";
 import { ArrowUpRightIcon } from "../../../components/solar";
@@ -31,7 +31,8 @@ export function V1AgentProviderIcon({ provider, driver }: {
   readonly provider: V1ProviderSubagentRowProps["provider"];
   readonly driver?: string | null;
 }) {
-  const entry = provider ? deriveProviderInstanceEntries([toServerProvider(provider)])[0] : null;
+  const decoded = provider ? tryToServerProvider(provider) : null;
+  const entry = decoded ? deriveProviderInstanceEntries([decoded])[0] : null;
   if (!entry) return <span data-provider-fallback={driver ?? "unknown"}><ProviderGlyph driver={driver || "?"} size={16} /></span>;
   return (
     <ProviderInstanceIcon

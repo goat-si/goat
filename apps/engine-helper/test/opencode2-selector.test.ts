@@ -48,6 +48,16 @@ test("version selection honors the launch arguments, cwd, and environment", asyn
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("version selection falls back to stderr when stdout is empty", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "goat-opencode-select-stderr-"));
+  try {
+    const script = join(dir, "fake-stderr.mjs");
+    await writeFile(script, "process.stderr.write('opencode 2.0.28\\n');\n");
+    const found = await selectOpenCodeRuntime({ binary: process.execPath, args: [script], cwd: dir, environment: process.env });
+    assert.deepEqual(found, { generation: "v2", version: "2.0.28" });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("2.x capabilities match opencode2.json identically and native goals start at 2.2.5 stable", async () => {
   const native = JSON.parse(await readFile(new URL("../../../crates/goat2-engine-sdk/src/capabilities/opencode2.json", import.meta.url), "utf8"));
   assert.deepEqual(openCode2Capabilities, native);

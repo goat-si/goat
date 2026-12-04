@@ -484,7 +484,10 @@ pub async fn registry_agent_factory<F: RegistryFetch>(
     let launch = catalog.launch(settings, cwd, None, allow_install).await?;
     let probe = ProbeConfig {
         registry: Some(settings.clone()),
-        registry_version: launch.resolved.agent.as_ref().map(|a| a.version.clone()),
+        registry_version: launch.resolved.agent.as_ref().and_then(|a| {
+            let trimmed = a.version.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }),
         ..ProbeConfig::default()
     };
     Ok(RegistryAgentFactory {

@@ -124,12 +124,12 @@ pub(crate) fn regex_is(pattern: &str, text: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// v1 `parseCliVersionResult` (snapshotProbe.ts:161-166).
+/// v1 `parseCliVersionResult` (snapshotProbe.ts:161-166): prefers stdout, falls back to stderr.
 pub fn parse_cli_version_result(result: &CommandResult) -> Option<String> {
     if result.code != 0 {
         return None;
     }
-    parse_generic_cli_version(&format!("{}\n{}", result.stdout, result.stderr))
+    parse_generic_cli_version(&result.stdout).or_else(|| parse_generic_cli_version(&result.stderr))
 }
 
 /// v1 `parseGenericCliVersion` (snapshotProbe.ts:222-229). The v1 pattern uses look-around, which

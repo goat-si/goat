@@ -122,9 +122,22 @@ export function readProvidersSnapshot(
     Stream.take(1),
     Stream.runHead,
     Effect.timeoutOption(Duration.millis(timeoutMs)),
-    Effect.map((timed) =>
-      Option.isSome(timed) && Option.isSome(timed.value) ? timed.value.value.providers : [],
-    ),
+    Effect.map((timed) => {
+      const raw =
+        Option.isSome(timed) && Option.isSome(timed.value) ? timed.value.value.providers : [];
+      if (!Array.isArray(raw)) return [];
+      return raw.filter(
+        (entry): entry is ServerProviderEntry =>
+          Boolean(
+            entry &&
+              typeof entry === "object" &&
+              typeof entry.instanceId === "string" &&
+              entry.instanceId.trim().length > 0 &&
+              entry.probe &&
+              typeof entry.probe === "object",
+          ),
+      );
+    }),
     Effect.catchIf(
       (error): error is Goat2SubscriptionError => error instanceof Goat2SubscriptionError,
       (error) =>

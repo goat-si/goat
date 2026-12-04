@@ -821,6 +821,19 @@ fn base_snapshot(
     if let Some(probe) = probe {
         models = with_learned_model_options(&models, &probe.learned_model_options);
     }
+    let version = version.and_then(|v| {
+        let trimmed = v.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    });
+    let trim_opt = |value: Option<String>| {
+        value.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })
+    };
+    auth.auth_type = trim_opt(auth.auth_type);
+    auth.label = trim_opt(auth.label);
+    auth.email = trim_opt(auth.email);
     ProviderProbeResult {
         slash_commands: None,
         skills: None,
@@ -828,7 +841,11 @@ fn base_snapshot(
         version,
         installed_version: None,
         cli: None,
-        binary_path: if installed { binary_path } else { None },
+        binary_path: if installed {
+            trim_opt(binary_path)
+        } else {
+            None
+        },
         status: if enabled {
             status
         } else {
@@ -837,7 +854,7 @@ fn base_snapshot(
         auth,
         models,
         checked_at,
-        message,
+        message: trim_opt(message),
     }
 }
 
@@ -1033,7 +1050,7 @@ pub async fn check_registry_provider_status(
                 version: if local {
                     None
                 } else {
-                    config.registry_version.clone()
+                    bounded_agent_version(config.registry_version.as_deref())
                 },
             },
             None,
@@ -1046,7 +1063,7 @@ pub async fn check_registry_provider_status(
         version: if local {
             None
         } else {
-            config.registry_version.clone()
+            bounded_agent_version(config.registry_version.as_deref())
         },
     };
     let binary_path = Some(resolved.to_string_lossy().into_owned());
@@ -1353,5 +1370,18 @@ mod tests {
         assert_eq!(bounded_agent_version(Some("1.2\u{7}")), None);
         assert_eq!(bounded_agent_version(Some("  ")), None);
         assert_eq!(shell_display_token("it's"), "'it'\\''s'");
+        let settings = RegistrySettings::default();
+        let blank_snapshot = checked_registry_snapshot(
+            true,
+            &settings,
+            "2026-12-04T00:00:00Z".into(),
+            &Inspection::Ready {
+                version: Some("   ".into()),
+            },
+            None,
+            None,
+            None,
+        );
+        assert_eq!(blank_snapshot.version, None);
     }
 }

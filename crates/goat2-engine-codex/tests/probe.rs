@@ -694,6 +694,35 @@ async fn the_version_fallback_ends_its_whole_process_group() {
     assert!(!alive, "the --version child {pid} outlived the probe");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_version_fallback_reads_stderr_and_omits_blank_output() {
+    let stderr_cli = script(
+        "version-stderr",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 9.8.7\" >&2; exit 0; fi\nexit 1\n",
+    );
+    let f = CodexEngineFactory::new(CodexEngineOptions {
+        program: stderr_cli,
+        ..CodexEngineOptions::default()
+    });
+    let p = f.probe().await.unwrap();
+    assert_eq!(p.status, ServerProviderState::Error);
+    assert_eq!(p.version.as_deref(), Some("9.8.7"));
+    assert_eq!(p.cli, Some(ServerProviderCli::Present));
+
+    let empty_cli = script(
+        "version-empty",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exit 0; fi\nexit 1\n",
+    );
+    let f_empty = CodexEngineFactory::new(CodexEngineOptions {
+        program: empty_cli,
+        ..CodexEngineOptions::default()
+    });
+    let p_empty = f_empty.probe().await.unwrap();
+    assert_eq!(p_empty.status, ServerProviderState::Error);
+    assert_eq!(p_empty.version, None);
+}
+
 #[tokio::test]
 async fn a_stalled_config_read_does_not_cost_the_catalog() {
     // v1 runs config/read and model/list together under the discovery deadline

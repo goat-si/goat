@@ -1,5 +1,5 @@
 // The provider adapter over the fake host: v1 method calls become the approved frames and come back as v1 results.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeHost } from "../host/fakeHost.ts";
 import { FakeProviders, demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostClient } from "../host/client.ts";
@@ -308,6 +308,29 @@ describe("hostProviderPort: several ports on one client (review on 766a0529)", (
     second.dispose();
     expect(seenA.length).toBeGreaterThan(0);
     port.dispose();
+  });
+
+  it("isolates a throwing subscriber so remaining subscribers still receive provider updates", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { port } = setup();
+      const seen: number[] = [];
+      const stopBad = port.subscribe(() => {
+        throw new Error("boom in subscriber");
+      });
+      const stopGood = port.subscribe((list) => {
+        seen.push(list.length);
+      });
+      await tick(10);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.at(-1)).toBeGreaterThan(0);
+      expect(warnSpy).toHaveBeenCalled();
+      stopBad();
+      stopGood();
+      port.dispose();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

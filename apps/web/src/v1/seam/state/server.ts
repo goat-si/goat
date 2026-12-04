@@ -64,6 +64,7 @@ import {
 } from "./shell";
 import {
   currentProviderPort,
+  decodeServerProviders,
   goat2ProvidersAtom,
   goat2SettingsAtom,
   onProviderPortChange,
@@ -127,7 +128,7 @@ const decoder = <S extends Schema.Top>(schema: S) => Schema.decodeUnknownSync(sc
 /** The port answers a refresh with the host's entries ({providers: ServerProviderEntry[]}); v1 wants ServerProviders. */
 const decodeProvidersPayload = (value: unknown): ServerProviderUpdatedPayload =>
   decoder(ServerProviderUpdatedPayload)({
-    providers: ((value as { providers?: ReadonlyArray<Goat2ProviderEntry> }).providers ?? []).map(toServerProvider),
+    providers: decodeServerProviders((value as { providers?: ReadonlyArray<Goat2ProviderEntry> }).providers ?? []),
   });
 
 type SettingsUpdateInput = typeof ServerSettingsUpdateInput.Type;

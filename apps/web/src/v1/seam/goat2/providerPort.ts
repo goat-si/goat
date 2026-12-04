@@ -105,31 +105,402 @@ export function onProviderPortChange(listener: () => void): () => void {
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const trimNonEmpty = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const VALID_CLI_STATES = new Set(["present", "missing", "none"]);
+
+const formatInstanceIdForLog = (raw: unknown): string => {
+  const trimmed = trimNonEmpty(raw);
+  if (trimmed === undefined) return "<unknown>";
+  const cleaned = trimmed.replace(/[\u0000-\u001f\u007f]+/g, " ");
+  return cleaned.length > 64 ? `${cleaned.slice(0, 64)}…` : cleaned;
+};
+
+function sanitizeNullableString(raw: unknown, field: string, dropped: string[]): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = trimNonEmpty(raw);
+  if (trimmed === undefined) {
+    dropped.push(field);
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeOptionalString(raw: unknown, field: string, dropped: string[]): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = trimNonEmpty(raw);
+  if (trimmed === undefined) {
+    dropped.push(field);
+    return undefined;
+  }
+  return trimmed;
+}
+
+function extractSchemaField(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const pathMatch = /at\s+\[([^\]]+)\]/.exec(message);
+  if (pathMatch?.[1]) {
+    const cleaned = pathMatch[1]
+      .split(",")
+      .map((part) => part.trim().replace(/^["']|["']$/g, ""))
+      .filter((part) => part.length > 0)
+      .join(".");
+    if (cleaned.length > 0) return cleaned;
+  }
+  return "entry";
+}
+
+function sanitizeAuth(raw: unknown, dropped: string[]) {
+  if (!isRecord(raw)) return raw;
+  const type = sanitizeOptionalString(raw.type, "auth.type", dropped);
+  const label = sanitizeOptionalString(raw.label, "auth.label", dropped);
+  const email = sanitizeOptionalString(raw.email, "auth.email", dropped);
+  const profileId = sanitizeOptionalString(raw.profileId, "auth.profileId", dropped);
+  const workspaceId = sanitizeOptionalString(raw.workspaceId, "auth.workspaceId", dropped);
+  const endpoint = sanitizeOptionalString(raw.endpoint, "auth.endpoint", dropped);
+  let action: unknown;
+  if (raw.action !== undefined) {
+    if (isRecord(raw.action)) {
+      const elicitationId = trimNonEmpty(raw.action.elicitationId);
+      const url = trimNonEmpty(raw.action.url);
+      const message = trimNonEmpty(raw.action.message);
+      if (elicitationId !== undefined && url !== undefined && message !== undefined) {
+        const createdAt = sanitizeOptionalString(raw.action.createdAt, "auth.action.createdAt", dropped);
+        const expiresAt = sanitizeOptionalString(raw.action.expiresAt, "auth.action.expiresAt", dropped);
+        action = {
+          elicitationId,
+          url,
+          message,
+          ...(createdAt !== undefined ? { createdAt } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+        };
+      } else {
+        dropped.push("auth.action");
+      }
+    } else {
+      dropped.push("auth.action");
+    }
+  }
+  return {
+    status: raw.status,
+    ...(type !== undefined ? { type } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(email !== undefined ? { email } : {}),
+    ...(action !== undefined ? { action } : {}),
+    ...(typeof raw.canLogout === "boolean" ? { canLogout: raw.canLogout } : {}),
+    ...(typeof raw.subscriptionSharing === "boolean" ? { subscriptionSharing: raw.subscriptionSharing } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(endpoint !== undefined ? { endpoint } : {}),
+  };
+}
+
+function sanitizeOptionDescriptor(raw: unknown, dropped: string[]) {
+  if (!isRecord(raw)) {
+    dropped.push("models.capabilities.optionDescriptors");
+    return null;
+  }
+  const id = trimNonEmpty(raw.id);
+  const label = trimNonEmpty(raw.label);
+  if (id === undefined || label === undefined) {
+    dropped.push("models.capabilities.optionDescriptors");
+    return null;
+  }
+  const description = sanitizeOptionalString(raw.description, "models.capabilities.optionDescriptors.description", dropped);
+  if (raw.type === "boolean") {
+    return {
+      type: "boolean" as const,
+      id,
+      label,
+      ...(description !== undefined ? { description } : {}),
+      ...(typeof raw.currentValue === "boolean" ? { currentValue: raw.currentValue } : {}),
+    };
+  }
+  if (raw.type !== "select" || !Array.isArray(raw.options)) {
+    dropped.push("models.capabilities.optionDescriptors");
+    return null;
+  }
+  const options = [];
+  for (const choice of raw.options) {
+    if (!isRecord(choice)) {
+      dropped.push("models.capabilities.optionDescriptors.options");
+      continue;
+    }
+    const choiceId = trimNonEmpty(choice.id);
+    const choiceLabel = trimNonEmpty(choice.label);
+    if (choiceId === undefined || choiceLabel === undefined) {
+      dropped.push("models.capabilities.optionDescriptors.options");
+      continue;
+    }
+    const choiceDescription = sanitizeOptionalString(choice.description, "models.capabilities.optionDescriptors.options.description", dropped);
+    options.push({
+      id: choiceId,
+      label: choiceLabel,
+      ...(choiceDescription !== undefined ? { description: choiceDescription } : {}),
+      ...(typeof choice.isDefault === "boolean" ? { isDefault: choice.isDefault } : {}),
+    });
+  }
+  const currentValue = sanitizeOptionalString(raw.currentValue, "models.capabilities.optionDescriptors.currentValue", dropped);
+  let promptInjectedValues: string[] | undefined;
+  if (Array.isArray(raw.promptInjectedValues)) {
+    const cleaned = raw.promptInjectedValues.map(trimNonEmpty).filter((v): v is string => v !== undefined);
+    if (cleaned.length !== raw.promptInjectedValues.length) dropped.push("models.capabilities.optionDescriptors.promptInjectedValues");
+    if (cleaned.length > 0) promptInjectedValues = cleaned;
+  }
+  return {
+    type: "select" as const,
+    id,
+    label,
+    ...(description !== undefined ? { description } : {}),
+    options,
+    ...(currentValue !== undefined ? { currentValue } : {}),
+    ...(promptInjectedValues !== undefined ? { promptInjectedValues } : {}),
+    ...(raw.role === "reasoning" ? { role: "reasoning" as const } : {}),
+  };
+}
+
+function sanitizeModel(raw: unknown, dropped: string[]) {
+  if (!isRecord(raw)) {
+    dropped.push("models");
+    return null;
+  }
+  const slug = trimNonEmpty(raw.slug);
+  if (slug === undefined) {
+    dropped.push("models.slug");
+    return null;
+  }
+  if (typeof raw.isCustom !== "boolean") {
+    dropped.push("models.isCustom");
+    return null;
+  }
+  const trimmedName = trimNonEmpty(raw.name);
+  if (trimmedName === undefined) dropped.push("models.name");
+  const name = trimmedName ?? slug;
+  const shortName = sanitizeOptionalString(raw.shortName, "models.shortName", dropped);
+  const subProvider = sanitizeOptionalString(raw.subProvider, "models.subProvider", dropped);
+  let aliases: string[] | undefined;
+  if (Array.isArray(raw.aliases)) {
+    const cleaned = raw.aliases.map(trimNonEmpty).filter((v): v is string => v !== undefined);
+    if (cleaned.length !== raw.aliases.length) dropped.push("models.aliases");
+    if (cleaned.length > 0) aliases = cleaned;
+  }
+  let capabilities: unknown = null;
+  if (isRecord(raw.capabilities)) {
+    if (Array.isArray(raw.capabilities.optionDescriptors)) {
+      capabilities = {
+        optionDescriptors: raw.capabilities.optionDescriptors
+          .map((item) => sanitizeOptionDescriptor(item, dropped))
+          .filter((item): item is NonNullable<typeof item> => item !== null),
+      };
+    } else {
+      capabilities = {};
+    }
+  }
+  return {
+    slug,
+    name,
+    ...(shortName !== undefined ? { shortName } : {}),
+    ...(subProvider !== undefined ? { subProvider } : {}),
+    ...(aliases !== undefined ? { aliases } : {}),
+    ...(raw.badge === "new" ? { badge: "new" as const } : {}),
+    isCustom: raw.isCustom,
+    ...(typeof raw.isDefault === "boolean" ? { isDefault: raw.isDefault } : {}),
+    ...(typeof raw.isLegacy === "boolean" ? { isLegacy: raw.isLegacy } : {}),
+    ...(typeof raw.supportsTextGeneration === "boolean" ? { supportsTextGeneration: raw.supportsTextGeneration } : {}),
+    capabilities,
+  };
+}
+
+function sanitizeSlashCommand(raw: unknown, dropped: string[]) {
+  if (!isRecord(raw)) {
+    dropped.push("slashCommands");
+    return null;
+  }
+  const name = trimNonEmpty(raw.name);
+  if (name === undefined) {
+    dropped.push("slashCommands.name");
+    return null;
+  }
+  const description = sanitizeOptionalString(raw.description, "slashCommands.description", dropped);
+  let input: { readonly hint: string } | undefined;
+  if (isRecord(raw.input)) {
+    const hint = sanitizeOptionalString(raw.input.hint, "slashCommands.input.hint", dropped);
+    if (hint !== undefined) input = { hint };
+  }
+  return {
+    name,
+    ...(description !== undefined ? { description } : {}),
+    ...(input !== undefined ? { input } : {}),
+  };
+}
+
+function sanitizeSkill(raw: unknown, dropped: string[]) {
+  if (!isRecord(raw)) {
+    dropped.push("skills");
+    return null;
+  }
+  const name = trimNonEmpty(raw.name);
+  const path = trimNonEmpty(raw.path);
+  if (name === undefined || path === undefined) {
+    dropped.push("skills");
+    return null;
+  }
+  if (typeof raw.enabled !== "boolean") {
+    dropped.push("skills.enabled");
+    return null;
+  }
+  const description = sanitizeOptionalString(raw.description, "skills.description", dropped);
+  const scope = sanitizeOptionalString(raw.scope, "skills.scope", dropped);
+  const displayName = sanitizeOptionalString(raw.displayName, "skills.displayName", dropped);
+  const shortDescription = sanitizeOptionalString(raw.shortDescription, "skills.shortDescription", dropped);
+  return {
+    name,
+    path,
+    enabled: raw.enabled,
+    ...(description !== undefined ? { description } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(shortDescription !== undefined ? { shortDescription } : {}),
+    ...(typeof raw.userInvocationOnly === "boolean" ? { userInvocationOnly: raw.userInvocationOnly } : {}),
+    ...(typeof raw.userInvocable === "boolean" ? { userInvocable: raw.userInvocable } : {}),
+  };
+}
+
+function sanitizeWorkspaceSnapshot(raw: unknown, dropped: string[]) {
+  if (!isRecord(raw)) {
+    dropped.push("workspaceSnapshots");
+    return null;
+  }
+  const cwd = trimNonEmpty(raw.cwd);
+  const checkedAt = trimNonEmpty(raw.checkedAt);
+  if (cwd === undefined || checkedAt === undefined) {
+    dropped.push("workspaceSnapshots");
+    return null;
+  }
+  const slashCommands = Array.isArray(raw.slashCommands)
+    ? raw.slashCommands.map((c) => sanitizeSlashCommand(c, dropped)).filter((c): c is NonNullable<typeof c> => c !== null)
+    : [];
+  const skills = Array.isArray(raw.skills)
+    ? raw.skills.map((s) => sanitizeSkill(s, dropped)).filter((s): s is NonNullable<typeof s> => s !== null)
+    : [];
+  return {
+    cwd,
+    checkedAt,
+    slashCommands,
+    ...(typeof raw.slashCommandsPending === "boolean" ? { slashCommandsPending: raw.slashCommandsPending } : {}),
+    skills,
+  };
+}
+
 /** v1 ServerProvider from a GOAT 2 entry; fields v1 has and GOAT 2 does not stay at their v1 defaults. */
 export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType {
+  if (!isRecord(entry) || !isRecord(entry.probe)) {
+    throw new Error('Invalid provider entry at ["probe"]');
+  }
   const { probe } = entry;
+  const dropped: string[] = [];
+  const displayName = sanitizeOptionalString(entry.displayName, "displayName", dropped);
+  const badgeLabel = sanitizeOptionalString(entry.badgeLabel, "badgeLabel", dropped);
+  const catalogDigest = sanitizeOptionalString(entry.catalogDigest, "catalogDigest", dropped);
+  const version = sanitizeNullableString(probe.version, "version", dropped);
+  const installedVersion =
+    probe.installedVersion !== undefined
+      ? sanitizeNullableString(probe.installedVersion, "installedVersion", dropped)
+      : undefined;
+  const message = sanitizeOptionalString(probe.message, "message", dropped);
+  const cli =
+    probe.cli === undefined
+      ? undefined
+      : typeof probe.cli === "string" && VALID_CLI_STATES.has(probe.cli)
+        ? probe.cli
+        : (dropped.push("cli"), undefined);
+  let setup: Goat2ProviderEntry["setup"];
+  if (entry.setup !== undefined) {
+    if (
+      isRecord(entry.setup) &&
+      typeof entry.setup.canAuthenticate === "boolean" &&
+      typeof entry.setup.canInstall === "boolean"
+    ) {
+      const documentationUrl = sanitizeOptionalString(entry.setup.documentationUrl, "setup.documentationUrl", dropped);
+      setup = {
+        canAuthenticate: entry.setup.canAuthenticate,
+        canInstall: entry.setup.canInstall,
+        ...(documentationUrl !== undefined ? { documentationUrl } : {}),
+      };
+    } else {
+      dropped.push("setup");
+    }
+  }
+  const auth = sanitizeAuth(probe.auth, dropped);
+  const models = Array.isArray(probe.models)
+    ? probe.models.map((model) => sanitizeModel(model, dropped)).filter((model): model is NonNullable<typeof model> => model !== null)
+    : probe.models;
+  const slashCommands = Array.isArray(probe.slashCommands)
+    ? probe.slashCommands.map((cmd) => sanitizeSlashCommand(cmd, dropped)).filter((cmd): cmd is NonNullable<typeof cmd> => cmd !== null)
+    : [];
+  const skills = Array.isArray(probe.skills)
+    ? probe.skills.map((skill) => sanitizeSkill(skill, dropped)).filter((skill): skill is NonNullable<typeof skill> => skill !== null)
+    : [];
+  const workspaceSnapshots = Array.isArray(entry.workspaceSnapshots)
+    ? entry.workspaceSnapshots.map((snap) => sanitizeWorkspaceSnapshot(snap, dropped)).filter((snap): snap is NonNullable<typeof snap> => snap !== null)
+    : undefined;
+
+  if (dropped.length > 0) {
+    const label = formatInstanceIdForLog(entry.instanceId);
+    console.warn(`[goat2] Dropped invalid optional field(s) on provider ${label} (${[...new Set(dropped)].join(", ")})`);
+  }
+
   return decodeServerProvider({
     executionLocation: "local",
     instanceId: entry.instanceId,
     driver: entry.driver,
-    ...(entry.displayName ? { displayName: entry.displayName } : {}),
-    ...(entry.badgeLabel ? { badgeLabel: entry.badgeLabel } : {}),
-    ...(entry.setup ? { setup: entry.setup } : {}),
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(badgeLabel !== undefined ? { badgeLabel } : {}),
+    ...(setup !== undefined ? { setup } : {}),
     enabled: entry.enabled,
     installed: probe.installed,
-    version: probe.version,
-    ...(probe.installedVersion !== undefined ? { installedVersion: probe.installedVersion } : {}),
+    version,
+    ...(installedVersion !== undefined ? { installedVersion } : {}),
     status: probe.status,
-    auth: probe.auth,
+    auth,
     checkedAt: probe.checkedAt,
-    ...(probe.message ? { message: probe.message } : {}),
-    ...(probe.cli ? { cli: probe.cli, cliCheckedAt: probe.checkedAt } : {}),
-    models: probe.models,
-    slashCommands: probe.slashCommands ?? [],
-    skills: probe.skills ?? [],
-    ...(entry.workspaceSnapshots !== undefined ? { workspaceSnapshots: entry.workspaceSnapshots } : {}),
-    ...(entry.catalogDigest !== undefined ? { catalogDigest: entry.catalogDigest } : {}),
+    ...(message !== undefined ? { message } : {}),
+    ...(cli !== undefined ? { cli, cliCheckedAt: probe.checkedAt } : {}),
+    models,
+    slashCommands,
+    skills,
+    ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
+    ...(catalogDigest !== undefined ? { catalogDigest } : {}),
   });
+}
+
+/** Decode one GOAT 2 entry into a v1 ServerProvider; returns null with one console.warn on failure. */
+export function tryToServerProvider(entry: Goat2ProviderEntry): ServerProviderType | null {
+  try {
+    return toServerProvider(entry);
+  } catch (error) {
+    const instanceId = formatInstanceIdForLog(isRecord(entry) ? entry.instanceId : undefined);
+    const field = extractSchemaField(error);
+    console.warn(`[goat2] Skipping malformed provider entry ${instanceId} (${field})`);
+    return null;
+  }
+}
+
+/** Decode each entry separately so one bad entry never drops the provider list. */
+export function decodeServerProviders(entries: ReadonlyArray<Goat2ProviderEntry>): ServerProviderType[] {
+  const out: ServerProviderType[] = [];
+  for (const entry of entries) {
+    const decoded = tryToServerProvider(entry);
+    if (decoded !== null) out.push(decoded);
+  }
+  return out;
 }
 
 /** The host's provider list as v1 ServerProviders; null until the first list arrives. */
@@ -140,9 +511,28 @@ export const goat2ProvidersAtom: Atom.Atom<ReadonlyArray<ServerProviderType> | n
       unsubscribe();
       unsubscribe = port
         ? port.subscribe((entries) => {
-            const all = [...entries, ...unservedPlaceholders(entries, entries[0]?.probe.checkedAt ?? new Date().toISOString())];
-            get.set(goat2SettingsAtom, withHostInstances(get.once(goat2SettingsAtom), all));
-            get.setSelf<ReadonlyArray<ServerProviderType> | null>(all.map(toServerProvider));
+            const list = Array.isArray(entries) ? entries : [];
+            const validEntries: Goat2ProviderEntry[] = [];
+            const decoded: ServerProviderType[] = [];
+            for (const entry of list) {
+              const provider = tryToServerProvider(entry);
+              if (provider !== null) {
+                decoded.push(provider);
+                validEntries.push(entry);
+              }
+            }
+            const checkedAt =
+              validEntries[0]?.probe.checkedAt ?? new Date().toISOString();
+            const placeholders = unservedPlaceholders(validEntries, checkedAt);
+            for (const placeholder of placeholders) {
+              const provider = tryToServerProvider(placeholder);
+              if (provider !== null) {
+                decoded.push(provider);
+                validEntries.push(placeholder);
+              }
+            }
+            get.set(goat2SettingsAtom, withHostInstances(get.once(goat2SettingsAtom), validEntries));
+            get.setSelf<ReadonlyArray<ServerProviderType> | null>(decoded);
           })
         : () => {};
     };

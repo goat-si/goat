@@ -43,7 +43,7 @@ async function selectBinary(params: ProbeParams): Promise<ProbedOpenCode> {
   const result = await exec(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], {
     cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024,
   });
-  const selected = classifyOpenCodeCliVersion(result.stdout);
+  const selected = classifyOpenCodeCliVersion(result.stdout) ?? classifyOpenCodeCliVersion(result.stderr);
   if (!selected) throw new Error("Invalid version");
   return selected;
 }

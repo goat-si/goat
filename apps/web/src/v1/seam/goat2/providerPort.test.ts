@@ -88,4 +88,91 @@ describe("provider seam: fake host data through v1 schemas", () => {
     expect(claude).toMatchObject({ enabled: false, installed: false, status: "disabled", message: "This GOAT build does not include the Claude driver yet." });
     expect(unservedPlaceholders(demoProviderEntries(AT) as unknown as Goat2ProviderEntry[], AT).map((p) => p.driver)).toEqual(["claudeCloud", "cursorCloud", "devinCloud"]);
   });
+
+  it("drops blank optional fields with one console.warn naming instanceId and field, and skips unrecoverable entries per item", async () => {
+    const { vi } = await import("vitest");
+    const { AtomRegistry } = await import("effect/reactivity");
+    const { goat2ProvidersAtom, installProviderPort } = await import("./providerPort");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const codex = plainDemo().find((e) => e.instanceId === "codex")!;
+      const piBlank: Goat2ProviderEntry = {
+        ...codex,
+        instanceId: "pi",
+        driver: "pi",
+        displayName: "   ",
+        probe: {
+          ...codex.probe,
+          version: "",
+          installedVersion: "  ",
+          message: "   ",
+          auth: { ...codex.probe.auth, email: "   ", label: "" },
+        },
+      };
+      const decodedPi = toServerProvider(piBlank);
+      expect(decodedPi.version).toBeNull();
+      expect(decodedPi.installedVersion).toBeNull();
+      expect(decodedPi.displayName).toBeUndefined();
+      expect(decodedPi.message).toBeUndefined();
+      expect(decodedPi.auth.email).toBeUndefined();
+      expect(decodedPi.auth.label).toBeUndefined();
+      const piWarns = warnSpy.mock.calls.filter((args) => {
+        const text = args.map(String).join(" ");
+        return text.includes("pi") && text.includes("version");
+      });
+      expect(piWarns).toHaveLength(1);
+
+      warnSpy.mockClear();
+      const unrecoverable: Goat2ProviderEntry = {
+        ...codex,
+        instanceId: "123 invalid!!",
+        driver: "codex",
+      };
+      const secretBadStatus: Goat2ProviderEntry = {
+        ...codex,
+        instanceId: "pi-bad-status",
+        driver: "pi",
+        probe: {
+          ...codex.probe,
+          status: "sk-secret-invalid-status" as unknown as Goat2ProviderEntry["probe"]["status"],
+        },
+      };
+      let pushList: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null = null;
+      installProviderPort({
+        subscribe: (listener) => {
+          pushList = listener;
+          return () => {
+            pushList = null;
+          };
+        },
+        call: async () => undefined,
+        watch: () => () => {},
+      });
+      const registry = AtomRegistry.make();
+      const unmount = registry.mount(goat2ProvidersAtom);
+      try {
+        expect(() => pushList?.([unrecoverable, secretBadStatus, codex])).not.toThrow();
+        const list = registry.get(goat2ProvidersAtom);
+        expect(list?.some((p) => p.instanceId === "codex")).toBe(true);
+        expect(list?.some((p) => p.instanceId === "123 invalid!!")).toBe(false);
+        expect(list?.some((p) => p.instanceId === "pi-bad-status")).toBe(false);
+        const badWarns = warnSpy.mock.calls.filter((args) => {
+          const text = args.map(String).join(" ");
+          return text.includes("123 invalid!!") && text.includes("instanceId");
+        });
+        expect(badWarns).toHaveLength(1);
+        const statusWarns = warnSpy.mock.calls.filter((args) => {
+          const text = args.map(String).join(" ");
+          return text.includes("pi-bad-status") && text.includes("status");
+        });
+        expect(statusWarns).toHaveLength(1);
+        expect(statusWarns[0]!.map(String).join(" ")).not.toContain("sk-secret-invalid-status");
+      } finally {
+        unmount();
+        installProviderPort(null);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

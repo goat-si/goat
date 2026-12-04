@@ -580,6 +580,7 @@ impl AntigravityAccounts {
             p.account = Some(ObservedAccount::SignedIn {
                 models,
                 version: agent_version
+                    .map(str::trim)
                     .filter(|v| !v.is_empty())
                     .map(str::to_owned)
                     .or(previous_version),
@@ -1988,5 +1989,17 @@ mod tests {
             }
             other => panic!("unseen carbon should learn thinking: {other:?}"),
         }
+    }
+
+    #[test]
+    fn blank_agent_version_is_treated_as_absent() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/tmp/antigravity-blank-ver");
+        let setup = SessionSetup::default();
+        accounts.session_started(profile, &setup, false, Some("   "));
+        let Some(ObservedAccount::SignedIn { version, .. }) = accounts.observed(profile) else {
+            panic!("expected SignedIn");
+        };
+        assert_eq!(version, None);
     }
 }

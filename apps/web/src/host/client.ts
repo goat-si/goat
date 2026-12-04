@@ -16,6 +16,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
+import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
@@ -1104,7 +1105,10 @@ export class HostClient {
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
       const message = frame.message || frame.code;
       this.publishProviderFeed({ status: "refused", refusal: message, providerHandoff: false });
-      for (const cb of [...this.providerRefusalWatchers]) cb(message);
+      for (const cb of [...this.providerRefusalWatchers]) {
+        if (!this.providerRefusalWatchers.has(cb)) continue;
+        try { cb(message); } catch (error) { console.warn("[goat2] providers refusal watcher failed", error); }
+      }
       return;
     }
     // A host that does not serve settings yet refuses the feed (error {subId, code: not_available}): watchers get null and
@@ -1129,9 +1133,13 @@ export class HostClient {
     }
     if (frame.type === "providers") {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
-      this.lastProviders = frame.providers;
-      this.publishProviderFeed({ status: "live", providers: frame.providers, refusal: null, providerHandoff: frame.providerHandoff === true });
-      for (const cb of [...this.providerWatchers]) cb(frame.providers);
+      const providers = sanitizeProviderEntries(frame.providers);
+      this.lastProviders = providers;
+      this.publishProviderFeed({ status: "live", providers, refusal: null, providerHandoff: frame.providerHandoff === true });
+      for (const cb of [...this.providerWatchers]) {
+        if (!this.providerWatchers.has(cb)) continue;
+        try { cb(providers); } catch (error) { console.warn("[goat2] providers watcher failed", error); }
+      }
       return;
     }
     // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
@@ -2334,7 +2342,9 @@ export class HostClient {
   watchProviders(cb: (providers: ServerProviderEntry[]) => void): () => void {
     this.providerWatchers.add(cb);
     if (this.providerSubscribers() === 1) this.startProviders();
-    else if (this.lastProviders) cb(this.lastProviders);
+    else if (this.lastProviders) {
+      try { cb(this.lastProviders); } catch (error) { console.warn("[goat2] providers watcher failed", error); }
+    }
     return () => { if (this.providerWatchers.delete(cb)) this.releaseProviders(); };
   }
 
@@ -2347,7 +2357,9 @@ export class HostClient {
     this.providerFeedWatchers.add(cb);
     // The first subscriber's start publishes its first state; any later watcher is given the current one.
     if (this.providerSubscribers() === 1) this.startProviders();
-    else cb(this.providerFeed);
+    else {
+      try { cb(this.providerFeed); } catch (error) { console.warn("[goat2] provider feed watcher failed", error); }
+    }
     return () => { if (this.providerFeedWatchers.delete(cb)) this.releaseProviders(); };
   }
 
@@ -2374,7 +2386,10 @@ export class HostClient {
     const queue = this.providerFeedQueue = [this.providerFeed];
     try {
       for (let state = queue.shift(); state; state = queue.shift()) {
-        for (const cb of [...this.providerFeedWatchers]) if (this.providerFeedWatchers.has(cb)) cb(state);
+        for (const cb of [...this.providerFeedWatchers]) {
+          if (!this.providerFeedWatchers.has(cb)) continue;
+          try { cb(state); } catch (error) { console.warn("[goat2] provider feed watcher failed", error); }
+        }
       }
     } finally { this.providerFeedQueue = null; }
   }
