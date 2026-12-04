@@ -15,6 +15,8 @@ workspace = true
 layer = 3
 
 [dependencies]
+unicode-normalization.workspace = true
+unicode-segmentation.workspace = true
 goat2-contracts.workspace = true
 # process::{current_exe_dir, bundled_helper_entry, bundled_node}: helpers and Node beside a headless install.
 goat2-engine-api.workspace = true
@@ -23,6 +25,7 @@ goat2-host-worktree.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+tempfile.workspace = true
 hmac.workspace = true
 rand.workspace = true
 serde.workspace = true
@@ -39,5 +42,4 @@ libc.workspace = true
 
 [dev-dependencies]
 goat2-host-testkit.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

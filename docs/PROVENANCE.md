@@ -3964,3 +3964,14 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 | `crates/goat2-host-forge/src/forge/git_actions/pull.rs` | `apps/server/src/vcs/GitVcsDriverCore.ts:2348-2515`, `apps/server/src/vcs/gitRemoteParsing.ts:71-116` | Ported to Rust using the Git runner. |
 | `apps/web/src/v1/seam/goat2/forge/gitActions.logic.ts`, `apps/mobile/src/features/threads/ThreadGitControls.tsx` | `apps/web/src/components/GitActionsControl.logic.ts:318-322` @ `064e2b2814d` | Adapted quick actions: pull is gated on host capability until wiring is available. |
 | `packages/v1/client-runtime/src/goat2/gitMethods.ts` | `packages/contracts/src/git.ts:129-132,358-363`, `packages/contracts/src/rpc.ts:585` @ `064e2b2814d` | Adapted v1 pull RPC to the host capability and command protocol. |
+## Git text generation (lane goat2_git_sync_textgen)
+
+`crates/goat2-host-forge/src/forge/git_actions/text_generation.rs`: ported to Rust from GOAT 1 @ `064e2b2814d`, `packages/provider-core/src/server/textGenerationPrompts.ts:17-141,274-350`, `apps/server/src/git/commitMessage.ts:5-36,68-74`, `apps/server/src/git/promptContextLimits.ts:5-8`, `packages/shared/src/git.ts:28-98`, and `packages/shared/src/path.ts:115-155`. The Rust trait is a new consuming-crate port for the GOAT 2 engine boundary.
+
+`crates/goat2-host-forge/src/forge/git_actions/text_context.rs`: ported to Rust from GOAT 1 @ `064e2b2814d`, `apps/server/src/vcs/GitVcsDriverCore.ts:1937-2013,2517-2557`, `commitContextObjects.ts:26-62` and `gitGeneratedContextArgs.ts:1-35`. Generation uses a temporary index and object directory with the repository objects as alternates.
+
+`crates/goat2-host-forge/src/forge/git_actions.rs`, `git_actions/text_generation.rs`, `git_actions/text_context.rs`: adapted GOAT 1 @ `064e2b2814d`, `apps/server/src/git/GitManager.ts:441-524,1770-1823,2022-2048,2746-2781`, `packages/provider-core/src/server/textGenerationOperations.ts:263-305`, `apps/server/src/textGeneration/TextGenerationPresets.ts:16-22`, and `packages/source-control-github/src/server/gitHubChangeRequestTemplate.ts:8-208`. GOAT 2's existing input has no thread-context, source-control writing-style or selected-provider fields; the port uses v1's default repository-conventions style and template setting until those reach this boundary.
+
+`crates/goat2-host-forge/src/forge/git_actions/text_generation.rs` also ports `packages/provider-core/src/server/textGenerationUtils.ts:52-76` @ `064e2b2814d`: generated subjects are truncated on grapheme boundaries before the 72 UTF-16-unit limit.
+
+`crates/goat2-host-forge/src/forge/git_actions/text_context.rs` ports GOAT 1 `apps/server/src/vcs/commitConflictMarkers.ts:17-117` and `GitVcsDriverCore.ts:1988-1993` @ `064e2b2814d`: verify unmerged files before staging all and preserve an empty staged diff when completing a merge.

@@ -1,0 +1,284 @@
+use super::text_context::*;
+use crate::worktree::git::Git;
+use std::path::Path;
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = goat2_host_testkit::git()
+        .current_dir(cwd)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "GOAT Test")
+        .env("GIT_AUTHOR_EMAIL", "test@goat.local")
+        .env("GIT_COMMITTER_NAME", "GOAT Test")
+        .env("GIT_COMMITTER_EMAIL", "test@goat.local")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin.git");
+    git(
+        dir.path(),
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(dir.path(), &["clone", origin.to_str().unwrap(), "work"]);
+    let cwd = dir.path().join("work");
+    (dir, cwd)
+}
+
+#[tokio::test]
+async fn failed_clean_filter_does_not_leak_stderr_or_cwd() {
+    let (_dir, cwd) = repo();
+    git(
+        &cwd,
+        &[
+            "config",
+            "filter.private.clean",
+            "sh -c 'printf secret-filter-sentinel >&2; pwd >&2; exit 1'",
+        ],
+    );
+    git(&cwd, &["config", "filter.private.required", "true"]);
+    std::fs::write(cwd.join(".gitattributes"), "*.txt filter=private\n").unwrap();
+    std::fs::write(cwd.join("file.txt"), "test\n").unwrap();
+    let error = match prepare_commit_context(&Git::default(), &cwd, None).await {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("filter failure unexpectedly succeeded"),
+    };
+    assert!(!error.contains("secret-filter-sentinel"));
+    assert!(!error.contains(cwd.to_str().unwrap()));
+    assert_eq!(error, "Could not read the changes to describe.");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn outside_agents_symlink_is_not_read() {
+    let (dir, cwd) = repo();
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, "outside-sentinel").unwrap();
+    std::os::unix::fs::symlink(outside, cwd.join("AGENTS.md")).unwrap();
+    assert!(
+        !read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("outside-sentinel")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agents_final_symlink_is_not_followed_even_inside_repo() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("other.md"), "inside-sentinel").unwrap();
+    std::os::unix::fs::symlink("other.md", cwd.join("AGENTS.md")).unwrap();
+    assert!(
+        !read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("inside-sentinel")
+    );
+}
+
+#[tokio::test]
+async fn oversized_agents_file_is_not_read() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("AGENTS.md"), "x".repeat(20_001)).unwrap();
+    assert!(
+        !read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("Local AGENTS.md:")
+    );
+}
+
+#[tokio::test]
+async fn regular_agents_file_is_included() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("AGENTS.md"), "normal-guidance").unwrap();
+    assert!(
+        read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("normal-guidance")
+    );
+}
+
+#[test]
+fn agents_read_stops_after_limit_even_if_file_grows() {
+    use std::io::Read;
+    struct Growing {
+        bytes_read: usize,
+    }
+    impl Read for Growing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.bytes_read += buf.len();
+            buf.fill(b'x');
+            Ok(buf.len())
+        }
+    }
+    let mut growing = Growing { bytes_read: 0 };
+    assert!(read_bounded_agents(&mut growing).is_none());
+    assert_eq!(growing.bytes_read, 20_001);
+}
+
+#[test]
+fn temporary_index_preserves_source_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let destination = dir.path().join("destination");
+    std::fs::write(&source, "index").unwrap();
+    let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_890);
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    copy_index(&source, &destination).unwrap();
+    assert_eq!(
+        std::fs::metadata(destination).unwrap().modified().unwrap(),
+        timestamp
+    );
+}
+
+#[tokio::test]
+async fn selected_commit_context_preserves_real_index() {
+    let (_dir, cwd) = repo();
+    let cwd = cwd.as_path();
+    std::fs::write(cwd.join("selected"), "before\n").unwrap();
+    std::fs::write(cwd.join("other"), "before\n").unwrap();
+    git(cwd, &["add", "-A"]);
+    git(cwd, &["commit", "-m", "initial"]);
+    std::fs::write(cwd.join("selected"), "after\n").unwrap();
+    std::fs::write(cwd.join("other"), "staged\n").unwrap();
+    git(cwd, &["add", "other"]);
+    let index_before = git(cwd, &["diff", "--cached"]);
+    let objects_before = git(cwd, &["count-objects", "-v"]);
+    let context = prepare_commit_context(&Git::default(), cwd, Some(&["selected".to_owned()]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(context.summary.contains("selected"));
+    assert!(!context.summary.contains("other"));
+    assert!(context.patch.contains("+after"));
+    assert_eq!(git(cwd, &["diff", "--cached"]), index_before);
+    assert_eq!(git(cwd, &["count-objects", "-v"]), objects_before);
+}
+
+#[tokio::test]
+async fn range_context_contains_commits_and_patch() {
+    let (_dir, cwd) = repo();
+    let cwd = cwd.as_path();
+    std::fs::write(cwd.join("file"), "before\n").unwrap();
+    git(cwd, &["add", "-A"]);
+    git(cwd, &["commit", "-m", "initial"]);
+    std::fs::write(cwd.join("file"), "after\n").unwrap();
+    git(cwd, &["add", "-A"]);
+    git(cwd, &["commit", "-m", "change file"]);
+    let context = read_range_context(&Git::default(), cwd, "HEAD^")
+        .await
+        .unwrap();
+    assert!(context.commits.contains("change file"));
+    assert!(context.stat.contains("file"));
+    assert!(context.patch.contains("+after"));
+}
+
+#[tokio::test]
+async fn commit_patch_is_bounded_with_v1_marker() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("big"), "a".repeat(60_000)).unwrap();
+    let context = prepare_commit_context(&Git::default(), &cwd, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(context.patch.len() < 50_000);
+    assert!(context.patch.contains("[truncated]"));
+}
+
+#[tokio::test]
+async fn commit_context_rejects_unresolved_conflict_markers() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("file"), "base\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "base"]);
+    git(&cwd, &["checkout", "-b", "other"]);
+    std::fs::write(cwd.join("file"), "other\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "other"]);
+    git(&cwd, &["checkout", "main"]);
+    std::fs::write(cwd.join("file"), "main\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "main"]);
+    let merge = goat2_host_testkit::git()
+        .current_dir(&cwd)
+        .args(["merge", "other"])
+        .env("GIT_AUTHOR_NAME", "GOAT Test")
+        .env("GIT_AUTHOR_EMAIL", "test@goat.local")
+        .env("GIT_COMMITTER_NAME", "GOAT Test")
+        .env("GIT_COMMITTER_EMAIL", "test@goat.local")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let index_before = git(&cwd, &["ls-files", "--unmerged"]);
+    assert!(
+        prepare_commit_context(&Git::default(), &cwd, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(git(&cwd, &["ls-files", "--unmerged"]), index_before);
+    std::fs::write(cwd.join("file"), "Heading\n=======\n").unwrap();
+    assert!(
+        prepare_commit_context(&Git::default(), &cwd, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(git(&cwd, &["ls-files", "--unmerged"]), index_before);
+    std::fs::write(cwd.join("file"), "main\n").unwrap();
+    assert!(
+        prepare_commit_context(&Git::default(), &cwd, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(git(&cwd, &["ls-files", "--unmerged"]), index_before);
+}
+
+#[tokio::test]
+async fn pr_template_finds_mixed_case_committed_file() {
+    let (_dir, cwd) = repo();
+    std::fs::create_dir_all(cwd.join(".github")).unwrap();
+    std::fs::write(
+        cwd.join(".github/Pull_Request_Template.md"),
+        "## Mixed Case\n",
+    )
+    .unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "template"]);
+    assert_eq!(
+        read_pr_template(&Git::default(), &cwd, "HEAD")
+            .await
+            .as_deref(),
+        Some("## Mixed Case")
+    );
+}
+
+#[tokio::test]
+async fn pr_template_prefers_exact_name_before_mixed_case() {
+    let (_dir, cwd) = repo();
+    std::fs::create_dir_all(cwd.join(".github")).unwrap();
+    std::fs::write(cwd.join(".github/Pull_Request_Template.md"), "mixed").unwrap();
+    std::fs::write(cwd.join(".github/pull_request_template.md"), "exact").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    assert_eq!(
+        read_pr_template(&Git::default(), &cwd, "HEAD")
+            .await
+            .as_deref(),
+        Some("exact")
+    );
+}

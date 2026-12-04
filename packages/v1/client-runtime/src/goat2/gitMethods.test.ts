@@ -147,6 +147,7 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
               cwd: "/repo",
               action: "commit_push_pr",
               commitMessage: "Ship it",
+              ...{ branchName: "feat/ship", prTitle: "Ship", prBody: "Details", prBaseBranch: "main", prDraft: false },
               ...{ cwdOnlyIntent: "local_draft" as const },
             }).pipe(Stream.runCollect);
             return { refs, status, statusEvents, branchEvents, actionEvents };
@@ -155,7 +156,8 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
       ),
     );
     expect(host.sent.find((frame) => frame.type === "git_run_action")).toMatchObject({
-      type: "git_run_action", cwdOnlyIntent: "local_draft",
+      type: "git_run_action", cwdOnlyIntent: "local_draft", branchName: "feat/ship",
+      prTitle: "Ship", prBody: "Details", prBaseBranch: "main", prDraft: false,
     });
     expect(result.refs.refs).toHaveLength(1);
     expect(result.status.refName).toBe("feat/mobile");
