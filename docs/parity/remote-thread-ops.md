@@ -46,8 +46,8 @@ L = local thread. D = remote thread on the desktop/web client (`card.machine`). 
 | timeline | transcript (`subscribe_thread`, `read_page`) | owner | owner | owner | owner | done |
 | timeline | approvals, questions (`resolve_request`) | owner | owner | owner (dispatch) / encoded id (handoff respond) | owner (wire scopes it) | done |
 | timeline | secret answer (`answer_secret_request`) | this host | sent to the owner with `machine` when host status `remoteSecretAnswers`; refused with reason otherwise | paired host with encoded id | same, through the paired host | H5: forwarded before any cache or log (`commands.rs` `remote_secret_answer`), owner cap `ui_thread_control.secret_answers/1`, ControlThreads |
-| timeline | images/files (`create_asset_url`) | this host | refused with reason | paired host | refused | host: byte proxy (H3) |
-| timeline | workspace media (`workspace_asset_url`) | router refuses | refused with reason | encoded id, no machine | refused | host (H3) |
+| timeline | images/files (`create_asset_url`) | this host | owner mints, this host serves its bytes over the peer link (host status `remoteAssets`); refused with reason otherwise | paired host with encoded id | same, through the paired host | H3: `ui_assets/1` (`ui_asset_open` / `ui_asset_read`, 1 MiB chunks, 64 MiB cap, 4 reads at once) |
+| timeline | workspace media (`workspace_asset_url`) | router refused | owner mints after its thread/workspace check, this host serves the bytes (`remoteAssets`) | encoded id, no machine | same, through the paired host | H3 |
 | timeline | tool detail (`get_turn_item`) | this host | refused with reason (inherited history may lose machine: P2) | paired host | refused | host (H1) |
 | timeline | checkpoint revert | this host | refused with reason | refused | refused | host (H1) |
 | timeline | fork / merge back / side chat | this host | refused | fork helper sent encoded id | refused at the wire | host (H1) |

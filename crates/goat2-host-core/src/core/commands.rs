@@ -1511,6 +1511,25 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
         return remote_secret_answer(host, frame, caller_run.is_some()).await;
     }
+    // A file of a thread on another machine (H3): that machine mints its URL, this host serves it.
+    if let Command::CreateAssetUrl {
+        machine: Some(machine),
+        ..
+    } = &frame
+        && crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
+    {
+        if caller_run.is_some() {
+            return Err(command_error(
+                Reason::NotAllowed,
+                "a run cannot open files of another machine",
+            ));
+        }
+        let machine = machine.clone();
+        return Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
+            host, &machine, frame,
+        ))
+        .await;
+    }
     if let Command::AnswerSecretRequest {
         client_request_id,
         thread_id,
@@ -7890,6 +7909,22 @@ impl WsHost for Host {
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
         crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame).await
+    }
+    async fn remote_asset_url(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> CommandReply {
+        if crate::mcp::remote_dispatch::resolve_target_machine(self, machine).is_none() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "this machine's own files are not opened through another machine",
+            ));
+        }
+        Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
+            self, machine, frame,
+        ))
+        .await
     }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())

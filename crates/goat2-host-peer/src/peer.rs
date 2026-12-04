@@ -40,6 +40,12 @@ pub const MESH_CAP_UI_DELETE_ARCHIVE: &str = "ui_thread_control.delete_archive/1
 /// Peer accepts a person's `answer_secret_request` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL]: the value is handed to the asking thread and never cached or logged.
 pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1";
+/// Peer mints asset URLs for its own threads' files for a person on another machine
+/// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
+pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
+/// Peer answers a person's `rescan_global_skills` for one of its threads through
+/// [MESH_CAP_UI_REMOTE_PANELS] (its own global and workspace skill roots).
+pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -56,7 +62,7 @@ pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 22] = [
+pub const MESH_CAPABILITIES: [&str; 24] = [
     "cards",
     "host_status",
     "usage",
@@ -72,6 +78,8 @@ pub const MESH_CAPABILITIES: [&str; 22] = [
     MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_UI_DELETE_ARCHIVE,
     MESH_CAP_UI_SECRET_ANSWERS,
+    MESH_CAP_UI_ASSETS,
+    MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

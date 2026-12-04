@@ -321,6 +321,7 @@ async fn an_upload_reaches_the_engine_through_send_input() {
     let shown = t
         .host
         .command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: "show".into(),
             client_request_id: "show".into(),
             thread_id: thread.clone(),
@@ -365,6 +366,7 @@ async fn an_uploaded_html_file_is_served_as_a_download() {
     let shown = t
         .host
         .command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: "show".into(),
             client_request_id: "show".into(),
             thread_id: thread.clone(),
@@ -631,6 +633,7 @@ async fn the_sweep_removes_unsent_uploads_after_a_day_and_keeps_sent_ones() {
     let shown = t
         .host
         .command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: "show".into(),
             client_request_id: "show".into(),
             thread_id: thread.clone(),
@@ -1035,6 +1038,7 @@ async fn a_draft_upload_starts_a_thread_and_belongs_to_it() {
     let shown = t
         .host
         .command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: "show".into(),
             client_request_id: "show".into(),
             thread_id: thread.clone(),
@@ -1427,6 +1431,7 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
     let shown = t
         .host
         .command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: "show".into(),
             client_request_id: "show".into(),
             thread_id: thread.clone(),
@@ -1548,6 +1553,7 @@ async fn uploaded_media_attachments_serve_accurate_mime_and_ranges_while_svg_sta
         let shown = t
             .host
             .command(ClientFrame::CreateAssetUrl {
+                machine: None,
                 req_id: format!("show-{key}"),
                 client_request_id: format!("show-{key}"),
                 thread_id: thread.clone(),
@@ -1617,6 +1623,7 @@ async fn uploaded_media_attachments_serve_accurate_mime_and_ranges_while_svg_sta
     let shown = t
         .host
         .command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: "show-draft-mp4".into(),
             client_request_id: "show-draft-mp4".into(),
             thread_id: bound_thread,

@@ -446,6 +446,30 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(transient).toEqual({ status: "error" });
   });
 
+  it("opens a remote thread's file through the paired host only when it serves files of other machines", async () => {
+    const mint = (forwarding: boolean) => run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { assetUrl: { relativeUrl: "/api/assets/tok/shot.png", expiresAt: 1 } } }) });
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      if (forwarding) host.push({ type: "host_status", subId: "sub-hs", remoteAssets: true });
+      const result = yield* Effect.result(wire.command({
+        type: "create_asset_url",
+        threadId: ThreadId.make(encodeRemoteMachineThreadId("peer-1", "t-2")),
+        attachmentId: "att-9",
+      }));
+      return { result, sent: host.sent };
+    })));
+    const older = await mint(false);
+    expect(older.result._tag).toBe("Failure");
+    expect(older.sent.some((f) => f.type === "create_asset_url")).toBe(false);
+    const forwarded = await mint(true);
+    expect(forwarded.result._tag).toBe("Success");
+    expect(forwarded.sent.filter((f) => f.type === "create_asset_url")).toEqual([
+      expect.objectContaining({ threadId: "t-2", machine: expect.objectContaining({ nodeId: "peer-1" }), attachmentId: "att-9" }),
+    ]);
+  });
+
+
   it("answers a remote thread's secret request on its machine only when the paired host carries secret answers there", async () => {
     const hello = { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["secret_requests"], hostVersion: "test" },
       environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz" };

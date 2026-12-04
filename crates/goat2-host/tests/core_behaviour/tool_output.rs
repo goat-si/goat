@@ -274,6 +274,7 @@ fn kept_tool_image_outputs_survive_256kib_cap_and_host_restart() {
         let minted = t
             .host
             .command(ClientFrame::CreateAssetUrl {
+                machine: None,
                 req_id: "r-img-url".into(),
                 client_request_id: "c-img-url".into(),
                 thread_id: id.clone(),

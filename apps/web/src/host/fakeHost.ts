@@ -73,6 +73,9 @@ export interface FakeWorld {
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
   globalSkills?: GlobalSkillEntry[];
+  /** Skills of threads on other machines by nodeId: host_status remoteSkills, and rescan_global_skills with
+   * `machine` answers that machine's list (H4). */
+  remoteSkills?: Record<string, GlobalSkillEntry[]>;
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -480,6 +483,7 @@ export class FakeHost implements Transport {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       ...(this.world.forgePullRequests ? { forge: true } : {}),
+      ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
@@ -2483,6 +2487,11 @@ export class FakeHost implements Transport {
         return this.ok({});
       }
       case "rescan_global_skills": {
+        if (frame.machine) {
+          const remote = this.world.remoteSkills?.[frame.machine.nodeId];
+          if (!remote) return this.fail("invalid_request", "Unsupported remote panel request");
+          return this.ok({ globalSkills: { globalSkillsDir: "", skills: remote } });
+        }
         const disabled = new Set(this.settings.disabledGlobalSkills);
         const goat = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
         if (this.composerSkillRoots === null) {

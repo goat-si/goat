@@ -342,20 +342,20 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
-        ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
-            send(
-                tx,
-                HostFrame::command_err(
-                    req_id,
-                    command_error(
-                        Reason::NotAvailable,
-                        format!(
-                            "Binary and media file preview on {} isn't available yet",
-                            machine_label(&machine)
-                        ),
-                    ),
-                ),
-            );
+        ClientFrame::WorkspaceAssetUrl { ref req_id, .. } => {
+            // H3: that machine mints the URL, this host serves its bytes over the peer link.
+            let (host, tx, req_id) = (host.clone(), tx.clone(), req_id.clone());
+            let frame = frame.clone();
+            tokio::spawn(async move {
+                let reply = Box::pin(host.remote_asset_url(&machine, frame)).await;
+                send(
+                    &tx,
+                    match reply {
+                        Ok(value) => HostFrame::command_ok(req_id, value),
+                        Err(error) => HostFrame::command_err(req_id, error),
+                    },
+                );
+            });
             None
         }
         other => {

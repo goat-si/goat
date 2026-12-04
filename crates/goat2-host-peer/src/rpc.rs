@@ -92,6 +92,22 @@ pub enum PeerRpcBody {
         data: String,
         last: bool,
     },
+    /// A URL for one of the receiving host's thread files ([crate::peer::MESH_CAP_UI_ASSETS]): the
+    /// sender cleared `machine` from a person's `create_asset_url` or `workspace_asset_url`, and
+    /// the receiver runs it as its own command (its thread, blob and workspace checks) and answers
+    /// its [goat2_contracts::mcp_app::AssetUrl]. The sender keeps that URL's token to itself.
+    UiAssetOpen {
+        #[serde(deserialize_with = "deserialize_ui_asset_open")]
+        frame: goat2_contracts::ClientFrame,
+    },
+    /// Bytes of an asset the receiver minted for [PeerRpcBody::UiAssetOpen], at most
+    /// [REMOTE_ASSET_CHUNK_BYTES] from `offset`. Answer: [UiAssetChunk].
+    UiAssetRead {
+        /// The token of the receiver's own asset URL.
+        token: String,
+        offset: u64,
+        len: u32,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -356,6 +372,62 @@ fn default_true() -> bool {
 /// Raw bytes in one [PeerRpcBody::UiAttachmentChunk] (1 MiB; about 1.4 MB as base64, well under
 /// the 8 MiB frame cap).
 pub const REMOTE_ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Most bytes one [PeerRpcBody::UiAssetRead] asks for (base64 grows them by a third, under the
+/// peer frame limit).
+pub const REMOTE_ASSET_CHUNK_BYTES: u32 = 1024 * 1024;
+
+/// The answer to [PeerRpcBody::UiAssetRead]: the bytes from `offset` (fewer than asked at the
+/// end), the whole asset's size and type, and its strong ETag when the owner has one (a changed
+/// ETag between two chunks means the file changed under the read).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAssetChunk {
+    /// Base64 (standard alphabet, padded).
+    pub data: String,
+    pub total: u64,
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+}
+
+/// [PeerRpcBody::UiAssetOpen]'s frame: a person's asset URL request with `machine` cleared, each
+/// type with its own closed field list.
+fn deserialize_ui_asset_open<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<goat2_contracts::ClientFrame, D::Error> {
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected asset URL request"))?;
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("create_asset_url") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "attachmentId",
+        ],
+        Some("workspace_asset_url") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "cwd",
+            "relativePath",
+        ],
+        _ => return Err(D::Error::custom("unsupported asset URL request")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(D::Error::custom("unknown asset URL request field"));
+    }
+    // A person's thread file: the owner checks it belongs to that thread.
+    if object.get("threadId").is_none_or(Value::is_null) {
+        return Err(D::Error::custom("asset URL request without a thread"));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
+}
 
 /// What an offered attachment is, as the sender's upload recorded it. Checked by the receiver
 /// against its own limits (a size or type it does not take is refused before any bytes move).

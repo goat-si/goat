@@ -240,6 +240,12 @@ disabledBuiltInSkills?: Array<string>, } | { "type": "upsert_mcp_server", reqId:
  */
 threadId?: ThreadId,
 /**
+ * The thread's machine when it runs on another one: this host asks that machine for the
+ * thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
+ * `remoteSkills`). A host before it refuses the field.
+ */
+machine?: MachineRef,
+/**
  * Optional absolute workspace directory whose local skill roots are included ahead of
  * global skill roots when `threadId` is omitted or has no cwd. Absent-only.
  */
@@ -281,7 +287,12 @@ machine?: MachineRef, itemId: ItemId,
  * 1..=256 UTF-16 units like the other client frame ids (serde; the schema's `maxLength`
  * counts code points, so it admits up to 256 supplementary characters that serde refuses).
  */
-runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId: string, threadId: ThreadId, attachmentId: string, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
+runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host asks that machine for the URL
+ * and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
+ */
+machine?: MachineRef, attachmentId: string, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
 /**
  * The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
  * attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first

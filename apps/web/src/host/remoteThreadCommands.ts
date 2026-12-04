@@ -4,6 +4,16 @@
 import { useSyncExternalStore } from "react";
 import { useClient } from "./HostProvider.tsx";
 
+/** Whether this host reads a remote thread's skills from its machine (host status remoteSkills). */
+export function useRemoteSkills(): boolean {
+  const client = useClient();
+  return useSyncExternalStore(
+    (onChange) => client.watchHostStatus(() => onChange()),
+    () => client.remoteSkills() === true,
+    () => false,
+  );
+}
+
 export function useRemoteThreadCommands(): boolean {
   const client = useClient();
   return useSyncExternalStore(

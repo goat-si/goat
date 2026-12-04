@@ -4178,6 +4178,10 @@
           "description": "When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at\nlowest precedence after disk roots. Absent-only.",
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the\nthread's skills (its global and workspace skill roots; `cwd` is not sent) (host status\n`remoteSkills`). A host before it refuses the field."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4730,6 +4734,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the URL\nand serves its bytes itself (host status `remoteAssets`). A host before it refuses the field."
         },
         "reqId": {
           "maxLength": 256,
