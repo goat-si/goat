@@ -292,6 +292,18 @@ func (iv *Invites) Prune(now time.Time) error {
 	return nil
 }
 
+// AnyLive reports whether the book holds a live invite (unexpired, unused, not cancelled), bound or not.
+func (iv *Invites) AnyLive(now time.Time) bool {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	for _, x := range iv.byID {
+		if x.State == "" && !expired(x, now) {
+			return true
+		}
+	}
+	return false
+}
+
 // Lookup finds a live (unexpired, unused) invite.
 func (iv *Invites) Lookup(id string, now time.Time) (Invite, bool) {
 	iv.mu.Lock()

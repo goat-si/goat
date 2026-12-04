@@ -811,6 +811,7 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 		}
 	}
 	d.acctSave.Unlock()
+	d.liftDeletionHold() // this node's own bind: a sign-in
 	d.reconcileAccountUplinks(accountSwitched && hadEnt)
 }
 
@@ -826,17 +827,73 @@ func (d *Daemon) entitlementToken() string {
 
 // allowRelayUplinks reports whether the daemon is permitted to open relay uplinks.
 // When ZeroRelayAnonymous is true, anonymous mode (no active local account or entitlement) holds
-// zero relay uplinks at boot and after logout or account deletion.
+// zero relay uplinks at boot and after logout or account deletion, unless the node is meant to be
+// reached (reach.go: another member in its mesh, or a live join invite).
 func (d *Daemon) allowRelayUplinks() bool {
 	if !d.opt.ZeroRelayAnonymous {
 		return true
 	}
+	return d.signedIn() || d.meantToBeReached()
+}
+
+// signedIn reports an active local account or entitlement.
+func (d *Daemon) signedIn() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.localAcct == nil {
+	return d.localAcct != nil && (strings.TrimSpace(d.localAcct.AccountID) != "" || len(d.localAcct.EntitlementRaw) > 0)
+}
+
+// accountDeletedHoldFile marks a gated node whose account deletion disconnected its relay uplinks: they stay down,
+// across logouts, rechecks and restarts, until a sign-in removes it.
+const accountDeletedHoldFile = "account-deleted.hold"
+
+// deletionHolds reports that account deletion keeps a gated node's uplinks down: a deletion is running, or one set the
+// hold and no sign-in has lifted it since. It reads no halt label, which logouts and stops rewrite, and no "signed in"
+// state: an account reloaded at startup after a deletion crashed before clearing it is not a sign-in.
+func (d *Daemon) deletionHolds() bool {
+	if !d.opt.ZeroRelayAnonymous {
 		return false
 	}
-	return strings.TrimSpace(d.localAcct.AccountID) != "" || len(d.localAcct.EntitlementRaw) > 0
+	return d.isAccountDeleting() || d.deletionHold.Load()
+}
+
+// setDeletionHold records or lifts the hold, in accountDeletedHoldFile and in memory. Both directions fail closed: a
+// hold is on in memory only once its file is written, and a lift whose removal fails leaves the file, so a restart holds
+// again (and a signed-in node lifts it again). Callers hold relaysMu, which orders a deletion's hold with every lift.
+func (d *Daemon) setDeletionHold(on bool) error {
+	if on {
+		if err := d.st.WriteAtomic(accountDeletedHoldFile, []byte("1\n"), 0o600); err != nil {
+			return fmt.Errorf("persist the relay hold: %w", err)
+		}
+		d.deletionHold.Store(true)
+		return nil
+	}
+	d.deletionHold.Store(false)
+	if err := os.Remove(d.st.Path(accountDeletedHoldFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the relay hold: %w", err)
+	}
+	return nil
+}
+
+// liftDeletionHold lifts the hold on a sign-in on this node: SetLocalAccountState, SetEntitlementToken (non-empty) and
+// this node's own account bind call it; startup and reach rechecks never do. It decides again under relaysMu: a lift
+// that saw the account before a deletion ran finds the node signed out (or a deletion running) and leaves that
+// deletion's hold alone.
+func (d *Daemon) liftDeletionHold() {
+	if !d.deletionHold.Load() || !d.signedIn() {
+		return
+	}
+	if h := d.testHooks.holdLift.Load(); h != nil {
+		(*h)()
+	}
+	d.relaysMu.Lock()
+	defer d.relaysMu.Unlock()
+	if d.isAccountDeleting() || !d.signedIn() {
+		return
+	}
+	if err := d.setDeletionHold(false); err != nil {
+		d.opt.Logf("%v", err)
+	}
 }
 
 // SetEntitlementToken replaces the daemon's signed entitlement JWT (zeroing any prior bytes),
@@ -863,6 +920,7 @@ func (d *Daemon) SetEntitlementToken(token string) {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
 	d.acctSave.Unlock()
+	d.liftDeletionHold() // a non-empty entitlement is a sign-in (coordinator 2026-12-04); an empty one is not signed in
 	d.reconcileAccountUplinks(prevTok != token)
 }
 
@@ -927,6 +985,7 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
 	d.acctSave.Unlock()
+	d.liftDeletionHold() // a sign-in; a nil or empty state is not signed in and lifts nothing
 	d.reconcileAccountUplinks(prevTok != nextTok)
 }
 
@@ -1390,6 +1449,35 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 
 	// Step 1: freeze_admissions (persist durable delete_intent.json BEFORE any destructive step).
+	// A gated node first persists its relay hold, so no crash, kill or write failure leaves a deleted account's node
+	// that a restart puts back on the relay; without the hold nothing is deleted. On the way out, a deletion that left the
+	// account in place (it failed before clearing it) lifts the hold again, so a later plain logout is not held.
+	if d.opt.ZeroRelayAnonymous {
+		d.relaysMu.Lock()
+		holdErr := d.setDeletionHold(true)
+		d.relaysMu.Unlock()
+		if holdErr != nil {
+			res.Steps = append(res.Steps, DeleteAccountStep{Step: "freeze_admissions", Status: "failed", Detail: holdErr.Error()})
+			for _, stepName := range []string{"delete_remote_account", "revoke_devices_and_push", "unbind_mesh_account", "clear_local_state", "disconnect_account_uplinks"} {
+				res.Steps = append(res.Steps, DeleteAccountStep{
+					Step:   stepName,
+					Status: "skipped",
+					Detail: "blocked: the relay hold could not be persisted; nothing deleted",
+				})
+			}
+			res.Error = holdErr.Error()
+			return res, holdErr
+		}
+		defer func() {
+			d.relaysMu.Lock()
+			defer d.relaysMu.Unlock()
+			if d.signedIn() {
+				if err := d.setDeletionHold(false); err != nil {
+					d.opt.Logf("%v", err)
+				}
+			}
+		}()
+	}
 	intentSaveErr := d.saveDeleteIntent(intent)
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
@@ -1581,9 +1669,13 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 
 	// Step 6: disconnect_account_uplinks
+	if h := d.testHooks.deleteBeforeUplinks.Load(); h != nil {
+		(*h)()
+	}
 	d.closeAllAccountSessions()
 	if opts.DisconnectRelay || d.opt.ZeroRelayAnonymous {
 		d.relaysMu.Lock()
+		// A gated node's hold is on since step 1: only a sign-in reopens them (reach.go), whatever the node is meant for.
 		d.stopUplinks("account-deleted")
 		d.publishRelaysLocked()
 		d.relaysMu.Unlock()

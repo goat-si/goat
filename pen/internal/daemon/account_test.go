@@ -951,7 +951,15 @@ func TestReplicatedUnbindClearsTokenBeforeRestart(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
 	a := founder(t, ctx, rs, "founder", nil)
-	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "replica")
+	// Gated from its start (gatedJoiner): setting Options.ZeroRelayAnonymous on a running daemon races its reach loop.
+	b := gatedJoiner(t, ctx, rs, a.invite(t, time.Minute), "replica")
+	// Milestones the old joiner helper waited for: the replica is online and has announced its pen version to a.
+	eventually(t, 10*time.Second, "the replica never came online", func() bool { return rs.Online(b.d.NodeID()) })
+	eventually(t, 10*time.Second, "the replica never announced its version to the founder", func() bool {
+		a.d.mu.Lock()
+		defer a.d.mu.Unlock()
+		return a.d.versions[noiseText(b.id)] != ""
+	})
 	f := loginFake(t)
 	bindTo(t, a, f, f.Key())
 	if _, err := b.d.mesh().Merge(a.d.mesh().Records()); err != nil {
@@ -961,7 +969,6 @@ func TestReplicatedUnbindClearsTokenBeforeRestart(t *testing.T) {
 	if b.d.view().Account == nil {
 		t.Fatal("binding did not replicate")
 	}
-	b.d.opt.ZeroRelayAnonymous = true
 	b.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, EntitlementRaw: []byte("test-token")})
 	if _, err := a.d.mesh().Append(a.id, mesh.TypeAccount, time.Now().UnixMilli(), mesh.Fields{Bind: nil}); err != nil {
 		t.Fatal(err)
@@ -970,8 +977,13 @@ func TestReplicatedUnbindClearsTokenBeforeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.d.viewChanged()
-	if b.d.entitlementToken() != "" || b.d.allowRelayUplinks() {
+	if b.d.entitlementToken() != "" {
 		t.Fatal("replicated unbind retained relay entitlement")
+	}
+	// Signed out again, the replica still keeps relay uplinks: it is a member of a mesh with another member, which
+	// is meant to be reached (reach.go; coordinator rule 2026-12-04, which changed this assertion from "no relay").
+	if !b.d.allowRelayUplinks() {
+		t.Fatal("a signed-out member of a two-member mesh was denied relay uplinks")
 	}
 	for _, name := range []string{accountStateFile, entitlementTokenFile} {
 		if _, err := os.Stat(b.st.Path(name)); !errors.Is(err, os.ErrNotExist) {
@@ -982,7 +994,10 @@ func TestReplicatedUnbindClearsTokenBeforeRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restarted.entitlementToken() != "" || restarted.allowRelayUplinks() {
+	if restarted.entitlementToken() != "" {
 		t.Fatal("restart restored entitlement")
+	}
+	if !restarted.allowRelayUplinks() {
+		t.Fatal("after restart, a signed-out member of a two-member mesh was denied relay uplinks")
 	}
 }

@@ -190,6 +190,7 @@ func (d *Daemon) serveOps(ctx context.Context, reg *serviceReg, r *bufio.Reader)
 				return
 			}
 			e, ok := d.handleOp(ctx, reg, in.line)
+			d.pokeReach() // a phone listed or dropped, a pairing invite made or cancelled (reach.go)
 			if !ok || !reg.out.wait(e) {
 				return
 			}

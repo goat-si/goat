@@ -213,6 +213,9 @@ func (d *Daemon) serveControl(ctx context.Context, ln net.Listener) {
 }
 
 func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
+	// Any op may have changed what decides a signed-out node's relay uplinks (an invite made or cancelled, a
+	// registration ended): recheck when it is done (reach.go).
+	defer d.pokeReach()
 	// A registration's holder queue ends its connection itself, after its last line (holderQueue.failWith).
 	owned := false
 	defer func() {
@@ -567,6 +570,7 @@ func (d *Daemon) createInviteNotify(book *mesh.Invites, ttlMs int64, sig *mesh.S
 	if err != nil {
 		return InviteReply{}, "", err
 	}
+	d.pokeReach() // a live join invite must be answerable over a relay (reach.go)
 	r, err := d.inviteReply(inv, relays)
 	if err != nil {
 		return InviteReply{}, "", err
