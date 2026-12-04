@@ -682,17 +682,27 @@ jobs:
 
       # Lifted from v1 .github/workflows/goat-nightly.yml:812-824 (cygpath -w on Windows).
       - name: Keep build paths out of Rust binaries
-        run: |
-          set -euo pipefail
-          native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
-          # The last matching prefix wins, so the cargo homes come after the home.
-          flags="--remap-path-prefix=$(native "$HOME")=~"
-          cargo_bin="$(command -v cargo || true)"
-          for cargo_home in "${CARGO_HOME:-$HOME/.cargo}" ${cargo_bin:+"$(dirname "$(dirname "$cargo_bin")")"}; do
-            flags="$flags --remap-path-prefix=$(native "$cargo_home")=/cargo"
-          done
-          flags="$flags --remap-path-prefix=$(native "$GITHUB_WORKSPACE")=/goat2-build"
-          echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
+        run: bash scripts/release/rust-path-remap.sh
+
+      # Hosted runners start cold (Windows x64 spent 44 min in "Build Rust host binaries", run 47281839209). They
+      # restore the dependency cache goat2-release-cache.yml saves on goat2 with the same toolchain set, RUST_TARGET,
+      # RUSTFLAGS and command; a tag run never saves (its cache would be scoped to the tag and never reused).
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - name: Restore the Rust build cache
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: goat2-release-${{ matrix.key }}
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+
+      # ort-sys records a link path under its own download cache, which rust-cache does not restore (ci.yml does the
+      # same): rerun its build script so the ONNX Runtime library is fetched again.
+      - name: Refresh ONNX Runtime download
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: cargo clean --release --target "$RUST_TARGET" -p ort-sys
 
       # Keep Electron binary download enabled (do not set ELECTRON_SKIP_BINARY_DOWNLOAD=1) for desktop packaging.
       - name: Install workspace dependencies
