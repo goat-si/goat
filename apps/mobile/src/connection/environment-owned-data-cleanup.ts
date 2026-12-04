@@ -5,6 +5,7 @@ import { clearThreadOutboxEnvironment } from "../state/thread-outbox-removal";
 import { clearComposerDraftsEnvironment } from "../state/use-composer-drafts";
 import { clearThreadComposerErrorsForEnvironment } from "../state/thread-composer-error";
 import { mobileThreadTriageOutboxStore } from "../state/thread-triage-outbox-storage";
+import { forgetPenDirectAddrsForEnvironment } from "./penDirectAddrs";
 
 const CLEAR_TIMEOUT_MS = 5_000;
 
@@ -40,6 +41,7 @@ export const layerEnvironmentOwnedDataCleanup = Layer.succeed(
             forgetNewBotEnvironment(environmentId);
           }),
           settle("composer-errors", () => clearThreadComposerErrorsForEnvironment(environmentId)),
+          settle("pen-direct-addrs", () => forgetPenDirectAddrsForEnvironment(environmentId)),
           Effect.ignore(mobileThreadTriageOutboxStore.clearEnvironment(environmentId)),
         ],
         { concurrency: "unbounded", discard: true },

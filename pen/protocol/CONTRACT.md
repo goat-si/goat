@@ -260,12 +260,12 @@ Message 1's payload is one JSON line of at most 256 bytes including the LF:
 | Member | Type | When |
 |---|---|---|
 | `v` | number | always 1 |
-| `stream` | string | `tcp`, `mesh`, `service`, `join`, `service-pair` or `account` |
+| `stream` | string | `tcp`, `mesh`, `service`, `join`, `service-pair`, `account` or `addrs` (v1.5) |
 | `port` | number | `tcp`: the TCP port on the responder's loopback, 1 to 65535 |
 | `invite` | string | `join`: the invite id; `service-pair`: the service invite id |
 | `name` | string | `join` and `account`: the joiner's node name; `service` and `service-pair`: the service name |
 
-Members are emitted in the order above; members that do not apply are omitted. A receiver ignores unknown members. Examples: `{"v":1,"stream":"tcp","port":22}`, `{"v":1,"stream":"join","invite":"MMv8Icxx-3wWxIZs","name":"joiner"}`, `{"v":1,"stream":"service-pair","invite":"-nMrEBPbKHmbCL6Q","name":"goat"}`.
+Members are emitted in the order above; members that do not apply are omitted. A receiver ignores unknown members. Examples: `{"v":1,"stream":"tcp","port":22}`, `{"v":1,"stream":"join","invite":"MMv8Icxx-3wWxIZs","name":"joiner"}`, `{"v":1,"stream":"service-pair","invite":"-nMrEBPbKHmbCL6Q","name":"goat"}`, `{"v":1,"stream":"addrs"}`.
 
 ### Derived values
 
@@ -296,7 +296,7 @@ A Dev build signs and derives with `goat2-dev-pen` in place of `goat2-pen` every
 
 ## Streams
 
-Inside a `tcp`, `service` or `service-pair` session the records carry a byte stream in both directions. Each record's first byte is its type:
+Inside a `tcp`, `service` or `service-pair` session the records carry a byte stream in both directions (an `addrs` session carries one answer record instead, section "Direct listener"). Each record's first byte is its type:
 
 | Type | Record | Rule |
 |---|---|---|
@@ -325,6 +325,7 @@ The responder decides after message 1 from the kind, the initiator's static key 
 | `0x01` | `tcp` | the key is a current member's `noisePub` and `port` is 1..65535 | none |
 | `0x01` | `mesh` | the key is a current member's | none |
 | `0x01` | `service` | the key is a current member's and `name` is a valid service name; or, for a key that is not a member, the rules of "Service clients" | none |
+| `0x01` | `addrs` | the current `goat2` registration lists the key, the key is neither a member nor a revoked member, and a phone slot is free (section "Direct listener", direct addresses; v1.5) | none |
 | `0x03` | `join` | the invite named by `invite` is live and, if bound, its subject's `noisePub` is the key (section "Bound invites") | join psk of the invite's secret |
 | `0x03` | `service-pair` | the rules of "Service invites" | the invite's psk |
 | `0x04` | `account` | `name` is a valid node name, the key is not a listed service client of any registration, and an account slot is free (section "Account join") | none |
@@ -825,7 +826,7 @@ A key that is, or ever was, a member of the mesh is never a client: the node ref
 
 ### Phone slots
 
-Every kind `0x01` handshake admitted through a client list and every service-pair handshake holds a **phone slot** from admission (before message 2) until its session ends; a handshake that does not confirm returns its slot. Caps:
+Every kind `0x01` handshake admitted through a client list (`service` and `addrs`) and every service-pair handshake holds a **phone slot** from admission (before message 2) until its session ends; a handshake that does not confirm returns its slot. Caps:
 
 | Cap | Value |
 |---|---|
@@ -879,6 +880,10 @@ Text `ping` is answered `pong`; acknowledgements are accepted and ignored (TCP p
 
 **LAN discovery.** A node also advertises itself on the LAN by mDNS as `<nodeId>._pen._tcp.local.`: its SRV names the direct listener's port (0 when none runs), its TXT holds `node`, `mesh` and `caps` (`direct,relay` with a listener, else `relay`), and its A/AAAA records hold only its addresses on private networks (RFC 1918, link-local, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`). A node with no such address sends no record. It re-reads its addresses on every browse cycle (30 s) and announces a changed record; a record that lost its last address is withdrawn with a goodbye. Members dial a peer's advertised addresses as direct candidates; a phone browses `_pen._tcp` and dials the record whose `node` is its paired node. An advertised address is a hint: only the Noise handshake with the node's key proves who answered.
 
+**Direct addresses (v1.5).** LAN discovery may never reach the phone (a host's own mDNS multicast can be blocked, as under macOS Local Network privacy, while inbound TCP to its listener still works), so a node also tells its paired phones where to dial it. A phone opens a kind `0x01` session with payload `{"v":1,"stream":"addrs"}`, on any path. The node admits it before message 2 only if the current `goat2` registration lists the key, the key is neither a member nor a revoked member, and a phone slot is free (held until the session ends); anything else is 4401, which is also what a node older than 1.5 answers, so a member, an unlisted key or an unauthenticated caller learns nothing. After the key confirmation the node checks again (the registration is still current and still lists the key, which is still not a member) and sends exactly one record, whose plaintext is one JSON line of at most 1024 bytes, `{"v":1,"addrs":[...]}` LF, and closes with 1000; the initiator sends nothing after the key confirmation. `addrs` holds 0 to 16 distinct canonical `ip:port` texts (the addrs record's form), sorted: the addresses the node's addrs record would hold now, and the node's addresses on private networks as its LAN advertisement picks them except link-local ones (a candidate carries no zone), each with the direct listener's port. A listener bound to one IP gives only that IP; a node without a listener answers an empty list. A receiver ignores unknown members and refuses the whole answer when it is not one line, `v` is not 1, `addrs` is missing or not an array, or an address is not canonical or repeats.
+
+The phone keeps an answer per node, bound to the node's `noisePub`, for at most 7 days and for at most 32 nodes (the oldest answer leaves first), in its own no-backup storage, and on the next dial races the addresses it can dial (private and overlay ranges, as for LAN discovery hints) beside those hints and the relays. An answered address is a hint like an advertised one: a session on it needs the Noise handshake with the node's key. The phone asks after a session that a relay won (at most one ask per node at a time and one every 30 s) and after a direct win when its entry is missing or older than a day. A relay win with cached addresses in the race drops the node's entry before asking again; an empty answer drops it; a dial the node refuses with 4401 (the phone is no longer listed) forgets the node, and so does unpairing; a dial that was under way when the phone unpaired a node changes nothing when it ends. An ask that gets no answer (an older node, a refusal, no path) changes nothing and reports no error: the phone stays on its relays.
+
 **Dialing.** A dialer takes a member's direct candidates from its view entry: `ws://<addr>` for each address that is not loopback, link-local, multicast or unspecified. It races them together with the relays: direct candidates start at once, relays join after 100 ms or as soon as every direct candidate failed. When a relay won the dialer's last race with direct candidates to the same node, the relays start together with the direct candidates (each dialing process remembers this per node, for at most 1024 nodes, until a direct candidate wins again). A direct dial follows no redirect and uses no HTTP proxy. A session that wins on a direct candidate is labelled `direct` (in traffic counts, the member's `relay` in `ls`, and phone slots).
 
 **Close codes on a direct path are not the node's.** The socket is plain `ws`, so anyone on the path could send a close. A close on a direct candidate before message 2 verifies is that candidate's failure only, never the race's answer; a close after a direct win carries no code into the result (`DirectPathError`). A push over a direct path reports a close as an error, never as the member's refusal. A joiner's first syncs hold a sync over a direct path to half the time left and retry it over the relays when it fails, so a refusal (4401) is only believed from a relay.
@@ -887,7 +892,7 @@ Text `ping` is answered `pong`; acknowledgements are accepted and ignored (TCP p
 
 A relay may meter traffic per account. Until accounts exist at the relay, each node id is its own account.
 
-**Channel.** A client declares a session as control by dialing `/v1/client/<nodeId>?channel=control`. Clients declare control for `mesh`, `join`, `account` and `service-pair` sessions and for `service` sessions to `goat2` and `goat2-raft`; `tcp` sessions and every other service (terminals, files) are metered. The uplink never declares a channel.
+**Channel.** A client declares a session as control by dialing `/v1/client/<nodeId>?channel=control`. Clients declare control for `mesh`, `join`, `account`, `service-pair` and `addrs` sessions and for `service` sessions to `goat2` and `goat2-raft`; `tcp` sessions and every other service (terminals, files) are metered. The uplink never declares a channel.
 
 **Allowance.** With a monthly cap set (`--metered-cap-mib`), each account may move that many metered payload bytes per UTC calendar month, both directions together. Control sessions are never refused or ended for the cap; they draw on a free control allowance: a bucket of 32 MiB that refills at 8 KiB per second (`--control-burst-mib`, `--control-rate-kib`). Control bytes past the bucket count as metered, and the relay logs each such session once (`control-over` line, for listed nodes).
 
@@ -930,6 +935,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.2 | Services: kind `0x01` `service` streams, registration on the control socket, local delivery (`PENSVC/1`) with the member identity line. A node older than 1.2 refuses a service stream with 4401. |
 | v1.3 | Service clients and service invites: ops on the registration (`service.clients`, `service.invite`, `service.invite.cancel`), the client and pairing identity lines, the `service-pair` handshake, phone slots. |
 | v1.4 | The direct listener and the `addrs` record; relay metering with the `channel=control` declaration and close code 4430. |
+| v1.5 | The `addrs` stream: a phone the `goat2` registration lists asks the node for its direct addresses (section "Direct listener"). A node older than 1.5 refuses it with 4401 and the phone stays on its relays. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.
 

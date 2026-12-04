@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -77,6 +78,7 @@ func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, err
 func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 	var slot *acctSlot
 	var client *clientAdmission
+	var addrs *addrsAdmission
 	admit := func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
 		if kind == session.KindJoin && p.Stream == "service-pair" {
 			a, psk, err := d.admitPairing(remote, p, c)
@@ -84,6 +86,13 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 				client = &a
 			}
 			return psk, err
+		}
+		if kind == session.KindSession && p.Stream == directaddrs.Stream {
+			a, err := d.admitAddrs(remote, c)
+			if err == nil {
+				addrs = &a
+			}
+			return nil, err
 		}
 		if _, member := d.view().MemberByNoise(remote); kind == session.KindSession && !member {
 			a, err := d.admitClient(remote, p, c)
@@ -107,6 +116,18 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		hctx = d.opt.HandshakeContext(ctx)
 	}
 	sec, err := session.Respond(hctx, c, d.id, d.nodeID, admit)
+	if addrs != nil {
+		// Taken before message 2 and held until the answer is sent (or the handshake failed).
+		defer d.svc.releasePhone(addrs.slot)
+		if err == nil {
+			// A listed client's key, admitted on this node's terms: a direct listener gives the token back.
+			if a, ok := c.(interface{ Authenticated() }); ok {
+				a.Authenticated()
+			}
+			d.serveAddrs(sec, *addrs)
+		}
+		return
+	}
 	if client != nil {
 		// Tracked on its registration until serveClient registers or refuses its session, or, for a handshake that
 		// fails, until this goroutine is done with it (deferred first, so it runs last).

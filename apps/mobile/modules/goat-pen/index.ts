@@ -215,6 +215,8 @@ interface NativeAccountRoomPresenceEvent { roomId: string; snapshotJson: string 
 
 interface NativePen {
   allowedRelays(): Promise<string[]>;
+  forgetDirectAddrs(nodeId: string): Promise<void>;
+  clearDirectAddrs(): Promise<void>;
   newIdentity(): Promise<{noiseKey: string; noisePub: string}>;
   noisePubFromKey(noiseKey: string): Promise<string>;
   signPubFromKey(noiseKey: string): Promise<string>;
@@ -423,6 +425,17 @@ export function cancelOpen(requestId: string) {
   return native.cancelOpen(requestId);
 }
 export function allowedRelays() { return native.allowedRelays(); }
+/**
+ * Drops the direct addresses a node told this phone (they make the next dial race the node's LAN/overlay addresses
+ * beside the relays). Call it when the phone unpairs the node; a node that refuses this phone (4401) is forgotten
+ * on its own.
+ */
+export function forgetDirectAddrs(nodeId: string): Promise<void> {
+  if (typeof nodeId !== "string" || !nodeId) throw new TypeError("nodeId is required");
+  return native.forgetDirectAddrs(nodeId);
+}
+/** Drops every node's direct addresses (sign-out or reset). */
+export function clearDirectAddrs(): Promise<void> { return native.clearDirectAddrs(); }
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {
   checkTimeout(timeoutMs);

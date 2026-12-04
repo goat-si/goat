@@ -55,7 +55,7 @@ type penStream interface {
 type tunnelDialFunc func(id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error)
 
 func defaultTunnelDial(id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error) {
-	stream, err := mobile.Dial(id, node, service, timeoutMs)
+	stream, err := dial(id, node, service, timeoutMs)
 	if err != nil {
 		return nil, classifyOpen(err)
 	}
