@@ -8,6 +8,9 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 
+#[path = "pr_writes_read_invalidation_tests.rs"]
+mod read_invalidation;
+
 fn scratch() -> tempfile::TempDir {
     let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
         .join(".cache/goat2/scratch/forge");
@@ -231,6 +234,52 @@ struct AllowedWrites {
     barrier: Option<Arc<tokio::sync::Barrier>>,
 }
 impl ScopedForgeBackend for AllowedWrites {
+    fn dispatch_pr_read(
+        &self,
+        _: &PullRequestRef,
+        params: &crate::forge::PrReadParams,
+        _: &ExecutionContext,
+        _: &CredentialIdentity,
+        _: Option<&SecretValue>,
+        _: DispatchFence,
+    ) -> Result<
+        BoxFuture<'static, Result<crate::forge::ForgeRead, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        let count = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if matches!(params, crate::forge::PrReadParams::Timeline) {
+            return Ok(async move {
+                Ok(crate::forge::ForgeRead::Timeline(
+                    goat2_contracts::PullRequestActivity {
+                        author: None,
+                        reviewers: None,
+                        comments: vec![],
+                        comment_count: count as u32,
+                        comments_truncated: false,
+                        review_threads_truncated: None,
+                        review_threads: vec![],
+                        overview_threads: None,
+                        commits: vec![],
+                        reactions: None,
+                    },
+                ))
+            }
+            .boxed());
+        }
+        Ok(async move {
+            Ok(crate::forge::ForgeRead::Diff(
+                goat2_contracts::PullRequestDiffResult {
+                    patch: format!("read-{count}"),
+                    truncated: false,
+                    next_cursor: None,
+                    omitted_file_stats: None,
+                    revision: None,
+                    withheld_files_readable: None,
+                },
+            ))
+        }
+        .boxed())
+    }
     fn dispatch(
         &self,
         request: &PullRequestRef,

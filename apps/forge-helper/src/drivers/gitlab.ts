@@ -295,11 +295,13 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         // direct no-redirect transport; never hand a write to the unproven CLI.
         if (write && isMutationMethod(write.method)) {
           const method = input.args[2] === "--method" ? input.args[3] : "GET";
+          const targetPath = input.args[1];
+          if (!targetPath) return yield* refuse("bad_request");
           if (input.args[0] !== "mr" && !["GET", "POST", "PUT", "DELETE"].includes(method ?? "")) return yield* refuse("bad_request");
           const output = yield* Effect.tryPromise({
             try: (requestSignal) => input.args[0] === "mr"
               ? gitLabDirectAction(credential.origin, key, input.args, credential.value, AbortSignal.any([signal, requestSignal]))
-              : gitLabDirectRequest(credential.origin, input.args[1]!, method as "GET" | "POST" | "PUT" | "DELETE", input.stdin, credential.value, AbortSignal.any([signal, requestSignal])),
+              : gitLabDirectRequest(credential.origin, targetPath, method as "GET" | "POST" | "PUT" | "DELETE", input.stdin, credential.value, AbortSignal.any([signal, requestSignal])),
             catch: () => safeSpawnFailure(),
           });
           return { exitCode: 0 as SourceControlHost.SourceControlProcessOutput["exitCode"], stdout: output, stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false };
@@ -324,7 +326,14 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     const args = { ...params, ...write?.input };
     let operation: Effect.Effect<unknown, PullRequestProviderError>;
     if (raw) operation = raw;
-    else if (!write) operation = detail ? provider.getChangeRequest(params) : provider.getChangeRequestSummary!(params);
+    else if (!write) {
+      if (detail) operation = provider.getChangeRequest(params);
+      else {
+        const summary = provider.getChangeRequestSummary;
+        if (!summary) throw new ForgeError("unavailable");
+        operation = summary(params);
+      }
+    }
     else switch (write.method) {
       case "pr.capabilities": operation = provider.getViewerPermissions({ ...params, includeUpdateBranch: true }); break;
       case "pr.routing_identity": if (!provider.getRoutingIdentity) throw new ForgeError("unavailable"); operation = provider.getRoutingIdentity(params); break;
