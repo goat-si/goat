@@ -9,8 +9,8 @@ Rows from `docs/prd/catchup/P0.md`: line 43 (P0-03.2, GOAT 1 #3444), line 44 (P0
 | Row | GOAT 1 | Verdict |
 |---|---|---|
 | P0-03.2 | #3444 | DONE (READY at Desk A, branch goat2_p0_run_lifecycle; squash sha recorded when it lands) |
-| P0-03.3 | #3595 | DONE in part: the preparation-panic half is in the same READY; the live orphan watchdog is its own slice (goat2_p0_run_lifecycle_orphan), see below |
-| P0-01.8 | #3973 | DEFERRED: the cross-engine send fence is routed by the coordinator to the providers lane (cc-09); the actor-side half is its own slice (goat2_p0_run_lifecycle_memory) |
+| P0-03.3 | #3595 | DONE for the panic case (same READY as P0-03.2); live orphan watchdog DEFERRED: it depends on how core/mcp_ops.rs admits and replays a child (not this lane's file); root cause routed to goat2_p1_delegation_delivery |
+| P0-01.8 | #3973 | DEFERRED: the engine-side send fence is routed by the coordinator to the providers lane (cc-09); the actor-side half and the bot-notes gate land as goat2_p0_run_lifecycle_memory |
 
 ## P0-03.2: a Codex turn that starts late after GOAT settled it
 
@@ -49,10 +49,14 @@ fails them with Retry). While the host runs, two cases leave a card `preparing` 
 - A delegated child whose first input never reached it: `core/mcp_ops.rs` `thread.start` returns for an archived bot
   after it created the child, recorded `ChildStarted` and registered the wait. The root fix (check the bot first)
   is routed to goat2_p1_delegation_delivery, which owns mcp_ops.rs. A live watchdog that settles such a child (failed
-  with Retry, `child.reported not_started` to the parent) is a separate slice, goat2_p0_run_lifecycle_orphan: its
-  final review found that a UI `start_thread` can create a worker child with a parent and no first message on
-  purpose, so the watchdog must tell MCP-delegated starts apart before it lands. A client cancel or disconnect does
-  not cause this on GOAT 2: rmcp 3.12 runs each handler in its own task and GOAT 2 does not read the cancel token.
+  with Retry, child.reported not_started to the parent) was built (branch goat2_p0_run_lifecycle_orphan, a761bb7ab:
+  only MCP-delegated worker children that never accepted an input, after the parent's child reservation is released)
+  and is DEFERRED: its review found that the settlement races an idempotent thread.start retry taking the reservation
+  (mcp_ops.rs existing-child path), and that a same-key replay after settlement sends the first input onto the failed
+  workspace with no new parent registration (ChildReported removes it, thread-store fold.rs). Both need changes in
+  how mcp_ops.rs admits and replays a child; GOAT 1 records a failed attempt/run per delegation instead
+  (Orchestrator.ts:9160-9253). A client cancel or disconnect does not cause this on GOAT 2: rmcp 3.12 runs each
+  handler in its own task and GOAT 2 does not read the cancel token.
 
 ## P0-01.8: memory paused before the provider send
 
@@ -61,7 +65,17 @@ GOAT 2's pause is `memory_enabled` off or a changed thread ceiling (`goat2-host-
 `recall_for_turn` (up to 120 ms) and then sends the `<recalled_memories>` block unchecked; the session-start
 `<goat_memory>` block is built before awaits (skills, external MCP servers) that precede `factory.start`. The
 actor half (a policy generation in goat2-host-memory, checked right before `start_turn` and `factory.start`) is
-the slice goat2_p0_run_lifecycle_memory, red-first for both windows.
+the slice goat2_p0_run_lifecycle_memory, red-first for both windows (test memory_turned_off_before_the_send_is_not_sent).
+Every turn-off moves the generation, also one that finds memory already off (the host setting and the memory service
+are updated separately, so concurrent changes can leave them apart), and the check also requires the service to read
+enabled.
+
+The bot's standing notes followed no memory switch: the bot session brief and a bot worker's prefix carried them
+whatever memory_enabled or the thread's ceiling said (bot/brief.rs). GOAT 1 reads them only when the memory ceiling is
+not none (channelBotNotes.ts:164). Now they are left out unless memory is on and the thread's effective ceiling is not
+None, and the actor's pre-send check takes them out of a brief built before a pause (tests
+notes_stay_out_of_the_brief_while_memory_is_off_or_the_ceiling_is_none,
+a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send). Approved by both coordinators.
 
 DEFERRED: the send itself is queued inside each engine after the actor's check. engine-codex queues
 `Command::StartTurn` (`engine.rs` `start_turn` -> `advance_dispatch` -> `send_turn_start`: config/read, then
