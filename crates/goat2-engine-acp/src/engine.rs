@@ -1255,7 +1255,7 @@ impl Shared {
             )
         };
         let is_wake = self.flavor.is_wake_notification(params);
-        let generic_wake = (idle || finish.is_some())
+        let generic_wake = idle
             && self
                 .init
                 .get()
@@ -6499,6 +6499,87 @@ mod protocol_v2_tests {
             launch_nonce: "test".into(),
         });
         (shared, rx)
+    }
+
+    fn registry_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
+        let (mut shared, rx) = test_shared();
+        let shared_mut = Arc::get_mut(&mut shared).unwrap();
+        shared_mut.flavor = Arc::new(crate::registry::RegistryAgentFlavor::new(
+            "mock",
+            crate::LaunchCommand::new("mock", Vec::<String>::new()),
+            false,
+        ));
+        shared_mut
+            .init
+            .set(InitializeInfo {
+                agent_name: Some("hermes-agent".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        (shared, rx)
+    }
+
+    #[tokio::test]
+    async fn registry_settled_background_completion_is_projected() {
+        let (shared, mut events) = registry_shared();
+        let mut turn = active_turn(1, "");
+        turn.projector = TurnProjector::new("thread-1".into(), "grok", "sess-1", "turn-1", 0)
+            .with_flavor(Arc::new(crate::agents::grok::Grok::default()), Vec::new());
+        shared.state.lock().unwrap().turn = Some(turn);
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"bg-1","title":"Terminal","kind":"execute","status":"pending","rawInput":{"command":"build"}}}));
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskStarted","task_id":"call-1-0"}}}));
+        {
+            let mut state = shared.state.lock().unwrap();
+            assert!(deferred_work(&state, state.turn.as_ref().unwrap()));
+            state.turn.as_mut().unwrap().prompt_settled =
+                Some(Ok(json!({"stopReason":"end_turn"})));
+        }
+        while events.try_recv().is_ok() {}
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskCompleted","task_id":"call-1-0","output":"done","exit_code":0}}}));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|e| matches!(e, EngineEvent::ItemCompleted { .. }))
+        );
+        let state = shared.state.lock().unwrap();
+        assert!(!deferred_work(&state, state.turn.as_ref().unwrap()));
+        drop(state);
+        shared.rearm_deferred_finalize();
+        let generation = shared
+            .state
+            .lock()
+            .unwrap()
+            .turn
+            .as_ref()
+            .unwrap()
+            .finalize_generation;
+        assert!(shared.finalize_deferred(
+            "turn-1",
+            1,
+            generation,
+            Ok(json!({"stopReason":"end_turn"}))
+        ));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .all(|e| !matches!(e, EngineEvent::ContinuationRequested { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn registry_quiet_window_ignores_non_wake_for_finalization() {
+        let (shared, mut events) = registry_shared();
+        let mut turn = active_turn(1, "");
+        turn.prompt_settled = Some(Ok(json!({"stopReason":"end_turn"})));
+        shared.state.lock().unwrap().turn = Some(turn);
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"usage_update","used":1,"size":100}}));
+        assert!(
+            shared.state.lock().unwrap().turn.is_some(),
+            "usage must not finalize"
+        );
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
+        );
     }
 
     #[tokio::test]
