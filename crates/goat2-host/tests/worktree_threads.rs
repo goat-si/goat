@@ -202,6 +202,17 @@ fn preparation(t: &T, id: &ThreadId) -> Option<WorktreePreparation> {
         .and_then(|w| w.preparation)
 }
 
+fn indexed_active_run(data: &Path, id: &ThreadId) -> i64 {
+    rusqlite::Connection::open(data.join("cards.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT active_run FROM cards WHERE id = ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
     t.fake
         .calls()
@@ -525,6 +536,55 @@ async fn criterion_2_three_threads_get_their_own_prepared_worktree_before_the_ag
 }
 
 #[tokio::test]
+async fn failed_missing_base_allows_cancelling_the_unsent_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "missing-base",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree", "baseRef": "no-such-base", "startFromOrigin": false
+        })),
+    )
+    .await;
+    eventually("missing base fails and withdraws admission", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+            && t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+            && t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.active_run_id.is_none());
+    assert_eq!(indexed_active_run(&data, &id), 0);
+    let input_id = fold.queued_inputs[0].input_id.clone();
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "cancel".into(),
+            client_request_id: "cancel-missing".into(),
+            thread_id: id.clone(),
+            input_id,
+            machine: None,
+        })
+        .await
+        .unwrap();
+    assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+    assert!(turns(&t, &id).is_empty());
+    assert!(!root.join(".setup-done").exists());
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::RunFinished(_)))
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_input() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -567,6 +627,22 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         preparation(&t, &id) == Some(WorktreePreparation::Failed)
     })
     .await;
+    eventually(
+        "failed preparation withdraws its start and is idle",
+        30,
+        || {
+            t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+                && t.host.busy_threads() == 0
+        },
+    )
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert_eq!(fold.queued_inputs.len(), 1);
+    let original_input = fold.queued_inputs[0].input_id.to_string();
+    assert!(fold.active_run_id.is_none());
     let evs = events(&t, &id);
     let item = evs
         .iter()
@@ -609,6 +685,23 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     };
     assert_eq!(accepted(&t), 1);
 
+    t.host.shutdown().await;
+    drop(t);
+    let t = open(&data).await;
+    eventually("failed queue remains idle after restart", 30, || {
+        t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.starting_input_ids.is_empty());
+    assert!(fold.active_run_id.is_none());
+    assert_eq!(fold.queued_inputs.len(), 1);
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(_)))
+    );
+
     // the network is back; Retry continues the same run without a new message
     std::fs::rename(&away, &remote).unwrap();
     t.host
@@ -634,6 +727,7 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         "Retry leaves the failed state"
     );
     assert_eq!(turns(&t, &id).len(), 1);
+    assert_eq!(turns(&t, &id)[0], vec![original_input]);
     // Retry is refused when nothing failed
     let refused = t
         .host

@@ -1618,6 +1618,7 @@ impl Actor {
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
+            || self.preparation_failed()
         {
             return false;
         }
@@ -1828,7 +1829,13 @@ impl Actor {
         // it ends; a start already admitted (WaitingPermit, Starting) still begins.
         let window = self.not_before.is_some_and(|t| Instant::now() < t)
             && matches!(self.phase, Phase::Idle | Phase::Running(_));
-        let keep = if self.held || self.is_fenced() || resend_blocked_in(&fold) || window {
+        // A failed workspace preparation waits for Retry: its queued input is not starting.
+        let keep = if self.held
+            || self.is_fenced()
+            || resend_blocked_in(&fold)
+            || window
+            || self.preparation_failed()
+        {
             Vec::new()
         } else {
             match &self.phase {
@@ -1849,7 +1856,14 @@ impl Actor {
     }
 
     fn sync_runtime(&self) {
-        let busy = !matches!(self.phase, Phase::Idle) || !self.pending().is_empty();
+        // A queue that cannot start on its own (Stop hold, resend hold, failed preparation) is
+        // idle; a preparation in progress is busy.
+        let busy = !matches!(self.phase, Phase::Idle)
+            || self.preparing
+            || (!self.held
+                && !self.preparation_failed()
+                && !self.resend_blocked()
+                && !self.pending().is_empty());
         let running = self.active_run_id();
         let stopping = matches!(&self.phase, Phase::Running(run) if run.stopping);
         let run_slot = match &self.phase {
@@ -3639,6 +3653,16 @@ impl Actor {
                 tracing::warn!(thread = %self.id, code = ?refusal.code, "an engine continuation was not recorded");
             }
         }
+    }
+
+    /// Whether this thread's workspace preparation failed and waits for Retry.
+    fn preparation_failed(&self) -> bool {
+        self.host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
     }
 
     /// Whether the workspace keeps the queue from starting: it is being prepared (a task is
