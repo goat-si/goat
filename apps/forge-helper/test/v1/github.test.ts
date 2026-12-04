@@ -89,6 +89,7 @@ test("GitHub comment write uses one mutation with the admitted credential", asyn
     await adapter.writePullRequest("pr.comment", key, { body: "hello" }, credential("synthetic-write"), signal());
     assert.equal(h.requests.filter((request) => request.query.includes("AddComment")).length, 1);
     assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+    assert.deepEqual(h.noReplay, [true]);
   } finally { await h.runtime.dispose(); }
 });
 
@@ -110,6 +111,7 @@ type Incoming = { url: string; authorization: string | undefined; query: string;
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
+  const noReplay: boolean[] = [];
   const processes: string[][] = [];
   let interrupted = false;
   let started: (() => void) | undefined;
@@ -144,10 +146,13 @@ function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const scope = Scope.makeUnsafe();
   const runtime: ProviderRuntime = {
     build: (effect) => managed.runPromise(Scope.provide(scope)(effect)),
-    run: (effect, { signal, credential }) => managed.runPromise(Effect.provideService(effect, HostRequestContext, credential ? { credential } : {}), { signal }),
+    run: (effect, { signal, credential, noWriteReplay }) => {
+      noReplay.push(noWriteReplay === true);
+      return managed.runPromise(Effect.provideService(effect, HostRequestContext, { ...(credential ? { credential } : {}), ...(noWriteReplay ? { noWriteReplay: true } : {}) }), { signal });
+    },
     dispose: async () => { await managed.runPromise(Scope.close(scope, Exit.void)); await managed.dispose(); },
   };
-  return { runtime, requests, processes, onStart, wasInterrupted: () => interrupted };
+  return { runtime, requests, processes, noReplay, onStart, wasInterrupted: () => interrupted };
 }
 
 const response = (request: Incoming, title = "Pull request 7", extra: Record<string, unknown> = {}): Reply => {
