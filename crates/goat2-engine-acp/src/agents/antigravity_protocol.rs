@@ -478,9 +478,14 @@ fn is_raw_input_snippet_match(raw_input: Option<&Value>, old: &str, new: &str) -
     ["TargetContent", "target_content", "Target", "target"]
         .iter()
         .any(|key| raw.get(*key).and_then(Value::as_str) == Some(old))
-        || ["ReplacementContent", "replacement_content", "Replacement", "replacement"]
-            .iter()
-            .any(|key| raw.get(*key).and_then(Value::as_str) == Some(new))
+        || [
+            "ReplacementContent",
+            "replacement_content",
+            "Replacement",
+            "replacement",
+        ]
+        .iter()
+        .any(|key| raw.get(*key).and_then(Value::as_str) == Some(new))
 }
 
 /// v1 #4040/#4041 `compactOversizedAntigravityDiffEntry`: agy sends a large file's full texts
@@ -1557,7 +1562,10 @@ mod tests {
         let entry = &content[0];
         assert_eq!(entry["type"], "diff");
         assert_eq!(entry["path"], path);
-        assert_eq!(entry["changes"], json!([{"operation": "modify", "path": path}]));
+        assert_eq!(
+            entry["changes"],
+            json!([{"operation": "modify", "path": path}])
+        );
         assert_eq!(entry["patch"]["format"], "git_patch");
         assert!(entry.get("oldText").is_none() && entry.get("newText").is_none());
         let hunks = entry["patch"]["text"].as_str().unwrap();
@@ -1566,7 +1574,10 @@ mod tests {
             hunks.contains("-export const line250 = \"xxxxxxxxxxxxxxxxxxxxxxxx\";"),
             "{hunks}"
         );
-        assert!(hunks.contains("+export const line250 = \"updated\";"), "{hunks}");
+        assert!(
+            hunks.contains("+export const line250 = \"updated\";"),
+            "{hunks}"
+        );
         assert!(!hunks.contains(TOOL_TEXT_TRUNCATED.trim()), "{hunks}");
 
         // An oversized snippet that is the edit's own Target/Replacement stays a bounded snippet
@@ -1582,7 +1593,12 @@ mod tests {
             ));
             let entry = &out["update"]["content"][0];
             assert!(entry.get("patch").is_none(), "{entry}");
-            assert!(entry["newText"].as_str().unwrap().starts_with(TOOL_TEXT_TRUNCATED));
+            assert!(
+                entry["newText"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(TOOL_TEXT_TRUNCATED)
+            );
         }
 
         // A new file, an emptied file or a size change beyond the limit is never compacted.
@@ -1616,7 +1632,8 @@ mod tests {
             "line5000 = \"xxxxxxxxxxxxxxxxxxxxxxxx\"",
             "line5000 = \"updated\"",
         );
-        let entry = |path: &str| json!({"type": "diff", "path": path, "oldText": old, "newText": new});
+        let entry =
+            |path: &str| json!({"type": "diff", "path": path, "oldText": old, "newText": new});
         let out = normalize_session_update(edit_update(
             json!({}),
             json!([entry("/w/a.ts"), entry("/w/b.ts")]),

@@ -976,7 +976,10 @@ fn declared_tool_schemas_have_only_nonempty_string_enums() {
         }
     }
     for path in ["surface.describe", "surface.call", "screen.run", "code.run"] {
-        assert!(declared.contains(&path), "{path} not declared: {declared:?}");
+        assert!(
+            declared.contains(&path),
+            "{path} not declared: {declared:?}"
+        );
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
