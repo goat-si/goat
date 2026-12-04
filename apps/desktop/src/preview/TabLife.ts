@@ -786,6 +786,8 @@ export const createTabLife = (deps: {
       downloadWebContents: Electron.WebContents,
     ) => {
       if (downloadWebContents.id !== webContentsId) return;
+      // Ignore downloads already cancelled synchronously by an earlier session policy/cap listener.
+      if (typeof item.getState === "function" && item.getState() !== "progressing") return;
       const count = (activeDownloadCounts.get(webContentsId) ?? 0) + 1;
       activeDownloadCounts.set(webContentsId, count);
       const tabId = store.tabIdForWebContents(webContentsId);

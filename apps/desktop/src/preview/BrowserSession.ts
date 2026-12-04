@@ -1,0 +1,628 @@
+// Multi-profile / ephemeral incognito browser session manager, cookie/cache clearing, and fail-closed local
+// self-signed HTTPS certificate-error overrides (GOAT 2 Wave 2 Lane W2-H: S2-11 & S2-14).
+// Adapted from GOAT v1 apps/desktop/src/preview/BrowserSession.ts @ 916b5ccc1b2 to plain TypeScript with
+// injectable ports (no Effect/Schema) and strict local-dev-only certificate-error scope.
+import { createHash } from "node:crypto";
+import { mkdir as fsMkdir, readFile as fsReadFile, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { AsyncLock } from "./asyncLock.ts";
+import { GOAT2_BROWSER_PARTITION } from "./previewContracts.ts";
+
+export const DEFAULT_BROWSER_PROFILE_ID = "default";
+export const INCOGNITO_BROWSER_PROFILE_ID = "incognito";
+export const GOAT2_BROWSER_PROFILE_PARTITION_PREFIX = "persist:goat2-browser-profile-";
+export const GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX = "goat2-browser-ephemeral-";
+export const CERTIFICATE_APPROVALS_FILE = "goat-certificate-approvals.json";
+
+export type ClearableStorageType =
+  | "cookies"
+  | "localstorage"
+  | "indexdb"
+  | "serviceworkers"
+  | "cachestorage";
+
+export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = [
+  "cookies",
+  "localstorage",
+  "indexdb",
+  "serviceworkers",
+  "cachestorage",
+];
+
+/**
+ * Certificate errors a user may accept for a local dev preview page, with the reason shown in the prompt.
+ * Every other error keeps Electron's denial.
+ */
+export const OVERRIDABLE_CERTIFICATE_ERRORS: ReadonlyMap<string, string> = new Map([
+  ["net::ERR_CERT_AUTHORITY_INVALID", "No trusted authority issued this certificate."],
+  ["net::ERR_CERT_COMMON_NAME_INVALID", "This certificate is not for this address."],
+  ["net::ERR_CERT_DATE_INVALID", "This certificate has expired or is not valid yet."],
+]);
+
+export interface BrowserPartitionScope {
+  readonly partition: string;
+  readonly persistent: boolean;
+  readonly incognito: boolean;
+}
+
+export interface BrowserSessionScopeInput {
+  readonly environmentId: string;
+  readonly profileId?: string | undefined;
+  readonly incognito?: boolean | undefined;
+}
+
+export interface BrowserSessionLike {
+  readonly storagePath: string | null;
+  clearStorageData(options?: { storages?: Array<ClearableStorageType> }): Promise<void>;
+  clearCache(): Promise<void>;
+  closeAllConnections(): Promise<void>;
+}
+
+export interface BrowserCertificateLike {
+  readonly fingerprint: string;
+  readonly subjectName: string;
+  readonly issuerName: string;
+  readonly validStart: number;
+  readonly validExpiry: number;
+}
+
+export interface BrowserCertificateErrorEvent {
+  preventDefault(): void;
+}
+
+export interface BrowserCertificateNavigationEvent {
+  readonly isMainFrame: boolean;
+  readonly isSameDocument: boolean;
+}
+
+export interface BrowserCertificateWebContents<TSession extends BrowserSessionLike = BrowserSessionLike> {
+  readonly session: TSession;
+  readonly hostWebContents?: unknown;
+  isDestroyed(): boolean;
+  once(event: "destroyed", listener: () => void): unknown;
+  off(event: "destroyed", listener: () => void): unknown;
+  on(event: "did-start-navigation", listener: (event: BrowserCertificateNavigationEvent) => void): unknown;
+  off(event: "did-start-navigation", listener: (event: BrowserCertificateNavigationEvent) => void): unknown;
+}
+
+export interface BrowserCertificateMessageBoxOptions {
+  readonly type: "warning";
+  readonly buttons: Array<string>;
+  readonly defaultId: number;
+  readonly cancelId: number;
+  readonly signal: AbortSignal;
+  readonly message: string;
+  readonly detail: string;
+}
+
+export interface BrowserSessionCreatedHooks {
+  readonly clearOriginDecisions?: (() => void) | undefined;
+}
+
+export interface BrowserSessionManagerDeps<TSession extends BrowserSessionLike = BrowserSessionLike> {
+  readonly fromPartition: (partition: string) => TSession;
+  readonly showMessageBox: (
+    options: BrowserCertificateMessageBoxOptions,
+    parentWindow?: unknown,
+  ) => Promise<{ readonly response: number }>;
+  readonly showErrorBox: (title: string, content: string) => void | Promise<void>;
+  readonly readFile?: (filePath: string) => Promise<string>;
+  readonly writeFile?: (filePath: string, content: string) => Promise<void>;
+  readonly removeFile?: (filePath: string) => Promise<void>;
+  readonly mkdir?: (dirPath: string) => Promise<void>;
+  readonly platform?: NodeJS.Platform;
+  readonly getHostWindow?: (contents: BrowserCertificateWebContents<TSession>) => unknown;
+  readonly onSessionCreated?: (
+    session: TSession,
+    partition: string,
+  ) => BrowserSessionCreatedHooks | void;
+  readonly log?: (line: string) => void;
+}
+
+export interface BrowserSessionManager<TSession extends BrowserSessionLike = BrowserSessionLike> {
+  readonly resolvePartition: (input: BrowserSessionScopeInput) => BrowserPartitionScope;
+  readonly isPartition: (partition: string) => boolean;
+  readonly getSession: (input: BrowserSessionScopeInput) => Promise<TSession>;
+  readonly getSessionByPartition: (partition: string) => TSession | undefined;
+  readonly listPartitions: () => ReadonlyArray<string>;
+  readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
+  readonly cookiesCleared: (session: TSession) => Promise<void>;
+  readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
+  readonly handleCertificateError: (
+    event: BrowserCertificateErrorEvent,
+    contents: BrowserCertificateWebContents<TSession>,
+    url: string,
+    error: string,
+    certificate: BrowserCertificateLike,
+    callback: (isTrusted: boolean) => void,
+    isMainFrame: boolean,
+  ) => void;
+}
+
+/** Escape lone surrogates before UTF-8 hashing, which otherwise merges them with U+FFFD; escape backslashes too. */
+export const encodeScopeForDigest = (scope: string): Uint8Array =>
+  new TextEncoder().encode(
+    scope
+      .replace(/\\/g, "\\\\")
+      .replace(
+        /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
+        (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+  );
+
+const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * Resolves the Electron partition string and persistence flags for a preview browser profile.
+ * Default profile retains `persist:goat2-browser` so existing logins stay intact.
+ * Incognito profiles omit the `persist:` prefix so Chromium keeps them strictly in-memory.
+ */
+export const resolvePartitionScope = (
+  environmentId: string,
+  profileId?: string,
+  incognito?: boolean,
+): BrowserPartitionScope => {
+  const normalizedProfile = profileId?.trim();
+  if (incognito === true || normalizedProfile === INCOGNITO_BROWSER_PROFILE_ID) {
+    const scopeProfile =
+      normalizedProfile !== undefined && normalizedProfile.length > 0
+        ? normalizedProfile
+        : INCOGNITO_BROWSER_PROFILE_ID;
+    const digest = sha256Hex(encodeScopeForDigest(JSON.stringify([environmentId, scopeProfile]))).slice(0, 20);
+    return {
+      partition: `${GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX}${digest}`,
+      persistent: false,
+      incognito: true,
+    };
+  }
+  if (
+    normalizedProfile === undefined ||
+    normalizedProfile.length === 0 ||
+    normalizedProfile === DEFAULT_BROWSER_PROFILE_ID
+  ) {
+    return {
+      partition: GOAT2_BROWSER_PARTITION,
+      persistent: true,
+      incognito: false,
+    };
+  }
+  const digest = sha256Hex(encodeScopeForDigest(JSON.stringify([environmentId, normalizedProfile]))).slice(0, 20);
+  return {
+    partition: `${GOAT2_BROWSER_PROFILE_PARTITION_PREFIX}${digest}`,
+    persistent: true,
+    incognito: false,
+  };
+};
+
+const PROFILE_PARTITION_PATTERN = /^persist:goat2-browser-profile-[0-9a-f]{20}$/;
+const EPHEMERAL_PARTITION_PATTERN = /^goat2-browser-ephemeral-[0-9a-f]{20}$/;
+
+/** Fail-closed partition gate for `will-attach-webview`. */
+export const isBrowserPartition = (partition: string): boolean =>
+  partition === GOAT2_BROWSER_PARTITION ||
+  PROFILE_PARTITION_PATTERN.test(partition) ||
+  EPHEMERAL_PARTITION_PATTERN.test(partition);
+
+const LOCALHOST_SUBDOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+localhost$/;
+const LOOPBACK_IPV4_PATTERN = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/**
+ * Strict fail-closed host check for self-signed HTTPS/WSS certificate overrides.
+ * Allows ONLY provable loopback hosts:
+ * - `localhost` and `*.localhost` (Chromium's `net::HostResolver` hardcodes RFC 6761 §6.3
+ *   `localhost`/`*.localhost` resolution to loopback without external DNS)
+ * - `127.0.0.0/8` IPv4 literals (strictly validated octets `0..=255`, no leading zeros)
+ * - `::1` and `[::1]` IPv6 loopback literals.
+ * Non-loopback or externally resolvable hosts (including `*.test`) MUST return `false`.
+ */
+export const isLocalDevCertHost = (hostname: string): boolean => {
+  const host = hostname.trim().toLowerCase();
+  if (host.length === 0) return false;
+  if (host === "localhost" || host === "[::1]" || host === "::1") return true;
+  if (LOCALHOST_SUBDOMAIN_PATTERN.test(host)) return true;
+  const ipv4 = LOOPBACK_IPV4_PATTERN.exec(host);
+  if (ipv4 === null) return false;
+  for (let i = 1; i <= 3; i += 1) {
+    const octet = ipv4[i];
+    if (octet === undefined) return false;
+    if (octet.length > 1 && octet.startsWith("0")) return false;
+    const value = Number(octet);
+    if (!Number.isInteger(value) || value < 0 || value > 255) return false;
+  }
+  return true;
+};
+
+/**
+ * Normalizes `https:` and `wss:` URLs to an `https://<host>` origin iff the host is a local dev host.
+ * Returns `null` for any other scheme or any non-local host so certificate errors remain fail-closed.
+ */
+export const certificateOrigin = (rawUrl: string): string | null => {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "https:" && url.protocol !== "wss:") return null;
+    if (!isLocalDevCertHost(url.hostname)) return null;
+    return `https://${url.host}`;
+  } catch {
+    return null;
+  }
+};
+
+interface CertificateApproval {
+  readonly origin: string;
+  readonly fingerprint: string;
+  readonly error: string;
+}
+
+interface CertificateTrust {
+  /** `null` for an incognito/ephemeral session whose approvals live only in memory. */
+  readonly file: string | null;
+  readonly approvals: Map<string, CertificateApproval>;
+  /** Bumped on every revocation so an older prompt or in-flight write can never restore trust. */
+  revocations: number;
+}
+
+const certificateApprovalKey = ({ origin, fingerprint, error }: CertificateApproval): string =>
+  JSON.stringify([origin, fingerprint, error]);
+
+/** Server-chosen certificate names must not add lines or flood the prompt. */
+const promptCertificateName = (name: string): string => {
+  const flat = name.replace(/\s+/g, " ").trim();
+  return flat.length > 120 ? `${flat.slice(0, 120)}…` : flat;
+};
+
+const promptCertificateDate = (seconds: number): string => {
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString().slice(0, 10);
+};
+
+const parseCertificateApprovals = (raw: string): ReadonlyArray<CertificateApproval> => {
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error("expected an array of certificate approvals");
+  const approvals: Array<CertificateApproval> = [];
+  for (const item of parsed) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error("invalid certificate approval entry");
+    }
+    const entry = item as Record<string, unknown>;
+    const origin = entry["origin"];
+    const fingerprint = entry["fingerprint"];
+    const error = entry["error"];
+    if (typeof origin !== "string" || typeof fingerprint !== "string" || typeof error !== "string") {
+      throw new Error("certificate approval fields must be strings");
+    }
+    if (certificateOrigin(origin) === null || !OVERRIDABLE_CERTIFICATE_ERRORS.has(error)) {
+      continue;
+    }
+    approvals.push({ origin, fingerprint, error });
+  }
+  return approvals;
+};
+
+const isNotFoundError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "ENOENT";
+
+interface SessionRegistryEntry<TSession extends BrowserSessionLike> {
+  readonly session: TSession;
+  readonly clearOriginDecisions?: (() => void) | undefined;
+}
+
+export function createBrowserSessionManager<TSession extends BrowserSessionLike = BrowserSessionLike>(
+  deps: BrowserSessionManagerDeps<TSession>,
+): BrowserSessionManager<TSession> {
+  const readFile = deps.readFile ?? ((filePath: string) => fsReadFile(filePath, "utf8"));
+  const writeFile = deps.writeFile ?? ((filePath: string, content: string) => fsWriteFile(filePath, content, "utf8"));
+  const removeFile = deps.removeFile ?? ((filePath: string) => fsRm(filePath, { force: true }));
+  const mkdir =
+    deps.mkdir ??
+    (async (dirPath: string) => {
+      await fsMkdir(dirPath, { recursive: true });
+    });
+  const platform = deps.platform ?? process.platform;
+
+  const sessions = new Map<string, SessionRegistryEntry<TSession>>();
+  const certificateTrust = new WeakMap<TSession, CertificateTrust>();
+  const sessionCreateLock = new AsyncLock();
+  const certWriteLock = new AsyncLock();
+
+  const loadCertificateTrust = async (browserSession: TSession): Promise<CertificateTrust> => {
+    const file =
+      browserSession.storagePath == null ? null : join(browserSession.storagePath, CERTIFICATE_APPROVALS_FILE);
+    let approvals: ReadonlyArray<CertificateApproval> = [];
+    if (file !== null) {
+      try {
+        const raw = await readFile(file);
+        approvals = parseCertificateApprovals(raw);
+      } catch (error) {
+        if (!isNotFoundError(error)) {
+          deps.log?.(`browser session ignored saved certificate approvals (${file}): ${String(error)}`);
+        }
+      }
+    }
+    return {
+      file,
+      approvals: new Map(approvals.map((approval) => [certificateApprovalKey(approval), approval])),
+      revocations: 0,
+    };
+  };
+
+  const writeApprovalsFile = async (
+    file: string,
+    approvals: ReadonlyMap<string, CertificateApproval>,
+  ): Promise<void> => {
+    if (approvals.size === 0) {
+      await removeFile(file);
+      return;
+    }
+    await mkdir(dirname(file));
+    await writeFile(file, JSON.stringify([...approvals.values()]));
+  };
+
+  /**
+   * Persists an approval before trusting it. Serialized via `certWriteLock` and guarded by `trust.revocations`
+   * so a concurrent `clearCookies()` can never be overwritten by an older prompt or in-flight write.
+   */
+  const rememberCertificate = (
+    trust: CertificateTrust,
+    key: string,
+    approval: CertificateApproval,
+    revocations: number,
+  ): Promise<boolean> =>
+    certWriteLock.run(async () => {
+      if (trust.revocations !== revocations) return false;
+      if (trust.file !== null) {
+        const next = new Map(trust.approvals);
+        next.set(key, approval);
+        await writeApprovalsFile(trust.file, next);
+        if (trust.revocations !== revocations) return false;
+      }
+      trust.approvals.set(key, approval);
+      return true;
+    });
+
+  /** Rewrites (or deletes) the approvals file from memory even when already empty, so retries still clean disk. */
+  const saveCertificateApprovals = (trust: CertificateTrust): Promise<void> =>
+    certWriteLock.run(async () => {
+      if (trust.file !== null) {
+        await writeApprovalsFile(trust.file, trust.approvals);
+      }
+    });
+
+  const revokeCertificates = async (browserSession: TSession): Promise<void> => {
+    const trust = certificateTrust.get(browserSession);
+    if (trust === undefined) return;
+    const hadApprovals = trust.approvals.size > 0;
+    trust.revocations += 1;
+    trust.approvals.clear();
+    let saveError: unknown = undefined;
+    let hasSaveError = false;
+    try {
+      await saveCertificateApprovals(trust);
+    } catch (error) {
+      saveError = error;
+      hasSaveError = true;
+    }
+    if (hadApprovals) {
+      await browserSession.closeAllConnections();
+    }
+    if (hasSaveError) {
+      throw saveError;
+    }
+  };
+
+  let certificatePrompt: {
+    readonly trust: CertificateTrust;
+    readonly key: string;
+    readonly callbacks: Array<(trusted: boolean) => void>;
+  } | null = null;
+
+  const confirmCertificate = (
+    contents: BrowserCertificateWebContents<TSession>,
+    trust: CertificateTrust,
+    approval: CertificateApproval,
+    certificate: BrowserCertificateLike,
+    reason: string,
+    callback: (trusted: boolean) => void,
+  ): void => {
+    const key = certificateApprovalKey(approval);
+    if (certificatePrompt !== null) {
+      if (certificatePrompt.trust === trust && certificatePrompt.key === key) {
+        certificatePrompt.callbacks.push(callback);
+      } else {
+        callback(false);
+      }
+      return;
+    }
+    const prompt = { trust, key, callbacks: [callback] };
+    certificatePrompt = prompt;
+
+    const dismiss = new AbortController();
+    const abandon = () => dismiss.abort();
+    const navigated = (navEvent: BrowserCertificateNavigationEvent) => {
+      if (navEvent.isMainFrame && !navEvent.isSameDocument) abandon();
+    };
+    contents.once("destroyed", abandon);
+    contents.on("did-start-navigation", navigated);
+
+    let settled = false;
+    const settle = (trusted: boolean): void => {
+      if (settled) return;
+      settled = true;
+      if (certificatePrompt === prompt) certificatePrompt = null;
+      if (!contents.isDestroyed()) {
+        contents.off("destroyed", abandon);
+        contents.off("did-start-navigation", navigated);
+      }
+      for (const waiter of prompt.callbacks) {
+        waiter(trusted);
+      }
+    };
+
+    const host = new URL(approval.origin).host;
+    const revocations = trust.revocations;
+    const parentWindow = platform === "win32" ? undefined : deps.getHostWindow?.(contents);
+
+    void deps
+      .showMessageBox(
+        {
+          type: "warning",
+          buttons: ["Trust and Remember", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          signal: dismiss.signal,
+          message: `${host} has an untrusted certificate`,
+          detail: [
+            reason,
+            "",
+            `Issued to: ${promptCertificateName(certificate.subjectName)}`,
+            `Issued by: ${promptCertificateName(certificate.issuerName)}`,
+            `Valid: ${promptCertificateDate(certificate.validStart)} – ${promptCertificateDate(certificate.validExpiry)}`,
+            `Fingerprint: ${approval.fingerprint}`,
+            "",
+            "Trust it only if you know this certificate belongs to the site. Clearing this browser profile's cookies forgets it.",
+          ].join("\n"),
+        },
+        parentWindow,
+      )
+      .then(
+        async ({ response }) => {
+          if (response !== 0 || dismiss.signal.aborted || contents.isDestroyed()) {
+            settle(false);
+            return;
+          }
+          try {
+            const remembered = await rememberCertificate(trust, key, approval, revocations);
+            settle(remembered);
+          } catch (error) {
+            deps.log?.(`browser session failed to save certificate approval: ${String(error)}`);
+            try {
+              await deps.showErrorBox(
+                `Could not trust the certificate for ${host}`,
+                "GOAT could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
+              );
+            } catch {
+              // Ignore error-box failures and keep the certificate denied.
+            }
+            settle(false);
+          }
+        },
+        () => settle(false),
+      );
+  };
+
+  const selectSessions = (
+    partitions: ReadonlyArray<string> | undefined,
+  ): ReadonlyArray<readonly [string, SessionRegistryEntry<TSession>]> =>
+    [...sessions.entries()].filter(([partition]) => partitions === undefined || partitions.includes(partition));
+
+  const getSession = (input: BrowserSessionScopeInput): Promise<TSession> => {
+    const { partition } = resolvePartitionScope(input.environmentId, input.profileId, input.incognito);
+    const cached = sessions.get(partition);
+    if (cached !== undefined) return Promise.resolve(cached.session);
+    return sessionCreateLock.run(async () => {
+      const existing = sessions.get(partition);
+      if (existing !== undefined) return existing.session;
+      const browserSession = deps.fromPartition(partition);
+      const hooks = deps.onSessionCreated?.(browserSession, partition);
+      const trust = await loadCertificateTrust(browserSession);
+      certificateTrust.set(browserSession, trust);
+      sessions.set(partition, {
+        session: browserSession,
+        clearOriginDecisions: hooks?.clearOriginDecisions,
+      });
+      return browserSession;
+    });
+  };
+
+  const clearCookies = async (partitions?: ReadonlyArray<string>): Promise<void> => {
+    const selected = selectSessions(partitions);
+    for (const [, entry] of selected) {
+      entry.clearOriginDecisions?.();
+    }
+    const results = await Promise.allSettled(
+      selected.map(async ([, entry]) => {
+        let storageError: unknown = undefined;
+        let hasStorageError = false;
+        try {
+          await entry.session.clearStorageData({
+            storages: [...CLEARABLE_STORAGE_TYPES],
+          });
+        } catch (error) {
+          storageError = error;
+          hasStorageError = true;
+        }
+        // Approvals go even when storage clearing fails, since the user asked to forget them.
+        await revokeCertificates(entry.session);
+        if (hasStorageError) {
+          throw storageError;
+        }
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+    }
+  };
+
+  const cookiesCleared = async (browserSession: TSession): Promise<void> => {
+    for (const [, entry] of sessions) {
+      if (entry.session !== browserSession) continue;
+      entry.clearOriginDecisions?.();
+      await revokeCertificates(browserSession);
+    }
+  };
+
+  const clearCache = async (partitions?: ReadonlyArray<string>): Promise<void> => {
+    const selected = selectSessions(partitions);
+    const results = await Promise.allSettled(selected.map(([, entry]) => entry.session.clearCache()));
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+    }
+  };
+
+  const handleCertificateError = (
+    event: BrowserCertificateErrorEvent,
+    contents: BrowserCertificateWebContents<TSession>,
+    url: string,
+    error: string,
+    certificate: BrowserCertificateLike,
+    callback: (isTrusted: boolean) => void,
+    isMainFrame: boolean,
+  ): void => {
+    if (contents.isDestroyed()) return;
+    const trust = certificateTrust.get(contents.session);
+    const origin = certificateOrigin(url);
+    const reason = OVERRIDABLE_CERTIFICATE_ERRORS.get(error);
+    if (trust === undefined || origin === null || reason === undefined) return;
+    const approval: CertificateApproval = {
+      origin,
+      fingerprint: certificate.fingerprint,
+      error,
+    };
+    event.preventDefault();
+    if (trust.approvals.has(certificateApprovalKey(approval))) {
+      callback(true);
+      return;
+    }
+    // Only a main-frame navigation may prompt; subresources and wss sockets reuse prior approvals only.
+    if (!isMainFrame) {
+      callback(false);
+      return;
+    }
+    confirmCertificate(contents, trust, approval, certificate, reason, callback);
+  };
+
+  return {
+    resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito),
+    isPartition: isBrowserPartition,
+    getSession,
+    getSessionByPartition: (partition) => sessions.get(partition)?.session,
+    listPartitions: () => [...sessions.keys()],
+    clearCookies,
+    cookiesCleared,
+    clearCache,
+    handleCertificateError,
+  };
+}

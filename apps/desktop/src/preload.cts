@@ -24,6 +24,8 @@ import type {
   DesktopPreviewAnnotationStartOptions,
   DesktopPreviewAnnotationThemeMode,
   DesktopPreviewBridge,
+  DesktopPreviewClearDataInput,
+  DesktopPreviewDownloadRecord,
   DesktopPreviewFindInput,
   DesktopPreviewFindResult,
   DesktopPreviewOpenLinkEvent,
@@ -116,6 +118,11 @@ const PREVIEW_CHANNELS = {
   PREVIEW_SET_ANNOTATION_SEND_ENABLED_CHANNEL: "desktop:preview-set-annotation-send-enabled",
   PREVIEW_ANNOTATION_CAPTURED_CHANNEL: "desktop:preview-annotation-captured",
   PREVIEW_PICK_STATE_CHANNEL: "desktop:preview-pick-state",
+  PREVIEW_CLEAR_COOKIES_CHANNEL: "desktop:preview-clear-cookies",
+  PREVIEW_CLEAR_CACHE_CHANNEL: "desktop:preview-clear-cache",
+  PREVIEW_DOWNLOADS_LIST_CHANNEL: "desktop:preview-downloads-list",
+  PREVIEW_DOWNLOAD_CANCEL_CHANNEL: "desktop:preview-download-cancel",
+  PREVIEW_DOWNLOAD_UPDATE_CHANNEL: "desktop:preview-download-update",
 } as const;
 const C = PREVIEW_CHANNELS;
 
@@ -184,8 +191,16 @@ const preview: DesktopPreviewBridge = Object.freeze({
     ipcRenderer.on(C.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
     return () => ipcRenderer.removeListener(C.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
   },
-  getPreviewConfig: (environmentId, profileId) =>
-    ipcRenderer.invoke(C.PREVIEW_GET_CONFIG_CHANNEL, { environmentId, profileId }),
+  getPreviewConfig: (environmentId, profileId, options) =>
+    ipcRenderer.invoke(C.PREVIEW_GET_CONFIG_CHANNEL, {
+      environmentId,
+      ...(profileId !== undefined ? { profileId } : {}),
+      ...(options?.incognito !== undefined ? { incognito: options.incognito } : {}),
+    }),
+  clearCookies: (input?: DesktopPreviewClearDataInput) =>
+    ipcRenderer.invoke(C.PREVIEW_CLEAR_COOKIES_CHANNEL, input),
+  clearCache: (input?: DesktopPreviewClearDataInput) =>
+    ipcRenderer.invoke(C.PREVIEW_CLEAR_CACHE_CHANNEL, input),
   onStateChange: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, tabId: unknown, state: unknown) => {
       if (typeof tabId !== "string" || typeof state !== "object" || state === null) return;
@@ -324,6 +339,18 @@ const preview: DesktopPreviewBridge = Object.freeze({
       };
       ipcRenderer.on(C.PREVIEW_PICK_STATE_CHANNEL, wrappedListener);
       return () => ipcRenderer.removeListener(C.PREVIEW_PICK_STATE_CHANNEL, wrappedListener);
+    },
+  }),
+  downloads: Object.freeze({
+    list: () => ipcRenderer.invoke(C.PREVIEW_DOWNLOADS_LIST_CHANNEL),
+    cancel: (downloadId: string) => ipcRenderer.invoke(C.PREVIEW_DOWNLOAD_CANCEL_CHANNEL, { downloadId }),
+    onUpdate: (listener: (record: DesktopPreviewDownloadRecord) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, record: unknown) => {
+        if (typeof record !== "object" || record === null) return;
+        listener(record as DesktopPreviewDownloadRecord);
+      };
+      ipcRenderer.on(C.PREVIEW_DOWNLOAD_UPDATE_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_DOWNLOAD_UPDATE_CHANNEL, wrappedListener);
     },
   }),
 } satisfies DesktopPreviewBridge);

@@ -1,0 +1,420 @@
+// Unit tests for Downloads.ts (GOAT 2 Wave 2 Lane W2-H: S2-12): filename sanitization, collision-safe
+// save paths, idempotent session wiring, progress/done tracking, cancellation, bounded history, and dispose.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  createBrowserDownloadManager,
+  MAX_DOWNLOAD_URL_LENGTH,
+  resolveUniqueSavePath,
+  sanitizeDownloadFilename,
+  sanitizeDownloadUrl,
+  type DownloadItemLike,
+  type DownloadSessionLike,
+  type DownloadWebContentsLike,
+} from "./Downloads.ts";
+import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
+
+interface FakeDownloadItem extends DownloadItemLike {
+  readonly setSavePathCalls: Array<string>;
+  cancelCalls: number;
+  emitUpdated(state: "progressing" | "interrupted", receivedBytes: number, totalBytes?: number): void;
+  emitDone(state: "completed" | "cancelled" | "interrupted"): void;
+}
+
+const makeFakeDownloadItem = (input: {
+  readonly url: string;
+  readonly filename: string;
+  readonly mimeType?: string;
+  readonly totalBytes?: number;
+  readonly initialSavePath?: string;
+  readonly emitDoneOnCancel?: boolean;
+}): FakeDownloadItem => {
+  let savePath = input.initialSavePath ?? "";
+  let totalBytes = input.totalBytes ?? 1_000;
+  let receivedBytes = 0;
+  let state: DesktopPreviewDownloadState = "progressing";
+  const updatedListeners = new Set<(event: unknown, state: "progressing" | "interrupted") => void>();
+  const doneListeners = new Set<(event: unknown, state: "completed" | "cancelled" | "interrupted") => void>();
+
+  const item: FakeDownloadItem = {
+    setSavePathCalls: [],
+    cancelCalls: 0,
+    getURL: () => input.url,
+    getFilename: () => input.filename,
+    getMimeType: () => input.mimeType ?? "application/octet-stream",
+    getSavePath: () => savePath,
+    setSavePath(nextPath) {
+      savePath = nextPath;
+      item.setSavePathCalls.push(nextPath);
+    },
+    getTotalBytes: () => totalBytes,
+    getReceivedBytes: () => receivedBytes,
+    getState: () => state,
+    cancel() {
+      item.cancelCalls += 1;
+      state = "cancelled";
+      if (input.emitDoneOnCancel !== false) {
+        item.emitDone("cancelled");
+      }
+    },
+    on(event, listener) {
+      if (event === "updated") updatedListeners.add(listener);
+    },
+    off(event, listener) {
+      if (event === "updated") {
+        updatedListeners.delete(listener as (event: unknown, state: "progressing" | "interrupted") => void);
+      }
+      if (event === "done") {
+        doneListeners.delete(listener as (event: unknown, state: "completed" | "cancelled" | "interrupted") => void);
+      }
+    },
+    once(event, listener) {
+      if (event === "done") doneListeners.add(listener);
+    },
+    emitUpdated(nextState, nextReceived, nextTotal) {
+      state = nextState;
+      receivedBytes = nextReceived;
+      if (nextTotal !== undefined) totalBytes = nextTotal;
+      for (const listener of [...updatedListeners]) {
+        listener({}, nextState);
+      }
+    },
+    emitDone(terminalState) {
+      state = terminalState;
+      for (const listener of [...doneListeners]) {
+        doneListeners.delete(listener);
+        listener({}, terminalState);
+      }
+    },
+  };
+  return item;
+};
+
+interface FakeDownloadSession extends DownloadSessionLike {
+  readonly listenerCount: () => number;
+  emitWillDownload(item: DownloadItemLike, webContents?: DownloadWebContentsLike): void;
+}
+
+const makeFakeDownloadSession = (): FakeDownloadSession => {
+  const listeners = new Set<(event: unknown, item: DownloadItemLike, webContents: DownloadWebContentsLike) => void>();
+  return {
+    on(event, listener) {
+      if (event === "will-download") listeners.add(listener);
+    },
+    off(event, listener) {
+      if (event === "will-download") listeners.delete(listener);
+    },
+    listenerCount: () => listeners.size,
+    emitWillDownload(item, webContents = { id: 101 }) {
+      for (const listener of [...listeners]) {
+        listener({}, item, webContents);
+      }
+    },
+  };
+};
+
+describe("Downloads path helpers", () => {
+  it("sanitizes filenames against traversal, separators, control chars, leading dots, and excessive length", () => {
+    assert.equal(sanitizeDownloadFilename("report.pdf"), "report.pdf");
+    assert.equal(sanitizeDownloadFilename("../../etc/passwd"), "passwd");
+    assert.equal(sanitizeDownloadFilename("C:\\Users\\alice\\Downloads\\budget.xlsx"), "budget.xlsx");
+    assert.equal(sanitizeDownloadFilename("nested/dir/archive.tar.gz/"), "archive.tar.gz");
+    assert.equal(sanitizeDownloadFilename("bad\x00name\x1f\u202e.txt"), "badname.txt");
+    assert.equal(sanitizeDownloadFilename("...hidden.txt"), "hidden.txt");
+    assert.equal(sanitizeDownloadFilename(".."), "download");
+    assert.equal(sanitizeDownloadFilename("."), "download");
+    assert.equal(sanitizeDownloadFilename("   "), "download");
+    assert.equal(sanitizeDownloadFilename(""), "download");
+    assert.equal(sanitizeDownloadFilename("a<b>c:d|e?f*g.txt"), "a_b_c_d_e_f_g.txt");
+
+    const veryLong = `${"x".repeat(250)}.pdf`;
+    const capped = sanitizeDownloadFilename(veryLong);
+    assert.ok(Buffer.byteLength(capped, "utf8") <= 200);
+    assert.ok(capped.endsWith(".pdf"));
+
+    // Windows reserved device names are prefixed so they never collide with OS devices.
+    assert.equal(sanitizeDownloadFilename("CON"), "_CON");
+    assert.equal(sanitizeDownloadFilename("nul.txt"), "_nul.txt");
+    assert.equal(sanitizeDownloadFilename("COM1.log"), "_COM1.log");
+    assert.equal(sanitizeDownloadFilename("lpt9.tar.gz"), "_lpt9.tar.gz");
+
+    // Multi-byte UTF-8 (Korean/CJK) filenames are capped by UTF-8 bytes (well under 255-byte NAME_MAX).
+    const koreanLong = `${"한".repeat(180)}.pdf`;
+    const koreanCapped = sanitizeDownloadFilename(koreanLong);
+    assert.ok(Buffer.byteLength(koreanCapped, "utf8") <= 200);
+    assert.ok(koreanCapped.endsWith(".pdf"));
+    assert.ok(!koreanCapped.includes("\uFFFD"));
+  });
+
+  it("sanitizes data/blob URLs to their scheme only and caps oversized http(s) URLs", () => {
+    assert.equal(sanitizeDownloadUrl("data:application/pdf;base64," + "A".repeat(100_000)), "data:");
+    assert.equal(sanitizeDownloadUrl("BLOB:https://example.com/1234-5678"), "blob:");
+    const longUrl = `https://example.com/files/${"a".repeat(5_000)}`;
+    const cappedUrl = sanitizeDownloadUrl(longUrl);
+    assert.equal(cappedUrl.length, MAX_DOWNLOAD_URL_LENGTH);
+    assert.ok(cappedUrl.endsWith("…"));
+  });
+
+  it("resolves non-colliding save paths with numbered suffixes and UUID fallback", () => {
+    const existing = new Set<string>(["/downloads/report.pdf", "/downloads/report (1).pdf"]);
+    assert.equal(
+      resolveUniqueSavePath("/downloads", "report.pdf", (p) => existing.has(p)),
+      "/downloads/report (2).pdf",
+    );
+
+    const existingNoExt = new Set<string>(["/downloads/README"]);
+    assert.equal(
+      resolveUniqueSavePath("/downloads", "README", (p) => existingNoExt.has(p)),
+      "/downloads/README (1)",
+    );
+
+    const alwaysExists = resolveUniqueSavePath("/downloads", "busy.zip", () => true);
+    assert.match(alwaysExists, /^\/downloads\/busy-[0-9a-f]{8}\.zip$/);
+  });
+});
+
+describe("createBrowserDownloadManager", () => {
+  it("defaults to Electron Save dialog mode without auto-writing to Downloads and tracks chosen path", () => {
+    const manager = createBrowserDownloadManager();
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    const item = makeFakeDownloadItem({
+      url: "https://example.com/manual.zip",
+      filename: "manual.zip",
+      totalBytes: 500,
+    });
+    session.emitWillDownload(item, { id: 7 });
+
+    // Default policy MUST NOT call setSavePath automatically (preserves native Save dialog).
+    assert.equal(item.setSavePathCalls.length, 0);
+    assert.equal(manager.listDownloads()[0]?.savePath, "");
+
+    // Once the user picks a path in Electron's Save dialog, updated/done captures it.
+    item.setSavePath("/Users/test/Desktop/manual.zip");
+    item.emitUpdated("progressing", 250, 500);
+    assert.equal(manager.listDownloads()[0]?.savePath, "/Users/test/Desktop/manual.zip");
+    item.emitDone("completed");
+    assert.equal(manager.listDownloads()[0]?.state, "completed");
+  });
+
+  it("installs idempotently, reserves unique paths under explicit auto policy, and tracks lifecycle updates", () => {
+    let clock = 1_000;
+    const disk = new Set<string>();
+    const createdDirs: Array<string> = [];
+    const manager = createBrowserDownloadManager({
+      resolveSaveTarget: () => ({ mode: "auto", dir: "/tmp/downloads" }),
+      pathExists: (p) => disk.has(p),
+      mkdir: (dir) => { createdDirs.push(dir); },
+      now: () => {
+        clock += 500;
+        return clock;
+      },
+    });
+
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+    manager.installOnSession(session);
+    assert.equal(session.listenerCount(), 1);
+
+    const updates: Array<DesktopPreviewDownloadRecord> = [];
+    const unsubscribe = manager.onUpdate((record) => updates.push(record));
+
+    const item1 = makeFakeDownloadItem({
+      url: "https://localhost:3000/report.pdf",
+      filename: "../report.pdf",
+      mimeType: "application/pdf",
+      totalBytes: 2_000,
+    });
+    const item2 = makeFakeDownloadItem({
+      url: "https://localhost:3000/report.pdf",
+      filename: "report.pdf",
+      mimeType: "application/pdf",
+      totalBytes: 3_000,
+    });
+
+    session.emitWillDownload(item1, { id: 10 });
+    session.emitWillDownload(item2, { id: 11 });
+
+    assert.equal(item1.getSavePath(), "/tmp/downloads/report.pdf");
+    assert.equal(item2.getSavePath(), "/tmp/downloads/report (1).pdf");
+    assert.equal(createdDirs.length, 2);
+
+    const [first, second] = manager.listDownloads();
+    assert.ok(first !== undefined && second !== undefined);
+    assert.equal(first.state, "progressing");
+    assert.equal(first.webContentsId, 10);
+    assert.equal(second.webContentsId, 11);
+
+    item1.emitUpdated("progressing", 1_000, 2_000);
+    assert.equal(manager.getDownload(first.id)?.receivedBytes, 1_000);
+
+    item1.emitDone("completed");
+    const completed = manager.getDownload(first.id);
+    assert.equal(completed?.state, "completed");
+    assert.ok(completed?.completedAt !== null);
+
+    // Pre-set save paths are preserved verbatim without calling setSavePath.
+    const preSet = makeFakeDownloadItem({
+      url: "https://localhost:3000/preset.bin",
+      filename: "preset.bin",
+      initialSavePath: "/custom/preset.bin",
+    });
+    session.emitWillDownload(preSet, { id: 12 });
+    assert.equal(preSet.setSavePathCalls.length, 0);
+    assert.equal(preSet.getSavePath(), "/custom/preset.bin");
+
+    unsubscribe();
+    const countBeforeUnsub = updates.length;
+    item2.emitDone("completed");
+    assert.equal(updates.length, countBeforeUnsub);
+  });
+
+  it("cancels active progressing downloads and rejects unknown or completed downloads", () => {
+    const manager = createBrowserDownloadManager({
+      getDownloadsDir: () => "/tmp/downloads",
+      pathExists: () => false,
+      mkdir: () => undefined,
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    const events: Array<DesktopPreviewDownloadRecord> = [];
+    manager.onUpdate((record) => events.push(record));
+
+    // Item whose cancel() synchronously triggers "done"
+    const syncCancelItem = makeFakeDownloadItem({
+      url: "https://localhost:3000/a.bin",
+      filename: "a.bin",
+      emitDoneOnCancel: true,
+    });
+    session.emitWillDownload(syncCancelItem);
+    const id1 = manager.listDownloads()[0]!.id;
+    assert.equal(manager.cancelDownload(id1), true);
+    assert.equal(syncCancelItem.cancelCalls, 1);
+    assert.equal(manager.getDownload(id1)?.state, "cancelled");
+    assert.equal(manager.cancelDownload(id1), false);
+
+    // Item whose cancel() does not synchronously emit "done"
+    const asyncCancelItem = makeFakeDownloadItem({
+      url: "https://localhost:3000/b.bin",
+      filename: "b.bin",
+      emitDoneOnCancel: false,
+    });
+    session.emitWillDownload(asyncCancelItem);
+    const id2 = manager.listDownloads()[1]!.id;
+    assert.equal(manager.cancelDownload(id2), true);
+    assert.equal(manager.getDownload(id2)?.state, "cancelled");
+    // Late async "done" does not double-emit.
+    const eventsAfterCancel = events.filter((e) => e.id === id2 && e.state === "cancelled").length;
+    asyncCancelItem.emitDone("cancelled");
+    assert.equal(events.filter((e) => e.id === id2 && e.state === "cancelled").length, eventsAfterCancel);
+
+    assert.equal(manager.cancelDownload("missing-id"), false);
+  });
+
+  it("retains bounded completed history while never evicting active progressing downloads", () => {
+    const manager = createBrowserDownloadManager({
+      getDownloadsDir: () => "/tmp/downloads",
+      pathExists: () => false,
+      mkdir: () => undefined,
+      maxCompletedHistory: 3,
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    // Start one long-running active download first.
+    const activeItem = makeFakeDownloadItem({
+      url: "https://localhost:3000/active.iso",
+      filename: "active.iso",
+    });
+    session.emitWillDownload(activeItem);
+    const activeId = manager.listDownloads()[0]!.id;
+
+    // Complete 5 downloads; only the 3 newest completed ones + the 1 active one should remain.
+    const completedIds: Array<string> = [];
+    for (let i = 0; i < 5; i += 1) {
+      const item = makeFakeDownloadItem({
+        url: `https://localhost:3000/file-${i}.txt`,
+        filename: `file-${i}.txt`,
+      });
+      session.emitWillDownload(item);
+      const id = manager.listDownloads().at(-1)!.id;
+      completedIds.push(id);
+      item.emitDone("completed");
+    }
+
+    assert.ok(manager.getDownload(activeId) !== undefined);
+    assert.equal(manager.getDownload(completedIds[0]!), undefined);
+    assert.equal(manager.getDownload(completedIds[1]!), undefined);
+    assert.ok(manager.getDownload(completedIds[2]!) !== undefined);
+    assert.ok(manager.getDownload(completedIds[3]!) !== undefined);
+    assert.ok(manager.getDownload(completedIds[4]!) !== undefined);
+    assert.equal(manager.listDownloads().length, 4);
+
+    manager.dispose();
+    assert.equal(session.listenerCount(), 0);
+  });
+
+  it("enforces per-tab concurrency caps, rate limits, policy cancellation, and throttles progress events", () => {
+    let clock = 10_000;
+    const manager = createBrowserDownloadManager({
+      now: () => clock,
+      maxConcurrentPerWebContents: 2,
+      maxDownloadsPerWindow: 3,
+      rateWindowMs: 60_000,
+      progressThrottleMs: 250,
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    const emitted: Array<DesktopPreviewDownloadRecord> = [];
+    manager.onUpdate((r) => emitted.push(r));
+
+    // 1 & 2 succeed (up to concurrency cap of 2); 3rd concurrent download on same tab is cancelled immediately.
+    const d1 = makeFakeDownloadItem({ url: "data:text/plain;base64," + "Z".repeat(5_000), filename: "one.txt" });
+    const d2 = makeFakeDownloadItem({ url: "https://example.com/two.txt", filename: "two.txt" });
+    const d3 = makeFakeDownloadItem({ url: "https://example.com/three.txt", filename: "three.txt" });
+    session.emitWillDownload(d1, { id: 55 });
+    session.emitWillDownload(d2, { id: 55 });
+    session.emitWillDownload(d3, { id: 55 });
+
+    assert.equal(d3.cancelCalls, 1);
+    assert.equal(manager.listDownloads().length, 2);
+    assert.equal(manager.listDownloads()[0]?.url, "data:");
+
+    // Rapid progress updates within 250ms throttle window are coalesced (record updates, emit throttled).
+    const beforeUpdates = emitted.length;
+    clock += 50;
+    d1.emitUpdated("progressing", 100, 1_000);
+    clock += 50;
+    d1.emitUpdated("progressing", 200, 1_000);
+    assert.equal(emitted.length, beforeUpdates);
+    assert.equal(manager.listDownloads()[0]?.receivedBytes, 200);
+    clock += 200; // total 300ms since start >= 250ms
+    d1.emitUpdated("progressing", 400, 1_000);
+    assert.equal(emitted.length, beforeUpdates + 1);
+
+    // Complete both, start a 3rd (allowed within window=3), then 4th in same window is rate-limited.
+    d1.emitDone("completed");
+    d2.emitDone("completed");
+    const d4 = makeFakeDownloadItem({ url: "https://example.com/four.txt", filename: "four.txt" });
+    const d5 = makeFakeDownloadItem({ url: "https://example.com/five.txt", filename: "five.txt" });
+    session.emitWillDownload(d4, { id: 55 });
+    d4.emitDone("completed");
+    session.emitWillDownload(d5, { id: 55 });
+    assert.equal(d5.cancelCalls, 1);
+    assert.equal(manager.listDownloads().length, 3);
+
+    // Explicit policy cancel cancels before tracking.
+    const cancelManager = createBrowserDownloadManager({
+      resolveSaveTarget: () => ({ mode: "cancel", reason: "blocked-by-test" }),
+    });
+    const session2 = makeFakeDownloadSession();
+    cancelManager.installOnSession(session2);
+    const blocked = makeFakeDownloadItem({ url: "https://example.com/bad.exe", filename: "bad.exe" });
+    session2.emitWillDownload(blocked, { id: 88 });
+    assert.equal(blocked.cancelCalls, 1);
+    assert.equal(cancelManager.listDownloads().length, 0);
+  });
+});

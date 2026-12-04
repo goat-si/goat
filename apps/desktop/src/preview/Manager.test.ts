@@ -484,6 +484,34 @@ describe("PreviewManager", () => {
     assert.equal(await manager.reserveIdleTabClose("tab_downloading", 42, 1) !== null, true);
   });
 
+  it("ignores downloads already cancelled by an earlier session will-download policy listener", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const listened = makeListenedWebContents(45);
+    const guest = listened.webContents;
+    let willDownload: ((...args: never[]) => void) | undefined;
+    Object.assign(guest, {
+      session: {
+        on: mock.fn((event: string, listener: (...args: never[]) => void) => {
+          if (event === "will-download") willDownload = listener;
+        }),
+        off: mock.fn(),
+      },
+    });
+    setFromId(() => guest);
+    await manager.createTab("tab_cancelled_dl");
+    await manager.prepareWebview(guest as never);
+    await manager.registerWebview("tab_cancelled_dl", 45);
+    const states = recordStates(manager);
+    const cancelledItem = {
+      getState: () => "cancelled",
+      once: mock.fn(),
+    };
+    willDownload!({} as never, cancelledItem as never, guest as never);
+    assert.equal(states.some((state) => state.downloading === true), false);
+    assert.equal(cancelledItem.once.mock.callCount(), 0);
+    assert.equal(await manager.reserveIdleTabClose("tab_cancelled_dl", 45, 1) !== null, true);
+  });
+
   // v1 :1024.
   it("ignores audio state from a replaced guest", async () => {
     const { manager, setFromId } = makeTestManager();
