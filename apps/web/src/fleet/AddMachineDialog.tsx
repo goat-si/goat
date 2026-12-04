@@ -3,7 +3,7 @@
 // GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (fields, "Connect"), HandoffReview.tsx:19-92
 // (the trust review copy), SshPreflightChecklist / preflight.ts copy for failures, PendingSshAddRow toasts.
 import { useEffect, useId, useRef, useState } from "react";
-import type { SshConnectResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
+import type { SshConnectResult, SshForgetResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
@@ -21,6 +21,8 @@ export interface AddMachinePort {
     readonly port?: number;
     readonly trustToken?: string;
   }) => Promise<AddMachineAnswer<SshConnectResult>>;
+  /** Forget a host GOAT saved (its alias and pinned key). */
+  readonly forget?: (alias: string) => Promise<AddMachineAnswer<SshForgetResult>>;
 }
 
 type Phase =
@@ -59,6 +61,9 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
   const [user, setUser] = useState("");
   const [portText, setPortText] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
+  const [forgetting, setForgetting] = useState<string | null>(null);
+  const [forgetError, setForgetError] = useState<string | null>(null);
+  const [listRound, setListRound] = useState(0);
   const busy = phase.kind === "connecting";
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load the host's ssh host list once when the dialog opens.
@@ -70,7 +75,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
     return () => {
       live = false;
     };
-  }, [port]);
+  }, [port, listRound]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Modal focus trap and Escape while the dialog is open.
   useEffect(() => {
@@ -114,6 +119,19 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
     if (result.outcome === "needs_trust") setPhase({ kind: "review", result });
     else if (result.outcome === "connected") setPhase({ kind: "connected", result });
     else setPhase({ kind: "failed", result });
+  };
+
+  const saved = hosts.filter((h) => h.source === "goat");
+  const confirmForget = async (alias: string) => {
+    if (!port.forget) return;
+    const answer = await port.forget(alias);
+    if (!answer.ok) {
+      setForgetError(answer.message);
+      return;
+    }
+    setForgetting(null);
+    setForgetError(null);
+    setListRound((n) => n + 1);
   };
 
   const title =
@@ -196,6 +214,28 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
             {phase.kind === "connecting" ? (
               <div role="status" style={text(13, MUTED)}>
                 {phase.approving ? webT("fleet.add.connectingApproved") : webT("fleet.add.connecting")}
+              </div>
+            ) : null}
+            {phase.kind === "form" && port.forget && saved.length > 0 ? (
+              <div data-add-machine-saved="" style={{ borderTop: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
+                <span style={text(12, MUTED, 500)}>{webT("fleet.add.savedTitle")}</span>
+                {saved.map((h) =>
+                  forgetting === h.target ? (
+                    <div key={h.target} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={text(13, INK)}>{webT("fleet.add.forgetConfirm", { alias: h.target })}</div>
+                      {forgetError ? <div role="alert" style={text(12, "var(--goat2-danger-text, #b42318)")}>{forgetError}</div> : null}
+                      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                        <Button onClick={() => setForgetting(null)}>{webT("fleet.add.cancel")}</Button>
+                        <Button danger onClick={() => void confirmForget(h.target)}>{webT("fleet.add.forgetHost")}</Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div key={h.target} style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
+                      <span style={{ ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.target}</span>
+                      <Button onClick={() => setForgetting(h.target)}>{webT("fleet.add.forget")}</Button>
+                    </div>
+                  ),
+                )}
               </div>
             ) : null}
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>

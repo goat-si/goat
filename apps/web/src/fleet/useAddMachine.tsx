@@ -28,7 +28,11 @@ function capabilityStore(client: HostClient): CapabilityStore {
 const NONE: CapabilityStore = { subscribe: () => () => {}, get: () => false };
 
 export function hostAddMachinePort(client: HostClient): AddMachinePort {
-  return { listHosts: () => client.sshHostsList(), connect: (input) => client.sshConnect(input) };
+  return {
+    listHosts: () => client.sshHostsList(),
+    connect: (input) => client.sshConnect(input),
+    forget: (alias) => client.sshForget(alias),
+  };
 }
 
 /** Whether this host can add machines, a function that opens the dialog, and the dialog to render. */

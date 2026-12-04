@@ -128,3 +128,25 @@ describe("Add a machine", () => {
     expect(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')?.value).toBe("devbox");
   });
 });
+
+
+describe("Add a machine › hosts saved in GOAT", () => {
+  it("lists hosts GOAT saved and forgets one after confirming", async () => {
+    const forget = vi.fn<NonNullable<AddMachinePort["forget"]>>().mockResolvedValue({ ok: true, value: { alias: "goat2-devbox-1a2b3c4d", removed: true } });
+    const listHosts = vi
+      .fn<AddMachinePort["listHosts"]>()
+      .mockResolvedValueOnce({ ok: true, value: { hosts: [{ target: "build", source: "ssh_config" }, { target: "goat2-devbox-1a2b3c4d", source: "goat" }] } })
+      .mockResolvedValueOnce({ ok: true, value: { hosts: [{ target: "build", source: "ssh_config" }] } });
+    const { container } = mount({ listHosts, connect: vi.fn(), forget });
+    await flush();
+    const saved = container.querySelector("[data-add-machine-saved]");
+    expect(saved?.textContent).toContain("Saved in GOAT");
+    expect(saved?.textContent).toContain("goat2-devbox-1a2b3c4d");
+    await act(async () => button(container, "Forget").click());
+    expect(container.textContent).toContain("Forget goat2-devbox-1a2b3c4d? GOAT removes its saved key and settings. The machine stays in your fleet until you forget it there.");
+    await act(async () => button(container, "Forget host").click());
+    await flush();
+    expect(forget).toHaveBeenCalledWith("goat2-devbox-1a2b3c4d");
+    expect(container.querySelector("[data-add-machine-saved]")).toBeNull();
+  });
+});
