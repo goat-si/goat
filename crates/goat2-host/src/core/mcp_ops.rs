@@ -3596,6 +3596,15 @@ impl McpHost for Host {
     }
 
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
+        if args.mode == Some(StartMode::Wait)
+            && crate::mcp::code_run::current_active_code_cell().is_some()
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "wait_forbidden",
+                "mode 'wait' is forbidden for thread.start inside an active goat_run code cell; use mode 'async' and let GOAT wake you.",
+            );
+        }
         if caller.kind == ThreadKind::Worker {
             return err(
                 ErrorCode::PermissionDenied,
@@ -7509,6 +7518,7 @@ impl McpHost for Host {
         );
     }
 
+<<<<<<< HEAD
     async fn update_code_run_progress(
         &self,
         caller: &Caller,
@@ -7560,6 +7570,17 @@ impl McpHost for Host {
             snapshot.clone(),
         );
         self.rebroadcast_code_run_progress(&caller.thread_id, &caller.run_id, &snapshot);
+||||||| parent of e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
+=======
+    async fn emit_code_cell_notify(&self, caller: &Caller, cell_id: &str, seq: u32, message: &str) {
+        tracing::debug!(
+            thread_id = %caller.thread_id,
+            cell_id,
+            seq,
+            message,
+            "code cell progress notification"
+        );
+>>>>>>> e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
     }
 
     async fn provider_set_default(

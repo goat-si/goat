@@ -2275,6 +2275,7 @@ pub trait McpHost: Send + Sync + 'static {
         _meta: goat2_contracts::CodeCellApprovalMeta,
     ) {
     }
+<<<<<<< HEAD
     /// Record live inner-call progress for an in-flight `goat_run` cell and rebroadcast any
     /// matching running timeline row.
     async fn update_code_run_progress(
@@ -2295,6 +2296,16 @@ pub trait McpHost: Send + Sync + 'static {
         _title: Option<String>,
         _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         _total: u32,
+||||||| parent of e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
+=======
+    /// Receive a redacted, bounded mid-cell progress notification emitted by `goat.notify(message)`.
+    async fn emit_code_cell_notify(
+        &self,
+        _caller: &Caller,
+        _cell_id: &str,
+        _seq: u32,
+        _message: &str,
+>>>>>>> e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
     ) {
     }
     /// `provider.set_default`: set the default provider/model via `SetProviderInstance` + `UpdateSettings`.

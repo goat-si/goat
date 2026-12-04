@@ -20,6 +20,59 @@ const APPROVAL_GRACE_TTL: Duration = Duration::from_secs(60 * 60);
 pub const MAX_RECENT_KEYS: usize = 3;
 pub const MAX_ARGS_SUMMARY_BYTES: usize = 512;
 
+pub const KV_MAX_KEY_BYTES: usize = 128;
+pub const KV_MAX_VALUE_BYTES: usize = 16 * 1024;
+pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
+pub const KV_MAX_TOTAL_BYTES_PER_THREAD: usize = 128 * 1024;
+const KV_MAX_THREADS: usize = 256;
+
+/// Error returned by per-thread bounded KV operations (`goat.store`, `goat.load`, `goat.delete`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KvError {
+    InvalidKey,
+    ValueTooLarge,
+    EntryLimit,
+    TotalBytesLimit,
+    Storage(String),
+}
+
+impl KvError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidKey => "invalid_argument",
+            Self::ValueTooLarge | Self::EntryLimit | Self::TotalBytesLimit => "kv_limit",
+            Self::Storage(_) => "internal",
+        }
+    }
+
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::InvalidKey => "invalid_kv_key",
+            Self::ValueTooLarge => "kv_value_too_large",
+            Self::EntryLimit => "kv_entry_limit",
+            Self::TotalBytesLimit => "kv_bytes_limit",
+            Self::Storage(_) => "kv_storage_error",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::InvalidKey => {
+                "KV key must be 1..=128 UTF-8 bytes without control characters.".to_owned()
+            }
+            Self::ValueTooLarge => "KV value exceeds 16 KiB limit.".to_owned(),
+            Self::EntryLimit => "Per-thread KV entry limit (64) reached.".to_owned(),
+            Self::TotalBytesLimit => "Per-thread KV storage limit (128 KiB) reached.".to_owned(),
+            Self::Storage(msg) => msg.clone(),
+        }
+    }
+}
+
+/// Validate a Code Mode KV key (1..=128 UTF-8 bytes, no ASCII control characters).
+pub fn is_valid_kv_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= KV_MAX_KEY_BYTES && !key.bytes().any(|b| b <= 0x1f || b == 0x7f)
+}
+
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -174,6 +227,19 @@ CREATE TABLE IF NOT EXISTS code_cell_pins (
 );
 CREATE INDEX IF NOT EXISTS idx_code_cell_pins_lineage
     ON code_cell_pins(thread_id, lineage_id);
+CREATE TABLE IF NOT EXISTS code_cell_kv (
+    thread_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    value_bytes INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_code_cell_kv_expires
+    ON code_cell_kv(expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_code_cell_kv_thread_updated
+    ON code_cell_kv(thread_id, updated_at_ms);
 ";
 
 /// Durable SQLite host journal keyed by `(thread_id, lineage_id)` with bounded retention and
@@ -815,6 +881,188 @@ impl CellJournalStore {
         };
         rows.filter_map(Result::ok).collect()
     }
+
+    /// Store a bounded JSON value under `(thread_id, key)` with TTL and per-thread/global quotas.
+    pub fn kv_store(&self, thread_id: &str, key: &str, value: &Value) -> Result<(), KvError> {
+        if !is_valid_kv_key(key) {
+            return Err(KvError::InvalidKey);
+        }
+        let value_json = serde_json::to_string(value)
+            .map_err(|e| KvError::Storage(format!("kv serialize failed: {e}")))?;
+        let value_bytes = value_json.len();
+        if value_bytes > KV_MAX_VALUE_BYTES {
+            return Err(KvError::ValueTooLarge);
+        }
+        let now_ms = now_epoch_ms();
+        let expires_at_ms = now_ms.saturating_add(self.ttl_ms);
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM code_cell_kv WHERE expires_at_ms <= ?1",
+            params![now_ms],
+        )
+        .map_err(|e| KvError::Storage(format!("kv prune failed: {e}")))?;
+
+        let existing_value_bytes: Option<usize> = conn
+            .query_row(
+                "SELECT value_bytes FROM code_cell_kv WHERE thread_id = ?1 AND key = ?2",
+                params![thread_id, key],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| KvError::Storage(format!("kv lookup failed: {e}")))?
+            .map(|n| n.max(0) as usize);
+
+        let (count, total_bytes): (usize, usize) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(CAST(LENGTH(CAST(key AS BLOB)) AS INTEGER) + value_bytes), 0)
+                 FROM code_cell_kv
+                 WHERE thread_id = ?1",
+                params![thread_id],
+                |r| {
+                    let c: i64 = r.get(0)?;
+                    let b: i64 = r.get(1)?;
+                    Ok((c.max(0) as usize, b.max(0) as usize))
+                },
+            )
+            .map_err(|e| KvError::Storage(format!("kv usage query failed: {e}")))?;
+
+        let new_entry_bytes = key.len().saturating_add(value_bytes);
+        let (next_count, next_total_bytes) = match existing_value_bytes {
+            Some(old_value_bytes) => {
+                let old_entry_bytes = key.len().saturating_add(old_value_bytes);
+                (
+                    count,
+                    total_bytes
+                        .saturating_sub(old_entry_bytes)
+                        .saturating_add(new_entry_bytes),
+                )
+            }
+            None => (
+                count.saturating_add(1),
+                total_bytes.saturating_add(new_entry_bytes),
+            ),
+        };
+        if existing_value_bytes.is_none() && next_count > KV_MAX_ENTRIES_PER_THREAD {
+            return Err(KvError::EntryLimit);
+        }
+        if next_total_bytes > KV_MAX_TOTAL_BYTES_PER_THREAD {
+            return Err(KvError::TotalBytesLimit);
+        }
+
+        if count == 0 {
+            loop {
+                let distinct_threads: usize = conn
+                    .query_row(
+                        "SELECT COUNT(DISTINCT thread_id) FROM code_cell_kv",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_err(|e| KvError::Storage(format!("kv thread count failed: {e}")))?
+                    .max(0) as usize;
+                if distinct_threads < KV_MAX_THREADS {
+                    break;
+                }
+                let victim_thread: Option<String> = conn
+                    .query_row(
+                        "SELECT thread_id
+                         FROM code_cell_kv
+                         GROUP BY thread_id
+                         ORDER BY MAX(updated_at_ms) ASC
+                         LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| KvError::Storage(format!("kv eviction lookup failed: {e}")))?;
+                let Some(victim) = victim_thread else {
+                    break;
+                };
+                conn.execute(
+                    "DELETE FROM code_cell_kv WHERE thread_id = ?1",
+                    params![victim],
+                )
+                .map_err(|e| KvError::Storage(format!("kv eviction delete failed: {e}")))?;
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO code_cell_kv
+             (thread_id, key, value_json, value_bytes, updated_at_ms, expires_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(thread_id, key) DO UPDATE SET
+                 value_json = excluded.value_json,
+                 value_bytes = excluded.value_bytes,
+                 updated_at_ms = excluded.updated_at_ms,
+                 expires_at_ms = excluded.expires_at_ms",
+            params![
+                thread_id,
+                key,
+                value_json,
+                value_bytes as i64,
+                now_ms,
+                expires_at_ms
+            ],
+        )
+        .map_err(|e| KvError::Storage(format!("kv store failed: {e}")))?;
+        Ok(())
+    }
+
+    /// Load a non-expired JSON value for `(thread_id, key)`.
+    pub fn kv_load(&self, thread_id: &str, key: &str) -> Result<Option<Value>, KvError> {
+        if !is_valid_kv_key(key) {
+            return Err(KvError::InvalidKey);
+        }
+        let now_ms = now_epoch_ms();
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "DELETE FROM code_cell_kv WHERE thread_id = ?1 AND key = ?2 AND expires_at_ms <= ?3",
+            params![thread_id, key, now_ms],
+        );
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM code_cell_kv
+                 WHERE thread_id = ?1 AND key = ?2 AND expires_at_ms > ?3",
+                params![thread_id, key, now_ms],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| KvError::Storage(format!("kv load failed: {e}")))?;
+        match raw {
+            Some(json_str) => serde_json::from_str::<Value>(&json_str)
+                .map(Some)
+                .map_err(|e| KvError::Storage(format!("kv parse failed: {e}"))),
+            None => Ok(None),
+        }
+    }
+
+    /// Delete `(thread_id, key)` if present and unexpired, returning whether an entry was removed.
+    pub fn kv_delete(&self, thread_id: &str, key: &str) -> Result<bool, KvError> {
+        if !is_valid_kv_key(key) {
+            return Err(KvError::InvalidKey);
+        }
+        let now_ms = now_epoch_ms();
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "DELETE FROM code_cell_kv WHERE thread_id = ?1 AND key = ?2 AND expires_at_ms <= ?3",
+            params![thread_id, key, now_ms],
+        );
+        let changed = conn
+            .execute(
+                "DELETE FROM code_cell_kv WHERE thread_id = ?1 AND key = ?2",
+                params![thread_id, key],
+            )
+            .map_err(|e| KvError::Storage(format!("kv delete failed: {e}")))?;
+        Ok(changed > 0)
+    }
+
+    /// Remove all KV entries belonging to `thread_id`.
+    pub fn purge_thread_kv(&self, thread_id: &str) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "DELETE FROM code_cell_kv WHERE thread_id = ?1",
+            params![thread_id],
+        );
+    }
 }
 
 /// Redact a script line-by-line while strictly preserving the exact number of lines so
@@ -1235,5 +1483,103 @@ mod tests {
         store.purge_thread("t1");
         assert_eq!(store.get("t1", &id2), None);
         assert_eq!(store.get("t2", &id3).as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn kv_store_load_delete_null_and_thread_isolation() {
+        let store = CellJournalStore::new();
+        assert_eq!(store.kv_load("t1", "missing"), Ok(None));
+        assert_eq!(store.kv_delete("t1", "missing"), Ok(false));
+
+        let payload = json!({"step": 2, "items": ["a", "b"]});
+        store.kv_store("t1", "state", &payload).unwrap();
+        store.kv_store("t1", "explicit_null", &Value::Null).unwrap();
+
+        assert_eq!(store.kv_load("t1", "state"), Ok(Some(payload.clone())));
+        assert_eq!(store.kv_load("t1", "explicit_null"), Ok(Some(Value::Null)));
+        assert_eq!(store.kv_load("t2", "state"), Ok(None));
+        assert_eq!(store.kv_load("t2", "explicit_null"), Ok(None));
+
+        assert_eq!(store.kv_delete("t1", "state"), Ok(true));
+        assert_eq!(store.kv_delete("t1", "state"), Ok(false));
+        assert_eq!(store.kv_load("t1", "state"), Ok(None));
+
+        store.kv_store("t2", "other", &json!(1)).unwrap();
+        store.purge_thread_kv("t1");
+        assert_eq!(store.kv_load("t1", "explicit_null"), Ok(None));
+        assert_eq!(store.kv_load("t2", "other"), Ok(Some(json!(1))));
+    }
+
+    #[test]
+    fn kv_enforces_invalid_key_value_entry_and_total_byte_limits() {
+        let store = CellJournalStore::new();
+
+        // Invalid keys: empty, control chars, DEL, >128 bytes.
+        assert_eq!(
+            store.kv_store("t1", "", &json!(1)),
+            Err(KvError::InvalidKey)
+        );
+        assert_eq!(
+            store.kv_store("t1", "bad\nkey", &json!(1)),
+            Err(KvError::InvalidKey)
+        );
+        assert_eq!(
+            store.kv_store("t1", "bad\x7fkey", &json!(1)),
+            Err(KvError::InvalidKey)
+        );
+        let too_long_key = "k".repeat(KV_MAX_KEY_BYTES + 1);
+        assert_eq!(
+            store.kv_store("t1", &too_long_key, &json!(1)),
+            Err(KvError::InvalidKey)
+        );
+        assert_eq!(store.kv_load("t1", ""), Err(KvError::InvalidKey));
+        assert_eq!(store.kv_delete("t1", ""), Err(KvError::InvalidKey));
+        let max_key = "k".repeat(KV_MAX_KEY_BYTES);
+        store.kv_store("t1", &max_key, &json!("ok")).unwrap();
+        store.kv_delete("t1", &max_key).unwrap();
+
+        // Value size limit (> 16 KiB).
+        let huge_val = Value::String("x".repeat(KV_MAX_VALUE_BYTES));
+        assert_eq!(
+            store.kv_store("t1", "huge", &huge_val),
+            Err(KvError::ValueTooLarge)
+        );
+
+        // Entry limit (64) + overwrite does not increment count.
+        for i in 0..KV_MAX_ENTRIES_PER_THREAD {
+            store.kv_store("t1", &format!("k_{i}"), &json!(i)).unwrap();
+        }
+        assert_eq!(
+            store.kv_store("t1", "k_overflow", &json!(999)),
+            Err(KvError::EntryLimit)
+        );
+        // Overwriting an existing key succeeds and updates its value cleanly.
+        store.kv_store("t1", "k_0", &json!("updated")).unwrap();
+        assert_eq!(store.kv_load("t1", "k_0"), Ok(Some(json!("updated"))));
+
+        // Total bytes limit (128 KiB) on a separate thread + overwrite reclaiming bytes.
+        let chunk = Value::String("a".repeat(16 * 1024 - 16)); // serialized 16370 bytes
+        for i in 0..8 {
+            store
+                .kv_store("t_bytes", &format!("b_{i}"), &chunk)
+                .unwrap();
+        }
+        // 8 * 16373 = 130984 bytes; adding 16380 bytes pushes over 131072 bytes.
+        assert_eq!(
+            store.kv_store("t_bytes", "b_overflow", &chunk),
+            Err(KvError::TotalBytesLimit)
+        );
+        // Overwriting b_0 with a tiny value shrinks total bytes so b_overflow now fits!
+        store.kv_store("t_bytes", "b_0", &json!(1)).unwrap();
+        store.kv_store("t_bytes", "b_overflow", &chunk).unwrap();
+    }
+
+    #[test]
+    fn kv_ttl_expiration_hides_and_cleans_expired_entries() {
+        let store = CellJournalStore::with_limits(Duration::from_millis(5), 16);
+        store.kv_store("t1", "ephemeral", &json!({"a": 1})).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(store.kv_load("t1", "ephemeral"), Ok(None));
+        assert_eq!(store.kv_delete("t1", "ephemeral"), Ok(false));
     }
 }

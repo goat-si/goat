@@ -41,6 +41,23 @@ pub(crate) fn current_active_code_cell() -> Option<ActiveCodeCellCall> {
     ACTIVE_CODE_CELL_CALL.try_with(Clone::clone).ok()
 }
 
+/// MCP progress sink bound around a `code.run` request when the client passes `_meta.progressToken`.
+#[derive(Clone)]
+pub(crate) struct ActiveMcpProgress {
+    pub(crate) peer: rmcp::Peer<rmcp::RoleServer>,
+    pub(crate) token: rmcp::model::ProgressToken,
+}
+
+tokio::task_local! {
+    /// Per-request MCP progress sink bound around `code.run` (`goat_run`).
+    pub(crate) static ACTIVE_MCP_PROGRESS: ActiveMcpProgress;
+}
+
+/// Clone the task-local `ActiveMcpProgress` for the current async task, if present.
+pub(crate) fn current_mcp_progress() -> Option<ActiveMcpProgress> {
+    ACTIVE_MCP_PROGRESS.try_with(Clone::clone).ok()
+}
+
 struct ReadInflightGuard<'a>(&'a AtomicU32);
 impl Drop for ReadInflightGuard<'_> {
     fn drop(&mut self) {
@@ -65,6 +82,8 @@ struct ServiceGoatCallPort {
     inflight_reads: AtomicU32,
     parallel_max_inflight: AtomicU32,
     task_calls: AtomicU32,
+    progress_sink: Option<ActiveMcpProgress>,
+    notifications: std::sync::Mutex<Vec<String>>,
 }
 
 impl ServiceGoatCallPort {
@@ -208,6 +227,32 @@ impl GoatCallPort for ServiceGoatCallPort {
         self.service.host.is_plan_mode(&self.caller).await
     }
 
+    async fn notify(&self, seq: u32, message: String) {
+        {
+            let mut list = self.notifications.lock().unwrap();
+            if list.len() < 32 {
+                list.push(message.clone());
+            }
+        }
+        if let Some(sink) = self.progress_sink.clone() {
+            let msg = message.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    sink.peer.notify_progress(
+                        rmcp::model::ProgressNotificationParam::new(sink.token, f64::from(seq))
+                            .with_message(msg),
+                    ),
+                )
+                .await;
+            });
+        }
+        self.service
+            .host
+            .emit_code_cell_notify(&self.caller, &self.cell_id, seq, &message)
+            .await;
+    }
+
     async fn call(
         &self,
         path: &str,
@@ -281,6 +326,89 @@ impl GoatCallPort for ServiceGoatCallPort {
                 ),
                 retryable: false,
                 effect_started: false,
+<<<<<<< HEAD
+||||||| parent of e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
+            };
+        }
+
+        if matches!(canonical_path, "task.create" | "thread.start") {
+            self.task_calls.fetch_add(1, Ordering::AcqRel);
+        }
+
+        // Compute the call fingerprint BEFORE injecting `clientRequestId` so it stays identical
+        // to the journal's `step_fingerprint(canonical_path, &args)` across approval resumes!
+        let fingerprint = meta
+            .fingerprint
+            .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
+        let raw_args = canonical_json(&args);
+        let redacted_args = self.redact_text(&raw_args);
+        let args_summary = Some(truncate_args_summary(
+            &redacted_args,
+            MAX_ARGS_SUMMARY_BYTES,
+        ));
+
+        // Inject host-authoritative lineageId idempotency key when the target accepts
+        // `clientRequestId` and the script did not supply one.
+        if let (Some(key), Some(reg_entry)) = (idempotency_key.as_deref(), resolved) {
+            let accepts_key = reg_entry["idempotency"] == "key"
+                || (reg_entry["idempotency"] == "domain"
+                    && reg_entry["inputSchema"]["properties"]
+                        .get("clientRequestId")
+                        .is_some());
+            if accepts_key
+                && let Some(obj) = args.as_object_mut()
+                && !obj.contains_key("clientRequestId")
+            {
+                obj.insert("clientRequestId".to_owned(), Value::String(key.to_owned()));
+=======
+            };
+        }
+
+        if matches!(canonical_path, "task.create" | "thread.start")
+            && args
+                .get("mode")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("wait"))
+        {
+            return GoatCallOutcome::Error {
+                code: "invalid_argument".to_owned(),
+                reason: "wait_forbidden".to_owned(),
+                message: "Blocking wait mode ('mode: \"wait\"') is forbidden inside a goat_run code cell; use mode: 'async' and let GOAT wake you.".to_owned(),
+                retryable: false,
+                effect_started: false,
+            };
+        }
+
+        if matches!(canonical_path, "task.create" | "thread.start") {
+            self.task_calls.fetch_add(1, Ordering::AcqRel);
+        }
+
+        // Compute the call fingerprint BEFORE injecting `clientRequestId` so it stays identical
+        // to the journal's `step_fingerprint(canonical_path, &args)` across approval resumes!
+        let fingerprint = meta
+            .fingerprint
+            .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
+        let raw_args = canonical_json(&args);
+        let redacted_args = self.redact_text(&raw_args);
+        let args_summary = Some(truncate_args_summary(
+            &redacted_args,
+            MAX_ARGS_SUMMARY_BYTES,
+        ));
+
+        // Inject host-authoritative lineageId idempotency key when the target accepts
+        // `clientRequestId` and the script did not supply one.
+        if let (Some(key), Some(reg_entry)) = (idempotency_key.as_deref(), resolved) {
+            let accepts_key = reg_entry["idempotency"] == "key"
+                || (reg_entry["idempotency"] == "domain"
+                    && reg_entry["inputSchema"]["properties"]
+                        .get("clientRequestId")
+                        .is_some());
+            if accepts_key
+                && let Some(obj) = args.as_object_mut()
+                && !obj.contains_key("clientRequestId")
+            {
+                obj.insert("clientRequestId".to_owned(), Value::String(key.to_owned()));
+>>>>>>> e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
             }
         } else {
             if matches!(canonical_path, "task.create" | "thread.start") {
@@ -488,6 +616,7 @@ pub(super) async fn execute_code_run(
     }));
     let provider_version = service.host.provider_version(&grant);
 
+    let progress_sink = current_mcp_progress();
     let port = Arc::new(ServiceGoatCallPort {
         service: service.clone(),
         breaker: breaker.clone(),
@@ -503,6 +632,8 @@ pub(super) async fn execute_code_run(
         inflight_reads: AtomicU32::new(0),
         parallel_max_inflight: AtomicU32::new(0),
         task_calls: AtomicU32::new(0),
+        progress_sink,
+        notifications: std::sync::Mutex::new(Vec::new()),
     });
 
     let wall_ms = request
@@ -782,6 +913,9 @@ pub(super) async fn execute_code_run(
     if frame["consoleTruncated"] == true {
         truncated_flags.push("console");
     }
+    if frame["notificationsTruncated"] == true {
+        truncated_flags.push("notifications");
+    }
     if context_reset {
         truncated_flags.push("context_reset");
     }
@@ -799,8 +933,15 @@ pub(super) async fn execute_code_run(
         "possiblyLandedCallIds": possibly_landed,
         "innerCallsTotal": recorded_total,
     });
+<<<<<<< HEAD
     if let Some(ref title) = cell_title {
         value["title"] = json!(title);
+||||||| parent of e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
+=======
+    let notifications = port.notifications.lock().unwrap().clone();
+    if !notifications.is_empty() {
+        value["notifications"] = json!(notifications);
+>>>>>>> e3b36fee5ea (goat2_cm_2325_w2j: Code Mode KV store/load/delete, mid-cell notify, macOS Seatbelt default-deny, Windows ChannelOutput, and host-side task.create wait guard)
     }
     if let Some(res_val) = frame.get("value") {
         value["value"] = res_val.clone();
