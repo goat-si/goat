@@ -1612,7 +1612,10 @@ impl ScopedForgeBackend for MockScopedBackend {
             match op {
                 ForgeOperation::PullRequestSummary => Ok(ForgeRead::Summary(detail.summary)),
                 ForgeOperation::PullRequestDetail => Ok(ForgeRead::Detail(detail)),
-                ForgeOperation::PullRequestActivity => {
+                ForgeOperation::PullRequestActivity
+                | ForgeOperation::PullRequestTimeline
+                | ForgeOperation::PullRequestDiff
+                | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
                 }
                 ForgeOperation::PullRequestList => {

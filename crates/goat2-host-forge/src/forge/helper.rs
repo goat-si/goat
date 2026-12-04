@@ -612,7 +612,10 @@ impl ScopedForgeBackend for HelperBackend {
                 "forge.providers",
                 json!({"cwd":cwd, "credential":credential}),
             ),
-            ForgeOperation::PullRequestList => {
+            ForgeOperation::PullRequestList
+            | ForgeOperation::PullRequestTimeline
+            | ForgeOperation::PullRequestDiff
+            | ForgeOperation::PullRequestDiffFileContents => {
                 return Err(Box::new(ForgeError::Unavailable));
             }
         };
@@ -647,7 +650,10 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::ProviderStatus => {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
-                    ForgeOperation::PullRequestList => Err(ForgeError::Transport),
+                    ForgeOperation::PullRequestList
+                    | ForgeOperation::PullRequestTimeline
+                    | ForgeOperation::PullRequestDiff
+                    | ForgeOperation::PullRequestDiffFileContents => Err(ForgeError::Transport),
                 };
                 if result.is_err() {
                     generation.retire(ForgeError::Transport);

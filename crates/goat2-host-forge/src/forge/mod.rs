@@ -78,9 +78,11 @@ pub enum PrReadParams {
 }
 impl PrReadParams {
     fn operation(&self) -> ForgeOperation {
-        // The existing enum is exhaustively matched by W2 host tests. PrReadParams is the
-        // operation discriminator in RequestKey until the host wiring can change that enum.
-        ForgeOperation::PullRequestActivity
+        match self {
+            Self::Timeline => ForgeOperation::PullRequestTimeline,
+            Self::Diff { .. } => ForgeOperation::PullRequestDiff,
+            Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
+        }
     }
 }
 
@@ -244,6 +246,9 @@ pub enum ForgeOperation {
     PullRequestSummary,
     PullRequestDetail,
     PullRequestActivity,
+    PullRequestTimeline,
+    PullRequestDiff,
+    PullRequestDiffFileContents,
     ProviderStatus,
     PullRequestList,
 }
@@ -909,7 +914,10 @@ impl ForgeService {
                             .read_providers(request)
                             .await
                             .map(ForgeRead::Providers),
-                        ForgeOperation::PullRequestList => {
+                        ForgeOperation::PullRequestList
+                        | ForgeOperation::PullRequestTimeline
+                        | ForgeOperation::PullRequestDiff
+                        | ForgeOperation::PullRequestDiffFileContents => {
                             Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
                         }
                     }

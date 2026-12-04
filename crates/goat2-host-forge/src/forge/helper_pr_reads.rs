@@ -256,7 +256,7 @@ mod tests {
         };
         let context = ExecutionContext {
             execution: "local".into(),
-            operation: ForgeOperation::PullRequestActivity,
+            operation: ForgeOperation::PullRequestDiff,
         };
         let params = PrReadParams::Diff {
             cursor: Some("page".into()),
