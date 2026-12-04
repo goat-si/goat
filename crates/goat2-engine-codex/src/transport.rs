@@ -11,12 +11,19 @@
 //! - any other deadline with no frame heard since the call was sent starts a `config/read`
 //!   probe; if neither the probe nor any frame answers within the liveness window, the
 //!   connection is retired ([Inbound::Retired]); the owner then ends the process.
+//!
+//! P0-01.8 (GOAT 1 #3973): a request that carries GOAT memory goes out through a [SendGate]
+//! ([Connection::request_value_gated]). The writer task acquires the permit right before it
+//! writes that frame, holds it across the write and its flush only, and drops it before it
+//! takes the next frame (never across a reply). A refused frame is never written: its call
+//! ends with [CallError::SendRefused].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goat2_engine_api::SendGate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -81,6 +88,9 @@ pub enum CallError {
     /// Codex answered success with a body GOAT cannot read.
     #[error("answer could not be decoded: {0}")]
     Decode(String),
+    /// The call's [SendGate] refused its write: nothing was written to Codex.
+    #[error("the send gate refused this request; nothing was sent")]
+    SendRefused,
 }
 
 /// v1 `CodexRequestDeadline.ts:24-46`.
@@ -130,7 +140,7 @@ impl Default for TransportConfig {
 }
 
 enum Slot {
-    Waiting(oneshot::Sender<Result<Value, RpcError>>),
+    Waiting(oneshot::Sender<Result<Value, CallError>>),
     Late { method: String },
 }
 
@@ -179,6 +189,13 @@ pub struct Connection {
 /// What the writer task writes.
 enum Out {
     Frame(Value),
+    /// A request written only under a permit of its gate (P0-01.8). The tap sees it once
+    /// permitted, so a refused frame is never recorded as sent.
+    Gated {
+        id: RpcId,
+        frame: Value,
+        gate: Arc<dyn SendGate>,
+    },
     /// Close Codex's stdin (orderly shutdown).
     Close,
 }
@@ -220,11 +237,31 @@ impl Connection {
         });
 
         let mut stdin = stdin;
+        let writer_shared = Arc::clone(&shared);
+        let writer_tap = tap.clone();
         tokio::spawn(async move {
-            while let Some(Out::Frame(frame)) = outbox.recv().await {
-                let mut line = frame.to_string();
-                line.push('\n');
-                if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            loop {
+                let written = match outbox.recv().await {
+                    Some(Out::Frame(frame)) => write_line(&mut stdin, &frame).await,
+                    Some(Out::Gated { id, frame, gate }) => match gate.acquire().await {
+                        Ok(permit) => {
+                            if let Some(tap) = &writer_tap {
+                                tap(Direction::Outbound, &frame);
+                            }
+                            let written = write_line(&mut stdin, &frame).await;
+                            // Across the write and its flush only: the reply is awaited by
+                            // the caller, never under the permit.
+                            drop(permit);
+                            written
+                        }
+                        Err(_) => {
+                            refuse(&writer_shared, id);
+                            true
+                        }
+                    },
+                    Some(Out::Close) | None => break,
+                };
+                if !written {
                     break;
                 }
             }
@@ -358,7 +395,20 @@ impl Connection {
         params: &P,
     ) -> Result<Value, CallError> {
         let deadline = (self.config.deadline_for)(method);
-        self.call(method, params, deadline).await
+        self.call(method, params, deadline, None).await
+    }
+
+    /// [Self::request_value] for a request that carries GOAT memory: written only under a permit
+    /// of `gate` (taken by the writer right before the write, P0-01.8). A refusal ends the call
+    /// with [CallError::SendRefused] and nothing written. `None` is [Self::request_value].
+    pub async fn request_value_gated<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<Value, CallError> {
+        let deadline = (self.config.deadline_for)(method);
+        self.call(method, params, deadline, gate).await
     }
 
     /// An optional discovery read with a bounded wait. A silent unsupported method is forgotten
@@ -369,7 +419,8 @@ impl Connection {
         params: &P,
         limit: Duration,
     ) -> Result<Value, CallError> {
-        self.call_inner(method, params, Some(limit), false).await
+        self.call_inner(method, params, Some(limit), false, None)
+            .await
     }
 
     async fn call<P: Serialize>(
@@ -377,8 +428,9 @@ impl Connection {
         method: &str,
         params: &P,
         deadline: Option<Duration>,
+        gate: Option<Arc<dyn SendGate>>,
     ) -> Result<Value, CallError> {
-        self.call_inner(method, params, deadline, true).await
+        self.call_inner(method, params, deadline, true, gate).await
     }
 
     async fn call_inner<P: Serialize>(
@@ -387,6 +439,7 @@ impl Connection {
         params: &P,
         deadline: Option<Duration>,
         probe_on_timeout: bool,
+        gate: Option<Arc<dyn SendGate>>,
     ) -> Result<Value, CallError> {
         let params =
             serde_json::to_value(params).map_err(|error| CallError::Decode(error.to_string()))?;
@@ -400,11 +453,19 @@ impl Connection {
             }
             pending.insert(id.clone(), Slot::Waiting(tx));
         }
-        if !send_frame(
-            &self.writer,
-            self.tap.as_ref(),
-            request_frame(&id, method, params),
-        ) {
+        let frame = request_frame(&id, method, params);
+        let queued = match gate {
+            Some(gate) => self
+                .writer
+                .send(Out::Gated {
+                    id: id.clone(),
+                    frame,
+                    gate,
+                })
+                .is_ok(),
+            None => send_frame(&self.writer, self.tap.as_ref(), frame),
+        };
+        if !queued {
             self.forget(&id);
             return Err(CallError::Closed);
         }
@@ -414,7 +475,7 @@ impl Connection {
                 Ok(answer) => answer,
                 Err(_) if !probe_on_timeout => {
                     if let Ok(answer) = rx.try_recv() {
-                        return answer.map_err(CallError::Rpc);
+                        return answer;
                     }
                     self.forget(&id);
                     return Err(CallError::Deadline {
@@ -425,8 +486,7 @@ impl Connection {
             },
         };
         match answer {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(CallError::Rpc(error)),
+            Ok(answer) => answer,
             Err(_) => Err(CallError::Closed),
         }
     }
@@ -436,7 +496,7 @@ impl Connection {
         id: &RpcId,
         method: &str,
         sent_at: u64,
-        mut rx: oneshot::Receiver<Result<Value, RpcError>>,
+        mut rx: oneshot::Receiver<Result<Value, CallError>>,
     ) -> Result<Value, CallError> {
         let retires_alone = method == "initialize";
         if let Ok(mut pending) = self.shared.pending.lock()
@@ -454,7 +514,7 @@ impl Connection {
         }
         // The answer may have landed between the timeout and taking the lock.
         if let Ok(answer) = rx.try_recv() {
-            return answer.map_err(CallError::Rpc);
+            return answer;
         }
         if retires_alone {
             self.shared.retire(method);
@@ -476,7 +536,7 @@ impl Connection {
             let mut heard = connection.shared.heard.subscribe();
             heard.mark_unchanged();
             let params = json!({ "cwd": null, "includeLayers": false });
-            let probe = connection.call("config/read", &params, None);
+            let probe = connection.call("config/read", &params, None, None);
             let alive = tokio::time::timeout(window, async {
                 tokio::select! {
                     result = probe => !matches!(result, Err(CallError::Closed)),
@@ -539,6 +599,35 @@ fn send_frame(writer: &mpsc::UnboundedSender<Out>, tap: Option<&Tap>, frame: Val
     writer.send(Out::Frame(frame)).is_ok()
 }
 
+/// Write one frame as a line and flush it; false when Codex's stdin is gone.
+async fn write_line<W: AsyncWrite + Unpin>(stdin: &mut W, frame: &Value) -> bool {
+    let mut line = frame.to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
+}
+
+/// A gated request's gate refused it: nothing was written, so its call ends with
+/// [CallError::SendRefused]. A call already past its deadline has its kept slot released.
+fn refuse(shared: &Shared, id: RpcId) {
+    let slot = shared
+        .pending
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(&id));
+    match slot {
+        Some(Slot::Waiting(sender)) => {
+            let _ = sender.send(Err(CallError::SendRefused));
+        }
+        Some(Slot::Late { method }) => {
+            shared.late_slots.fetch_sub(1, Ordering::Relaxed);
+            let _ = shared.inbound.send(Inbound::Diagnostic(format!(
+                "{method} past its deadline was refused by its send gate; nothing was sent"
+            )));
+        }
+        None => {}
+    }
+}
+
 fn resolve(shared: &Shared, id: RpcId, answer: Result<Value, RpcError>) {
     let slot = shared
         .pending
@@ -547,7 +636,7 @@ fn resolve(shared: &Shared, id: RpcId, answer: Result<Value, RpcError>) {
         .and_then(|mut pending| pending.remove(&id));
     match slot {
         Some(Slot::Waiting(sender)) => {
-            let _ = sender.send(answer);
+            let _ = sender.send(answer.map_err(CallError::Rpc));
         }
         Some(Slot::Late { method }) => {
             shared.late_slots.fetch_sub(1, Ordering::Relaxed);

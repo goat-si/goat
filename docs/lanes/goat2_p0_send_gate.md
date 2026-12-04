@@ -65,8 +65,17 @@ would keep sending memory after the person turned it off. That rule is replaced 
 
 ## Engines still ungated (actor-side check only)
 
-codex, claudeAgent, antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: all of them until their
-slices below land. The fake engine (tests) is the only gated one in the contract slice.
+claudeAgent, antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: until their slices below land. The
+fake engine (tests) was the only gated one in the contract slice.
+
+Codex is gated (branch `goat2_p0_send_gate_codex_v2`): the transport's writer task takes the permit right before it
+writes a gated frame (`Connection::request_value_gated`, the gate rides on the outbox frame), holds it across
+`write_all` and `flush` only, and drops it before the next frame; a refused frame is never written (nor tapped) and
+its call ends `CallError::SendRefused`, which the driver answers as `Declined { SEND_REFUSED_MEMORY_WITHDRAWN }`.
+`start_turn_gated` gates the turn/start that carries GOAT's instructions as additionalContext and the adopting
+turn/steer. `start_gated` ignores its gate: thread/start and thread/resume write no memory
+(`developer_instructions` stays empty). Codex offers no continuations, so `start_continuation_gated` keeps the
+default decline; ordinary steers carry no additionalContext and stay ungated.
 
 ## Limit
 
