@@ -538,6 +538,59 @@ mod screen_driver_tests {
             );
         }
     }
+
+    /// P0-01.8: which production engines pass memory-bearing writes through the host's send gate
+    /// (EngineFactory::send_gate_support). A driver without it relies on the actor's own check
+    /// right before the call (a window remains inside the engine). Each per-engine slice flips its
+    /// entry here, red-first, together with its override; an entry that turns false again fails.
+    #[test]
+    fn production_engines_declare_their_send_gate_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
+        let sdk = crate::engine::sdk::sdk_factories(
+            dir.path(),
+            Some(goat2_engine_sdk::HelperLaunch::new(
+                "node",
+                "/opt/engine-helper/dist/main.js",
+            )),
+        );
+        let built_ins: Vec<(&str, Arc<dyn EngineFactory>, bool)> = vec![
+            (
+                "codex",
+                Arc::new(crate::engine::codex::codex_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "claudeAgent",
+                Arc::new(crate::engine::claude::claude_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "antigravity",
+                Arc::new(crate::engine::acp::antigravity_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "grok",
+                Arc::new(crate::engine::acp::grok_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "fx",
+                Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),
+                false,
+            ),
+            ("acpRegistry", registry.factory("test-agent"), false),
+            ("pi", sdk["pi"].clone(), false),
+            ("omo", sdk["omo"].clone(), false),
+            ("cursor", sdk["cursor"].clone(), false),
+            ("opencode", sdk["opencode"].clone(), false),
+            ("muse", sdk["muse"].clone(), false),
+        ];
+        for (driver, factory, gated) in built_ins {
+            assert_eq!(factory.send_gate_support(), gated, "{driver}");
+        }
+    }
 }
 
 /// A new input for a thread.
@@ -5341,7 +5394,43 @@ impl Actor {
                                 first_message_preamble: None,
                             });
                         }
-                        let started = factory.start(spec).await.map_err(|e| start_failure(&e));
+                        // Still allowed: a driver that supports it passes its write of these
+                        // instructions through a gate that checks the policy again under the memory
+                        // send fence; for the others the check above is the last one.
+                        let started = if frozen_l1.is_some() && factory.send_gate_support() {
+                            let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
+                                host: host.clone(),
+                                thread: spec.thread_id.clone(),
+                                generation: memory_generation,
+                                ceiling: memory_ceiling_at_build,
+                            });
+                            match factory.start_gated(spec.clone(), Some(gate)).await {
+                                // P0-01.8: memory was turned off after the check above, before the
+                                // driver wrote the instructions; nothing was started: start
+                                // without that memory, as the check above would have.
+                                Err(crate::engine::EngineError::NotAllowed(reason))
+                                    if crate::engine::is_send_refused(&reason) =>
+                                {
+                                    frozen_l1 = None;
+                                    resumed_memory_state = None;
+                                    instr_ctx.memory_block = None;
+                                    spec.instructions = Some(crate::engine::Instructions {
+                                        append_system_prompt: Some(
+                                            super::instructions::compose_session_instructions(
+                                                &instr_ctx,
+                                                crate::mcp::listed,
+                                            ),
+                                        ),
+                                        first_message_preamble: None,
+                                    });
+                                    factory.start(spec).await
+                                }
+                                other => other,
+                            }
+                        } else {
+                            factory.start(spec).await
+                        }
+                        .map_err(|e| start_failure(&e));
                         if started.is_err() {
                             approval_guards.clear();
                         }
@@ -6246,6 +6335,10 @@ impl Actor {
         // turn's memory was gathered (the bot brief's notes; the recalled block, an await of up
         // to 120 ms): the turn goes without it, and nothing of it counts as delivered. Nothing
         // awaits between this check and start_turn below.
+        // Still allowed: an engine that supports it passes its real provider write through a gate
+        // that checks the same policy again under the memory send fence (the engine half of
+        // P0-01.8); for the others this check is the last one.
+        let mut memory_gate: Option<Arc<dyn crate::engine::SendGate>> = None;
         if !memory_send_allowed(
             &self.host,
             &self.id,
@@ -6267,6 +6360,13 @@ impl Actor {
             {
                 pending.withhold_notes(&mut first.text);
             }
+        } else if session.send_gate_support() && (recall_fence.is_some() || brief.is_some()) {
+            memory_gate = Some(Arc::new(MemorySendGate {
+                host: self.host.clone(),
+                thread: self.id.clone(),
+                generation: turn_memory_generation,
+                ceiling: turn_memory_ceiling,
+            }));
         }
         let current = self.host.inner.store.card(&self.id);
         let refusal = if let Some(current) = current.as_ref() {
@@ -6299,10 +6399,57 @@ impl Actor {
                 Ok(Some(_)) if native_compact => TurnStartResult::Declined {
                     reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
                 },
-                Ok(_) => match &continuation {
-                    Some(key) => session.start_continuation(key, inputs, &settings).await,
-                    None => session.start_turn(inputs, &settings).await,
-                },
+                Ok(_) => {
+                    let sent = if memory_gate.is_some() {
+                        inputs.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    let first = match &continuation {
+                        Some(key) => {
+                            session
+                                .start_continuation_gated(key, inputs, &settings, memory_gate.clone())
+                                .await
+                        }
+                        None => {
+                            session
+                                .start_turn_gated(inputs, &settings, memory_gate.clone())
+                                .await
+                        }
+                    };
+                    match first {
+                        // P0-01.8 (v1 #3973): memory was turned off after the check above but
+                        // before the engine wrote the turn, and nothing reached the provider: send
+                        // the turn without its memory, as the check above would have.
+                        TurnStartResult::Declined { reason }
+                            if memory_gate.is_some() && crate::engine::is_send_refused(&reason) =>
+                        {
+                            let mut inputs = sent;
+                            if let Some((before, prior_chunks)) = recall_fence.take() {
+                                if let Some(last_input) = inputs.last_mut() {
+                                    last_input.text = before;
+                                }
+                                newly_recalled_keys.clear();
+                                pending_recall_receipt = None;
+                                if let Some(live) = self.session.as_mut() {
+                                    live.recalled_chunks = prior_chunks;
+                                }
+                            }
+                            if let Some((_, pending)) = brief.as_mut()
+                                && let Some(first) = inputs.first_mut()
+                            {
+                                pending.withhold_notes(&mut first.text);
+                            }
+                            match &continuation {
+                                Some(key) => {
+                                    session.start_continuation(key, inputs, &settings).await
+                                }
+                                None => session.start_turn(inputs, &settings).await,
+                            }
+                        }
+                        first => first,
+                    }
+                }
             }
         };
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
@@ -9591,6 +9738,30 @@ const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5
 /// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
 /// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
 /// memory-off or ceiling change happened in between (the policy generation did not move).
+/// P0-01.8 (v1 #3973): the engine half. An engine passes its real provider write of memory it
+/// was handed (a recalled block, a session's frozen memory) through this gate: under the memory
+/// send fence (shared; a memory-off change holds it exclusively around storing the change) it
+/// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
+/// provider after it.
+struct MemorySendGate {
+    host: Host,
+    thread: ThreadId,
+    generation: u64,
+    ceiling: crate::memory::LaunchMemoryCeiling,
+}
+
+#[async_trait::async_trait]
+impl crate::engine::SendGate for MemorySendGate {
+    async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
+        let fence = self.host.inner.memory.send_fence_read().await;
+        if memory_send_allowed(&self.host, &self.thread, self.generation, self.ceiling) {
+            Ok(crate::engine::SendPermit::new(fence))
+        } else {
+            Err(crate::engine::SendRefused)
+        }
+    }
+}
+
 fn memory_send_allowed(
     host: &Host,
     thread: &ThreadId,
@@ -12024,6 +12195,205 @@ mod switch_blocker_tests {
                     "{turn}"
                 );
             }
+            host.shutdown().await;
+        }
+    }
+
+    /// P0-01.8: turning memory off while a provider write that carries memory is admitted (it
+    /// holds the send fence) waits for it; when it does not finish within the bound the change is
+    /// refused and nothing moves (going on unfenced could let it deliver after "off").
+    #[tokio::test]
+    async fn memory_off_is_refused_while_an_admitted_memory_write_does_not_finish() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::ClientFrame;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let memory_off = |id: &str| -> ClientFrame {
+            serde_json::from_value(serde_json::json!({
+                "type": "update_settings",
+                "reqId": "r",
+                "clientRequestId": id,
+                "memoryEnabled": false
+            }))
+            .unwrap()
+        };
+        assert!(host.inner.settings.get().memory_enabled);
+        let generation = host.inner.memory.policy_generation();
+        let admitted = host.inner.memory.send_fence_read().await;
+        let refused = host.command(memory_off("off-1")).await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(host.inner.settings.get().memory_enabled, "nothing changed");
+        assert_eq!(host.inner.memory.policy_generation(), generation);
+        drop(admitted);
+        host.command(memory_off("off-2")).await.unwrap();
+        assert!(!host.inner.settings.get().memory_enabled);
+        assert_ne!(host.inner.memory.policy_generation(), generation);
+        host.shutdown().await;
+    }
+
+    /// P0-01.8 (v1 #3973), the engine half: memory turned off after the actor's own check, while
+    /// the engine holds the turn (or the session start) before its real provider write, is not
+    /// written: the engine's send gate refuses it under the memory send fence and the actor sends
+    /// the turn (starts the session) without that memory.
+    #[tokio::test]
+    async fn memory_turned_off_after_the_actor_check_is_not_written_by_the_engine() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
+        };
+        use std::time::Duration;
+
+        for at_start in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mem_root = dir.path().join("memory");
+            std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+            std::fs::write(
+                mem_root.join("USER.md"),
+                "- Prefers Rust and strict gates.
+",
+            )
+            .unwrap();
+            std::fs::write(
+                mem_root.join("projects/goat2.md"),
+                "---
+id: 01JE9ACTOR0000000000000003
+kind: project
+---
+
+## Current
+<!-- fact:goat2.sync observed:2026-12-01 src:user -->
+- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.
+",
+            )
+            .unwrap();
+            let fake = Arc::new(FakeEngine::new(Default::default()));
+            let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+            let host = Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                fake.clone(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            host.inner.memory.rebuild_index().await.unwrap();
+            let created = host
+                .command(ClientFrame::StartThread {
+                    context_records: None,
+                    interaction_mode: None,
+                    attachments: None,
+                    machine: None,
+                    req_id: "r".into(),
+                    client_request_id: "gate-create".into(),
+                    kind: ThreadKind::User,
+                    title: Some("Memory gate".into()),
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    model_selection: Some(ModelSelection {
+                        instance_id: ProviderInstanceId::new("codex"),
+                        model: "gpt-5".into(),
+                        options: None,
+                    }),
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    cwd: Some("/tmp".into()),
+                    text: None,
+                    mode: None,
+                    workspace_strategy: None,
+                    project_id: None,
+                })
+                .await
+                .unwrap();
+            let tid = created.thread_id.unwrap();
+            // The engine holds the write: after the actor checked the policy, before it writes.
+            let turn_hold = (!at_start).then(|| fake.hold_all_turn_starts());
+            if at_start {
+                fake.hold_starts(true);
+            }
+            host.command(ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r".into(),
+                client_request_id: "gate-in-1".into(),
+                thread_id: tid.clone(),
+                text: "Where does Pen 2 memory sync mount?".into(),
+                mode: InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while if at_start {
+                    fake.starts_in_flight() == 0
+                } else {
+                    fake.turn_starts_held_by_all() == 0
+                } {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the engine holds the write");
+            // The person turns memory off (Settings) while the engine holds the write.
+            let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
+                "type": "update_settings",
+                "reqId": "r",
+                "clientRequestId": "gate-memory-off",
+                "memoryEnabled": false
+            }))
+            .unwrap();
+            host.command(memory_off).await.unwrap();
+            if let Some(hold) = turn_hold {
+                hold.release();
+            } else {
+                fake.hold_starts(false);
+            }
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fake.active_turn(&tid).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the turn started");
+            let turn = fake.turn_texts(&tid)[0].clone();
+            assert!(
+                !turn.contains("<recalled_memories") && !turn.contains("/mesh/memory"),
+                "at_start={at_start}: the engine wrote recalled memory after memory was turned off: {turn}"
+            );
+            assert!(
+                turn.contains("Where does Pen 2 memory sync mount?"),
+                "{turn}"
+            );
+            if at_start {
+                let instructions = fake
+                    .start_instructions()
+                    .last()
+                    .cloned()
+                    .flatten()
+                    .and_then(|i| i.append_system_prompt)
+                    .unwrap_or_default();
+                assert!(
+                    !instructions.contains("<goat_memory")
+                        && !instructions.contains("Prefers Rust"),
+                    "the session started with memory after it was turned off: {instructions}"
+                );
+            }
+            assert_eq!(fake.refused_sends(), 1, "at_start={at_start}");
             host.shutdown().await;
         }
     }

@@ -6399,6 +6399,25 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             let mut next_memory_settings = None;
+            // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
+            // carry memory to finish and holds new ones until the change is stored and the
+            // memory policy generation moved, so none gathered before it is written after it.
+            // A write admitted before that does not finish in time refuses the change: going on
+            // unfenced could let it deliver memory after memory was reported off.
+            let _memory_fence = if memory_enabled == Some(false) {
+                match host.inner.memory.send_fence_pause().await {
+                    Some(fence) => Some(fence),
+                    None => {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "Memory was not turned off: a provider write that carries memory is still in progress. Try again.",
+                        )
+                        .into());
+                    }
+                }
+            } else {
+                None
+            };
             host.inner
                 .settings
                 .update(|s| {

@@ -791,10 +791,75 @@ pub struct WorkspaceProbeResult {
     pub checked_at: String,
 }
 
+/// P0-01.8 (GOAT 1 #3973): authorizes one provider write that carries GOAT memory (a session's
+/// instructions with `<goat_memory>`, a turn input with `<recalled_memories>`). The engine calls
+/// [SendGate::acquire] at the place that really writes to the provider (after its own queues and
+/// locks), holds the permit across that write and its flush only, and drops it before it awaits
+/// any reply. A refusal is known to have sent nothing: the engine answers with
+/// [SEND_REFUSED_MEMORY_WITHDRAWN] ([TurnStartResult::Declined] for a turn,
+/// [EngineError::NotAllowed] for a start) and never retries the write on its own.
+#[async_trait]
+pub trait SendGate: Send + Sync {
+    async fn acquire(&self) -> Result<SendPermit, SendRefused>;
+}
+
+/// Held across one provider write ([SendGate::acquire]); dropping it lets a waiting memory pause
+/// go on.
+pub struct SendPermit {
+    _guard: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl SendPermit {
+    pub fn new<G: Send + Sync + 'static>(guard: G) -> Self {
+        Self {
+            _guard: Box::new(guard),
+        }
+    }
+}
+
+impl std::fmt::Debug for SendPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SendPermit")
+    }
+}
+
+/// [SendGate::acquire] refused the write: nothing was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendRefused;
+
+/// The reason (in [TurnStartResult::Declined] and [EngineError::NotAllowed]) of a write a
+/// [SendGate] refused because memory was turned off or the thread's memory ceiling changed after
+/// the host gathered it. Nothing reached the provider; the host may send again without memory.
+pub const SEND_REFUSED_MEMORY_WITHDRAWN: &str =
+    "memory was turned off before this reached the provider; nothing was sent";
+
+/// Whether an answer is a [SendGate] refusal ([SEND_REFUSED_MEMORY_WITHDRAWN]).
+pub fn is_send_refused(reason: &str) -> bool {
+    reason == SEND_REFUSED_MEMORY_WITHDRAWN
+}
+
 /// Starts engine processes. One process per thread.
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
+    /// false: the gate would be ignored (fails open), so the host passes none and relies on its
+    /// own check before the call. A driver flips this only together with its override.
+    fn send_gate_support(&self) -> bool {
+        false
+    }
+    /// [Self::start] for a session whose instructions carry GOAT memory: the driver passes the
+    /// write of those instructions (launch arguments, `thread/start`, `session/new`, ...)
+    /// through `gate` ([SendGate]). The default ignores the gate (a driver that has not adopted it
+    /// relies on the host's own check before the call).
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<std::sync::Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        let _ = gate;
+        self.start(spec).await
+    }
     /// Fork a native thread without starting a session or sending input. `Unsupported` guarantees
     /// no native thread was created and no turn or input was sent, so fallback is safe. Every
     /// other error may leave the outcome uncertain.
@@ -1163,6 +1228,22 @@ pub trait EngineSession: Send + Sync {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult;
+    /// Whether [Self::start_turn_gated] and [Self::start_continuation_gated] pass the input
+    /// through their gate ([EngineFactory::send_gate_support]). Default false.
+    fn send_gate_support(&self) -> bool {
+        false
+    }
+    /// [Self::start_turn] whose input carries GOAT memory: the driver passes its write of the
+    /// input to the provider through `gate` ([SendGate]). The default ignores the gate.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<std::sync::Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _ = gate;
+        self.start_turn(inputs, settings).await
+    }
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult;
     /// Run a continuation the engine offered ([EngineEvent::ContinuationRequested]): resume the
     /// turn it holds under `key`, with `inputs` (the continuation's own input). A driver that
@@ -1179,6 +1260,17 @@ pub trait EngineSession: Send + Sync {
         TurnStartResult::Declined {
             reason: "continuation no longer available".into(),
         }
+    }
+    /// [Self::start_continuation] whose input carries GOAT memory ([Self::start_turn_gated]).
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<std::sync::Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _ = gate;
+        self.start_continuation(key, inputs, settings).await
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
