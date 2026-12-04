@@ -21,6 +21,7 @@ export const TimelineProjectedItemsContext = createContext<ReadonlyMap<string, O
 export const TimelineCopyToComposerContext = createContext<((text: string) => void) | null>(null);
 /** Optional known git-repository status for the active timeline workspace. */
 export const TimelineIsGitRepoContext = createContext<boolean | null>(null);
+export const TimelineCheckpointPendingContext = createContext<"hidden" | "checking" | "error" | null>(null);
 
 export function useTimelineThreadId(): string | null {
   return useContext(TimelineThreadContext);

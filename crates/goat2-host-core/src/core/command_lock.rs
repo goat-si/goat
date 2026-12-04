@@ -129,6 +129,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ResyncItem { .. } => "ResyncItem",
         crate::api::Command::VcsDiff { .. } => "VcsDiff",
         crate::api::Command::VcsPatch { .. } => "VcsPatch",
+        crate::api::Command::VcsDiffFileContents { .. } => "VcsDiffFileContents",
         crate::api::Command::TerminalOpen { .. } => "TerminalOpen",
         crate::api::Command::TerminalOpenTui { .. } => "TerminalOpenTui",
         crate::api::Command::TerminalList { .. } => "TerminalList",

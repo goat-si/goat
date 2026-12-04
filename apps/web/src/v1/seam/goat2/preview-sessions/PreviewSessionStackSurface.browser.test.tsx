@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 
 it("places the stack at the right inset below details and scrolls tall cards without moving the composer", async () => {
@@ -44,4 +44,28 @@ it("remeasures a Details portal mounted, resized and removed after the stack", a
     details.remove();
     await expect.poll(() => stack().getBoundingClientRect().top).toBe(initial);
   } finally { await act(async () => root.unmount()); portal.remove(); host.remove(); }
+});
+
+it("delivers desktop Escape to the production stop control across card states", async () => {
+  const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
+  const { ThreadComputerUseStrip } = await import("../cua/ThreadComputerUseStrip.tsx");
+  const { usePreviewSessionStack } = await import("./previewSessionStackStore.ts");
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const card = { id: "safety", threadId: "safety-thread", target: "Calendar", thread: "Thread", status: "working" as const, kind: "desktop" as const };
+  let stops = 0;
+  function View({ hidden, height, cards }: { hidden: boolean; height: number; cards: boolean }) {
+    return <><ThreadComputerUseStrip emergencyStopped={false} cursorPhase="acting" cursorTargetId="native-app" onStopComputerUse={() => { stops++; }} onResumeComputerUse={() => {}} /><div data-agent-screen-stack-position hidden={hidden} style={{ height, overflow: "hidden" }}><PreviewSessionCards threadId="safety-thread" cards={cards ? [card] : []} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} /></div></>;
+  }
+  const render = async (hidden: boolean, height: number, cards = true) => { await act(async () => root.render(<View hidden={hidden} height={height} cards={cards} />)); };
+  const click = async (label: string) => { await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
+  const escape = async () => { const before = stops; await userEvent.keyboard("{Escape}"); await expect.poll(() => stops).toBe(before + 1); };
+  try {
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} });
+    await render(false, 500); await click("Pin"); expect(host.querySelector('[aria-label="Unpin"]')).not.toBeNull(); await escape();
+    await click("Expand"); expect(host.querySelector('[aria-label="Collapse"]')).not.toBeNull(); host.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!.focus(); await escape();
+    await click("Expand"); await render(true, 500); expect(host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!.hidden).toBe(true); document.body.focus(); await escape();
+    await render(false, 0); expect(host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!.getBoundingClientRect().height).toBe(0); document.body.focus(); await escape();
+    await render(false, 500); await click("Close"); expect(host.querySelector("article")).toBeNull(); document.body.focus(); await escape();
+    await render(true, 500); await escape();
+  } finally { await act(async () => root.unmount()); host.remove(); usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} }); }
 });

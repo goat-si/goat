@@ -14,7 +14,7 @@ import type { HostClient } from "../../../host/client.ts";
 import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } from "../goat2/sidebar/cardShell";
+import { cardEnvironmentId, cardShell, projectFolderOf } from "../goat2/sidebar/cardShell";
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
@@ -204,11 +204,17 @@ function launcherIdOf(card: ThreadCard): string | null {
   return typeof launcher.threadId === "string" && launcher.threadId.trim().length > 0 ? launcher.threadId : null;
 }
 
+function launcherCardOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, id: string): ThreadCard | undefined {
+  const environmentId = card.launchedBy?.environmentId;
+  const machine = environmentId ? { nodeId: environmentId } : card.machine;
+  return cards[threadKey(id, machine)] ?? (machine ? cards[id] : undefined);
+}
+
 function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {
   let at = card;
   const seen = new Set<string>();
   while (at.parent && !seen.has(at.id)) {
-    const next = cards[at.parent.threadId];
+    const next = cards[threadKey(at.parent.threadId, at.machine)];
     if (!next) break;
     seen.add(at.id);
     at = next;
@@ -216,21 +222,21 @@ function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>)
   return at.id;
 }
 
-function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): Record<string, Goat2SidebarCard> {
-  const out: Record<string, Goat2SidebarCard> = { [card.id]: card };
+function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): Record<string, ThreadCard> {
+  const out: Record<string, ThreadCard> = { [threadKey(card.id, card.machine)]: card };
   let at: ThreadCard = card;
   const seen = new Set<string>();
   while (at.parent && !seen.has(at.id)) {
     seen.add(at.id);
-    const next = cards[at.parent.threadId];
+    const next = cards[threadKey(at.parent.threadId, at.machine)];
     if (!next) break;
-    out[next.id] = next;
+    out[threadKey(next.id, next.machine)] = next;
     at = next;
   }
   const launcherId = launcherIdOf(card);
   if (launcherId !== null) {
-    const launcher = cards[launcherId];
-    if (launcher) out[launcher.id] = launcher;
+    const launcher = launcherCardOf(card, cards, launcherId);
+    if (launcher) out[threadKey(launcher.id, launcher.machine)] = launcher;
   }
   return out;
 }
@@ -288,7 +294,7 @@ interface QuietCardKey {
 function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
   const launcher = card.parent === null ? card.launchedBy : undefined;
   const launcherId = launcherIdOf(card);
-  const launcherCard = launcherId !== null ? cards[launcherId] : undefined;
+  const launcherCard = launcherId !== null ? launcherCardOf(card, cards, launcherId) : undefined;
   return {
     id: card.id,
     kind: card.kind,
@@ -402,7 +408,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
     return lookupCardsFor(card, snapshot.state.cards);
   });
   if (!lookup || activeRef === null) return null;
-  const card = lookup[activeRef.threadId];
+  const card = cardForRef(lookup, activeRef);
   return card ? cardShell(card, lookup) : null;
 }
 

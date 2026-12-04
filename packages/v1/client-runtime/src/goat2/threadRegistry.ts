@@ -32,6 +32,7 @@ interface WireRegistry {
   readonly attachmentThreads: Map<string, string>;
   readonly cards: Map<string, ThreadCard>;
   readonly childCardListeners: Map<string, Set<() => void>>;
+  readonly ownCardListeners: Map<string, Set<() => void>>;
 }
 
 const wireRegistries = new WeakMap<Goat2Wire, WireRegistry>();
@@ -45,6 +46,7 @@ function registryFor(wire: Goat2Wire): WireRegistry {
       attachmentThreads: new Map(),
       cards: new Map(),
       childCardListeners: new Map(),
+      ownCardListeners: new Map(),
     };
     wireRegistries.set(wire, reg);
   }
@@ -54,6 +56,10 @@ function registryFor(wire: Goat2Wire): WireRegistry {
 const cardRegistryKey = (threadId: string, machine?: MachineRef | null): string =>
   machine ? `${machine.nodeId}\0${threadId}` : threadId;
 
+function cardOwnKey(card: ThreadCard): string {
+  return card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id;
+}
+
 function isRemoteDelegatedChild(card: ThreadCard): boolean {
   if (card.parent !== null) return false;
   const launcher = card.launchedBy;
@@ -61,7 +67,34 @@ function isRemoteDelegatedChild(card: ThreadCard): boolean {
   return launcher.kind === undefined || launcher.kind === null || launcher.kind === "launch";
 }
 
-function parentKeysForCard(card: ThreadCard): ReadonlyArray<string> {
+function isKnownRemoteNode(reg: WireRegistry, nodeId: string): boolean {
+  for (const existing of reg.cards.values()) {
+    if (existing.machine?.nodeId === nodeId) return true;
+  }
+  return false;
+}
+
+function matchesDelegatedLocalParent(
+  wire: Goat2Wire,
+  reg: WireRegistry,
+  card: ThreadCard,
+  rawParentId: string,
+): boolean {
+  const envId = card.launchedBy?.environmentId;
+  if (!envId) return !(!card.machine && card.id === rawParentId);
+  if (wire.hostNodeId !== undefined) {
+    return envId === wire.hostNodeId && !(!card.machine && card.id === rawParentId);
+  }
+  // When hostNodeId is unavailable, reject environmentIds known to belong to another remote peer.
+  if (isKnownRemoteNode(reg, envId)) return false;
+  return !(!card.machine && card.id === rawParentId);
+}
+
+function parentKeysForCard(
+  wire: Goat2Wire,
+  reg: WireRegistry,
+  card: ThreadCard,
+): ReadonlyArray<string> {
   if (card.parent?.threadId) {
     return [
       card.machine
@@ -70,7 +103,10 @@ function parentKeysForCard(card: ThreadCard): ReadonlyArray<string> {
     ];
   }
   if (isRemoteDelegatedChild(card) && card.launchedBy?.threadId) {
-    const keys = [card.launchedBy.threadId];
+    const keys: Array<string> = [];
+    if (matchesDelegatedLocalParent(wire, reg, card, card.launchedBy.threadId)) {
+      keys.push(card.launchedBy.threadId);
+    }
     if (card.launchedBy.environmentId) {
       keys.push(encodeRemoteMachineThreadId(card.launchedBy.environmentId, card.launchedBy.threadId));
     }
@@ -103,10 +139,24 @@ function childCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined
   );
 }
 
-function notifyChildCardListeners(reg: WireRegistry, parentKeys: Iterable<string>): void {
+function ownCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined): boolean {
+  if (!childCardViewEqual(a, b) || !a || !b) return a === b;
+  return (
+    a.appliedSeq === b.appliedSeq &&
+    a.followUpMode === b.followUpMode &&
+    a.fenced?.at === b.fenced?.at &&
+    a.fenced?.reason === b.fenced?.reason &&
+    JSON.stringify(Reflect.get(a, "goal")) === JSON.stringify(Reflect.get(b, "goal"))
+  );
+}
+
+function notifyListenersForKeys(
+  listenerMap: Map<string, Set<() => void>>,
+  keys: Iterable<string>,
+): void {
   const notified = new Set<() => void>();
-  for (const parentKey of parentKeys) {
-    const listeners = reg.childCardListeners.get(parentKey);
+  for (const key of keys) {
+    const listeners = listenerMap.get(key);
     if (!listeners) continue;
     for (const listener of listeners) {
       if (notified.has(listener)) continue;
@@ -121,12 +171,15 @@ export function recordGoat2ThreadCard(wire: Goat2Wire, card: ThreadCard): void {
   const key = cardRegistryKey(card.id, card.machine);
   const previous = reg.cards.get(key);
   reg.cards.set(key, card);
-  if (childCardViewEqual(previous, card)) return;
-  const parents = new Set<string>(parentKeysForCard(card));
-  if (previous) {
-    for (const parentKey of parentKeysForCard(previous)) parents.add(parentKey);
+  if (!ownCardViewEqual(previous, card)) {
+    notifyListenersForKeys(reg.ownCardListeners, [cardOwnKey(card)]);
   }
-  if (parents.size > 0) notifyChildCardListeners(reg, parents);
+  if (childCardViewEqual(previous, card)) return;
+  const parents = new Set<string>(parentKeysForCard(wire, reg, card));
+  if (previous) {
+    for (const parentKey of parentKeysForCard(wire, reg, previous)) parents.add(parentKey);
+  }
+  if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
 }
 
 export function removeGoat2ThreadCard(
@@ -140,19 +193,54 @@ export function removeGoat2ThreadCard(
   const previous = reg.cards.get(key);
   if (!previous) return;
   reg.cards.delete(key);
-  const parents = parentKeysForCard(previous);
-  if (parents.length > 0) notifyChildCardListeners(reg, parents);
+  notifyListenersForKeys(reg.ownCardListeners, [cardOwnKey(previous)]);
+  const parents = parentKeysForCard(wire, reg, previous);
+  if (parents.length > 0) notifyListenersForKeys(reg.childCardListeners, parents);
 }
 
 export function clearGoat2ThreadCards(wire: Goat2Wire): void {
   const reg = wireRegistries.get(wire);
   if (!reg || reg.cards.size === 0) return;
   const parents = new Set<string>();
+  const ownKeys = new Set<string>();
   for (const card of reg.cards.values()) {
-    for (const parentKey of parentKeysForCard(card)) parents.add(parentKey);
+    ownKeys.add(cardOwnKey(card));
+    for (const parentKey of parentKeysForCard(wire, reg, card)) parents.add(parentKey);
   }
   reg.cards.clear();
-  if (parents.size > 0) notifyChildCardListeners(reg, parents);
+  if (ownKeys.size > 0) notifyListenersForKeys(reg.ownCardListeners, ownKeys);
+  if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
+}
+
+export function getGoat2ThreadCard(wire: Goat2Wire, threadId: string): ThreadCard | undefined {
+  const reg = wireRegistries.get(wire);
+  if (!reg) return undefined;
+  const remote = decodeRemoteMachineThreadId(threadId);
+  return reg.cards.get(
+    remote ? cardRegistryKey(remote.threadId, { nodeId: remote.nodeId, name: remote.nodeId }) : threadId,
+  );
+}
+
+export function onGoat2ThreadCardChange(
+  wire: Goat2Wire,
+  threadId: string,
+  listener: () => void,
+): () => void {
+  const reg = registryFor(wire);
+  let listeners = reg.ownCardListeners.get(threadId);
+  if (listeners === undefined) {
+    listeners = new Set();
+    reg.ownCardListeners.set(threadId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = wireRegistries.get(wire)?.ownCardListeners.get(threadId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      wireRegistries.get(wire)?.ownCardListeners.delete(threadId);
+    }
+  };
 }
 
 export function getGoat2ChildCards(wire: Goat2Wire, parentThreadId: string): ReadonlyArray<ThreadCard> {
@@ -170,8 +258,10 @@ export function getGoat2ChildCards(wire: Goat2Wire, parentThreadId: string): Rea
     if (
       isRemoteDelegatedChild(card) &&
       card.launchedBy?.threadId === rawParentId &&
-      (!remote || card.launchedBy.environmentId === remote.nodeId) &&
-      !(!card.machine && card.id === rawParentId)
+      (remote
+        ? card.launchedBy.environmentId === remote.nodeId &&
+          !(card.machine?.nodeId === remote.nodeId && card.id === rawParentId)
+        : matchesDelegatedLocalParent(wire, reg, card, rawParentId))
     ) {
       result.push(card);
     }

@@ -130,7 +130,7 @@ apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
 adapted:apps/web/src/components/chat/MessagesTimeline.tsx 9390c751c58f6e3c3acfb08814f19b0016a912a04b14407f8d93e3be5dd004f9  # GOAT 2: memory activity in timeline work
 adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 94bc3948d5598e39f4b1ce322f1d25c968fd5020b1a3f9af8491246272f66242  # GOAT 2: show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge
-adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx 76aa8a3b87c266b755390647b1ac155bd17f382cc5dacb120d0a64413e450112  # GOAT 2: composer action in the message footer; memory rendered as timeline work
+adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx 5a59ce66b9a8b94a912a3442ba9f0551b1a33ef9a2450cf09d2edaaa4fe0f86a  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail
 apps/web/src/components/chat/TimelineUserMessageRow.logic.ts
 apps/web/src/components/chat/MessageCopyButton.tsx
 apps/web/src/components/chat/ThreadActivityAnnouncer.tsx
