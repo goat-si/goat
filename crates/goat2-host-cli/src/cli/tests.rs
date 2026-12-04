@@ -2338,7 +2338,7 @@ fn rejects_invalid_domain_flags_without_leaking_secrets() {
 }
 
 #[tokio::test]
-async fn config_keys_lists_all_25_settings_offline() {
+async fn config_keys_lists_all_28_settings_offline() {
     let dir = tempfile::tempdir().unwrap();
     let cmd = CliCommand::Config(ConfigCommand::Keys);
     let outcome = config_cmd::execute(dir.path(), &ConfigCommand::Keys).await;
@@ -2348,7 +2348,7 @@ async fn config_keys_lists_all_25_settings_offline() {
     let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
     assert_eq!(parsed["status"], "ok");
     let keys = parsed["keys"].as_array().unwrap();
-    assert_eq!(keys.len(), 25);
+    assert_eq!(keys.len(), 28);
 
     let agent_count = keys
         .iter()
@@ -2358,7 +2358,7 @@ async fn config_keys_lists_all_25_settings_offline() {
         .iter()
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
-    assert_eq!(agent_count, 12);
+    assert_eq!(agent_count, 15);
     // Memory v2 adds four person-only keys: retention, dreaming, L1 approval, semantic search.
     assert_eq!(person_only_count, 13);
     for key in [
