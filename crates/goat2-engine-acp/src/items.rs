@@ -2519,6 +2519,21 @@ impl TurnProjector {
         self.write_tool(index, None, out);
     }
 
+    /// End every registered background task that has not ended (its tool closes as completed):
+    /// nothing will report them any more (the Antigravity background command hold expired).
+    pub fn end_background_tasks(&mut self, out: &mut Vec<EngineEvent>) {
+        let tasks: Vec<String> = self
+            .background_tasks
+            .iter()
+            .map(|(task, _)| task.clone())
+            .filter(|task| !self.ended_tasks.contains(task))
+            .collect();
+        for task in tasks {
+            self.background_task(&task, BackgroundStatus::Completed, None, out);
+        }
+        self.awaiting_hydration.clear();
+    }
+
     /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43) for flavors without
     /// `toolOutlivesPrompt` / `wakeOnDetachedRequest`: hydration still owed or a non-persistent
     /// background task still running. Running subagents are the tracker's

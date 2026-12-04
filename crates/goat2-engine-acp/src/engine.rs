@@ -404,6 +404,10 @@ struct ActiveTurn {
     prompt_settled: Option<Result<Value, String>>,
     /// Bumped by every update during the deferral; a scheduled finalize runs only if current.
     finalize_generation: u64,
+    /// When the deferred turn last saw an update (the background command hold counts from it).
+    last_deferred_update: std::time::Instant,
+    /// The background command hold timer runs for this turn ([BACKGROUND_COMMAND_HOLD]).
+    background_hold_armed: bool,
     /// An interrupt of a settled prompt keeps the agent running (v1 settled soft interrupt).
     preserve_runtime: bool,
     /// Prompt blocks sent on negotiated ACP v2, so an echoed `user_message` / `user_message_chunk`
@@ -1392,6 +1396,7 @@ impl Shared {
                 && turn.prompt_settled.is_some()
             {
                 turn.finalize_generation += 1;
+                turn.last_deferred_update = std::time::Instant::now();
             }
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
@@ -2548,6 +2553,12 @@ impl Shared {
                     let turn = state.turn.as_mut().expect("turn");
                     turn.background_only_deferral = background_only;
                     turn.prompt_settled = Some(result);
+                    if background_only {
+                        turn.background_hold_armed = true;
+                        turn.last_deferred_update = std::time::Instant::now();
+                        drop(guard);
+                        self.arm_background_hold(turn_id.to_owned(), prompt_seq);
+                    }
                     return true;
                 }
             }
@@ -2565,7 +2576,18 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return;
             };
-            if turn.prompt_settled.is_none() || turn.interrupted || deferred_work(state, turn) {
+            if turn.prompt_settled.is_none() || turn.interrupted {
+                return;
+            }
+            if deferred_work(state, turn) {
+                if turn.background_only_deferral && !turn.background_hold_armed {
+                    let turn = state.turn.as_mut().expect("turn");
+                    turn.background_hold_armed = true;
+                    turn.last_deferred_update = std::time::Instant::now();
+                    let (turn_id, prompt_seq) = (turn.turn_id.clone(), turn.prompt_seq);
+                    drop(guard);
+                    self.arm_background_hold(turn_id, prompt_seq);
+                }
                 return;
             }
             let turn = state.turn.as_mut().expect("turn");
@@ -2601,6 +2623,73 @@ impl Shared {
             };
             if let Some(result) = result {
                 shared.finalize_deferred(&turn_id, prompt_seq, generation, result);
+            }
+        });
+    }
+
+    /// v1 Antigravity `postSettleCommandHold` (`AntigravityAdapterV2.ts:266-271`,
+    /// `deferredBackground.ts:183-220`): a finished prompt held only for native background
+    /// commands ends after [Self::background_command_hold] without any update, as done, with a
+    /// notice, when agy never reports the command's end.
+    fn arm_background_hold(self: &Arc<Self>, turn_id: String, prompt_seq: u64) {
+        let shared = Arc::clone(self);
+        let hold = self.background_command_hold;
+        tokio::spawn(async move {
+            loop {
+                let wait = {
+                    let mut guard = shared.state.lock().expect("state");
+                    let state = &mut *guard;
+                    let Some(turn) = state.turn.as_mut() else {
+                        return;
+                    };
+                    if turn.turn_id != turn_id
+                        || turn.prompt_seq != prompt_seq
+                        || turn.prompt_settled.is_none()
+                        || turn.interrupted
+                    {
+                        return;
+                    }
+                    if !deferred_work(state, state.turn.as_ref().expect("turn")) {
+                        // Ended normally; the deferred finalize owns it. A later hold re-arms.
+                        state.turn.as_mut().expect("turn").background_hold_armed = false;
+                        return;
+                    }
+                    let turn = state.turn.as_mut().expect("turn");
+                    let left = hold.saturating_sub(turn.last_deferred_update.elapsed());
+                    if left.is_zero() {
+                        // Nothing will report these commands any more: end the run with them.
+                        let mut out = Vec::new();
+                        turn.projector.notice(
+                            format!(
+                                "No update for {} min while waiting for a background command to report; the turn ended without its result.",
+                                hold.as_secs().div_ceil(60)
+                            ),
+                            true,
+                            &mut out,
+                        );
+                        for task in std::mem::take(&mut turn.background_command_tasks) {
+                            turn.projector.background_task(
+                                &task,
+                                BackgroundStatus::Completed,
+                                None,
+                                &mut out,
+                            );
+                        }
+                        turn.unnamed_background_command_tasks.clear();
+                        turn.projector.end_background_tasks(&mut out);
+                        let result = turn.prompt_settled.clone();
+                        drop(guard);
+                        for event in out {
+                            emit(&shared, event);
+                        }
+                        if let Some(result) = result {
+                            shared.finalize(&turn_id, prompt_seq, result);
+                        }
+                        return;
+                    }
+                    left
+                };
+                tokio::time::sleep(wait).await;
             }
         });
     }
@@ -3999,6 +4088,8 @@ impl EngineSession for AcpSession {
                 work_accepted: false,
                 prompt_settled: None,
                 finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
                 preserve_runtime: false,
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
@@ -4090,6 +4181,8 @@ impl EngineSession for AcpSession {
                 work_accepted: false,
                 prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
                 finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
                 preserve_runtime: false,
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
@@ -6871,6 +6964,8 @@ mod protocol_v2_tests {
             work_accepted: false,
             prompt_settled: None,
             finalize_generation: 0,
+            last_deferred_update: std::time::Instant::now(),
+            background_hold_armed: false,
             preserve_runtime: false,
             outgoing_prompt: outgoing_v2_prompt(Some(&init), &blocks),
             consumed_prompt_message_id: None,
