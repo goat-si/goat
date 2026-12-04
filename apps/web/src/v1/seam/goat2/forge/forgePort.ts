@@ -21,6 +21,9 @@ import type {
   MachineRef,
   PullRequestDetail,
   PullRequestActivity,
+  PullRequestDiffResult,
+  PullRequestDiffFileContentsResult,
+  PullRequestDiffRevision,
   PullRequestRef,
   PullRequestSummary,
   PullRequestListResult,
@@ -326,6 +329,10 @@ export interface ForgePort {
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
+  supportsPullRequestDiff?(): boolean;
+  supportsPullRequestDiffFileContents?(): boolean;
+  getPullRequestDiff?(input: Omit<CommandBody<"pull_request_diff">, "type"> & { refresh?: boolean }): Promise<PullRequestDiffResult>;
+  getPullRequestDiffFileContents?(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type"> & { refresh?: boolean; cacheRevision?: PullRequestDiffRevision }): Promise<PullRequestDiffFileContentsResult>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
@@ -455,6 +462,11 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const timelineGeneration = new Map<string, number>();
   let timelineEpoch = 0;
   let timelineSupported = false;
+  let diffSupported = false;
+  let contentsSupported = false;
+  let diffEpoch = 0;
+  const diffCache = new Map<string, CacheEntry<PullRequestDiffResult>>();
+  const contentsCache = new Map<string, CacheEntry<PullRequestDiffFileContentsResult>>();
   let stopStatus: (() => void) | null = null;
   let stopCapability: (() => void) | null = null;
 
@@ -466,6 +478,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const startWatching = () => {
     if (stopCapability !== null) return;
     stopStatus = client.watchHostStatus((status) => {
+      const nextDiff = status?.pullRequestMethods?.includes("pull_request_diff") === true;
+      const nextContents = status?.pullRequestMethods?.includes("pull_request_diff_file_contents") === true;
+      if (diffSupported !== nextDiff || contentsSupported !== nextContents) {
+        diffSupported = nextDiff; contentsSupported = nextContents; diffEpoch++;
+        diffCache.clear(); contentsCache.clear(); notify();
+      }
       const next = status?.pullRequestMethods?.includes("pull_request_timeline") === true;
       if (timelineSupported !== next) { timelineSupported = next; timelineCache.clear(); timelineEpoch++; notify(); }
     });
@@ -477,7 +495,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           threadCache.clear();
           prCache.clear();
           timelineCache.clear();
-          timelineEpoch++;
+          timelineEpoch++; diffEpoch++; diffCache.clear(); contentsCache.clear();
         }
         notify();
       }
@@ -489,7 +507,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     stopStatus = null;
     timelineSupported = false;
     timelineCache.clear();
-    timelineEpoch++;
+    timelineEpoch++; diffEpoch++; diffSupported = false; contentsSupported = false; diffCache.clear(); contentsCache.clear();
     stopCapability?.();
     stopCapability = null;
     enabled = false;
@@ -673,6 +691,44 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return result.value.pullRequestList;
       });
     },
+    supportsPullRequestDiff: () => enabled && diffSupported,
+    supportsPullRequestDiffFileContents: () => enabled && contentsSupported,
+    async getPullRequestDiff(input) {
+      if (!enabled || !diffSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
+      const cached = diffCache.get(key);
+      if (!input.refresh && cached && cached.expiresAt > Date.now()) return cached.value;
+      const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
+      return coalesced(`pull_request_diff:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
+        const { refresh: _refresh, ...request } = input;
+        const result = await client.pullRequestDiff(request);
+        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request diff.");
+        const value = result.value?.pullRequestDiff;
+        if (!value) throw new Error("Invalid pull_request_diff response from host.");
+        if (diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) diffCache.set(key, { value, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        return value;
+      });
+    },
+    async getPullRequestDiffFileContents(input) {
+      if (!enabled || !contentsSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const key = JSON.stringify([scope, input.cwd, input.commit ?? null, input.changeType, input.oldPath, input.newPath, input.cacheRevision?.baseSha ?? null, input.cacheRevision?.headSha ?? null]);
+      const cached = contentsCache.get(key);
+      if (!input.refresh && (input.commit || input.cacheRevision) && cached && cached.expiresAt > Date.now()) return cached.value;
+      const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
+      return coalesced(`pull_request_diff_file_contents:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
+        const { refresh: _refresh, cacheRevision: _cacheRevision, ...request } = input;
+        const result = await client.pullRequestDiffFileContents(request);
+        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request file contents.");
+        const value = result.value?.pullRequestDiffFileContents;
+        if (!value) throw new Error("Invalid pull_request_diff_file_contents response from host.");
+        if ((input.commit || input.cacheRevision) && diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) contentsCache.set(key, { value, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        return value;
+      });
+    },
     supportsPullRequestTimeline: () => enabled && timelineSupported,
     async getPullRequestTimeline(input) {
       if (!enabled || !timelineSupported) throw unavailableError();
@@ -738,6 +794,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         (detail) => {
           const key = scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId);
           timelineCache.delete(key);
+          diffCache.clear(); contentsCache.clear();
           timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
           cachePrDetail(detail, undefined, machineNodeId);
           cb(detail);

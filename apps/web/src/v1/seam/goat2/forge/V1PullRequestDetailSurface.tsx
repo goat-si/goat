@@ -22,6 +22,7 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
 import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
@@ -294,7 +295,9 @@ export function V1PullRequestDetailSurface({
       </div>
 
       {/* Tab Body */}
-      <ScrollArea className="min-h-0 flex-1">
+      {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
+        <V1PullRequestCode key={`${refKey}:${version}:${refreshTick}`} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} />
+      ) : <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
@@ -417,7 +420,7 @@ export function V1PullRequestDetailSurface({
             </div>
           )}
         </div>
-      </ScrollArea>
+      </ScrollArea>}
     </div>
   );
 }
