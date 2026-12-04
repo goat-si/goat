@@ -770,28 +770,14 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       assert.match(missing, /missing server piece hc/u);
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);
 
-      // The Pen 2 node ships beside goat2-host in every server archive; one without it is refused.
+      // The Pen 2 node ships beside goat2-host in every server archive; one without it, or not this release's build, is refused.
       assert.ok(ok.checks.some((c) => c.includes(`goat2-pen version (pen ${STABLE_VERSION})`)), ok.checks.join("\n"));
-      await assert.rejects(() =>
-        verifyPlatformArtifacts(
-          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "no-pen.json") },
-          createMockPlatformRunner({ ...base, omitServerPieces: ["goat2-pen"] }),
-        ),
-      );
-      assert.match(
-        (JSON.parse(await readFile(join(work, "no-pen.json"), "utf8")) as PlatformVerifyReport).problems.join("\n"),
-        /missing server piece goat2-pen/u,
-      );
-      await assert.rejects(() =>
-        verifyPlatformArtifacts(
-          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "pen-version.json") },
-          createMockPlatformRunner({ ...base, penVersionStdout: "pen dev\n" }),
-        ),
-      );
-      assert.match(
-        (JSON.parse(await readFile(join(work, "pen-version.json"), "utf8")) as PlatformVerifyReport).problems.join("\n"),
-        /goat2-pen version printed "pen dev", expected "pen /u,
-      );
+      const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;
+      for (const [name, opts, problem] of penCases) {
+        const reportPath = join(work, `${name}.json`);
+        await assert.rejects(() => verifyPlatformArtifacts({ platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath }, createMockPlatformRunner({ ...base, ...opts })));
+        assert.match((JSON.parse(await readFile(reportPath, "utf8")) as PlatformVerifyReport).problems.join("\n"), problem);
+      }
 
       await assert.rejects(() =>
         verifyPlatformArtifacts(
