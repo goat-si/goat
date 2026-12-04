@@ -458,8 +458,9 @@ function LocalGitActionsControl({
     }
   }
   function handlePull() {
-    if (!gitCwd || isBusy || draftWriteBlocked || !port.pullGit || !port.supportsGitPull?.()) return;
-    void runGitPull(port.pullGit, { cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: draftId ? "local_draft" : "project" }) }, setIsBusy, () => setReloadTick((tick) => tick + 1));
+    if (!gitCwd || actionBusy.current || draftWriteBlocked || !port.pullGit || !port.supportsGitPull?.()) return;
+    const setPullBusy = (busy: boolean) => { actionBusy.current = busy; setIsBusy(busy); };
+    void runGitPull(port.pullGit, { cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: draftId ? "local_draft" : "project" }) }, setPullBusy, () => setReloadTick((tick) => tick + 1));
   }
   function handleQuickActionClick() {
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;

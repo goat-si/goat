@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("Git Pull on a thread on another machine (goat2_git_sync wiring)", () => {
-  it("the Pull quick action sends git_pull to the owner machine and rereads its status", async () => {
+  it("the Pull quick action sends one git_pull to the owner machine and rereads its status", async () => {
     const behind = {
       isRepo: true, refName: "feat/remote", isDefaultRef: false, hasUpstream: true, upstreamRef: "origin/feat/remote", hasPrimaryRemote: true,
       aheadCount: 0, behindCount: 1, aheadOfDefaultCount: 0, hasWorkingTreeChanges: false,
@@ -111,7 +111,8 @@ describe("Git Pull on a thread on another machine (goat2_git_sync wiring)", () =
       const statusReads = statusFrames.length;
       const statusCwd = statusFrames[0]?.type === "git_status" ? statusFrames[0].cwd : undefined;
       expect(statusCwd).toBeTruthy();
-      await act(async () => { pull!.click(); await new Promise((r) => setTimeout(r, 30)); });
+      // A quick double click pulls once, as the other git actions (the ref guard closes the window before re-render).
+      await act(async () => { pull!.click(); pull!.click(); await new Promise((r) => setTimeout(r, 30)); });
       const pulls = transport.sent.filter((f) => f.type === "git_pull");
       expect(pulls).toHaveLength(1);
       // Pull runs in the same folder the status was read from, on the owner machine.
