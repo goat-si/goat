@@ -459,12 +459,13 @@ pub fn run_bounded(
 ) -> Option<std::process::Output> {
     let out = CaptureFile::new("out")?;
     let err = CaptureFile::new("err")?;
-    let child = command
+    command
         .stdin(std::process::Stdio::null())
         .stdout(out.file.try_clone().ok()?)
-        .stderr(err.file.try_clone().ok()?)
-        .spawn()
-        .ok()?;
+        .stderr(err.file.try_clone().ok()?);
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the bounded
+    // wait runs outside it.
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).ok()?;
     let status = wait_bounded(child, timeout)?;
     Some(std::process::Output {
         status,

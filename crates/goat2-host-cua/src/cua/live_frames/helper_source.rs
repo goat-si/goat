@@ -163,8 +163,8 @@ impl HelperFrameSource {
             "GOAT2_CUA_PRIVATE_MODE",
             if private_mode { "1" } else { "0" },
         );
-        let mut child = command
-            .spawn()
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             .map_err(|e| format!("helper spawn failed: {e}"))?;
         let group = child.id().map(ProcessGroup);
         let stderr_task = spawn_stderr_drain(child.stderr.take());

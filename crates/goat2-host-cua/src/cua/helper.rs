@@ -468,8 +468,9 @@ pub async fn probe_hello(
     expected_bundle_id: &str,
     deadline: tokio::time::Instant,
 ) -> Result<HelperHello, HelperProbeError> {
-    let mut child = helper_command(executable)
-        .spawn()
+    let mut command = helper_command(executable);
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
         .map_err(|e| HelperProbeError::Spawn(e.to_string()))?;
     let _group = child.id().map(super::driver::ProcessGroup);
     let stdin = child.stdin.take();
@@ -511,10 +512,13 @@ pub async fn probe_grants(
     prompt: bool,
     deadline: tokio::time::Instant,
 ) -> Result<HelperGrants, HelperProbeError> {
-    let mut child = helper_command(&app.executable).spawn().map_err(|e| {
-        tracing::warn!(target: "goat2_host::cua::helper", "helper start: {e}");
-        HelperProbeError::Spawn(e.to_string())
-    })?;
+    let mut command = helper_command(&app.executable);
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let mut child =
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).map_err(|e| {
+            tracing::warn!(target: "goat2_host::cua::helper", "helper start: {e}");
+            HelperProbeError::Spawn(e.to_string())
+        })?;
     let _group = child.id().map(super::driver::ProcessGroup);
     let stderr_task = spawn_stderr_drain(child.stderr.take());
     let Some(mut stdin) = child.stdin.take() else {

@@ -10,12 +10,6 @@
 export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
   "crates/goat2-host-assets/src/html_render/browser_capture.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-assets slice)" },
   "crates/goat2-host-checkpoint/src/checkpoint/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-checkpoint slice)" },
-  "crates/goat2-host-core/src/core/mod.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-core slice)" },
-  "crates/goat2-host-cua/src/cua/helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-cua slice)" },
-  "crates/goat2-host-cua/src/cua/live_frames/helper_source.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-cua slice)" },
-  "crates/goat2-host-cua/src/cua/permissions.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-cua slice)" },
-  "crates/goat2-host-cua/src/cua/test_script.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-cua slice)" },
-  "crates/goat2-host-device/src/device/test_exec.rs": { maxMatches: 2, reason: "test-only module (#[cfg(test)] mod test_exec in device/mod.rs; the per-file ratchet cannot see it)" },
   "crates/goat2-host-forge/src/forge/helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-forge slice)" },
   "crates/goat2-host-forge/src/forge/host.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-forge slice)" },
   "crates/goat2-host-projects/src/projects/clone.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-projects slice)" },

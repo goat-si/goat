@@ -4564,9 +4564,15 @@ impl Host {
 /// Read resident set size (bytes) summed by process group id in one O(1) `/bin/ps` invocation.
 #[cfg(unix)]
 fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .output()
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-A", "-o", "pgid=,rss="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     if !output.status.success() {
         return None;
