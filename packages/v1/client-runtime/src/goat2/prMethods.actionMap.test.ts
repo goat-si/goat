@@ -1,5 +1,7 @@
-import { EnvironmentId, ProjectId, WS_METHODS } from "@goat/contracts";
+import { EnvironmentId, ProjectId, WS_METHODS, ORCHESTRATION_V2_WS_METHODS } from "@goat/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
@@ -46,11 +48,43 @@ function makePrepared(): PreparedConnection {
 }
 
 describe("phone pull request actions on a GOAT 2 host", () => {
+  it("waits for delayed host status before dispatching an early PR read", async () => {
+    const at = "2026-11-01T00:00:00Z";
+    const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [{ id: "p", title: "P", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => frame.type === "pull_request_timeline" ? { type: "command_result", ok: true, value: { pullRequestTimeline: activity } } : undefined,
+    });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(Stream.filter((item) => item.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
+      const call = yield* Effect.forkChild(session.client[WS_METHODS.pullRequestsActivity]({ projectId: ProjectId.make("p"), host: "github.com", repository: "a/b", number: 7 }));
+      yield* Effect.yieldNow;
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_timeline"] });
+      return yield* Fiber.join(call);
+    })));
+    expect(result).toEqual(activity);
+  });
+  it("treats a host that never answers status as unsupported after a bounded wait", async () => {
+    const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble();
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      return yield* Effect.flip(session.client[WS_METHODS.pullRequestsActivity]({ projectId: ProjectId.make("p"), host: "github.com", repository: "a/b", number: 7 }));
+    })));
+    expect(isUnknownRequestTagError(error, "pullRequests.activity")).toBe(true);
+  });
   it("enables a PR read only while its command is advertised", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const host = makeHostDouble();
       const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
       yield* session.ready;
+      host.push({ type: "host_status", subId: "status" });
       const client = session.client as unknown as Record<string, (input: unknown) => Effect.Effect<unknown, unknown>>;
       const input = { projectId: ProjectId.make("missing"), host: "github.com", repository: "a/b", number: 7 };
       const off = yield* Effect.flip(client["pullRequests.activity"]!(input));

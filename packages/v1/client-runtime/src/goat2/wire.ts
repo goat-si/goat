@@ -101,10 +101,12 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const pendingSubscriptions = new Set<string>();
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
+  const statusWaiters = new Set<() => void>();
   let greeting: PhoneHello | undefined;
   let latestComputerUseState: ComputerUseStateFrame | undefined;
   let remoteMarkReadSupported: boolean | null = null;
   let pullRequestMethods = new Set<string>();
+  let receivedHostStatus = false;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -136,6 +138,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     closedError = error;
     remoteMarkReadSupported = null;
     pullRequestMethods.clear();
+    for (const waiter of statusWaiters) waiter();
+    statusWaiters.clear();
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -179,6 +183,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (frame.type === "host_status") {
       remoteMarkReadSupported = frame.remoteMarkRead === true;
       pullRequestMethods = new Set(Array.isArray(frame.pullRequestMethods) ? frame.pullRequestMethods.filter((method): method is string => typeof method === "string") : []);
+      receivedHostStatus = true;
+      for (const waiter of statusWaiters) waiter();
+      statusWaiters.clear();
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -340,7 +347,21 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure>(resume => {
+    if (closedError) return resume(Effect.fail(closedError));
+    if (receivedHostStatus) return resume(Effect.succeed(pullRequestMethods.has(method)));
+    // Older hosts may never answer host_status. Bound the wait and treat them as unsupported;
+    // a later status still updates future calls.
+    const finishWait = () => {
+      clearTimeout(deadline);
+      statusWaiters.delete(finishWait);
+      resume(closedError ? Effect.fail(closedError) : Effect.succeed(receivedHostStatus && pullRequestMethods.has(method)));
+    };
+    const deadline = setTimeout(finishWait, 2_000);
+    statusWaiters.add(finishWait);
+    return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
+  });
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

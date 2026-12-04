@@ -981,7 +981,7 @@ export const makeGoat2RpcSession = (
             if (key === WS_METHODS.serverGetConfig) return initialConfig;
             const handler = goat2Methods[key];
             const readCommand = ({ "pullRequests.activity": "pull_request_timeline", "pullRequests.diff": "pull_request_diff", "pullRequests.diffFileContents": "pull_request_diff_file_contents", "pullRequests.linkedThreads": "pull_request_linked_threads" } as Record<string, string>)[key];
-            if (handler && (!readCommand || wire.supportsPullRequestMethod(readCommand))) return handler(wire, input);
+            if (handler && !readCommand) return handler(wire, input);
             // The unknown-tag cause makes durable subscriptions wait for a new session instead of retrying.
             const reason = new Socket.SocketReadError({ cause: new Error(`Unknown request tag: ${key}`) });
             Object.defineProperty(reason, "message", {
@@ -990,6 +990,13 @@ export const makeGoat2RpcSession = (
             const error = new RpcClientError.RpcClientError({
               reason,
             });
+            if (handler && readCommand) {
+              return wire.awaitPullRequestMethod(readCommand).pipe(
+                Effect.flatMap((supported) => supported
+                  ? handler(wire, input) as Effect.Effect<unknown, unknown>
+                  : Effect.fail(error)),
+              );
+            }
             const rpc = WsRpcGroup.requests.get(key as never);
             return rpc && RpcSchema.isStreamSchema(rpc.successSchema)
               ? Stream.fail(error)
