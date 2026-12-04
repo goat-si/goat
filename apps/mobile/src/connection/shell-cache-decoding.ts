@@ -10,6 +10,11 @@ const decodeStoredShell = Schema.decodeUnknownEffect(StoredOrchestrationShellSna
 /** Defer pull request decoding until after the thread list can paint. */
 export const decodeStoredShellSnapshot = Effect.fnUntraced(function* (raw: string) {
   const parsed = yield* decodeJson(raw);
+  return yield* decodeStoredShellSnapshotValue(parsed);
+});
+
+/** `decodeStoredShellSnapshot` for a record already parsed (or assembled from per-row cache rows). */
+export const decodeStoredShellSnapshotValue = Effect.fnUntraced(function* (parsed: unknown) {
   const rawLinks = Predicate.isObject(parsed) ? detachPullRequests(parsed.snapshot) : [];
   const stored = yield* decodeStoredShell(parsed);
   return { ...stored, snapshot: deferPullRequests(stored.snapshot, rawLinks) };

@@ -10,6 +10,13 @@ export function cachedVideoThumbnail(key: string): VideoThumbnail | null {
   return thumbnails.get(key) ?? null;
 }
 
+/** Memory warnings: drops every cached thumbnail; a mounted preview keeps its own reference. */
+export function clearCachedVideoThumbnails(): number {
+  const count = thumbnails.size;
+  thumbnails.clear();
+  return count;
+}
+
 async function extractFrame(uri: string, signal: AbortSignal) {
   const { createVideoPlayer } = await import("expo-video");
   if (signal.aborted) return null;

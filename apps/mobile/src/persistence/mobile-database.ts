@@ -30,6 +30,26 @@ export const SQLITE_TAIL_PAGE_LIMIT = 50;
 export const SQLITE_LRU_MAX_BYTES = 200 * 1024 * 1024;
 export const SQLITE_LRU_MAX_THREADS = 500;
 
+export interface ShellCacheRow {
+  readonly rowKey: string;
+  readonly payload: string;
+}
+
+export interface ShellCacheRowsWrite {
+  readonly environmentId: EnvironmentId;
+  /** Drop every stored row of the environment (and its legacy single-row snapshot) first. */
+  readonly replaceAll: boolean;
+  /**
+   * Write only if this row still exists, checked inside the transaction. A clear that went
+   * around the writer (Settings clears through this service) makes the write report "stale".
+   */
+  readonly requireRow?: string;
+  readonly upserts: ReadonlyArray<ShellCacheRow>;
+  readonly deletes: ReadonlyArray<string>;
+}
+
+export type ShellCacheRowsWriteResult = "written" | "stale";
+
 export interface TailCachePageRow {
   readonly environmentId: EnvironmentId;
   readonly cacheKey: string;
@@ -83,6 +103,8 @@ const MobileDatabaseOperation = Schema.Literals([
   "open",
   "migrate",
   "load-cache",
+  "load-shell-rows",
+  "save-shell-rows",
   "load-tail-cache-page",
   "list-cache",
   "save-cache",
@@ -274,6 +296,14 @@ export class MobileDatabase extends Context.Service<
       kind: ClientCacheKind,
       cacheKey: string,
     ) => Effect.Effect<void, MobileDatabaseError>;
+    /** The environment's per-row shell cache (head, projects, order and one row per thread). */
+    readonly loadShellRows?: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<ReadonlyArray<ShellCacheRow>, MobileDatabaseError>;
+    /** Writes one shell cache change in a single transaction; only changed rows travel. */
+    readonly saveShellRows?: (
+      write: ShellCacheRowsWrite,
+    ) => Effect.Effect<ShellCacheRowsWriteResult, MobileDatabaseError>;
     readonly pruneLruCache?: (
       options?: PruneLruCacheOptions,
     ) => Effect.Effect<PruneLruCacheResult, MobileDatabaseError>;
@@ -343,6 +373,14 @@ const makeAvailable = Effect.gen(function* () {
 
               CREATE INDEX IF NOT EXISTS client_cache_kind_lru
                 ON client_cache (kind, updated_at DESC, environment_id, cache_key);
+
+              CREATE TABLE IF NOT EXISTS shell_cache_rows (
+                environment_id TEXT NOT NULL,
+                row_key TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (environment_id, row_key)
+              ) WITHOUT ROWID;
 
               CREATE TABLE IF NOT EXISTS note_outbox (
                 environment_id TEXT NOT NULL,
@@ -531,6 +569,68 @@ const makeAvailable = Effect.gen(function* () {
         catch: databaseError("remove-cache"),
       }).pipe(Effect.asVoid),
     ),
+    loadShellRows: Effect.fn("MobileDatabase.loadShellRows")((environmentId) =>
+      Effect.tryPromise({
+        try: () =>
+          database.getAllAsync<ShellCacheRow>(
+            "SELECT row_key AS rowKey, payload FROM shell_cache_rows WHERE environment_id = ?",
+            environmentId,
+          ),
+        catch: databaseError("load-shell-rows"),
+      }),
+    ),
+    saveShellRows: Effect.fn("MobileDatabase.saveShellRows")((write) =>
+      Effect.tryPromise({
+        try: async (): Promise<ShellCacheRowsWriteResult> => {
+          let result: ShellCacheRowsWriteResult = "written";
+          await database.withExclusiveTransactionAsync(async (transaction) => {
+            if (write.requireRow !== undefined) {
+              const present = await transaction.getFirstAsync<{ readonly present: number }>(
+                "SELECT 1 AS present FROM shell_cache_rows WHERE environment_id = ? AND row_key = ?",
+                write.environmentId,
+                write.requireRow,
+              );
+              if (present === null || present === undefined) {
+                result = "stale";
+                return;
+              }
+            }
+            if (write.replaceAll) {
+              await transaction.runAsync(
+                "DELETE FROM shell_cache_rows WHERE environment_id = ?",
+                write.environmentId,
+              );
+              await transaction.runAsync(
+                "DELETE FROM client_cache WHERE environment_id = ? AND kind = 'shell' AND cache_key = 'snapshot'",
+                write.environmentId,
+              );
+            }
+            const updatedAt = Date.now();
+            for (const row of write.upserts) {
+              await transaction.runAsync(
+                `INSERT INTO shell_cache_rows (environment_id, row_key, payload, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT (environment_id, row_key) DO UPDATE SET
+                   payload = excluded.payload, updated_at = excluded.updated_at`,
+                write.environmentId,
+                row.rowKey,
+                row.payload,
+                updatedAt,
+              );
+            }
+            for (const rowKey of write.deletes) {
+              await transaction.runAsync(
+                "DELETE FROM shell_cache_rows WHERE environment_id = ? AND row_key = ?",
+                write.environmentId,
+                rowKey,
+              );
+            }
+          });
+          return result;
+        },
+        catch: databaseError("save-shell-rows"),
+      }),
+    ),
     pruneLruCache: Effect.fn("MobileDatabase.pruneLruCache")((options) =>
       Effect.tryPromise({
         try: async (): Promise<PruneLruCacheResult> => {
@@ -701,39 +801,62 @@ const makeAvailable = Effect.gen(function* () {
     ),
     clearCacheKind: Effect.fn("MobileDatabase.clearCacheKind")((environmentId, kind) =>
       Effect.tryPromise({
-        try: () =>
-          database.runAsync(
+        try: async () => {
+          await database.runAsync(
             "DELETE FROM client_cache WHERE environment_id = ? AND kind = ?",
             environmentId,
             kind,
-          ),
+          );
+          if (kind === "shell") {
+            await database.runAsync(
+              "DELETE FROM shell_cache_rows WHERE environment_id = ?",
+              environmentId,
+            );
+          }
+        },
         catch: databaseError("clear-cache-kind"),
       }).pipe(Effect.asVoid),
     ),
     clearEnvironmentCache: Effect.fn("MobileDatabase.clearEnvironmentCache")((environmentId) =>
       Effect.tryPromise({
-        try: () =>
-          database.runAsync("DELETE FROM client_cache WHERE environment_id = ?", environmentId),
+        try: async () => {
+          await database.runAsync("DELETE FROM client_cache WHERE environment_id = ?", environmentId);
+          await database.runAsync(
+            "DELETE FROM shell_cache_rows WHERE environment_id = ?",
+            environmentId,
+          );
+        },
         catch: databaseError("clear-environment-cache"),
       }).pipe(Effect.asVoid),
     ),
     clearAllCaches: Effect.tryPromise({
       // Keep the last account observation even when the user clears cached content.
-      try: () =>
-        database.runAsync(
+      try: async () => {
+        await database.runAsync(
           "DELETE FROM client_cache WHERE NOT (environment_id = ? AND kind = 'shell' AND cache_key = ?)",
           botSummaryLocalId,
           botSummaryCloudAccountKey,
-        ),
+        );
+        await database.runAsync("DELETE FROM shell_cache_rows");
+      },
       catch: databaseError("clear-all-caches"),
     }).pipe(Effect.asVoid),
     inspectCaches: Effect.tryPromise({
       try: () =>
         database.getAllAsync<unknown>(
-          `SELECT environment_id AS environmentId, kind, COUNT(*) AS recordCount,
-                  COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS payloadBytes
-           FROM client_cache
-           WHERE environment_id <> ? AND cache_key <> ?
+          // A per-row shell cache counts as one record: it is one snapshot split into rows.
+          `SELECT environment_id AS environmentId, kind, SUM(records) AS recordCount,
+                  COALESCE(SUM(bytes), 0) AS payloadBytes
+           FROM (
+             SELECT environment_id, kind, 1 AS records, LENGTH(CAST(payload AS BLOB)) AS bytes
+             FROM client_cache
+             WHERE environment_id <> ? AND cache_key <> ?
+             UNION ALL
+             SELECT environment_id, 'shell' AS kind, 1 AS records,
+                    SUM(LENGTH(CAST(payload AS BLOB))) AS bytes
+             FROM shell_cache_rows
+             GROUP BY environment_id
+           )
            GROUP BY environment_id, kind
            ORDER BY environment_id, kind`,
           botSummaryLocalId,
