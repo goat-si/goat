@@ -6,6 +6,7 @@ import {
   DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS,
   DIRECT_SOCKET_SWITCH_GRACE_MS,
   MAX_ACTIVE_MOBILE_SOCKETS,
+  MAX_RACING_MOBILE_SOCKETS,
   RECONNECT_HEALTHY_RESET_MS,
   createMobileSocketGovernor,
   fullJitterBackoffMs,
@@ -301,5 +302,172 @@ describe("MobileSocketGovernor", () => {
       setTimeoutSpy.mockRestore();
       clearTimeoutSpy.mockRestore();
     }
+  });
+});
+
+describe("MobileSocketGovernor resume race", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("lets one replacement wait beside a resumed socket and hands it the slot when the old one closes", () => {
+    expect(MAX_RACING_MOBILE_SOCKETS).toBe(1);
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor();
+    gov.setHomeMachine("home-node");
+    const old = gov.acquireSocket({ socketId: "old", nodeId: "home-node", routeKind: "relay", close: () => closed.push("old") });
+    const racer = gov.acquireSocket({ socketId: "racer", nodeId: "home-node", routeKind: "relay", racing: true, close: () => closed.push("racer") });
+    // The resumed socket stays open while the replacement races it: cap + 1.
+    expect(closed).toEqual([]);
+    expect(gov.getActiveSocketCount()).toBe(MAX_ACTIVE_MOBILE_SOCKETS);
+    expect(gov.getSnapshot().racingSocket).toMatchObject({ slot: "home", socketId: "racer" });
+
+    // A second racer replaces the first, so the count never exceeds cap + 1.
+    gov.acquireSocket({ socketId: "direct", nodeId: "other", routeKind: "lan", close: () => closed.push("direct") });
+    gov.acquireSocket({ socketId: "racer-2", nodeId: "home-node", routeKind: "relay", racing: true, close: () => closed.push("racer-2") });
+    expect(closed).toEqual(["racer"]);
+    racer.release();
+    expect(gov.getActiveSocketCount()).toBe(MAX_ACTIVE_MOBILE_SOCKETS + MAX_RACING_MOBILE_SOCKETS);
+
+    // The old socket closes with its lease: the racer takes the Home slot.
+    old.release();
+    expect(gov.getSnapshot().homeSocket?.socketId).toBe("racer-2");
+    expect(gov.getSnapshot().racingSocket).toBeNull();
+    expect(gov.getActiveSocketCount()).toBe(2);
+    gov.dispose();
+  });
+
+  it("closes a racer with its slot when the slot is evicted or replaced", () => {
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor();
+    gov.setHomeMachine("home-node");
+    gov.acquireSocket({ socketId: "home", nodeId: "home-node", routeKind: "relay", close: () => closed.push("home") });
+    gov.acquireSocket({ socketId: "direct", nodeId: "m1", routeKind: "relay", close: () => closed.push("direct") });
+    gov.acquireSocket({ socketId: "direct-racer", nodeId: "m1", routeKind: "relay", racing: true, close: () => closed.push("direct-racer") });
+    gov.onAppStateChange("background");
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    expect(closed).toEqual(["direct-racer", "direct"]);
+    gov.acquireSocket({ socketId: "home-racer", nodeId: "home-node", routeKind: "relay", racing: true, close: () => closed.push("home-racer") });
+    gov.acquireSocket({ socketId: "home-2", nodeId: "home-node", routeKind: "relay", close: () => closed.push("home-2") });
+    expect(closed).toEqual(["direct-racer", "direct", "home-racer", "home"]);
+    expect(gov.getActiveSocketCount()).toBe(1);
+    gov.dispose();
+  });
+
+  it("never exceeds the cap + 1 and leaks no socket over 1,000 seeded resume races", () => {
+    let seed = 0xc0ffee;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    type Fake = { id: string; nodeId: string; state: "open" | "closing" | "closed"; release: () => void };
+    const sockets = new Map<string, Fake>();
+    const gov = createMobileSocketGovernor({ random });
+    gov.setHomeMachine("home-node");
+    let next = 0;
+    // The app closes a socket asynchronously, as PenSocket does: release comes with the close event.
+    const closeFake = (fake: Fake) => {
+      if (fake.state !== "open") return;
+      fake.state = "closing";
+      setTimeout(() => {
+        fake.state = "closed";
+        fake.release();
+      }, Math.floor(random() * 50));
+    };
+    const failFake = (fake: Fake) => {
+      if (fake.state === "closed") return;
+      fake.state = "closed";
+      fake.release();
+    };
+    const open = (nodeId: string, racing: boolean): Fake => {
+      const fake: Fake = { id: `s${++next}`, nodeId, state: "open", release: () => {} };
+      sockets.set(fake.id, fake);
+      fake.release = gov.acquireSocket({
+        socketId: fake.id,
+        nodeId,
+        routeKind: random() < 0.5 ? "lan" : "relay",
+        ...(racing ? { racing: true } : {}),
+        close: () => closeFake(fake),
+      }).release;
+      return fake;
+    };
+    const holders = () => {
+      const snapshot = gov.getSnapshot();
+      return [snapshot.homeSocket?.socketId, snapshot.directSocket?.socketId].filter(
+        (id): id is string => id !== undefined,
+      );
+    };
+    const check = () => {
+      const snapshot = gov.getSnapshot();
+      expect(gov.getActiveSocketCount()).toBeLessThanOrEqual(MAX_ACTIVE_MOBILE_SOCKETS + MAX_RACING_MOBILE_SOCKETS);
+      for (const id of [...holders(), snapshot.racingSocket?.socketId].filter((x): x is string => x !== undefined)) {
+        // The governor never counts a socket whose close already finished.
+        expect(sockets.get(id)?.state).not.toBe("closed");
+      }
+    };
+    for (let cycle = 0; cycle < 1_000; cycle++) {
+      if (gov.getSnapshot().homeSocket === null) open("home-node", false);
+      if (gov.getSnapshot().directSocket === null && random() < 0.6) {
+        open(random() < 0.5 ? "m1" : "m2", false);
+      }
+      const snapshot = gov.getSnapshot();
+      const slots = [snapshot.homeSocket, snapshot.directSocket].filter((slot) => slot !== null);
+      const holder = sockets.get(slots[Math.floor(random() * slots.length)]!.socketId)!;
+      const racer = open(holder.nodeId, true);
+      check();
+      const roll = random();
+      let winner: Fake | undefined;
+      if (roll < 0.4) {
+        closeFake(holder);
+        winner = racer;
+      } else if (roll < 0.75) {
+        closeFake(racer);
+        winner = holder;
+      } else if (roll < 0.85) {
+        failFake(racer);
+        winner = holder;
+      } else {
+        // A second resume before the first race ended: the newer racer replaces the older one.
+        const second = open(holder.nodeId, true);
+        check();
+        expect(racer.state).not.toBe("open");
+        if (random() < 0.5) closeFake(holder);
+        else closeFake(second);
+      }
+      const interference = random();
+      if (interference < 0.1) {
+        gov.onAppStateChange("background");
+        vi.advanceTimersByTime(Math.floor(random() * DIRECT_SOCKET_BACKGROUND_CLOSE_MS * 1.2));
+        check();
+        gov.onAppStateChange("active");
+      } else if (interference < 0.15) {
+        gov.focusMachine({ nodeId: random() < 0.5 ? "m1" : "m2", name: "Machine" });
+      }
+      for (let step = 0; step < 3; step++) {
+        vi.advanceTimersByTime(Math.floor(random() * 30));
+        check();
+      }
+      vi.advanceTimersByTime(100);
+      check();
+      const settled = gov.getSnapshot();
+      expect(settled.racingSocket, `cycle ${cycle}`).toBeNull();
+      expect(gov.getActiveSocketCount()).toBeLessThanOrEqual(MAX_ACTIVE_MOBILE_SOCKETS);
+      if (winner !== undefined && winner.state === "open" && interference >= 0.1) {
+        expect(holders(), `cycle ${cycle}`).toContain(winner.id);
+      }
+      // No leak: every socket still open is one the governor holds, and it holds no other.
+      const openIds = [...sockets.values()].filter((fake) => fake.state === "open").map((fake) => fake.id);
+      expect(openIds.sort(), `cycle ${cycle}`).toEqual(holders().sort());
+    }
+    gov.dispose();
+    vi.advanceTimersByTime(100);
+    expect([...sockets.values()].filter((fake) => fake.state !== "closed")).toEqual([]);
+    expect(gov.getActiveSocketCount()).toBe(0);
   });
 });

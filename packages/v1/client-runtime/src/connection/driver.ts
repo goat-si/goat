@@ -66,6 +66,11 @@ export interface RouteConnection {
     ConnectionAttemptError,
     Scope.Scope
   >;
+  /**
+   * Dials a second session on the same route without touching this one, and succeeds once it is
+   * ready. Pen routes offer it for the resume race; the caller's scope owns the new socket.
+   */
+  readonly openReplacement?: Effect.Effect<RouteConnection, ConnectionAttemptError, Scope.Scope>;
 }
 
 export interface EnvironmentConnectionLease extends RouteConnection {
@@ -336,11 +341,12 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
                 onNone: () => Effect.fail(new ConnectionBlockedError({ reason: "unsupported", detail: "Pen connections are unavailable on this client." })),
                 onSome: (gateway) => {
                   const target = route.target as import("./model.ts").Goat2PenConnectionTarget;
-                  const connect = (connection: PreparedConnection, recordIdentity = true) => {
-                    const session = makeGoat2RpcSession(connection, gateway.open(target), { recordIdentity });
+                  const connect = (connection: PreparedConnection, recordIdentity = true, replacement = false) => {
+                    const socket = replacement ? gateway.open(target, { replacement: true }) : gateway.open(target);
+                    const session = makeGoat2RpcSession(connection, socket, { recordIdentity });
                     return Option.isSome(penIdentity) ? session.pipe(Effect.provideService(Goat2MachineIdentity, penIdentity.value)) : session;
                   };
-                  return Effect.succeed({ connect, openProbe: (connection: PreparedConnection) => connect(connection, false).pipe(
+                  return Effect.succeed({ connect, connectReplacement: (connection: PreparedConnection) => connect(connection, true, true), openProbe: (connection: PreparedConnection) => connect(connection, false).pipe(
                     Effect.match({ onFailure: (error) => ({ probe: Effect.fail(error), drainIo: Effect.void }), onSuccess: (session) => ({ probe: session.probe, drainIo: Effect.void }) }),
                   ) });
                 },
@@ -366,7 +372,7 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
                 ? withSshConnectionTiming("ready")(effect)
                 : effect,
           );
-          const openProbeSocket = Effect.gen(function* () {
+          const openProbeSocketFor = (session: RpcSession.RpcSession) => Effect.gen(function* () {
             let fresh = prepared;
             if (route.target._tag === "Goat2PenConnectionTarget") {
               // Pen authenticates the remote node while opening the stream.
@@ -424,7 +430,22 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
               config.environment.capabilities.connectionProbe === true,
             );
           });
-          return { prepared, session, openProbeSocket } satisfies RouteConnection;
+          const connectReplacement = "connectReplacement" in routeSessions ? routeSessions.connectReplacement : undefined;
+          const routeConnectionFor = (session: RpcSession.RpcSession): RouteConnection => ({
+            prepared,
+            session,
+            openProbeSocket: openProbeSocketFor(session),
+            ...(connectReplacement === undefined
+              ? {}
+              : {
+                  openReplacement: Effect.gen(function* () {
+                    const next = yield* connectReplacement(prepared);
+                    yield* next.ready;
+                    return routeConnectionFor(next);
+                  }),
+                }),
+          });
+          return routeConnectionFor(session);
         },
         (effect, route) =>
           route.target._tag === "SshConnectionTarget"

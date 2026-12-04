@@ -35,6 +35,7 @@ import { flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
+import { resetPenHttpAfterResume } from "./penHttpTunnel";
 
 export interface MobilePenSocketTarget {
   readonly nodeId: string;
@@ -47,6 +48,8 @@ export interface CreateMobilePenSocketOptions {
   readonly capEnabled?: boolean;
   readonly governor?: MobileSocketGovernor;
   readonly loadNoiseKey?: (phoneKeyRef: string) => Promise<string>;
+  /** A resume-race replacement: the governor lets it wait beside the resumed socket. */
+  readonly racing?: boolean;
 }
 
 /**
@@ -78,6 +81,7 @@ export function createMobilePenSocket(
     noisePub: target.noisePub,
     relays: [...target.relays],
     ...(governor !== undefined ? { governor } : {}),
+    ...(options.racing === true ? { racing: true } : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
   });
 }
@@ -144,6 +148,8 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         const type = state.isConnected === true ? state.type : undefined;
         if (previous !== undefined && type !== undefined && type !== previous) {
           resetPenSocketBackoffOnNetworkChange();
+          // Tunnel streams opened on the old path are dead on the new one.
+          resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
           if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
             mobileSocketGovernor.onNetworkPathChanged();
           }
@@ -199,6 +205,10 @@ const layerWakeups = Wakeups.layer({
                   Date.now(),
                   foregroundHandoff || isForegroundHandoffActive(),
                 );
+                if (wakeup === "application-active-long" && backgroundedAtMs !== null) {
+                  // Streams open across a long suspension are usually dead; retry them now.
+                  resetPenHttpAfterResume({ startedBeforeMs: backgroundedAtMs });
+                }
                 if (wakeup !== null) Queue.offerUnsafe(queue, wakeup);
                 backgroundedAtMs = null;
                 foregroundHandoff = false;
@@ -226,7 +236,8 @@ const layerCapabilities = Layer.effectContext(
     ).pipe(
       Context.add(Goat2MachineIdentity, mobileGoat2MachineIdentity),
       Context.add(ClientCapabilities.Goat2PenSocket, {
-        open: (target) => createMobilePenSocket(target),
+        open: (target, options) =>
+          createMobilePenSocket(target, options?.replacement === true ? { racing: true } : {}),
       }),
       Context.add(
         ClientCapabilities.PrimaryEnvironmentAuth,

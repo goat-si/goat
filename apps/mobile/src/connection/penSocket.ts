@@ -31,6 +31,8 @@ export interface PenSocketOptions {
   role?: MobileSocketRole;
   routeKind?: MobileSocketRouteKind;
   purpose?: PenModule.SocketPurpose;
+  /** Dialed beside a resumed socket for the same machine (resume race); see the governor. */
+  racing?: boolean;
 }
 
 let nextRequest = 0;
@@ -132,6 +134,7 @@ export class PenSocket implements Socket.WebSocketLike {
         nodeId: options.nodeId,
         ...(options.role !== undefined ? { role: options.role } : {}),
         routeKind: options.routeKind ?? "relay",
+        ...(options.racing === true ? { racing: true } : {}),
         close: () => {
           this.close(1000, "governor-evicted");
         },

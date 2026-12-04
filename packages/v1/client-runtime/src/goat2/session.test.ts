@@ -1377,3 +1377,62 @@ it("gates mobile computer-use subscription and host memory RPCs on phone_hello c
   );
   expect(enabledHost.sent.some((f) => f.type === "memory_list_files")).toBe(true);
 });
+
+it("probes with a round trip: the host's answer passes, a silently dead socket never does", async () => {
+  const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+  const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
+  // A host with a status feed answers host_status; the probe unsubscribes after it.
+  const live = makeHostDouble({ subscriptions: { subscribe_host_status: [{ type: "host_status", remoteMarkRead: true } as never] } });
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, live.socket, { recordIdentity: false });
+    yield* session.probe;
+  })));
+  const probeSub = live.sent.find((frame) => frame.type === "subscribe_host_status");
+  expect(probeSub).toBeDefined();
+  expect(live.sent).toContainEqual({ type: "unsubscribe", subId: (probeSub as { subId: string }).subId });
+
+  // The OS killed the socket in background: it still reports open, but nothing reaches the host.
+  const host = makeHostDouble();
+  let dead = false;
+  const socket = {
+    get readyState() { return host.socket.readyState; },
+    addEventListener: host.socket.addEventListener.bind(host.socket),
+    removeEventListener: host.socket.removeEventListener.bind(host.socket),
+    close: host.socket.close.bind(host.socket),
+    send: (data: string | Uint8Array) => { if (!dead) host.socket.send(data as never); },
+  } as typeof host.socket;
+  const outcome = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, socket, { recordIdentity: false });
+    yield* session.probe;
+    dead = true;
+    return yield* session.probe.pipe(Effect.timeoutOption("200 millis"));
+  })));
+  expect(outcome._tag).toBe("None");
+});
+
+it("closes the wire when a probe cannot be sent on a socket that still reports open", async () => {
+  const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+  const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
+  const host = makeHostDouble();
+  let broken = false;
+  const socket = {
+    get readyState() { return host.socket.readyState; },
+    addEventListener: host.socket.addEventListener.bind(host.socket),
+    removeEventListener: host.socket.removeEventListener.bind(host.socket),
+    close: host.socket.close.bind(host.socket),
+    send: (data: string | Uint8Array) => {
+      if (broken) throw new Error("send failed");
+      host.socket.send(data as never);
+    },
+  } as typeof host.socket;
+  const closed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, socket, { recordIdentity: false });
+    yield* session.probe;
+    broken = true;
+    yield* Effect.flip(session.probe);
+    // Without this the dead socket would stay until the 90 s silence watchdog.
+    return yield* Effect.flip(session.closed).pipe(Effect.timeoutOption("100 millis"));
+  })));
+  expect(closed._tag).toBe("Some");
+  expect(host.socket.readyState).toBe(3);
+});

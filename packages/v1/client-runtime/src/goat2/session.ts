@@ -1041,7 +1041,8 @@ export const makeGoat2RpcSession = (
             ),
           ),
         ),
-      // M-A P3 item 5: replace this with a cheap host probe when available.
+      // A real round trip (GOAT 1 probed with an RPC too): a socket the OS killed while the app
+      // was in background still reports open here and only a reply proves the host hears it.
       probe: ready.pipe(
         Effect.andThen(
           Effect.suspend(() => {
@@ -1056,7 +1057,7 @@ export const makeGoat2RpcSession = (
                 }),
               );
             }
-            return Effect.void;
+            return wire.probe.pipe(Effect.mapError(mapError));
           }),
         ),
       ),

@@ -17,6 +17,11 @@ export {
 };
 
 export const MAX_ACTIVE_MOBILE_SOCKETS = 2;
+/**
+ * Extra sockets a resume race may hold on top of {@link MAX_ACTIVE_MOBILE_SOCKETS}: one
+ * replacement dialed beside a resumed socket that has not answered yet. Never more.
+ */
+export const MAX_RACING_MOBILE_SOCKETS = 1;
 export const DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS = 60_000;
 export const DIRECT_SOCKET_LAN_IDLE_CLOSE_MS = 300_000;
 export const DIRECT_SOCKET_SWITCH_GRACE_MS = 15_000;
@@ -57,6 +62,12 @@ export interface AcquireMobileSocketInput {
   readonly role?: MobileSocketRole;
   readonly routeKind: MobileSocketRouteKind;
   readonly close: () => void;
+  /**
+   * The socket races the slot's current socket for the same machine (resume race). It does not
+   * evict that socket: it waits beside it and takes the slot when that socket releases it. A new
+   * racer closes an older one, so at most {@link MAX_RACING_MOBILE_SOCKETS} exists.
+   */
+  readonly racing?: boolean;
 }
 
 export interface MobileSocketLease {
@@ -90,6 +101,12 @@ export interface MobileSocketGovernorSnapshot {
   readonly activeSocketCount: number;
   readonly homeSocket: { readonly socketId: string; readonly nodeId: string; readonly routeKind: MobileSocketRouteKind } | null;
   readonly directSocket: { readonly socketId: string; readonly nodeId: string; readonly routeKind: MobileSocketRouteKind } | null;
+  readonly racingSocket: {
+    readonly slot: MobileSocketRole;
+    readonly socketId: string;
+    readonly nodeId: string;
+    readonly routeKind: MobileSocketRouteKind;
+  } | null;
   readonly appState: MobileAppForegroundState;
 }
 
@@ -144,6 +161,7 @@ export function createMobileSocketGovernor(
 
   let homeSlot: ActiveSlotEntry | null = null;
   let directSlot: ActiveSlotEntry | null = null;
+  let racer: ActiveSlotEntry | null = null;
   let directCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let directTimerReason: "idle" | "switch-grace" | "background" | null = null;
   let directLastActivityAtMs = 0;
@@ -157,10 +175,23 @@ export function createMobileSocketGovernor(
     directTimerReason = null;
   };
 
+  const closeRacer = (slot?: MobileSocketRole) => {
+    const entry = racer;
+    if (entry === null || (slot !== undefined && entry.slot !== slot)) return;
+    racer = null;
+    try {
+      entry.close();
+    } catch {
+      // Best-effort teardown.
+    }
+  };
+
   const closeSlot = (
     slot: MobileSocketRole,
     reason: "replaced" | "idle" | "switch-grace" | "background",
   ) => {
+    // Whatever closes a slot's socket also ends a race for that slot.
+    closeRacer(slot);
     const entry = slot === "home" ? homeSlot : directSlot;
     if (entry === null) return;
     if (slot === "home") {
@@ -221,6 +252,19 @@ export function createMobileSocketGovernor(
     scheduleDirectClose(idleCloseMsForRoute(directSlot.routeKind), "idle");
   };
 
+  /** The slot's socket released it on its own close: a waiting racer for that slot takes it. */
+  const promoteRacer = (slot: MobileSocketRole) => {
+    const entry = racer;
+    if (entry === null || entry.slot !== slot) return;
+    racer = null;
+    if (slot === "home") {
+      homeSlot = entry;
+    } else {
+      directSlot = entry;
+      armDirectIdleTimer();
+    }
+  };
+
   const emitInterest = (machine: GovernedMachineRef, level: MobileMachineInterestLevel) => {
     hooks.onMachineInterest?.(machine, level);
   };
@@ -259,7 +303,22 @@ export function createMobileSocketGovernor(
 
     acquireSocket: (input) => {
       const slot = resolveSlot(input.nodeId, input.role);
-      if (slot === "home") {
+      const holder = slot === "home" ? homeSlot : directSlot;
+      if (
+        input.racing === true &&
+        holder !== null &&
+        holder.socketId !== input.socketId &&
+        holder.nodeId === input.nodeId
+      ) {
+        if (racer !== null && racer.socketId !== input.socketId) closeRacer();
+        racer = {
+          slot,
+          socketId: input.socketId,
+          nodeId: input.nodeId,
+          routeKind: input.routeKind,
+          close: input.close,
+        };
+      } else if (slot === "home") {
         if (
           directSlot !== null &&
           directSlot.nodeId === input.nodeId &&
@@ -314,13 +373,19 @@ export function createMobileSocketGovernor(
       };
 
       const release = () => {
+        if (racer !== null && racer.socketId === input.socketId) {
+          racer = null;
+          return;
+        }
         if (slot === "home") {
           if (homeSlot !== null && homeSlot.socketId === input.socketId) {
             homeSlot = null;
+            promoteRacer("home");
           }
         } else if (directSlot !== null && directSlot.socketId === input.socketId) {
           clearDirectTimer();
           directSlot = null;
+          promoteRacer("direct");
         }
       };
 
@@ -431,7 +496,8 @@ export function createMobileSocketGovernor(
       }
     },
 
-    getActiveSocketCount: () => (homeSlot !== null ? 1 : 0) + (directSlot !== null ? 1 : 0),
+    getActiveSocketCount: () =>
+      (homeSlot !== null ? 1 : 0) + (directSlot !== null ? 1 : 0) + (racer !== null ? 1 : 0),
 
     getActiveNodeIds: () => {
       const ids: Array<string> = [];
@@ -446,7 +512,8 @@ export function createMobileSocketGovernor(
       homeNodeId,
       focusedNodeId: focusedMachine?.nodeId ?? null,
       visibleNodeIds: Array.from(visibleMachines.keys()),
-      activeSocketCount: (homeSlot !== null ? 1 : 0) + (directSlot !== null ? 1 : 0),
+      activeSocketCount:
+        (homeSlot !== null ? 1 : 0) + (directSlot !== null ? 1 : 0) + (racer !== null ? 1 : 0),
       homeSocket:
         homeSlot !== null
           ? { socketId: homeSlot.socketId, nodeId: homeSlot.nodeId, routeKind: homeSlot.routeKind }
@@ -459,11 +526,21 @@ export function createMobileSocketGovernor(
               routeKind: directSlot.routeKind,
             }
           : null,
+      racingSocket:
+        racer !== null
+          ? {
+              slot: racer.slot,
+              socketId: racer.socketId,
+              nodeId: racer.nodeId,
+              routeKind: racer.routeKind,
+            }
+          : null,
       appState,
     }),
 
     dispose: () => {
       clearDirectTimer();
+      closeRacer();
       closeSlot("direct", "replaced");
       closeSlot("home", "replaced");
       visibleMachines.clear();
