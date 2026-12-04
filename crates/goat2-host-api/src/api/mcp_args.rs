@@ -215,7 +215,11 @@ pub struct ThreadLaunchArgs {
     pub client_request_id: Option<String>,
     /// What this work is for (S1b): `coding` or `general`. Only a bot's thread may set it; the
     /// host records it as the new thread's `ThreadCard.botWorkKind`.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
     pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
 }
 
@@ -252,7 +256,11 @@ pub struct TaskCreateArgs {
     pub machine: Option<goat2_contracts::MachineRef>,
     /// What this work is for (S1b): `coding` or `general`. Only a bot's thread may set it; the
     /// host records it as the new thread's `ThreadCard.botWorkKind`.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
     pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
 }
 

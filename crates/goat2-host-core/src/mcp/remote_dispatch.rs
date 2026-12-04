@@ -1747,7 +1747,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             Some(WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. })
         );
     let bot_work_kind = match crate::core::commands::bot_work_kind_for(
-        caller_card.as_ref(),
+        caller_card
+            .as_ref()
+            .is_some_and(|card| crate::core::commands::is_bot_work_caller(host, card)),
         args.bot_work_kind,
         launches_worktree,
     ) {
@@ -2185,7 +2187,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             }
         }
         let bot_work_kind = match crate::core::commands::bot_work_kind_for(
-            Some(&caller_card),
+            crate::core::commands::is_bot_work_caller(host, &caller_card),
             args.bot_work_kind,
             args.isolation == Some(ThreadStartMcpIsolation::Worktree),
         ) {
@@ -5226,6 +5228,12 @@ async fn handle_remote_launch(
         report_delivery,
     ))
     .unwrap_or_default();
+    // S1b: a key reused with another kind is a mismatch. Added only when set, so the receipts of
+    // launches without a kind (and of older origins) keep matching.
+    let fingerprint = match incoming_bot_work_kind {
+        Some(kind) => format!("{fingerprint}|botWorkKind={}", json!(kind)),
+        None => fingerprint,
+    };
 
     /// RAII guard that removes a keyed launch from `in_flight_launches` even if its detached task
     /// exits unexpectedly (P1-NEW-1).

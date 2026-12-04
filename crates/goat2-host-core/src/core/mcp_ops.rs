@@ -4230,7 +4230,9 @@ impl McpHost for Host {
         // A continued round keeps the kind its child recorded when it was created.
         let caller_card = self.inner.store.card(&caller.thread_id);
         let bot_work_kind = match crate::core::commands::bot_work_kind_for(
-            caller_card.as_ref(),
+            caller_card
+                .as_ref()
+                .is_some_and(|card| crate::core::commands::is_bot_work_caller(self, card)),
             args.bot_work_kind,
             args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree),
         ) {

@@ -83,8 +83,8 @@ pub struct ThreadStartMcpInput {
     #[ts(optional)]
     #[schemars(with = "crate::subscribe::ClosedMachineRef")]
     pub machine: Option<crate::MachineRef>,
-    /// What this work is for ([crate::BotWorkKind]); only a bot's thread (a card with `botId`)
-    /// may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
+    /// What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or
+    /// a thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
     /// host records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else
     /// general) and nothing for other callers. Null is invalid.
     #[serde(
@@ -1094,8 +1094,8 @@ pub struct ThreadLaunchMcpInput {
     #[ts(optional)]
     #[schemars(with = "KeyedClientRequestId")]
     pub client_request_id: Option<KeyedClientRequestId>,
-    /// What this work is for ([crate::BotWorkKind]); only a bot's thread (a card with `botId`)
-    /// may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
+    /// What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or
+    /// a thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
     /// host records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else
     /// general) and nothing for other callers. Null is invalid.
     #[serde(

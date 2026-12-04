@@ -1,26 +1,32 @@
 //! S1b: the host records `botWorkKind` on threads a bot's thread starts (`thread.start`,
-//! `task.create`, `thread.launch`, a peer's `launch_thread`), refuses it from other callers,
-//! and leaves people's threads unclassified.
+//! `task.create`, `thread.launch`, a peer's `launch_thread`), refuses it from other callers
+//! (also a person's thread that carries a `botId`), and leaves people's threads unclassified.
 use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, BotWorkKind, BotWorkKindKnown, ClientFrame, MachineRef, ModelSelection,
+    BotFace, BotId, BotWorkKind, BotWorkKindKnown, ClientFrame, MachineRef, ModelSelection,
     ProviderProbeResult, RunId, RuntimeMode, ServerProviderAuth, ServerProviderAuthStatus,
     ServerProviderModel, ServerProviderState, ThreadCard, ThreadId, ThreadKind,
 };
 
 use crate::api::{
-    Caller, McpHost, SurfaceResult, TaskCreateArgs, ThreadLaunchArgs, ThreadStartMcpInput, WsHost,
-    thread_start_input,
+    Caller, McpHost, ReportDeliveryMode, SurfaceResult, TaskCreateArgs, ThreadLaunchArgs,
+    ThreadStartMcpInput, WsHost, thread_start_input,
 };
 use crate::core::commands::{
     BOT_WORK_KIND_NOT_A_BOT, NewThread, bot_work_kind_for, create_thread, engine_config,
+    is_bot_work_caller,
 };
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::mcp::remote_dispatch::{
+    OpenedPeerStream, PeerDialer, PeerRpcBody, PeerRpcRequest, RemoteDialError, RemoteWorkKind,
+    handle_peer_rpc,
+};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
+use crate::ws::peer::Peer;
 
 const MODEL: &str = "gpt-6.1-terra";
 
@@ -106,20 +112,58 @@ async fn make_host() -> (Host, tempfile::TempDir) {
     (host, dir)
 }
 
-/// A calling thread with an active run: a bot's own conversation (`botId` set) or a person's.
-fn caller(host: &Host, dir: &std::path::Path, name: &str, bot: bool) -> Caller {
-    let kind = if bot {
-        ThreadKind::Bot
-    } else {
-        ThreadKind::User
-    };
+/// Makes `thread` an MCP caller with an active run.
+fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
+    let run = RunId::new(format!("run-{thread}"));
+    host.inner.runtime.lock().unwrap().insert(
+        thread.clone(),
+        crate::core::Runtime {
+            active_run: Some(run.clone()),
+            session_alive: true,
+            process_generation: 1,
+            ..crate::core::Runtime::default()
+        },
+    );
+    Caller {
+        thread_id: thread.clone(),
+        run_id: run,
+        process_generation: 1,
+        kind,
+    }
+}
+
+/// A registered bot's own session thread, created the way the app creates bots.
+async fn bot_caller(host: &Host, key: &str) -> Caller {
+    let reply = host
+        .command(ClientFrame::CreateBot {
+            req_id: format!("req-{key}"),
+            client_request_id: format!("cid-{key}"),
+            name: format!("Bot {key}"),
+            purpose: "Test helper".into(),
+            face: BotFace {
+                shape: "circle".into(),
+                color: "#225588".into(),
+                goat: false,
+            },
+            model_selection: selection(),
+        })
+        .await
+        .expect("create bot");
+    let bot = host.bot(&reply.bot_id.expect("bot id")).expect("bot");
+    let card = host.inner.store.card(&bot.session_thread_id).unwrap();
+    assert!(is_bot_work_caller(host, &card));
+    active(host, &bot.session_thread_id, ThreadKind::Bot)
+}
+
+/// A person's thread; with `bot_id` as a person's `start_thread` may set it on a user thread.
+fn person_caller(host: &Host, dir: &std::path::Path, name: &str, bot_id: bool) -> Caller {
     let card = create_thread(
         host,
         Some(ThreadId::new(name)),
         NewThread {
-            kind: kind.clone(),
+            kind: ThreadKind::User,
             title: name.into(),
-            bot_id: bot.then(|| BotId::new("bot-1")),
+            bot_id: bot_id.then(|| BotId::new("bot-1")),
             parent: None,
             launched_by: None,
             bot_work_kind: None,
@@ -133,26 +177,11 @@ fn caller(host: &Host, dir: &std::path::Path, name: &str, bot: bool) -> Caller {
         },
     )
     .unwrap();
-    assert_eq!(
-        card.bot_work_kind, None,
-        "a caller's own card is unclassified"
+    assert!(
+        !is_bot_work_caller(host, &card),
+        "a card's botId alone is not a bot's thread"
     );
-    let run = RunId::new(format!("run-{name}"));
-    host.inner.runtime.lock().unwrap().insert(
-        card.id.clone(),
-        crate::core::Runtime {
-            active_run: Some(run.clone()),
-            session_alive: true,
-            process_generation: 1,
-            ..crate::core::Runtime::default()
-        },
-    );
-    Caller {
-        thread_id: card.id,
-        run_id: run,
-        process_generation: 1,
-        kind,
-    }
+    active(host, &card.id, ThreadKind::User)
 }
 
 fn started_card(host: &Host, result: &SurfaceResult) -> ThreadCard {
@@ -206,42 +235,28 @@ fn launch(title: &str, cwd: &std::path::Path, kind: Option<BotWorkKindKnown>) ->
 
 #[test]
 fn the_rule_takes_a_bots_kind_else_its_workspace_and_refuses_other_callers() {
-    let bot: ThreadCard = serde_json::from_value({
-        let mut card: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
-        ))
-        .unwrap();
-        card["botId"] = "bot-1".into();
-        card
-    })
-    .unwrap();
-    let mut person = bot.clone();
-    person.bot_id = None;
     let (coding, general) = (BotWorkKindKnown::Coding, BotWorkKindKnown::General);
     for worktree in [false, true] {
         assert_eq!(
-            bot_work_kind_for(Some(&bot), Some(coding), worktree),
+            bot_work_kind_for(true, Some(coding), worktree),
             Ok(Some(BotWorkKind::Coding))
         );
         assert_eq!(
-            bot_work_kind_for(Some(&bot), Some(general), worktree),
+            bot_work_kind_for(true, Some(general), worktree),
             Ok(Some(BotWorkKind::General))
         );
-        assert_eq!(bot_work_kind_for(Some(&person), None, worktree), Ok(None));
-        assert_eq!(bot_work_kind_for(None, None, worktree), Ok(None));
-        for caller in [Some(&person), None] {
-            assert_eq!(
-                bot_work_kind_for(caller, Some(coding), worktree),
-                Err(BOT_WORK_KIND_NOT_A_BOT)
-            );
-        }
+        assert_eq!(bot_work_kind_for(false, None, worktree), Ok(None));
+        assert_eq!(
+            bot_work_kind_for(false, Some(coding), worktree),
+            Err(BOT_WORK_KIND_NOT_A_BOT)
+        );
     }
     assert_eq!(
-        bot_work_kind_for(Some(&bot), None, true),
+        bot_work_kind_for(true, None, true),
         Ok(Some(BotWorkKind::Coding))
     );
     assert_eq!(
-        bot_work_kind_for(Some(&bot), None, false),
+        bot_work_kind_for(true, None, false),
         Ok(Some(BotWorkKind::General))
     );
 }
@@ -249,15 +264,16 @@ fn the_rule_takes_a_bots_kind_else_its_workspace_and_refuses_other_callers() {
 #[tokio::test]
 async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() {
     let (host, dir) = make_host().await;
-    let bot = caller(&host, dir.path(), "bot-main", true);
-    let person = caller(&host, dir.path(), "person-main", false);
+    let bot = bot_caller(&host, "start").await;
+    let person = person_caller(&host, dir.path(), "person-main", false);
+    let posing = person_caller(&host, dir.path(), "person-with-bot-id", true);
 
     let coding = host
         .thread_start(&bot, start("fix the bug", Some(BotWorkKindKnown::Coding)))
         .await;
     let card = started_card(&host, &coding);
     assert_eq!(card.bot_work_kind, Some(BotWorkKind::Coding));
-    assert_eq!(card.bot_id, Some(BotId::new("bot-1")));
+    assert!(card.bot_id.is_some(), "a bot's worker keeps its bot");
 
     // A bot that names no kind, in the shared folder: GOAT 1's rule records general.
     let unnamed = host
@@ -296,27 +312,31 @@ async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() 
         Some(BotWorkKind::General)
     );
 
-    // A person's thread: no kind recorded; naming one is refused and starts nothing.
-    let plain = host.thread_start(&person, start("plain child", None)).await;
-    assert_eq!(started_card(&host, &plain).bot_work_kind, None);
-    let before = host.inner.store.cards().len();
-    refused_invalid(
-        &host
-            .thread_start(&person, start("sneaky", Some(BotWorkKindKnown::Coding)))
-            .await,
-    );
-    assert_eq!(
-        host.inner.store.cards().len(),
-        before,
-        "a refused start creates no thread"
-    );
+    // A person's thread, also one carrying a botId: nothing recorded; naming a kind is refused
+    // and starts nothing.
+    for (who, caller) in [("person", &person), ("botId", &posing)] {
+        let plain = host.thread_start(caller, start("plain child", None)).await;
+        assert_eq!(started_card(&host, &plain).bot_work_kind, None, "{who}");
+        let before = host.inner.store.cards().len();
+        refused_invalid(
+            &host
+                .thread_start(caller, start("sneaky", Some(BotWorkKindKnown::Coding)))
+                .await,
+        );
+        assert_eq!(
+            host.inner.store.cards().len(),
+            before,
+            "{who}: a refused start creates no thread"
+        );
+    }
 }
 
 #[tokio::test]
 async fn thread_launch_records_a_bots_kind_and_refuses_a_persons() {
     let (host, dir) = make_host().await;
-    let bot = caller(&host, dir.path(), "bot-main", true);
-    let person = caller(&host, dir.path(), "person-main", false);
+    let bot = bot_caller(&host, "launch").await;
+    let person = person_caller(&host, dir.path(), "person-main", false);
+    let posing = person_caller(&host, dir.path(), "person-with-bot-id", true);
 
     let coding = host
         .thread_launch(
@@ -336,35 +356,82 @@ async fn thread_launch_records_a_bots_kind_and_refuses_a_persons() {
         Some(BotWorkKind::General)
     );
 
-    let plain = host
-        .thread_launch(&person, launch("Mine", dir.path(), None))
+    // A thread a bot launched is bot work: what it launches is classified the same way.
+    let launched = active(&host, &card.id, ThreadKind::User);
+    let nested = host
+        .thread_launch(
+            &launched,
+            launch("Nested", dir.path(), Some(BotWorkKindKnown::Coding)),
+        )
         .await;
-    assert_eq!(started_card(&host, &plain).bot_work_kind, None);
-    let before = host.inner.store.cards().len();
-    refused_invalid(
-        &host
-            .thread_launch(
-                &person,
-                launch("Sneaky", dir.path(), Some(BotWorkKindKnown::Coding)),
-            )
-            .await,
-    );
     assert_eq!(
-        host.inner.store.cards().len(),
-        before,
-        "a refused launch creates no thread"
+        started_card(&host, &nested).bot_work_kind,
+        Some(BotWorkKind::Coding)
     );
+    let nested = host
+        .thread_launch(&launched, launch("Nested 2", dir.path(), None))
+        .await;
+    assert_eq!(
+        started_card(&host, &nested).bot_work_kind,
+        Some(BotWorkKind::General)
+    );
+
+    for (who, caller) in [("person", &person), ("botId", &posing)] {
+        let plain = host
+            .thread_launch(caller, launch("Mine", dir.path(), None))
+            .await;
+        assert_eq!(started_card(&host, &plain).bot_work_kind, None, "{who}");
+        let before = host.inner.store.cards().len();
+        refused_invalid(
+            &host
+                .thread_launch(
+                    caller,
+                    launch("Sneaky", dir.path(), Some(BotWorkKindKnown::Coding)),
+                )
+                .await,
+        );
+        assert_eq!(
+            host.inner.store.cards().len(),
+            before,
+            "{who}: a refused launch creates no thread"
+        );
+    }
+}
+
+fn peer_launch(
+    dir: &std::path::Path,
+    n: &str,
+    key: Option<&str>,
+    kind: Option<BotWorkKindKnown>,
+) -> PeerRpcRequest {
+    PeerRpcRequest {
+        req_id: format!("rpc-{n}"),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: ThreadId::new("thr_origin_bot"),
+            caller_runtime_mode: RuntimeMode::FullAccess,
+            correlation_id: format!("corr-{n}"),
+            work_kind: RemoteWorkKind::Launch,
+            title: format!("Remote work {n}"),
+            project_id: None,
+            cwd: Some(dir.display().to_string()),
+            scratch: None,
+            model_selection: Some(selection()),
+            fallback_model_selection: None,
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::None,
+            client_request_id: key.map(str::to_owned),
+            caller_thread_title: None,
+            launched_by: None,
+            bot_work_kind: kind,
+        },
+    }
 }
 
 #[tokio::test]
-async fn a_peers_launch_records_the_kind_its_origin_sent() {
-    use crate::api::ReportDeliveryMode;
-    use crate::mcp::remote_dispatch::{
-        OpenedPeerStream, PeerDialer, PeerRpcBody, PeerRpcRequest, RemoteDialError, RemoteWorkKind,
-        handle_peer_rpc,
-    };
-    use crate::ws::peer::Peer;
-
+async fn a_peers_launch_records_the_kind_its_origin_sent_and_a_key_binds_it() {
     let (host, dir) = make_host().await;
     struct BoundPeer;
     #[async_trait::async_trait]
@@ -393,30 +460,7 @@ async fn a_peers_launch_records_the_kind_its_origin_sent() {
         let reply = handle_peer_rpc(
             &host,
             &peer,
-            PeerRpcRequest {
-                req_id: format!("rpc-{n}"),
-                body: PeerRpcBody::LaunchThread {
-                    caller_thread_id: ThreadId::new("thr_origin_bot"),
-                    caller_runtime_mode: RuntimeMode::FullAccess,
-                    correlation_id: format!("corr-{n}"),
-                    work_kind: RemoteWorkKind::Launch,
-                    title: format!("Remote work {n}"),
-                    project_id: None,
-                    cwd: Some(dir.path().display().to_string()),
-                    scratch: None,
-                    model_selection: Some(selection()),
-                    fallback_model_selection: None,
-                    runtime_mode: Some(RuntimeMode::FullAccess),
-                    workspace_strategy: None,
-                    message: None,
-                    notify_on_completion: false,
-                    report_delivery: ReportDeliveryMode::None,
-                    client_request_id: None,
-                    caller_thread_title: None,
-                    launched_by: None,
-                    bot_work_kind: kind,
-                },
-            },
+            peer_launch(dir.path(), &n.to_string(), None, kind),
         )
         .await;
         assert!(reply.ok, "{reply:?}");
@@ -425,16 +469,32 @@ async fn a_peers_launch_records_the_kind_its_origin_sent() {
             .as_ref()
             .and_then(|v| v["threadId"].as_str())
             .unwrap();
-        kinds.push(
-            host.inner
-                .store
-                .card(&ThreadId::new(id))
-                .unwrap()
-                .bot_work_kind,
-        );
+        let card = host.inner.store.card(&ThreadId::new(id)).unwrap();
+        // A kind the origin recorded makes the new thread bot work for what it starts in turn.
+        assert_eq!(is_bot_work_caller(&host, &card), kind.is_some());
+        kinds.push(card.bot_work_kind);
     }
     assert_eq!(
         kinds,
         [Some(BotWorkKind::Coding), Some(BotWorkKind::General), None]
     );
+
+    // A key reused with the same kind replays; with another kind (or none) it is a mismatch.
+    let keyed = |kind| peer_launch(dir.path(), "keyed", Some("key-1"), kind);
+    let first = handle_peer_rpc(&host, &peer, keyed(Some(BotWorkKindKnown::Coding))).await;
+    assert!(first.ok, "{first:?}");
+    let replay = handle_peer_rpc(&host, &peer, keyed(Some(BotWorkKindKnown::Coding))).await;
+    assert!(replay.ok, "{replay:?}");
+    assert_eq!(
+        replay.value.as_ref().unwrap()["threadId"],
+        first.value.as_ref().unwrap()["threadId"]
+    );
+    for other in [Some(BotWorkKindKnown::General), None] {
+        let reply = handle_peer_rpc(&host, &peer, keyed(other)).await;
+        assert!(!reply.ok, "{other:?}: {reply:?}");
+        assert!(
+            format!("{reply:?}").contains("idempotency_mismatch"),
+            "{reply:?}"
+        );
+    }
 }

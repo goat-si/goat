@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    BotId, BotWorkKind, BotWorkKindKnown, ClientFrame, InputMode, InputSource, LaunchLineage,
+    BotWorkKind, BotWorkKindKnown, ClientFrame, InputMode, InputSource, LaunchLineage,
     LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, ModelSelection, NotifyKind,
     ProjectText, RequestKind, RunId, RuntimeMode, ThreadId, ThreadKind, UserNotified,
 };
@@ -3829,38 +3829,51 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     peer_a.host.shutdown().await;
 }
 
-/// A thread of bot `bot-1` (a card with `botId`) with an active run, as a bot's caller.
+/// A registered bot's own session thread (created as the app creates bots) with an active run.
 async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller {
-    let tid = host
-        .command(ClientFrame::StartThread {
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: key.to_owned(),
-            kind: ThreadKind::User,
-            title: Some(key.to_owned()),
-            bot_id: Some(BotId::new("bot-1")),
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
+    let reply = host
+        .command(ClientFrame::CreateBot {
+            req_id: format!("req-bot-{key}"),
+            client_request_id: format!("cid-bot-{key}"),
+            name: format!("Bot {key}"),
+            purpose: "Remote work".into(),
+            face: goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "#225588".into(),
+                goat: false,
+            },
+            model_selection: ModelSelection {
                 instance_id: "codex".into(),
                 model: "gpt-6.1-terra".into(),
                 options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::Auto),
-            cwd: Some("/tmp".into()),
-            text: Some("boot".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
+            },
         })
         .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    assert!(host.store().card(&tid).unwrap().bot_id.is_some());
+        .expect("create bot");
+    let bot_id = reply.bot_id.expect("bot id");
+    let tid = host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| {
+            c.kind == ThreadKind::Bot
+                && c.bot_id.as_ref().map(|b| b.as_str()) == Some(bot_id.as_str())
+        })
+        .expect("bot session thread")
+        .id;
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: format!("req-send-{key}"),
+        client_request_id: format!("cid-send-{key}"),
+        thread_id: tid.clone(),
+        text: "boot".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+    })
+    .await
+    .unwrap();
     wait_for_active_caller(host, fake, &tid).await
 }
 

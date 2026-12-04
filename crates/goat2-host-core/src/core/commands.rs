@@ -1012,22 +1012,28 @@ pub(crate) struct NewThread {
 pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
     "botWorkKind is only for work a bot's thread starts; leave it out";
 
-/// The `botWorkKind` a thread started by `caller_card` records (S1b, owner decision D5). A
-/// caller is a bot's thread when its card has `botId` (the bot's own conversation, its channel
-/// conversations and its workers). For a bot, its explicit kind wins; without one the host
-/// records GOAT 1's rule (goat `apps/server/src/mcp/ThreadLaunchMcpService.ts:400-412`,
+/// Whether `card` is a bot's thread for [bot_work_kind_for] (S1b), from provenance the host
+/// itself recorded: a registered bot's own session thread, or a thread the host stamped with a
+/// `botWorkKind` when a bot's thread started it (here or on a peer that checked its caller). A
+/// card's `botId` alone does not count: a person's `start_thread` may set it on a user thread.
+pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
+    card.bot_work_kind.is_some() || crate::bot::registry::is_bot_thread(host, &card.id)
+}
+
+/// The `botWorkKind` a new thread records (S1b, owner decision D5); `bot_caller` is
+/// [is_bot_work_caller] of the starting thread. For a bot, its explicit kind wins; without one
+/// the host records GOAT 1's rule (goat `apps/server/src/mcp/ThreadLaunchMcpService.ts:400-412`,
 /// `toolkits/ssh/handlers.ts:433-441` @916b5ccc1b2): `coding` when the thread gets its own
 /// worktree (`worktree`, false for Scratch), else `general`. Another caller records nothing,
 /// and naming a kind is refused with [BOT_WORK_KIND_NOT_A_BOT]. Never read from the title or
 /// the provider.
 pub(crate) fn bot_work_kind_for(
-    caller_card: Option<&ThreadCard>,
+    bot_caller: bool,
     requested: Option<goat2_contracts::BotWorkKindKnown>,
     worktree: bool,
 ) -> Result<Option<goat2_contracts::BotWorkKind>, &'static str> {
     use goat2_contracts::BotWorkKind;
-    let bot = caller_card.is_some_and(|card| card.bot_id.is_some());
-    match (bot, requested) {
+    match (bot_caller, requested) {
         (false, Some(_)) => Err(BOT_WORK_KIND_NOT_A_BOT),
         (false, None) => Ok(None),
         (true, Some(kind)) => Ok(Some(kind.into())),

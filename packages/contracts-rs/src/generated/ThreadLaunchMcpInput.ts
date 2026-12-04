@@ -20,8 +20,8 @@ import type { WorkspaceStrategy } from "./WorkspaceStrategy.ts";
  */
 export type ThreadLaunchMcpInput = { title: string, references?: Array<LaunchReference>, projectId?: string, scratch?: boolean, generateTitle?: boolean, modelSelection?: ClosedModelSelection, memoryGrantCeiling?: LaunchMemoryCeiling, permissionProfileCeiling?: LaunchPermissionProfile, goatclawRole?: LaunchGoatclawRole, runtimeMode?: RuntimeModeKnown, interactionMode?: LaunchInteractionMode, workspaceStrategy?: WorkspaceStrategy, message?: string, attachments?: Array<LaunchAttachment>, standingInstructions?: boolean, notifyOnCompletion?: boolean, notifyWebhook?: boolean, notifyTarget?: LaunchNotifyTarget, launchedBy?: LaunchLineage, report?: LaunchReportBinding, providerNotes?: string, placement?: LaunchPlacement, clientRequestId?: string,
 /**
- * What this work is for ([crate::BotWorkKind]); only a bot's thread (a card with `botId`)
- * may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
+ * What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or
+ * a thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
  * host records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else
  * general) and nothing for other callers. Null is invalid.
  */

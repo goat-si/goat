@@ -96,7 +96,8 @@ launchedBy?: LaunchLineage,
 /**
  * What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by
  * the host when the thread is created (`thread.created` `botWorkKind`) and never changed.
- * Set only on threads a bot's thread (a card with `botId`) started or launched: the bot's
+ * Set only on threads a bot's thread started or launched (a registered bot's session thread,
+ * or a thread that itself carries a kind; a card's `botId` alone does not count): the bot's
  * `botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,
  * anything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or
  * unknown on a card created before S1b or relayed from an older host; a client never counts
