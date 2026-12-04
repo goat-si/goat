@@ -1,4 +1,5 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
@@ -61,6 +62,7 @@ import {
 } from "./fleetUpdateRpc.ts";
 
 export type {
+  RemoteSettingsFeedState,
   ComposerSkillCatalogAnswer,
   ComputerUseTargetsAnswer,
   FleetAppOrServerUpdateItem,
@@ -415,8 +417,16 @@ export class HostClient {
     "link_thread_pull_request",
     "unlink_thread_pull_request",
   ]);
+  private static readonly REMOTE_SETTINGS_COMMAND_TYPES = new Set<string>([
+    "update_settings",
+    "refresh_providers",
+    "set_provider_instance",
+    "delete_provider_instance",
+  ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
+  private remoteSettings = false;
+  private remoteSettingsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
@@ -450,6 +460,13 @@ export class HostClient {
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
+  private readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
+    isOpen: () => this.snapshot.connection === "open",
+    capability: () => this.remoteSettingsSupported,
+    send: (frame) => this.send(frame),
+    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+  });
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
   private machineOpenStates = new Map<string, MachineOpenState>();
   private machineOpenGen = new Map<string, number>();
@@ -541,7 +558,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -553,6 +570,17 @@ export class HostClient {
       this.remotePanels = this.remotePanelsSupported === true;
       if (this.remotePanelsSupported !== prevRemotePanelsSupported && this.snapshot.connection === "open") {
         this.syncDeferredRemotePanelWatches();
+      }
+      const prevRemoteSettingsSupported = this.remoteSettingsSupported;
+      this.remoteSettingsSupported =
+        event === "status"
+          ? typed?.remoteSettings === true
+          : event === "error"
+            ? false
+            : null;
+      this.remoteSettings = this.remoteSettingsSupported === true;
+      if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
+        this.remoteSettingsFeeds.onCapabilityChanged();
       }
       this.remoteMarkReadSupported =
         event === "status" ? typed?.remoteMarkRead === true : null;
@@ -823,6 +851,7 @@ export class HostClient {
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
       this.hostStatusFeed.onOpen();
+      this.remoteSettingsFeeds.onOpen();
       this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
@@ -842,6 +871,7 @@ export class HostClient {
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
       this.hostStatusFeed.onClosed();
+      this.remoteSettingsFeeds.onClosed();
       this.machineInterest.onClosed();
       this.resetMachineOpenStates();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
@@ -1104,6 +1134,7 @@ export class HostClient {
       watch.receive(frame);
       return;
     }
+    if (this.remoteSettingsFeeds.handleFrame(frame)) return;
     // A host without the providers module refuses the subscription (error {subId, code: not_available}): tell the
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
@@ -1599,6 +1630,14 @@ export class HostClient {
     return this.remotePanelsOutdatedError(machine);
   }
 
+  private remoteSettingsCapabilityBlock(body: CommandBody): CommandError | null {
+    if (this.remoteSettings) return null;
+    const machine = (body as { machine?: MachineRef }).machine;
+    if (!machine) return null;
+    if (!HostClient.REMOTE_SETTINGS_COMMAND_TYPES.has(body.type)) return null;
+    return remoteSettingsOutdatedError(machine);
+  }
+
   /**
    * A thread-scoped command the host does not forward, for a thread on another machine (REMOTE_THREAD_OPS in
    * @goat2/contracts-rs): refused with its reason before it reaches this host, which does not have the thread and would
@@ -1673,6 +1712,10 @@ export class HostClient {
     const capabilityBlock = this.remotePanelCapabilityBlock(body);
     if (capabilityBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: capabilityBlock });
+    }
+    const remoteSettingsBlock = this.remoteSettingsCapabilityBlock(body);
+    if (remoteSettingsBlock) {
+      return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteSettingsBlock });
     }
     const remoteBlock = this.remoteThreadOpBlock(body);
     if (remoteBlock) {
@@ -2357,6 +2400,24 @@ export class HostClient {
     }
   }
 
+  /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
+  onMachineProvidersRefused(machine: MachineRef, cb: (message: string) => void): () => void {
+    return this.remoteSettingsFeeds.onProvidersRefused(machine, cb);
+  }
+
+  watchMachineProviders(machine: MachineRef, cb: (providers: ServerProviderEntry[]) => void): () => void {
+    return this.remoteSettingsFeeds.watchProviders(machine, cb);
+  }
+
+  watchMachineProviderState(machine: MachineRef, cb: (state: ProviderFeedState) => void): () => void {
+    return this.remoteSettingsFeeds.watchProviderState(machine, cb);
+  }
+
+  /** Per-machine settings feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
+  watchMachineSettings(machine: MachineRef, cb: (state: RemoteSettingsFeedState) => void): () => void {
+    return this.remoteSettingsFeeds.watchSettings(machine, cb);
+  }
+
   /** The host's provider list (providers frame): the latest list now, if any, and every change; resubscribes on reconnect. */
   /** Called when the host refuses the providers subscription (a build without the providers module). */
   onProvidersRefused(cb: (message: string) => void): () => void {
@@ -2545,8 +2606,8 @@ export class HostClient {
     return this.command({ type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response });
   }
   /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
-  updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch): Promise<CommandResult> {
-    return this.command({ type: "update_settings", storageCleanup });
+  updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "update_settings", storageCleanup, ...(machine ? { machine } : {}) });
   }
   /** Update one or more host settings fields via `update_settings` (e.g. `computerUseEnabled`). */
   updateSettings(patch: Omit<CommandBody<"update_settings">, "type">, clientRequestId?: string): Promise<CommandResult> {
@@ -2841,6 +2902,10 @@ export class HostClient {
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
   hasRemotePanelsCapability(): boolean { return this.remotePanels; }
+  /** True when the host advertises machine-scoped remote settings & providers (`host_status.remoteSettings`). */
+  watchRemoteSettingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteSettings"); }
+  /** Returns whether the current host status advertised `remoteSettings: true`. */
+  hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }

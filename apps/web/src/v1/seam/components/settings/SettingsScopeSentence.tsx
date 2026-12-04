@@ -1,4 +1,4 @@
-// Seam for v1 apps/web/src/components/settings/SettingsScopeSentence.tsx (goat 916b5ccc1b2): GOAT 2 has one environment and no project scopes, so there is no scope to describe.
-export function SettingsScopeSentence(_props: Record<string, unknown>): null {
-  return null;
-}
+// Bridge/seam for v1 apps/web/src/components/settings/SettingsScopeSentence.tsx (goat 916b5ccc1b2):
+// renders GOAT 2's machine-scoped SettingsScopeSentence inside <SettingsPageContainer> when
+// host_status.remoteSettings === true and multiple machines exist (or a selected machine disappeared).
+export { SettingsScopeSentence } from "../../../../settings/settingsScope.tsx";

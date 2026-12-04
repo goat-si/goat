@@ -1,11 +1,13 @@
 // Settings › Source Control: live Git service detection (`forge_providers`), host worktree
 // remote-origin toggle (`newWorktreesStartFromOrigin`), and read-only PR panel pointer.
 import { useEffect, useRef, useState } from "react";
-import type { ForgeProviderStatus, HostSettings } from "../host/wire.ts";
+import type { ForgeProviderStatus } from "../host/wire.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_SOURCE_CONTROL_PATH } from "./SettingsMode.tsx";
+import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
+import { SettingsScopeSentence } from "./settingsScope.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -37,14 +39,36 @@ export function SourceControlSettingsMain() {
   const [forgeLoading, setForgeLoading] = useState(true);
   const [forgeError, setForgeError] = useState<string | null>(null);
 
-  const [hostSettings, setHostSettings] = useState<HostSettings | null>(null);
   const [savingOrigin, setSavingOrigin] = useState(false);
   const [originError, setOriginError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const forgeReqSeqRef = useRef(0);
 
+  const {
+    liveSettings: hostSettings,
+    setLiveSettings: setHostSettings,
+    status: settingsStatus,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
+    scopeGeneration,
+    savePatch,
+  } = useScopedHostSettingsFeed({
+    onReset: () => {
+      setSavingOrigin(false);
+      setOriginError(null);
+    },
+    onLiveFrame: () => {
+      setOriginError(null);
+    },
+  });
+  const scopeGenRef = useRef(scopeGeneration);
+  scopeGenRef.current = scopeGeneration;
+  const originSaveSeqRef = useRef(0);
+
   const fetchProviders = () => {
+    if (isRemoteScope) return;
     const seq = ++forgeReqSeqRef.current;
     setForgeLoading(true);
     setForgeError(null);
@@ -66,10 +90,16 @@ export function SourceControlSettingsMain() {
       });
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to live HostSettings and load forge provider discovery from HostClient on mount
+  // oxlint-disable-next-line goat/react-effect-budget -- load forge provider discovery from HostClient on mount for local machine
   useEffect(() => {
     mountedRef.current = true;
-    const stopSettings = client.watchSettings(setHostSettings);
+    if (isRemoteScope) {
+      setForgeLoading(false);
+      setForgeError(null);
+      return () => {
+        mountedRef.current = false;
+      };
+    }
     const seq = ++forgeReqSeqRef.current;
     setForgeLoading(true);
     setForgeError(null);
@@ -91,30 +121,34 @@ export function SourceControlSettingsMain() {
       });
     return () => {
       mountedRef.current = false;
-      stopSettings();
     };
-  }, [client]);
+  }, [client, isRemoteScope]);
 
   const startFromOrigin = hostSettings?.newWorktreesStartFromOrigin ?? true;
-  const hostLive = hostSettings !== null;
+  const hostLive = settingsStatus === "live" && hostSettings !== null;
 
   const handleToggleStartFromOrigin = (next: boolean) => {
     if (!hostLive || savingOrigin) return;
+    const startGen = scopeGenRef.current;
+    const seq = ++originSaveSeqRef.current;
     setSavingOrigin(true);
     setOriginError(null);
-    void client
-      .updateSettings({ newWorktreesStartFromOrigin: next })
+    void savePatch({ newWorktreesStartFromOrigin: next })
       .then((res) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || scopeGenRef.current !== startGen || originSaveSeqRef.current !== seq) {
+          return;
+        }
         setSavingOrigin(false);
         if (res.ok) {
           setHostSettings((prev) => (prev ? { ...prev, newWorktreesStartFromOrigin: next } : prev));
           return;
         }
-        setOriginError(res.error?.message ?? webT("app.hostRefused"));
+        setOriginError(res.error || webT("app.hostRefused"));
       })
       .catch(() => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || scopeGenRef.current !== startGen || originSaveSeqRef.current !== seq) {
+          return;
+        }
         setSavingOrigin(false);
         setOriginError(webT("app.hostRefused"));
       });
@@ -154,6 +188,7 @@ export function SourceControlSettingsMain() {
           <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.sourceControl.title")}</h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.sourceControl.subtitle")}</p>
         </header>
+        <SettingsScopeSentence compact />
 
         {/* Live Forge Providers */}
         <section aria-label={webT("settings.sourceControl.forgeTitle")} data-forge-providers-card="" style={CARD_STYLE}>
@@ -161,26 +196,34 @@ export function SourceControlSettingsMain() {
             title={webT("settings.sourceControl.forgeTitle")}
             description={webT("settings.sourceControl.forgeSubtitle")}
             action={
-              <button
-                type="button"
-                disabled={forgeLoading}
-                onClick={fetchProviders}
-                style={{ ...SECONDARY_BUTTON, ...disabledStyle(forgeLoading) }}
-              >
-                {forgeLoading
-                  ? webT("settings.sourceControl.refreshing")
-                  : webT("settings.sourceControl.refresh")}
-              </button>
+              !isRemoteScope ? (
+                <button
+                  type="button"
+                  disabled={forgeLoading}
+                  onClick={fetchProviders}
+                  style={{ ...SECONDARY_BUTTON, ...disabledStyle(forgeLoading) }}
+                >
+                  {forgeLoading
+                    ? webT("settings.sourceControl.refreshing")
+                    : webT("settings.sourceControl.refresh")}
+                </button>
+              ) : undefined
             }
           />
 
-          {forgeError ? (
+          {isRemoteScope ? (
+            <div data-forge-providers-remote-only="" style={text(12, MUTED)}>
+              {`Git CLI detection runs directly on ${targetLabel}. Worktree defaults below apply to ${targetLabel}.`}
+            </div>
+          ) : null}
+
+          {!isRemoteScope && forgeError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
               {forgeError}
             </div>
           ) : null}
 
-          {forgeLoading && providers.length === 0 ? (
+          {isRemoteScope ? null : forgeLoading && providers.length === 0 ? (
             <div role="status" style={text(12, MUTED)}>
               {webT("settings.sourceControl.loading")}
             </div>
@@ -282,7 +325,9 @@ export function SourceControlSettingsMain() {
             />
           </SettingRow>
           {!hostLive ? (
-            <div style={text(12, FAINT)}>{webT("settings.sourceControl.hostOffline")}</div>
+            <div style={text(12, FAINT)}>
+              {unavailableReason ?? webT("settings.sourceControl.hostOffline")}
+            </div>
           ) : null}
           {originError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>

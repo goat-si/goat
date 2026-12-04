@@ -144,8 +144,17 @@ export function StorageSettingsScreen({
   const diskPressure = useAtomValue(diskPressureAtom(GOAT2_ENVIRONMENT_ID));
   const hasLiveDiskUsage = diskPressure._tag === "Success" && diskPressure.value !== null;
 
-  const { status, hasRules, cleanupFeed, runUnavailable, runPending, runCleanup } =
-    useHostStorageSettings();
+  const {
+    status,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
+    hasRules,
+    cleanupFeed,
+    runUnavailable,
+    runPending,
+    runCleanup,
+  } = useHostStorageSettings();
 
   if (status === "loading") {
     return (
@@ -172,7 +181,7 @@ export function StorageSettingsScreen({
             data-storage-unavailable=""
             className="px-3 text-sm text-muted-foreground sm:px-4"
           >
-            {gt("Storage settings are not available on this host.")}
+            {unavailableReason ?? gt("Storage settings are not available on this host.")}
           </p>
         </SettingsPageContainer>
       </FallbackToastProviders>
@@ -246,7 +255,17 @@ export function StorageSettingsScreen({
     <FallbackToastProviders>
       <SettingsPageContainer>
         {/* GOAT 1 DiskUsageSettings.tsx:55 — Disk usage (live P5-U2 DiskUsageSection when host_status.disk is reported; calm unavailable state otherwise) */}
-        {hasLiveDiskUsage ? (
+        {isRemoteScope ? (
+          <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
+            <SettingsRow
+              title={gt("Free space")}
+              description={gt("Disk usage is reported directly on {environment}.", {
+                environment: targetLabel,
+              })}
+              data-disk-usage-remote-only=""
+            />
+          </SettingsSection>
+        ) : hasLiveDiskUsage ? (
           diskUsageSection !== undefined ? diskUsageSection : <V1DiskUsageSection />
         ) : (
           <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
@@ -269,7 +288,7 @@ export function StorageSettingsScreen({
         ) : (
           <>
             <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
-            <V1WorktreeTableSection />
+            {!isRemoteScope ? <V1WorktreeTableSection /> : null}
           </>
         )}
 
@@ -294,44 +313,57 @@ export function StorageSettingsScreen({
         </SettingsSection>
 
         {/* GOAT 1 StorageSettings.tsx:424,799 — Cleanup */}
-        <SettingsSection id="storage-cleanup" title={gt("Cleanup")} variant="plain">
-          {previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
-          <SettingsGroup>
+        {isRemoteScope ? (
+          <SettingsSection id="storage-cleanup" title={gt("Cleanup")}>
             <SettingsRow
-              {...setting("storage-delete-now")}
-              status={
-                runUnavailable
-                  ? gt("Manual cleanup is not available on this host yet.")
-                  : undefined
-              }
-              description={
-                <span data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}>
-                  {deleteNowDescription}
-                </span>
-              }
-              control={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!cleanupFeed.ready || !hasRules || runPending || runUnavailable}
-                  onClick={() => void handleDeleteNow()}
-                >
-                  {runPending ? gt("Deleting…") : gt("Delete now")}
-                </Button>
-              }
+              title={gt("Manual cleanup")}
+              description={gt(
+                "Cleanup previews and manual deletion run directly on {environment}. Worktree rules above apply automatically on {environment}.",
+                { environment: targetLabel },
+              )}
+              data-cleanup-remote-only=""
             />
-          </SettingsGroup>
-          {report !== null && (
-            <FoldedSettingsSection
-              id="storage-cleanup-last-run"
-              title={gt("Last run")}
-              headerPlacement="inside"
-              summary={countsSummary}
-            >
-              <CleanupResults report={report} environmentLabel={GOAT2_ENVIRONMENT_LABEL} />
-            </FoldedSettingsSection>
-          )}
-        </SettingsSection>
+          </SettingsSection>
+        ) : (
+          <SettingsSection id="storage-cleanup" title={gt("Cleanup")} variant="plain">
+            {previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
+            <SettingsGroup>
+              <SettingsRow
+                {...setting("storage-delete-now")}
+                status={
+                  runUnavailable
+                    ? gt("Manual cleanup is not available on this host yet.")
+                    : undefined
+                }
+                description={
+                  <span data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}>
+                    {deleteNowDescription}
+                  </span>
+                }
+                control={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!cleanupFeed.ready || !hasRules || runPending || runUnavailable}
+                    onClick={() => void handleDeleteNow()}
+                  >
+                    {runPending ? gt("Deleting…") : gt("Delete now")}
+                  </Button>
+                }
+              />
+            </SettingsGroup>
+            {report !== null && (
+              <FoldedSettingsSection
+                id="storage-cleanup-last-run"
+                title={gt("Last run")}
+                headerPlacement="inside"
+                summary={countsSummary}
+              >
+                <CleanupResults report={report} environmentLabel={GOAT2_ENVIRONMENT_LABEL} />
+              </FoldedSettingsSection>
+            )}
+          </SettingsSection>
+        )}
 
         {/* GOAT 1 DatabaseStorageNotice.tsx:37-44 & StorageSettings.tsx:800-807 — Database */}
         <SettingsSection id="storage-database" title={gt("Database")}>

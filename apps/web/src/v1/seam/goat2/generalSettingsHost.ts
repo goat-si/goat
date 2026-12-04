@@ -1,51 +1,30 @@
 // GOAT 2 seam: host-backed general settings (crates/goat2-contracts/src/settings.rs HostSettings):
 // newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions over
 // HostClient.watchSettings + update_settings.
-import { useCallback, useRef, useState } from "react";
-import type { HostSettings, ModelSelection, ProviderOptionSelection } from "@goat2/contracts-rs";
+import { useRef, useState } from "react";
+import type { HostSettings, MachineRef, ModelSelection, ProviderOptionSelection } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandBody } from "../../../host/wire.ts";
 import { modelSelectionsEqual } from "../../../providers/modelTraits.ts";
-import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
+import {
+  DEFAULT_HOST_SETTINGS,
+  DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
+} from "../../../settings/scopedHostSettings.ts";
+import {
+  useHostSettingsFeed,
+  type HostSettingsFeedStatus,
+  type HostSettingsUpdatePatch,
+  type ScopedHostSettingsSaveOutcome,
+} from "./hostSettingsFeed.ts";
 
-export { modelSelectionsEqual };
+export {
+  DEFAULT_HOST_SETTINGS,
+  DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
+  modelSelectionsEqual,
+};
 
 /** Matches crates/goat2-contracts/src/settings.rs THREAD_TITLE_INSTRUCTIONS_MAX_UTF16. */
 export const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 = 4096;
-
-/** Matches crates/goat2-contracts/src/settings.rs default_text_generation_model_selection (v1 model.ts:134,137). */
-export const DEFAULT_TEXT_GENERATION_MODEL_SELECTION: ModelSelection = {
-  instanceId: "codex",
-  model: "gpt-6-luna",
-  options: [{ id: "reasoningEffort", value: "low" }],
-};
-
-/** Matches crates/goat2-contracts/src/settings.rs HostSettings::default(). */
-export const DEFAULT_HOST_SETTINGS: HostSettings = {
-  goatBotAlerts: "needs_you",
-  newWorktreesStartFromOrigin: true,
-  textGenerationModelSelection: DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
-  threadTitleInstructions: "",
-  disabledGlobalSkills: [],
-  agentToolListing: "core",
-  enableAgentThemeWrites: false,
-  disabledBuiltInSkills: [],
-  mcpServers: {},
-  storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },
-  // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32); P5-U wires the UI.
-  snoozePresets: [
-    { kind: "after", minutes: 60 },
-    { kind: "after", minutes: 180 },
-    { kind: "at", day: "today", time: "18:00" },
-    { kind: "at", day: "tomorrow", time: "09:00" },
-    { kind: "at", day: "monday", time: "09:00" },
-  ],
-  snoozeLimitedThreads: false,
-  autoResumeLimitedThreads: false,
-  keepAwakeWhileAgentsWork: true,
-  automaticRuntimeUpdates: true,
-  automaticServerUpdates: true,
-};
 
 export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
@@ -133,24 +112,45 @@ export interface HostGeneralSettingsState {
    * - `"live"`: connection is open and live host settings have been received.
    */
   readonly status: HostGeneralSettingsStatus;
+  /** Plain-language reason when the active machine scope is offline, removed, or refused. */
+  readonly unavailableReason: string | null;
+  readonly isRemoteScope: boolean;
+  readonly isAllEnvironments: boolean;
+  readonly targetLabel: string;
+  readonly remoteMachine: MachineRef | null;
   /** Per-field in-flight save flags. */
   readonly saving: Readonly<Partial<Record<HostGeneralSettingsField, boolean>>>;
   /** Per-field last save error (cleared on the next save attempt or when a fresh host settings frame arrives). */
   readonly errors: Readonly<Partial<Record<HostGeneralSettingsField, string>>>;
-  /** Saves one or more host general settings fields via update_settings. */
+  /** Saves one or more host general settings fields via update_settings (scoped to the active machine or All environments). */
   readonly save: (
     field: HostGeneralSettingsField,
     patch: HostGeneralSettingsPatch,
-  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+  ) => Promise<ScopedHostSettingsSaveOutcome>;
+  /** Saves an arbitrary HostSettings patch (e.g. snooze presets/toggles) for the active machine scope. */
+  readonly saveRawPatch: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
 }
 
 /** Subscribes to HostClient connection state and watchSettings, exposing safe save helpers for GeneralSettingsScreen. */
 export function useHostGeneralSettings(): HostGeneralSettingsState {
   const [saving, setSaving] = useState<Partial<Record<HostGeneralSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<HostGeneralSettingsField, string>>>({});
-  /** Per-field monotonic request counter to guard against overlapping save completions. */
+  /** Global monotonic save ID generator (never resets across scope switches, preventing A->B->A seq collisions). */
+  const nextSaveIdRef = useRef(0);
   const saveSeqRef = useRef<Partial<Record<HostGeneralSettingsField, number>>>({});
-  const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
+  const {
+    client,
+    liveSettings,
+    setLiveSettings,
+    status,
+    unavailableReason,
+    isRemoteScope,
+    isAllEnvironments,
+    targetLabel,
+    remoteMachine,
+    scopeGeneration,
+    savePatch,
+  } = useHostSettingsFeed({
     onReset: () => {
       saveSeqRef.current = {};
       setSaving({});
@@ -162,69 +162,88 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
   });
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
+  const scopeGenRef = useRef(scopeGeneration);
+  scopeGenRef.current = scopeGeneration;
 
-  const save = useCallback(
-    async (
-      field: HostGeneralSettingsField,
-      patch: HostGeneralSettingsPatch,
-    ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
-      if (!client) {
-        const error = "Not connected to the GOAT host.";
-        setErrors((prev) => ({ ...prev, [field]: error }));
-        return { ok: false, error };
+  const save = async (
+    field: HostGeneralSettingsField,
+    patch: HostGeneralSettingsPatch,
+  ): Promise<ScopedHostSettingsSaveOutcome> => {
+    if (!client) {
+      const error = "Not connected to the GOAT host.";
+      setErrors((prev) => ({ ...prev, [field]: error }));
+      return { ok: false, error };
+    }
+    const body: HostGeneralSettingsPatch = { ...patch };
+    if (body.threadTitleInstructions !== undefined) {
+      const checked = validateThreadTitleInstructions(body.threadTitleInstructions);
+      if (!checked.ok) {
+        setErrors((prev) => ({ ...prev, [field]: checked.error }));
+        return checked;
       }
-      const seq = (saveSeqRef.current[field] ?? 0) + 1;
-      saveSeqRef.current[field] = seq;
-      setSaving((prev) => ({ ...prev, [field]: true }));
-      setErrors((prev) => {
-        if (prev[field] === undefined) return prev;
-        const next = { ...prev };
-        delete next[field];
-        return next;
-      });
-      const outcome = await saveHostGeneralSettings(client, patch);
-      if (mountedClientRef.current !== client || saveSeqRef.current[field] !== seq) {
-        return outcome;
-      }
-      setSaving((prev) => ({ ...prev, [field]: false }));
-      if (!outcome.ok) {
-        setErrors((prev) => ({ ...prev, [field]: outcome.error }));
-      } else {
-        setLiveSettings((prev) => {
-          const base = prev ?? DEFAULT_HOST_SETTINGS;
-          return {
-            ...base,
-            ...(patch.keepAwakeWhileAgentsWork !== undefined
-              ? { keepAwakeWhileAgentsWork: patch.keepAwakeWhileAgentsWork }
-              : {}),
-            ...(patch.automaticRuntimeUpdates !== undefined
-              ? { automaticRuntimeUpdates: patch.automaticRuntimeUpdates }
-              : {}),
-            ...(patch.automaticServerUpdates !== undefined
-              ? { automaticServerUpdates: patch.automaticServerUpdates }
-              : {}),
-            ...(patch.newWorktreesStartFromOrigin !== undefined
-              ? { newWorktreesStartFromOrigin: patch.newWorktreesStartFromOrigin }
-              : {}),
-            ...(patch.textGenerationModelSelection !== undefined
-              ? { textGenerationModelSelection: patch.textGenerationModelSelection }
-              : {}),
-            ...(patch.threadTitleInstructions !== undefined
-              ? { threadTitleInstructions: patch.threadTitleInstructions.trim() }
-              : {}),
-          };
-        });
-      }
+      body.threadTitleInstructions = checked.value;
+    }
+    const startGen = scopeGenRef.current;
+    const seq = ++nextSaveIdRef.current;
+    saveSeqRef.current[field] = seq;
+    setSaving((prev) => ({ ...prev, [field]: true }));
+    setErrors((prev) => {
+      if (prev[field] === undefined) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    const outcome = await savePatch(body);
+    if (
+      mountedClientRef.current !== client ||
+      scopeGenRef.current !== startGen ||
+      saveSeqRef.current[field] !== seq
+    ) {
       return outcome;
-    },
-    [client],
-  );
+    }
+    setSaving((prev) => ({ ...prev, [field]: false }));
+    if (!outcome.ok) {
+      setErrors((prev) => ({ ...prev, [field]: outcome.error }));
+    } else {
+      setLiveSettings((prev) => {
+        const base = prev ?? DEFAULT_HOST_SETTINGS;
+        return {
+          ...base,
+          ...(body.keepAwakeWhileAgentsWork !== undefined
+            ? { keepAwakeWhileAgentsWork: body.keepAwakeWhileAgentsWork }
+            : {}),
+          ...(body.automaticRuntimeUpdates !== undefined
+            ? { automaticRuntimeUpdates: body.automaticRuntimeUpdates }
+            : {}),
+          ...(body.automaticServerUpdates !== undefined
+            ? { automaticServerUpdates: body.automaticServerUpdates }
+            : {}),
+          ...(body.newWorktreesStartFromOrigin !== undefined
+            ? { newWorktreesStartFromOrigin: body.newWorktreesStartFromOrigin }
+            : {}),
+          ...(body.textGenerationModelSelection !== undefined
+            ? { textGenerationModelSelection: body.textGenerationModelSelection }
+            : {}),
+          ...(body.threadTitleInstructions !== undefined
+            ? { threadTitleInstructions: body.threadTitleInstructions }
+            : {}),
+        };
+      });
+    }
+    return outcome;
+  };
 
   return {
     settings: liveSettings ?? DEFAULT_HOST_SETTINGS,
     status,
+    unavailableReason,
+    isRemoteScope,
+    isAllEnvironments,
+    targetLabel,
+    remoteMachine,
     saving,
     errors,
     save,
+    saveRawPatch: savePatch,
   };
 }

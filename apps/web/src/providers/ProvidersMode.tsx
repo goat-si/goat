@@ -6,7 +6,9 @@ import { useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useHostContext } from "../host/HostProvider.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+import { SettingsScopeSentence, useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
+import { RemoteProvidersScope } from "./RemoteProvidersScope.tsx";
 import { useAction, useProviderCall, useProviderEntries, useProvidersRefused } from "./context.tsx";
 import { isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction } from "./catalogActions.ts";
 import { ProviderDetail } from "./ProviderDetail.tsx";
@@ -22,6 +24,52 @@ export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiSt
 }
 
 export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
+  const scopeCtx = useSettingsMachineScope();
+  const scopeVisible = scopeCtx?.visible === true;
+  // Target resolution is driven strictly by `scopeCtx.scope`, never by UI picker `visible`.
+  const activeScope = scopeCtx?.scope ?? null;
+
+  const scopeHeader = scopeVisible ? (
+    <div
+      data-providers-scope-bar=""
+      style={{
+        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        borderBottom: `1px solid ${LINE}`,
+        flexShrink: 0,
+        paddingBlock: 10,
+        paddingInline: 16,
+      }}
+    >
+      <SettingsScopeSentence compact />
+    </div>
+  ) : null;
+
+  let body: ReactNode;
+  if (activeScope?.kind === "loading") {
+    body = <Centered>Loading providers…</Centered>;
+  } else if (activeScope?.kind === "unavailable") {
+    body = <Centered>{activeScope.message}</Centered>;
+  } else if (activeScope?.kind === "environment" && !activeScope.isLocal && !activeScope.online) {
+    body = <Centered>{`Reconnect ${activeScope.label} to set up its providers.`}</Centered>;
+  } else if (activeScope?.kind === "environment" && !activeScope.isLocal && activeScope.remoteMachine) {
+    body = (
+      <RemoteProvidersScope key={activeScope.remoteMachine.nodeId} machine={activeScope.remoteMachine}>
+        <ProvidersWorkspace ui={ui} setUi={setUi} />
+      </RemoteProvidersScope>
+    );
+  } else {
+    body = <ProvidersWorkspace key="local" ui={ui} setUi={setUi} />;
+  }
+
+  return (
+    <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+      {scopeHeader}
+      <div style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>{body}</div>
+    </div>
+  );
+}
+
+function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const entries = useProviderEntries();
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
@@ -30,8 +78,10 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const view = ui.settingsSearch?.view === "add" ? "add" : "detail";
   const wanted = ui.settingsSearch?.instanceId;
   const selected = added.find((e) => e.instanceId === wanted) ?? added[0] ?? null;
-  const select = (instanceId: string) => setUi({ settingsSearch: { instanceId } });
-  const openCatalog = () => setUi({ settingsSearch: { view: "add" } });
+  const withScopeSearch = (s: UiState, next: Record<string, string>): Record<string, string> =>
+    s.settingsSearch?.scopeMachine ? { scopeMachine: s.settingsSearch.scopeMachine, ...next } : next;
+  const select = (instanceId: string) => setUi((s) => ({ settingsSearch: withScopeSearch(s, { instanceId }) }));
+  const openCatalog = () => setUi((s) => ({ settingsSearch: withScopeSearch(s, { view: "add" }) }));
   // Switched off here: stays listed. Switched on or added again: no longer hidden.
   const setKeptOff = (instanceId: string, kept: boolean) => setUi((s) => {
     const list = (s.providersKeptOff ?? []).filter((id) => id !== instanceId);
@@ -50,7 +100,7 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const onAddCustom = (name: string) => setUi((s) => {
     const prev = Number(s.settingsSearch?.customNonce ?? 0);
     const next = Number.isFinite(prev) ? prev + 1 : 1;
-    return { settingsSearch: { view: "add", customName: name, customNonce: String(next) } };
+    return { settingsSearch: withScopeSearch(s, { view: "add", customName: name, customNonce: String(next) }) };
   });
 
   const refused = useProvidersRefused();
@@ -77,10 +127,10 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
       onAddCustom={onAddCustom}
     />
   );
-  return <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>
+  return <>
     {list}
     <div data-providers-main="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
-  </div>;
+  </>;
 }
 
 function Centered({ children }: { children: ReactNode }) {

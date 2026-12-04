@@ -1,7 +1,7 @@
 // GOAT 2 seam: host-backed hook for Settings › Skills & MCP (W4-3 Slice 1).
 // Subscribes to HostClient connection + watchSettings and runs live update_settings,
 // upsert_mcp_server, remove_mcp_server, rescan_global_skills, and remove_global_skill commands.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   AgentToolListing,
   GlobalSkillsInventory,
@@ -40,6 +40,9 @@ export type HostActionOutcome<T = void> =
 export interface HostSkillsMcpState {
   readonly settings: HostSettings;
   readonly status: HostGeneralSettingsStatus;
+  readonly unavailableReason: string | null;
+  readonly isRemoteScope: boolean;
+  readonly targetLabel: string;
   /** True once the host advertises W4-3 Slice 2 external MCP & agentToolListing engine wiring. */
   readonly externalMcpInjectionEnabled: boolean;
   readonly saving: Readonly<Partial<Record<SkillsMcpSettingsField, boolean>>>;
@@ -58,87 +61,140 @@ export interface HostSkillsMcpState {
 }
 
 export function useHostSkillsMcpSettings(): HostSkillsMcpState {
-  const [externalMcpInjectionEnabled, setExternalMcpInjectionEnabled] = useState(false);
   const [saving, setSaving] = useState<Partial<Record<SkillsMcpSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<SkillsMcpSettingsField, string>>>({});
   const [disconnectedSkillsError, setDisconnectedSkillsError] = useState<string | null>(null);
 
+  const nextSaveIdRef = useRef(0);
   const saveSeqRef = useRef<Partial<Record<SkillsMcpSettingsField, number>>>({});
-  const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
+  const {
+    client,
+    liveSettings,
+    setLiveSettings,
+    status,
+    unavailableReason,
+    externalMcpInjectionEnabled,
+    isRemoteScope,
+    targetLabel,
+    scopeGeneration,
+    savePatch,
+  } = useHostSettingsFeed({
     onReset: () => {
       saveSeqRef.current = {};
       setSaving({});
       setErrors({});
       setDisconnectedSkillsError(null);
-      setExternalMcpInjectionEnabled(false);
     },
     onLiveFrame: (next, activeClient) => {
-      setExternalMcpInjectionEnabled(activeClient.externalMcpInjectionEnabled());
       setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-      syncGlobalSkillsSettingsFromHost(activeClient, next);
-    },
-    onRefused: () => {
-      setExternalMcpInjectionEnabled(false);
+      if (!isRemoteScopeRef.current) {
+        syncGlobalSkillsSettingsFromHost(activeClient, next);
+      }
     },
   });
-  const skillsFeed = useGlobalSkillsFeed(client);
+  const isRemoteScopeRef = useRef(isRemoteScope);
+  isRemoteScopeRef.current = isRemoteScope;
+  const scopeGenRef = useRef(scopeGeneration);
+  scopeGenRef.current = scopeGeneration;
+  const skillsFeed = useGlobalSkillsFeed(isRemoteScope ? null : client);
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
 
-  const rescanGlobalSkills = useCallback(async (): Promise<
-    HostActionOutcome<GlobalSkillsInventory>
-  > => {
+  const rescanGlobalSkills = async (): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
     if (!client) {
       const error = "Not connected to the GOAT host.";
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
+    if (isRemoteScopeRef.current) {
+      return {
+        ok: false,
+        error: `Global skills are managed directly on ${targetLabel}.`,
+      };
+    }
     setDisconnectedSkillsError(null);
     return rescanGlobalSkillsFeed(client, { force: true });
-  }, [client]);
+  };
 
   // Automatically load the global skills inventory whenever the host settings feed becomes live,
   // reusing any in-flight reconnect rescan instead of issuing a duplicate RPC.
+  // oxlint-disable-next-line goat/react-effect-budget -- load global skills inventory for local host when settings feed becomes live
   useEffect(() => {
-    if (status === "live" && client) {
+    if (status === "live" && client && !isRemoteScope) {
       void ensureGlobalSkillsLoaded(client);
     }
-  }, [status, client]);
+  }, [status, client, isRemoteScope]);
 
-  const removeGlobalSkill = useCallback(
-    async (name: string): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
-      if (!client) {
-        const error = "Not connected to the GOAT host.";
-        setDisconnectedSkillsError(error);
-        return { ok: false, error };
-      }
-      setDisconnectedSkillsError(null);
-      return removeGlobalSkillFromFeed(client, name);
-    },
-    [client],
-  );
+  const removeGlobalSkill = async (
+    name: string,
+  ): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
+    if (!client) {
+      const error = "Not connected to the GOAT host.";
+      setDisconnectedSkillsError(error);
+      return { ok: false, error };
+    }
+    if (isRemoteScopeRef.current) {
+      return {
+        ok: false,
+        error: `Global skills are managed directly on ${targetLabel}.`,
+      };
+    }
+    setDisconnectedSkillsError(null);
+    return removeGlobalSkillFromFeed(client, name);
+  };
 
-  const saveSettings = useCallback(
-    async (
-      field: SkillsMcpSettingsField,
-      patch: SkillsMcpSettingsPatch,
-    ): Promise<HostActionOutcome> => {
-      if (!client) {
-        const error = "Not connected to the GOAT host.";
-        setErrors((prev) => ({ ...prev, [field]: error }));
-        return { ok: false, error };
-      }
-      const seq = (saveSeqRef.current[field] ?? 0) + 1;
-      saveSeqRef.current[field] = seq;
-      setSaving((prev) => ({ ...prev, [field]: true }));
-      setErrors((prev) => {
-        if (prev[field] === undefined) return prev;
-        const next = { ...prev };
-        delete next[field];
-        return next;
-      });
-      const result = await client.command({
-        type: "update_settings",
+  const saveSettings = async (
+    field: SkillsMcpSettingsField,
+    patch: SkillsMcpSettingsPatch,
+  ): Promise<HostActionOutcome> => {
+    if (!client) {
+      const error = "Not connected to the GOAT host.";
+      setErrors((prev) => ({ ...prev, [field]: error }));
+      return { ok: false, error };
+    }
+    const startGen = scopeGenRef.current;
+    const seq = ++nextSaveIdRef.current;
+    saveSeqRef.current[field] = seq;
+    setSaving((prev) => ({ ...prev, [field]: true }));
+    setErrors((prev) => {
+      if (prev[field] === undefined) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    const outcome = await savePatch({
+      ...(patch.agentToolListing !== undefined
+        ? { agentToolListing: patch.agentToolListing }
+        : {}),
+      ...(patch.enableAgentThemeWrites !== undefined
+        ? { enableAgentThemeWrites: patch.enableAgentThemeWrites }
+        : {}),
+      ...(patch.disabledBuiltInSkills !== undefined
+        ? { disabledBuiltInSkills: [...patch.disabledBuiltInSkills] }
+        : {}),
+      ...(patch.disabledGlobalSkills !== undefined
+        ? { disabledGlobalSkills: [...patch.disabledGlobalSkills] }
+        : {}),
+    });
+    if (
+      mountedClientRef.current !== client ||
+      scopeGenRef.current !== startGen ||
+      saveSeqRef.current[field] !== seq
+    ) {
+      return outcome.ok
+        ? { ok: true, value: undefined }
+        : { ok: false, error: outcome.error || "Could not save this setting." };
+    }
+    setSaving((prev) => ({ ...prev, [field]: false }));
+    if (!outcome.ok) {
+      const error = outcome.error || "Could not save this setting on the host.";
+      setErrors((prev) => ({ ...prev, [field]: error }));
+      return { ok: false, error };
+    }
+    setLiveSettings((prev) => {
+      const base = prev ?? DEFAULT_HOST_SETTINGS;
+      return {
+        ...base,
         ...(patch.agentToolListing !== undefined
           ? { agentToolListing: patch.agentToolListing }
           : {}),
@@ -151,55 +207,26 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
         ...(patch.disabledGlobalSkills !== undefined
           ? { disabledGlobalSkills: [...patch.disabledGlobalSkills] }
           : {}),
+      };
+    });
+    if (
+      !isRemoteScopeRef.current &&
+      (patch.disabledGlobalSkills !== undefined || patch.disabledBuiltInSkills !== undefined)
+    ) {
+      notifyGlobalSkillsSettingsChanged(client, {
+        ...(patch.disabledGlobalSkills !== undefined
+          ? { disabledGlobalSkills: patch.disabledGlobalSkills }
+          : {}),
+        ...(patch.disabledBuiltInSkills !== undefined
+          ? { disabledBuiltInSkills: patch.disabledBuiltInSkills }
+          : {}),
       });
-      if (mountedClientRef.current !== client || saveSeqRef.current[field] !== seq) {
-        return result.ok
-          ? { ok: true, value: undefined }
-          : { ok: false, error: result.error?.message || "Could not save this setting." };
-      }
-      setSaving((prev) => ({ ...prev, [field]: false }));
-      if (!result.ok) {
-        const error = result.error?.message || "Could not save this setting on the host.";
-        setErrors((prev) => ({ ...prev, [field]: error }));
-        return { ok: false, error };
-      }
-      setLiveSettings((prev) => {
-        const base = prev ?? DEFAULT_HOST_SETTINGS;
-        return {
-          ...base,
-          ...(patch.agentToolListing !== undefined
-            ? { agentToolListing: patch.agentToolListing }
-            : {}),
-          ...(patch.enableAgentThemeWrites !== undefined
-            ? { enableAgentThemeWrites: patch.enableAgentThemeWrites }
-            : {}),
-          ...(patch.disabledBuiltInSkills !== undefined
-            ? { disabledBuiltInSkills: [...patch.disabledBuiltInSkills] }
-            : {}),
-          ...(patch.disabledGlobalSkills !== undefined
-            ? { disabledGlobalSkills: [...patch.disabledGlobalSkills] }
-            : {}),
-        };
-      });
-      if (
-        patch.disabledGlobalSkills !== undefined ||
-        patch.disabledBuiltInSkills !== undefined
-      ) {
-        notifyGlobalSkillsSettingsChanged(client, {
-          ...(patch.disabledGlobalSkills !== undefined
-            ? { disabledGlobalSkills: patch.disabledGlobalSkills }
-            : {}),
-          ...(patch.disabledBuiltInSkills !== undefined
-            ? { disabledBuiltInSkills: patch.disabledBuiltInSkills }
-            : {}),
-        });
-      }
-      return { ok: true, value: undefined };
-    },
-    [client],
-  );
+    }
+    return { ok: true, value: undefined };
+  };
 
   const mountedRef = useRef(true);
+  // oxlint-disable-next-line goat/react-effect-budget -- track mounted state for async MCP mutations
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -207,71 +234,93 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     };
   }, []);
 
-  const upsertMcpServer = useCallback(
-    async (name: string, server: McpServerInput): Promise<HostActionOutcome> => {
-      if (!client) {
-        return { ok: false, error: "Not connected to the GOAT host." };
-      }
-      const result = await client.upsertMcpServer(name, server);
-      if (!result.ok) {
-        return {
-          ok: false,
-          error: result.error?.message || "Could not save MCP server on the host.",
-        };
-      }
-      if (!mountedRef.current || mountedClientRef.current !== client) {
-        return { ok: true, value: undefined };
-      }
-      if (result.value?.mcpServer) {
-        const savedConfig = result.value.mcpServer;
-        setLiveSettings((prev) => {
-          const base = prev ?? DEFAULT_HOST_SETTINGS;
-          return {
-            ...base,
-            mcpServers: { ...base.mcpServers, [name]: savedConfig },
-          };
-        });
-      }
+  const upsertMcpServer = async (
+    name: string,
+    server: McpServerInput,
+  ): Promise<HostActionOutcome> => {
+    if (!client) {
+      return { ok: false, error: "Not connected to the GOAT host." };
+    }
+    if (isRemoteScopeRef.current) {
+      return {
+        ok: false,
+        error: `MCP servers are configured directly on ${targetLabel}.`,
+      };
+    }
+    const startGen = scopeGenRef.current;
+    const result = await client.upsertMcpServer(name, server);
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: result.error?.message || "Could not save MCP server on the host.",
+      };
+    }
+    if (
+      !mountedRef.current ||
+      mountedClientRef.current !== client ||
+      scopeGenRef.current !== startGen
+    ) {
       return { ok: true, value: undefined };
-    },
-    [client],
-  );
-
-  const removeMcpServer = useCallback(
-    async (name: string): Promise<HostActionOutcome> => {
-      if (!client) {
-        return { ok: false, error: "Not connected to the GOAT host." };
-      }
-      const result = await client.removeMcpServer(name);
-      if (!result.ok) {
-        return {
-          ok: false,
-          error: result.error?.message || "Could not remove MCP server on the host.",
-        };
-      }
-      if (!mountedRef.current || mountedClientRef.current !== client) {
-        return { ok: true, value: undefined };
-      }
+    }
+    if (result.value?.mcpServer) {
+      const savedConfig = result.value.mcpServer;
       setLiveSettings((prev) => {
-        if (!prev) return prev;
-        const nextServers = { ...prev.mcpServers };
-        delete nextServers[name];
-        return { ...prev, mcpServers: nextServers };
+        const base = prev ?? DEFAULT_HOST_SETTINGS;
+        return {
+          ...base,
+          mcpServers: { ...base.mcpServers, [name]: savedConfig },
+        };
       });
+    }
+    return { ok: true, value: undefined };
+  };
+
+  const removeMcpServer = async (name: string): Promise<HostActionOutcome> => {
+    if (!client) {
+      return { ok: false, error: "Not connected to the GOAT host." };
+    }
+    if (isRemoteScopeRef.current) {
+      return {
+        ok: false,
+        error: `MCP servers are configured directly on ${targetLabel}.`,
+      };
+    }
+    const startGen = scopeGenRef.current;
+    const result = await client.removeMcpServer(name);
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: result.error?.message || "Could not remove MCP server on the host.",
+      };
+    }
+    if (
+      !mountedRef.current ||
+      mountedClientRef.current !== client ||
+      scopeGenRef.current !== startGen
+    ) {
       return { ok: true, value: undefined };
-    },
-    [client],
-  );
+    }
+    setLiveSettings((prev) => {
+      if (!prev) return prev;
+      const nextServers = { ...prev.mcpServers };
+      delete nextServers[name];
+      return { ...prev, mcpServers: nextServers };
+    });
+    return { ok: true, value: undefined };
+  };
 
   return {
     settings: liveSettings ?? DEFAULT_HOST_SETTINGS,
     status,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
     externalMcpInjectionEnabled,
     saving,
     errors,
-    skillsInventory: status === "live" ? skillsFeed.inventory : null,
-    skillsLoading: client ? skillsFeed.loading : false,
-    skillsError: client ? skillsFeed.error : disconnectedSkillsError,
+    skillsInventory: !isRemoteScope && status === "live" ? skillsFeed.inventory : null,
+    skillsLoading: !isRemoteScope && client ? skillsFeed.loading : false,
+    skillsError: !isRemoteScope && client ? skillsFeed.error : disconnectedSkillsError,
     saveSettings,
     upsertMcpServer,
     removeMcpServer,

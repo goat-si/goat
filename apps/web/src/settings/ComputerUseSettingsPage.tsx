@@ -22,6 +22,9 @@ import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.
 import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
+import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
+import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
+import { SettingsScopeSentence } from "./settingsScope.tsx";
 import {
   startComputerUsePermissionPolling,
   type PermissionCheckRequest,
@@ -39,7 +42,6 @@ import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 export { SETTINGS_COMPUTER_USE_PATH };
 
 type PermissionPane = GuidePane;
-type SettingsFeedStatus = "loading" | "live" | "unavailable";
 
 const CARD_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -133,13 +135,6 @@ function grantDisplay(value: ComputerUsePermissions["accessibility"] | undefined
   return { label: "Not checked yet", tone: "muted" };
 }
 
-function initialSettingsStatus(client: ReturnType<typeof useClient>): SettingsFeedStatus {
-  const snap = client.getSnapshot();
-  if (snap.connection === "closed") return "unavailable";
-  if (snap.connection === "connecting" && snap.everConnected) return "unavailable";
-  return "loading";
-}
-
 export interface ComputerUseSettingsMainProps {
   readonly onOpenPermissions?: () => void;
   readonly onOpenThread?: (threadId: ThreadId) => void;
@@ -150,8 +145,6 @@ export function ComputerUseSettingsMain({
   onOpenThread,
 }: ComputerUseSettingsMainProps = {}) {
   const client = useClient();
-  const [hostSettings, setHostSettings] = useState<HostSettingsWithCursor | null>(null);
-  const [settingsStatus, setSettingsStatus] = useState<SettingsFeedStatus>(() => initialSettingsStatus(client));
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
   const [toggleSaving, setToggleSaving] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
@@ -178,74 +171,46 @@ export function ComputerUseSettingsMain({
   const copiedTimerRef = useRef<number | null>(null);
   const triggerCheckRef = useRef<((opts: PermissionCheckRequest) => void) | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient settings, connection, and permissions capability feeds.
-  useEffect(() => {
-    saveSeqRef.current += 1;
-    setHostSettings(null);
-    setPendingEnabled(null);
-    setToggleSaving(false);
-    setToggleError(null);
-    setSettingsStatus(initialSettingsStatus(client));
-
-    let active = true;
-    let refused = false;
-    let latest: HostSettingsWithCursor | null = null;
-    let inWatchInit = true;
-
-    const syncStatus = () => {
-      if (!active) return;
-      const snap = client.getSnapshot();
-      if (snap.connection !== "open") {
-        refused = false;
-        latest = null;
-        if (snap.connection === "closed") {
-          setSettingsStatus("unavailable");
-        } else {
-          setSettingsStatus(snap.everConnected ? "unavailable" : "loading");
-        }
-        return;
-      }
-      if (refused) {
-        setSettingsStatus("unavailable");
-        return;
-      }
-      setSettingsStatus(latest !== null ? "live" : "loading");
-    };
-
-    const stopSettings = client.watchSettings((next) => {
-      if (!active) return;
-      if (next !== null) {
-        if (inWatchInit && client.getSnapshot().connection !== "open") {
-          latest = null;
-        } else {
-          refused = false;
-          latest = next;
-          setHostSettings(next);
-          const resolvedCursor = resolveComputerUseCursorSettings(next);
-          updateAgentCursorSettings({
-            showAgentCursor: resolvedCursor.showAgentCursor,
-            nameLabel: resolvedCursor.cursorNameLabel,
-            windowBorder: resolvedCursor.cursorWindowBorder,
-            reduceMotion: "system",
-          });
-          setToggleError(null);
-        }
-      } else if (!inWatchInit) {
-        refused = true;
-        latest = null;
-        setHostSettings(null);
-      }
-      syncStatus();
-    });
-    inWatchInit = false;
-
-    const stopConn = client.subscribe(syncStatus);
-    const stopCapability = client.watchPermissionsCapability(setPermissionsCapability);
-    syncStatus();
-
-    return () => {
-      active = false;
+  const {
+    liveSettings,
+    setLiveSettings,
+    status: settingsStatus,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
+    scopeGeneration,
+    savePatch,
+  } = useScopedHostSettingsFeed({
+    onReset: () => {
       saveSeqRef.current += 1;
+      setPendingEnabled(null);
+      setToggleSaving(false);
+      setToggleError(null);
+    },
+    onLiveFrame: (next) => {
+      if (!isRemoteScopeRef.current) {
+        const resolvedCursor = resolveComputerUseCursorSettings(next);
+        updateAgentCursorSettings({
+          showAgentCursor: resolvedCursor.showAgentCursor,
+          nameLabel: resolvedCursor.cursorNameLabel,
+          windowBorder: resolvedCursor.cursorWindowBorder,
+          reduceMotion: "system",
+        });
+      }
+      setToggleError(null);
+    },
+  });
+  const isRemoteScopeRef = useRef(isRemoteScope);
+  isRemoteScopeRef.current = isRemoteScope;
+  const scopeGenRef = useRef(scopeGeneration);
+  scopeGenRef.current = scopeGeneration;
+  const hostSettings: HostSettingsWithCursor | null = liveSettings;
+  const setHostSettings = (next: HostSettingsWithCursor) => setLiveSettings(next);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient permissions capability feed.
+  useEffect(() => {
+    const stopCapability = client.watchPermissionsCapability(setPermissionsCapability);
+    return () => {
       pollEpochRef.current += 1;
       activeGuideRef.current = null;
       if (copiedTimerRef.current !== null) {
@@ -253,14 +218,12 @@ export function ComputerUseSettingsMain({
         copiedTimerRef.current = null;
       }
       stopCapability();
-      stopConn();
-      stopSettings();
     };
   }, [client]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused or watching an active guide.
   useEffect(() => {
-    if (!permissionsCapability) {
+    if (!permissionsCapability || isRemoteScope) {
       triggerCheckRef.current = null;
       permissionsRef.current = null;
       activeGuideRef.current = null;
@@ -293,7 +256,7 @@ export function ComputerUseSettingsMain({
       triggerCheckRef.current = null;
       poller.stop();
     };
-  }, [client, permissionsCapability]);
+  }, [client, permissionsCapability, isRemoteScope]);
 
   const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
   const isLocalMacDesktop = desktopBridge?.platform === "darwin";
@@ -323,33 +286,51 @@ export function ComputerUseSettingsMain({
 
   const handleToggle = (next: boolean) => {
     if (!canToggle || toggleSaving) return;
+    const startGen = scopeGenRef.current;
     const seq = saveSeqRef.current + 1;
     saveSeqRef.current = seq;
     setToggleError(null);
     setPendingEnabled(next);
     setToggleSaving(true);
-    void client
-      .updateSettings({ computerUseEnabled: next })
+    void savePatch({ computerUseEnabled: next })
       .then((result) => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         if (result.ok) {
-          setHostSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
+          setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
           setPendingEnabled(null);
-          if (permissionsCapabilityRef.current === true) {
+          if (!isRemoteScopeRef.current && permissionsCapabilityRef.current === true) {
             triggerCheckRef.current?.({ showBusy: false, force: true });
           }
         } else {
           setPendingEnabled(null);
-          setToggleError(result.error?.message || "Could not save computer-use setting.");
+          setToggleError(result.error || "Could not save computer-use setting.");
         }
       })
       .catch((err: unknown) => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         setPendingEnabled(null);
         setToggleError(err instanceof Error ? err.message : "Could not save computer-use setting.");
       })
       .finally(() => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         setToggleSaving(false);
       });
   };
@@ -480,7 +461,7 @@ export function ComputerUseSettingsMain({
               Manage helper status, macOS permissions, and apps agents are allowed to control on this host.
             </p>
           </div>
-          {permissionsAvailable() && onOpenPermissions ? (
+          {!isRemoteScope && permissionsAvailable() && onOpenPermissions ? (
             <button
               type="button"
               data-open-permissions=""
@@ -491,6 +472,7 @@ export function ComputerUseSettingsMain({
             </button>
           ) : null}
         </header>
+        <SettingsScopeSentence compact />
 
         {/* Enable Computer Use master toggle card */}
         <section aria-label="Enable Computer Use" data-cua-toggle-card="" style={CARD_STYLE}>
@@ -524,7 +506,7 @@ export function ComputerUseSettingsMain({
             <p style={{ ...text(12, FAINT), margin: 0 }}>
               {settingsStatus === "loading"
                 ? "Waiting for host settings before changing this switch."
-                : "Connect to the GOAT host to change this setting."}
+                : unavailableReason ?? "Connect to the GOAT host to change this setting."}
             </p>
           ) : null}
           {toggleError ? (
@@ -538,9 +520,17 @@ export function ComputerUseSettingsMain({
         <ComputerUseCursorSettingsCard
           hostSettings={hostSettings}
           settingsStatus={settingsStatus}
+          unavailableReason={unavailableReason}
+          isRemoteScope={isRemoteScope}
+          scopeGeneration={scopeGeneration}
+          savePatch={savePatch}
           onSettingsUpdated={setHostSettings}
         />
 
+        {isRemoteScope ? (
+          <ComputerUseRemoteNoticeCard targetLabel={targetLabel} />
+        ) : (
+          <>
         {/* Helper App Status Card */}
         <section aria-label="Helper app status" data-cua-helper-card="" style={CARD_STYLE}>
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -979,6 +969,8 @@ export function ComputerUseSettingsMain({
 
         {/* Allowed Apps & Revoke */}
         <ComputerUseAllowedAppsCard {...(onOpenThread ? { onOpenThread } : {})} />
+          </>
+        )}
       </div>
     </div>
   );

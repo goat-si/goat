@@ -3,10 +3,19 @@
 // never leaks onto Paper surfaces, while wrapping children in a non-DOM context provider so sub-screens see
 // useHasAppRootToastProvider() === true on render 1 with zero fallback-provider remount flicker.
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
+import { AnchoredToastProvider, ToastProvider, toastManager } from "../../components/ui/toast";
+import { registerSettingsScopeToast } from "../../../settings/settingsScopeToast.ts";
 import { V1Boundary } from "../V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { RenameThreadDialogHost } from "./RenameThreadDialog";
+
+registerSettingsScopeToast((type, title, description) => {
+  toastManager.add({
+    type,
+    title,
+    ...(description ? { description } : {}),
+  });
+});
 
 const AppRootToastContext = createContext(false);
 

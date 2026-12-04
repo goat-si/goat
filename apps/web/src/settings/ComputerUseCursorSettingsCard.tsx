@@ -16,12 +16,17 @@ import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { getCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
+import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
 
 export interface ComputerUseCursorSettingsCardProps {
   readonly hostSettings: HostSettingsWithCursor | null;
   readonly settingsStatus: CursorSettingsFeedStatus;
+  readonly unavailableReason?: string | null;
+  readonly isRemoteScope?: boolean;
+  readonly scopeGeneration?: number;
+  readonly savePatch?: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
   readonly onSettingsUpdated?: (next: HostSettingsWithCursor) => void;
   readonly locale?: CuaLocale;
 }
@@ -107,6 +112,10 @@ function StatusChip({ label }: { readonly label: string }) {
 export function ComputerUseCursorSettingsCard({
   hostSettings,
   settingsStatus,
+  unavailableReason,
+  isRemoteScope = false,
+  scopeGeneration = 0,
+  savePatch,
   onSettingsUpdated,
   locale,
 }: ComputerUseCursorSettingsCardProps) {
@@ -124,8 +133,18 @@ export function ComputerUseCursorSettingsCard({
 
   const mountedClientRef = useRef(client);
   mountedClientRef.current = client;
+  const scopeGenRef = useRef(scopeGeneration);
+  scopeGenRef.current = scopeGeneration;
   const saveSeqRef = useRef(0);
   const radioButtonRefs = useRef<Partial<Record<CursorNameLabelMode, HTMLButtonElement | null>>>({});
+
+  // oxlint-disable-next-line goat/react-effect-budget -- reset pending cursor optimistic state when switching target machine scope
+  useEffect(() => {
+    saveSeqRef.current += 1;
+    setPendingPatch(null);
+    setSaving(false);
+    setSaveError(null);
+  }, [scopeGeneration]);
 
   const canEdit = settingsStatus === "live";
   const serverValues = resolveComputerUseCursorSettings(hostSettings);
@@ -135,7 +154,7 @@ export function ComputerUseCursorSettingsCard({
 
   // oxlint-disable-next-line goat/react-effect-budget -- Synchronizes resolved host cursor settings into local browser cursor overlay preferences.
   useEffect(() => {
-    if (hostSettings === null) return;
+    if (hostSettings === null || isRemoteScope) return;
     updateAgentCursorSettings({
       showAgentCursor: serverValues.showAgentCursor,
       nameLabel: serverValues.cursorNameLabel,
@@ -144,6 +163,7 @@ export function ComputerUseCursorSettingsCard({
     });
   }, [
     hostSettings,
+    isRemoteScope,
     serverValues.showAgentCursor,
     serverValues.cursorNameLabel,
     serverValues.cursorWindowBorder,
@@ -164,36 +184,73 @@ export function ComputerUseCursorSettingsCard({
 
   const commitPatch = (patch: CursorSettingsPatch) => {
     if (!canEdit || saving) return;
+    const startGen = scopeGenRef.current;
     const seq = saveSeqRef.current + 1;
     saveSeqRef.current = seq;
     setSaveError(null);
     setPendingPatch(patch);
     setSaving(true);
-    applyLocalCursorSettings(patch);
-    void sendCursorSettingsPatch((wirePatch) => client.updateSettings(wirePatch), patch)
+    if (!isRemoteScope) applyLocalCursorSettings(patch);
+    const send = savePatch
+      ? (wirePatch: CursorSettingsPatch) =>
+          savePatch(wirePatch).then((outcome) =>
+            outcome.ok
+              ? { type: "command_result" as const, reqId: "scoped-cursor", ok: true }
+              : {
+                  type: "command_result" as const,
+                  reqId: "scoped-cursor",
+                  ok: false,
+                  error: {
+                    code: "internal" as const,
+                    reason: "scoped_save_failed",
+                    message: outcome.error,
+                    retryable: false,
+                  },
+                },
+          )
+      : (wirePatch: CursorSettingsPatch) => client.updateSettings(wirePatch);
+    void sendCursorSettingsPatch(send, patch)
       .then((result) => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         if (result.ok) {
           if (hostSettings) {
             const nextSettings = { ...hostSettings, ...patch };
-            syncHostAgentCursorSettings(client, nextSettings);
+            if (!isRemoteScope) syncHostAgentCursorSettings(client, nextSettings);
             onSettingsUpdated?.(nextSettings);
           }
           setPendingPatch(null);
         } else {
-          applyLocalCursorSettings(serverValues);
+          if (!isRemoteScope) applyLocalCursorSettings(serverValues);
           setPendingPatch(null);
           setSaveError(result.error?.message || copy.cursorSettings.saveErrorFallback);
         }
       })
       .catch((err: unknown) => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
-        applyLocalCursorSettings(serverValues);
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
+        if (!isRemoteScope) applyLocalCursorSettings(serverValues);
         setPendingPatch(null);
         setSaveError(err instanceof Error ? err.message : copy.cursorSettings.saveErrorFallback);
       })
       .finally(() => {
-        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (
+          mountedClientRef.current !== client ||
+          scopeGenRef.current !== startGen ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
         setSaving(false);
       });
   };
@@ -357,7 +414,7 @@ export function ComputerUseCursorSettingsCard({
         <p style={{ ...text(12, FAINT), margin: 0 }}>
           {settingsStatus === "loading"
             ? copy.cursorSettings.loadingHint
-            : copy.cursorSettings.offlineHint}
+            : unavailableReason ?? copy.cursorSettings.offlineHint}
         </p>
       ) : null}
 
