@@ -616,15 +616,20 @@ impl ProcessInspector for SystemProcessInspector {
             use std::io::Read;
             use std::process::{Command, Stdio};
 
-            let mut child = Command::new("ps")
-                .args(["-axww", "-o", "pid=,ppid=,uid=,lstart=,command="])
-                .env("LC_ALL", "C")
-                .env("TZ", "UTC")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("failed to spawn ps: {e}"))?;
+            // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): the stdout pipe is
+            // made there, so no guarded spawn on another thread inherits it (an unguarded one still
+            // can until every site uses the lock). Only the spawn holds the lock.
+            let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
+                Command::new("ps")
+                    .args(["-axww", "-o", "pid=,ppid=,uid=,lstart=,command="])
+                    .env("LC_ALL", "C")
+                    .env("TZ", "UTC")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+            })
+            .map_err(|e| format!("failed to spawn ps: {e}"))?;
 
             let mut stdout_pipe = child
                 .stdout
