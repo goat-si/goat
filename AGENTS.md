@@ -198,6 +198,15 @@ depend on pushes its branch early so dependents start on it and rebase after it 
 already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v4" and
 `docs/operations/landing-speed.md`.
 
+### Fleet operations (owner 2026-12-05)
+
+Rules for running lanes across the build fleet live in the repo skill `.agents/skills/goat2-fleet/SKILL.md`: which
+host does what, which desk lands a branch (Desk A: `goat2-host`, contracts, root manifests, workflows,
+`core/{actor,commands,mcp_ops}.rs`; Desk B: other Rust), refreshing a long-lived `~/Developer/goat2` before running
+ops scripts from it, kache on the cloud VMs (no systemd user session: `kache daemon start` after every config edit or
+reboot), freeing disk only through `kache clean --dry-run` then `--yes`, Go for the Pen gates, and the Nightly gates
+(glibc 2.28 floor, `v1-lift.py --check`, pen2 in every bundle). Never print git remote URLs. Lane briefs name that skill.
+
 ### Never print process command lines or environments (owner 2026-12-01)
 
 On 2026-12-01 a lane subagent's process listing on pen-cc-03 printed the Cursor Cloud VM exec-daemon's
