@@ -8190,9 +8190,11 @@ closed_frame!(closed_unsnooze_thread, (String, String, ThreadId, Option<crate::M
 closed_frame!(closed_set_auto_settle, (String, String, ThreadId, Option<crate::MachineRef>, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.enabled));
-closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, attachment_id: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));
+closed_frame!(closed_create_asset_url, (String, String, ThreadId, Option<crate::MachineRef>, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    attachment_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.attachment_id));
 closed_frame!(closed_create_attachment_upload_url, (String, String, Option<ThreadId>, crate::AttachmentUploadRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
