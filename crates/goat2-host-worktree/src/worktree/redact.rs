@@ -639,6 +639,28 @@ pub fn setup_command_preview(command: &str) -> &str {
     }
 }
 
+/// A setup script's name as the approval item, refusal and preparation log show it. Names come
+/// from the project's `goat.json`, so they are untrusted: one that reads as a plain label is
+/// shown (so a person sees which script asks for approval), anything else is hidden whole. Not
+/// plain: an assignment (`=`), more than one line, an escape, longer than 200 bytes, a name that
+/// names a credential (the shared secret-name vocabulary, the log's credential words, `auth`,
+/// `pwd`), or text either redactor would change (token shapes such as `glpat-`).
+pub fn setup_name_preview(name: &str) -> &str {
+    static TOKEN_SHAPE: LazyLock<Regex> = LazyLock::new(|| re(r"\bglpat-[A-Za-z0-9_-]{10,}"));
+    let form = detection_form(name);
+    let plain = name.len() <= 200
+        && !name.contains(['=', '\n', '\r', '\x1b'])
+        && !name.chars().any(|c| c.is_control())
+        && !goat2_secret_redaction::is_secret_name(&form)
+        && !CREDENTIAL_WORDS
+            .iter()
+            .chain(&["auth", "pwd"])
+            .any(|w| form.contains(w))
+        && !TOKEN_SHAPE.is_match(name)
+        && redact_log_text(name) == name;
+    if plain { name } else { MASK }
+}
+
 /// What one line's redaction leaves for the next, so a log redacted line by line hides at least
 /// what v1's whole-text pass hides across lines: PEM blocks still open, and everything after a
 /// line that names an authorization or a cookie. v1 masks a folded `Authorization` / `Cookie`
@@ -924,6 +946,45 @@ mod shared_ruleset_tests {
         let masked = redact_preview("echo start\nPGPASSWORD=synthetic-value psql\necho done");
         assert!(masked == "echo start\n***\n***");
         assert!(redact_preview(&"x".repeat(MAX_STRING + 1)).len() < MAX_STRING + 32);
+    }
+    #[test]
+    fn setup_name_preview_shows_plain_labels_and_hides_credentials_whole() {
+        for name in [
+            "Setup",
+            "Setup Worktree",
+            "Install deps (pnpm)",
+            "Bootstrap: cargo fetch",
+        ] {
+            assert_eq!(setup_name_preview(name), name);
+        }
+        for (name, secret) in [
+            ("Setup password=synthetic-name-5829", "synthetic-name-5829"),
+            ("REDIS_AUTH=synthetic-redis-value", "synthetic-redis-value"),
+            (
+                "Setup glpat-abcdefghijklmnopqrst",
+                "glpat-abcdefghijklmnopqrst",
+            ),
+            (
+                "CREDENTIALS=synthetic-credential-value",
+                "synthetic-credential-value",
+            ),
+            ("SESSION=synthetic-session-value", "synthetic-session-value"),
+            (
+                "Setup ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+                "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            ),
+            ("Setup\nsynthetic-second-line", "synthetic-second-line"),
+            ("mysql pwd synthetic-mysql-value", "synthetic-mysql-value"),
+        ] {
+            let shown = setup_name_preview(name);
+            assert_eq!(shown, MASK, "{name:?} is hidden whole");
+            assert!(!shown.contains(secret));
+            // The preparation log line that carries it keeps it hidden too.
+            let mut log = super::super::prep_log::PreparationLog::new();
+            log.append(&format!("Running setup script \"{shown}\": ***"));
+            assert!(!log.render().unwrap().contains(secret));
+        }
+        assert_eq!(setup_name_preview(&"x".repeat(201)), MASK);
     }
 
     #[test]
