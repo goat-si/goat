@@ -4104,24 +4104,18 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        Command::ImportFromDev { .. } => {
-            let host_clone = host.clone();
-            let result = tokio::task::spawn_blocking(move || host_clone.import_from_dev())
-                .await
-                .map_err(|e| command_error(Reason::Internal, format!("dev import join: {e}")))?;
-            match result {
-                Ok(report) => Ok(CommandValue {
-                    dev_import: Some(report),
-                    ..CommandValue::default()
-                }),
-                Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
-                    Err(Refused::passing(Reason::NotAvailable, msg))
-                }
-                Err(crate::dev_import::DevImportError::Internal(msg)) => {
-                    Err(Refused::passing(Reason::Internal, msg))
-                }
+        Command::ImportFromDev { .. } => match host.import_from_dev().await {
+            Ok(report) => Ok(CommandValue {
+                dev_import: Some(report),
+                ..CommandValue::default()
+            }),
+            Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
+                Err(Refused::passing(Reason::NotAvailable, msg))
             }
-        }
+            Err(crate::dev_import::DevImportError::Internal(msg)) => {
+                Err(Refused::passing(Reason::Internal, msg))
+            }
+        },
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())
