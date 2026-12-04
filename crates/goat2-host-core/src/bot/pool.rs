@@ -646,6 +646,20 @@ async fn import_members(
             Some(done) if done.renamed => continue,
             Some(pending) => pending.pool_name.clone(),
             None => {
+                // The record refuses longer fields before they commit; skip the bot, not the run.
+                let fields = [
+                    bot.name.as_str(),
+                    ctx.label.as_str(),
+                    ctx.machine.as_str(),
+                    &key,
+                ];
+                if fields
+                    .iter()
+                    .any(|f| f.len() > goat2_control::MAX_METADATA_STRING_BYTES)
+                {
+                    tracing::warn!(bot = %bot.bot_id, "pool join: a name too long to import");
+                    continue;
+                }
                 let answer = record
                     .propose(Command::PoolMemberImport {
                         machine: ctx.machine.clone(),

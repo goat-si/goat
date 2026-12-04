@@ -584,3 +584,26 @@ async fn a_name_the_person_gives_after_the_import_stays() {
     assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Deploys");
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_member_name_too_long_for_the_record_is_skipped_and_the_rest_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let long = create_member(
+        &host,
+        &"L".repeat(goat2_control::MAX_METADATA_STRING_BYTES + 1),
+    )
+    .await;
+    let ops = create_member(&host, "Ops").await;
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    assert_eq!(
+        host.bot(&long.bot_id).unwrap().name.len(),
+        goat2_control::MAX_METADATA_STRING_BYTES + 1
+    );
+    assert_eq!(record.pool().members.len(), 2);
+    host.shutdown().await;
+}
