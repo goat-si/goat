@@ -1932,3 +1932,105 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
     assert!(matches!(err, ScheduleError::Internal(_)), "{err:?}");
     drop(stalled_guard);
 }
+
+/// P1-03.7 (c), upstream t3code `88df74df7a` #48256: the reply of a finished scheduled run is read
+/// back to that run's start, never through the bound thread's whole history.
+#[test]
+fn a_scheduled_run_reply_is_read_from_the_run_alone() {
+    use crate::store::ThreadStore;
+    use crate::test_store::{Counting, created, filler};
+    use goat2_contracts::{
+        ItemCompleted, ItemId, LogEvent, NotifyKind, RunFinished, RunId, RunOutcome, RunStarted,
+        ThreadId, UserNotified,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Counting::open(dir.path());
+    let thread = ThreadId::new("thr_sched_reply");
+    let started = |run: &str| {
+        LogEvent::RunStarted(RunStarted {
+            run_id: RunId::new(run),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        })
+    };
+    let reply = |run: &str, id: &str, text: &str| {
+        let item = crate::engine::fake::assistant_item(&thread, &ItemId::new(id), "turn", text);
+        LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: RunId::new(run),
+            item,
+            engine_locator: None,
+            blob: None,
+        }))
+    };
+    let notified = |run: &str| {
+        LogEvent::UserNotified(UserNotified {
+            run_id: Some(RunId::new(run)),
+            kind: NotifyKind::Result,
+            text: "done".into(),
+            source: None,
+        })
+    };
+    store.create(&thread, created()).unwrap();
+    let finished = |run: &str| {
+        LogEvent::RunFinished(RunFinished {
+            run_id: RunId::new(run),
+            outcome: RunOutcome::Completed,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+        })
+    };
+    store
+        .append(
+            &thread,
+            vec![
+                started("r_old"),
+                reply("r_old", "i_old", "old"),
+                finished("r_old"),
+                notified("r_old"),
+            ],
+        )
+        .unwrap();
+    for chunk in filler(2_000).chunks(200) {
+        store.append(&thread, chunk.to_vec()).unwrap();
+    }
+    store
+        .append(
+            &thread,
+            vec![started("r_new"), reply("r_new", "i_1", "first")],
+        )
+        .unwrap();
+    store.append(&thread, filler(10)).unwrap();
+    store
+        .append(
+            &thread,
+            vec![
+                reply("r_new", "i_2", "last"),
+                finished("r_new"),
+                notified("r_new"),
+            ],
+        )
+        .unwrap();
+    store.append(&thread, filler(5)).unwrap();
+
+    store.take_read();
+    assert_eq!(
+        super::runner::run_reply_and_notified(&store, &thread, &RunId::new("r_new")),
+        (Some("last".to_owned()), true)
+    );
+    let read = store.take_read();
+    assert!(
+        read <= 300,
+        "the newest run's reply read {read} lines of a 2,000-line thread"
+    );
+    assert_eq!(
+        super::runner::run_reply_and_notified(&store, &thread, &RunId::new("r_old")),
+        (Some("old".to_owned()), true)
+    );
+    assert_eq!(
+        super::runner::run_reply_and_notified(&store, &thread, &RunId::new("r_gone")),
+        (None, false)
+    );
+}
