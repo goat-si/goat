@@ -1292,6 +1292,13 @@ export const client_frame__list_secrets = {
   "type": "list_secrets"
 } satisfies ClientFrame;
 
+export const client_frame__locate_thread = {
+  "clientRequestId": "locate-1",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "locate_thread"
+} satisfies ClientFrame;
+
 export const client_frame__mark_read = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -4670,6 +4677,22 @@ export const host_frame__command_result_terminal = {
         "title": "vim"
       }
     ]
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_thread_location = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "threadLocation": {
+      "machine": {
+        "name": "B",
+        "nodeId": "device-b"
+      },
+      "outcome": "remote",
+      "threadId": "thread-1"
+    }
   }
 } satisfies HostFrame;
 
