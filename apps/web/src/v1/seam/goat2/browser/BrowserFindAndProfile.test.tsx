@@ -127,6 +127,8 @@ const {
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
 const { HostProvider } = await import("../../../../host/HostProvider");
+const { PreviewSessionStack } = await import("../preview-sessions/PreviewSessionStack");
+const { useAgentBrowserSessions } = await import("../preview-sessions/agentBrowserSessions");
 const { V1BrowserTab } = await import("./V1BrowserTab");
 const { runBrowserFindInPage } = await import("./browserFindAdapter");
 
@@ -139,6 +141,9 @@ afterEach(() => {
   useRightPanelStore.getState().removeThread(ref);
   const tabIds = Object.keys(readGoat2ThreadBrowser(ref).tabs);
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, tabIds);
+  for (const id of Object.keys(useAgentBrowserSessions.getState().sessions)) {
+    useAgentBrowserSessions.getState().close(id);
+  }
   bridgeCalls.length = 0;
   finishIdle = undefined;
   finishIdleByTab.clear();
@@ -619,6 +624,44 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
       for (const fn of subscribers) fn();
     });
     expect(readGoat2ThreadBrowser(ref).tabs["agent-archived"]).toBeUndefined();
+  });
+  it("preserves remote environmentId on agent browser sessions so colliding local threads never show or stop them", async () => {
+    const snapshot = { state: { cards: { [THREAD]: { id: THREAD, title: "Local colliding", status: "running", activeRunId: "run-local", archivedAt: null, fenced: null, machine: null } }, threads: {} } };
+    const command = vi.fn().mockResolvedValue({ ok: true });
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => undefined,
+      watchThread: () => () => undefined,
+      subscribeAgentCursor: () => () => undefined,
+      subscribeAgentCursorReset: () => () => undefined,
+      setDocumentHidden: () => undefined,
+      watchSettings: () => () => undefined,
+      command,
+    };
+    const row = document.createElement("div"); document.body.append(row); const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    await act(async () => root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}>
+        <V1Boundary>
+          <Goat2BrowserHost />
+          <PreviewSessionStack threadId={THREAD} onOpenThread={() => undefined} />
+        </V1Boundary>
+      </HostProvider>,
+    ));
+    const remoteThreadKey = `peer-remote:${THREAD}`;
+    const runtime = JSON.stringify(["peer-remote", THREAD, null, "agent-colliding"]);
+    cleanups.push(() => {
+      useAgentBrowserSessions.getState().close(runtime);
+      removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, ["agent-colliding"]);
+    });
+    await act(async () => {
+      for (const listener of agentListeners) {
+        listener({ action: "open", threadKey: remoteThreadKey, tabId: "agent-colliding", url: "https://remote-colliding.test/" } as never);
+      }
+    });
+    expect(useAgentBrowserSessions.getState().sessions[runtime]?.environmentId).toBe("peer-remote");
+    expect(row.querySelector("article")).toBeNull();
+    expect(command).not.toHaveBeenCalled();
   });
   it("retains the mounted webview until the reserved cleanup finishes", async () => {
     vi.useFakeTimers();

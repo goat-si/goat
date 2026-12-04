@@ -25,7 +25,7 @@ import { threadEnvironment } from "../state/threads";
 import { vcsActionManager, vcsEnvironment } from "../state/vcs";
 import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
-import { readEnvironmentScope, useEnvironmentScope } from "./session";
+import { readEnvironmentScope, useEnvironmentIsGoat2Pen, useEnvironmentScope } from "./session";
 import {
   environmentConnectedAtom,
   setPendingConnectionError,
@@ -91,7 +91,12 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
     selectedThread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
+  const isGoat2Pen = useEnvironmentIsGoat2Pen(selectedThread?.environmentId ?? null);
+  // Creating a feature branch during `git_run_action` works over Pen sockets; standalone
+  // branch creation/checkout (`git_create_branch` / `git_checkout_branch`) and worktree
+  // creation stay `LocalUiOnly`.
   const canChangeThreadBranch = canWriteSourceControl && canOperateThread;
+  const canManageBranchRefs = canChangeThreadBranch && !isGoat2Pen;
   const { selectedThreadCwd, selectedThreadWorktreePath } = useSelectedThreadWorktree();
   const runStackedAction = useAtomCommand(
     vcsActionManager.runStackedAction({
@@ -101,14 +106,19 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
     { reportFailure: false },
   );
 
-  const selectedThreadGitRootCwd = selectedThreadProject?.workspaceRoot ?? null;
+  const selectedThreadGitRootCwd = selectedThread?.id?.startsWith("goat2-remote:")
+    ? selectedThreadCwd
+    : selectedThreadProject?.workspaceRoot ?? null;
+  const branchEnvironmentId = selectedThread?.environmentId ?? null;
+  const remoteThreadId = selectedThread?.id?.startsWith("goat2-remote:") ? selectedThread.id : null;
   const branchTarget = useMemo(
     () => ({
-      environmentId: enabled ? (selectedThread?.environmentId ?? null) : null,
+      environmentId: enabled ? branchEnvironmentId : null,
       cwd: enabled ? selectedThreadGitRootCwd : null,
       query: null,
+      ...(remoteThreadId !== null ? { threadId: remoteThreadId } : {}),
     }),
-    [enabled, selectedThread?.environmentId, selectedThreadGitRootCwd],
+    [enabled, branchEnvironmentId, remoteThreadId, selectedThreadGitRootCwd],
   );
   const branchState = useBranches(branchTarget);
   const updateThreadGitContext = useCallback(
@@ -156,7 +166,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
       const execute = () =>
         refreshStatus({
           environmentId: selectedThread.environmentId,
-          input: { cwd },
+          input: { cwd, ...(selectedThread.id?.startsWith("goat2-remote:") ? { threadId: selectedThread.id } : {}) },
         });
       const result = options?.quiet
         ? await execute()
@@ -182,7 +192,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
   useAtomMount(
     selectedThreadStatusRevalidation(
       enabled && selectedThread && selectedThreadProject && selectedThreadCwd
-        ? { environmentId: selectedThread.environmentId, cwd: selectedThreadCwd }
+        ? { environmentId: selectedThread.environmentId, cwd: selectedThreadCwd, ...(selectedThread.id?.startsWith("goat2-remote:") ? { threadId: selectedThread.id } : {}) }
         : null,
     ),
   );
@@ -251,7 +261,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         return null;
       const result = await readRefs({
         environmentId: branchTarget.environmentId,
-        input: { cwd: branchTarget.cwd, limit: 100, refresh: true },
+        input: { cwd: branchTarget.cwd, limit: 100, refresh: true, ...(branchTarget.threadId?.startsWith("goat2-remote:") ? { threadId: branchTarget.threadId } : {}) },
       });
       if (AsyncResult.isFailure(result)) {
         const error = Cause.squash(result.cause);
@@ -299,7 +309,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         async ({ thread, cwd }) => {
           const result = await switchRef({
             environmentId: thread.environmentId,
-            input: { cwd, refName: branch },
+            input: { cwd, refName: branch, ...(thread.id?.startsWith("goat2-remote:") ? { threadId: thread.id } : {}) },
           });
           if (AsyncResult.isFailure(result)) {
             return result;
@@ -333,7 +343,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
         async ({ thread, cwd }) => {
           const result = await createRef({
             environmentId: thread.environmentId,
-            input: { cwd, refName: branch, switchRef: true },
+            input: { cwd, refName: branch, switchRef: true, ...(thread.id?.startsWith("goat2-remote:") ? { threadId: thread.id } : {}) },
           });
           if (AsyncResult.isFailure(result)) {
             return result;
@@ -402,7 +412,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
       async ({ thread, cwd }) => {
         const result = await pull({
           environmentId: thread.environmentId,
-          input: { cwd },
+          input: { cwd, ...(thread.id?.startsWith("goat2-remote:") ? { threadId: thread.id } : {}) },
         });
         if (AsyncResult.isFailure(result)) {
           return result;
@@ -484,6 +494,7 @@ export function useSelectedThreadGitActions(options?: { readonly enabled?: boole
   return {
     canWriteSourceControl,
     canChangeThreadBranch,
+    canManageBranchRefs,
     refreshSelectedThreadGitStatus,
     refreshSelectedThreadBranches,
     onCheckoutSelectedThreadBranch,

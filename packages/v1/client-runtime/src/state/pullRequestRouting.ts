@@ -240,6 +240,7 @@ export function createPullRequestRouter() {
     T extends EnvironmentUnaryRpcTag,
   >(tag: T, input: EnvironmentRpcInput<T>, sourceRead?: ReturnType<typeof request<T>>) {
     const source = sourceRead ?? request(tag, input);
+    if ((input as { threadId?: string }).threadId?.startsWith("goat2-remote:")) return yield* source;
     if (tag === WS_METHODS.pullRequestsInvalidate && isInvalidation(input)) {
       const result = yield* request(tag, input);
       const origin = yield* EnvironmentSupervisor.EnvironmentSupervisor;

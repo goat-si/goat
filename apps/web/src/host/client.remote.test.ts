@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld } from "./demoWorld.ts";
+import { line } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 
@@ -98,5 +99,36 @@ describe("remote machines' cards and thread views", () => {
     transport.emit({ type: "thread_caught_up", subId: reopened.subId, threadId: card.id, machine, cursor: { epoch: "e", seq: 10 } });
     expect(client.getSnapshot().state.threads[key]).toMatchObject({ caughtUp: true, subscriptionError: null });
     stopAgain();
+  });
+
+  // A remote thread replays 450-765 lines over the Pen relay (docs/lanes/remote-open-latency.md). One frame per line
+  // meant one store update and one re-render of the open thread per line; batches (up to 128 lines) cut that ~100x.
+  it("asks for replay batches and applies a batch as one store update", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    transport.open();
+    const cardsSub = transport.sent.find(f => f.type === "subscribe_cards")!;
+    if (cardsSub.type !== "subscribe_cards") throw new Error("missing cards subscription");
+    const card = demoWorld().threads["t-main"]!.card;
+    const machine = { nodeId: "peer-a", name: "Peer A" };
+    const key = `:remote:${JSON.stringify([machine.nodeId, card.id])}`;
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, machine } });
+    client.getSnapshot();
+    const stop = client.watchThread(key);
+    const sub = subscribes(transport).at(-1)!;
+    expect(sub).toMatchObject({ threadId: card.id, machine, acceptBatches: true });
+    const at = "2026-12-04T10:00:00Z";
+    const lines = [
+      line(1, at, { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "hi", clientRequestId: "req-1" } as never),
+      line(2, at, { type: "run.started", runId: "run-1", inputIds: ["in-1"], generation: 1, engineRef: null } as never),
+      line(3, at, { type: "run.finished", runId: "run-1", outcome: "completed" } as never),
+    ];
+    let updates = 0;
+    const off = client.subscribe(() => { updates += 1; });
+    transport.emit({ type: "thread_event_batch", subId: sub.subId, threadId: card.id, machine, lines });
+    expect(updates).toBe(1);
+    expect(client.getSnapshot().state.threads[key]?.lines.map((l) => l.seq)).toEqual([1, 2, 3]);
+    off();
+    stop();
   });
 });

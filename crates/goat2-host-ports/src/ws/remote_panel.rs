@@ -28,12 +28,15 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::TerminalResize { machine, .. }
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
+        | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
         | ClientFrame::GitPull { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
@@ -41,7 +44,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
-        | ClientFrame::SubscribePullRequest { machine, .. } => {
+        | ClientFrame::SubscribePullRequest { machine, .. }
+        | ClientFrame::RescanGlobalSkills { machine, .. } => {
             *machine = None;
             true
         }
@@ -62,6 +66,8 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
+            | ClientFrame::GitInit { .. }
+            | ClientFrame::PublishRepository { .. }
             | ClientFrame::GitDeleteBranch { .. }
             | ClientFrame::LinkThreadPullRequest { .. }
             | ClientFrame::UnlinkThreadPullRequest { .. }

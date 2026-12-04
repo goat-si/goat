@@ -81,6 +81,41 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
     const result = await run(scoped((_host, wire) => methods[WS_METHODS.vcsPull](wire, { cwd: "/repo" }), host));
     expect(result).toEqual({ status: "pulled", refName: "\u00a0", upstreamRef: "\u00a0" });
   });
+
+  it("routes remote Git status and refs to the thread owner", async () => {
+    const host = makeHostDouble({ command: (frame) => frame.type === "git_status"
+      ? { type: "command_result", ok: true, value: { gitStatus: SAMPLE_STATUS } }
+      : { type: "command_result", ok: true, value: { listRefs: { refs: [], isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: 0 } } } });
+    const threadId = "goat2-remote:node:thread";
+    await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      yield* refreshGoat2VcsStatus(wire, { cwd: "/repo", threadId });
+      yield* listGoat2VcsRefs(wire, { cwd: "/repo", threadId });
+      yield* switchGoat2VcsRef(wire, { cwd: "/repo", refName: "branch", threadId });
+    }), host));
+    for (const type of ["git_status", "list_refs", "git_checkout_branch"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
+  });
+
+  it("pulls a remote thread's branch on its owner machine, and a local cwd as a project pull", async () => {
+    const methods = registerGoat2GitMethods();
+    const host = makeHostDouble({
+      subscriptions: { subscribe_host_status: [{ type: "host_status", gitPull: true, remotePanels: true } as never] },
+      command: () => ({ type: "command_result", ok: true, value: { gitPull: { status: "pulled", refName: "main", upstreamRef: "origin/main" } } } as never),
+    });
+    await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true, gitPull: true });
+      yield* methods[WS_METHODS.vcsPull](wire, { cwd: "/repo", threadId: "goat2-remote:node:thread" });
+      yield* methods[WS_METHODS.vcsPull](wire, { cwd: "/local" });
+    }), host));
+    const pulls = host.sent.filter((frame) => String(frame.type) === "git_pull");
+    expect(pulls[0]).toMatchObject({ cwd: "/repo", threadId: "thread", machine: { nodeId: "node", name: "node" } });
+    expect(pulls[0]).not.toHaveProperty("cwdOnlyIntent");
+    expect(pulls[1]).toMatchObject({ cwd: "/local", cwdOnlyIntent: "project" });
+    expect(pulls[1]).not.toHaveProperty("threadId");
+  });
+
   it("gates vcs.pull on host_status.gitPull and maps the pull result", async () => {
     const methods = registerGoat2GitMethods();
     expect(methods[WS_METHODS.vcsPull]).toBeDefined();

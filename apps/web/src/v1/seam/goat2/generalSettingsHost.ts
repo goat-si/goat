@@ -46,11 +46,15 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   snoozeLimitedThreads: false,
   autoResumeLimitedThreads: false,
   keepAwakeWhileAgentsWork: true,
+  automaticRuntimeUpdates: true,
+  automaticServerUpdates: true,
 };
 
 export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
   | "keepAwakeWhileAgentsWork"
+  | "automaticRuntimeUpdates"
+  | "automaticServerUpdates"
   | "textGenerationModelSelection"
   | "sourceControlWritingStyle"
   | "sourceControlCustomInstructions"
@@ -198,6 +202,12 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
             ...base,
             ...(patch.keepAwakeWhileAgentsWork !== undefined
               ? { keepAwakeWhileAgentsWork: patch.keepAwakeWhileAgentsWork }
+              : {}),
+            ...(patch.automaticRuntimeUpdates !== undefined
+              ? { automaticRuntimeUpdates: patch.automaticRuntimeUpdates }
+              : {}),
+            ...(patch.automaticServerUpdates !== undefined
+              ? { automaticServerUpdates: patch.automaticServerUpdates }
               : {}),
             ...(patch.newWorktreesStartFromOrigin !== undefined
               ? { newWorktreesStartFromOrigin: patch.newWorktreesStartFromOrigin }

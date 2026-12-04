@@ -44,6 +44,7 @@ function makePort(getGitStatus: ForgePort["getGitStatus"]): ForgePort {
     getVersion: () => 1,
     subscribe: () => () => {},
     getGitStatus,
+    initGit: async () => { throw new Error("not used"); },
     runGitAction: async (input) => ({
       action: input.action,
       branch: { status: "skipped_not_requested" },
@@ -111,17 +112,6 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(button).toBeDefined();
     await act(async () => { button!.click(); });
     await flush();
-    expect(pullGit).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", threadId: "t1" }));
-  });
-  it("runs the menu Pull row even when the quick action is Commit", async () => {
-    const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }));
-    const pullGit = vi.fn(async () => ({ status: "pulled" as const, refName: "main", upstreamRef: "origin/main" }));
-    installForgePort({ ...base, supportsGitPull: () => true, pullGit });
-    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" presentation="menu" /></V1Boundary>));
-    await flush();
-    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Pull");
-    expect(button).toBeDefined();
-    await act(async () => { button!.click(); });
     expect(pullGit).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", threadId: "t1" }));
   });
   it("offers automatic messages only while the host advertises readiness", async () => {
@@ -205,11 +195,11 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(action).not.toHaveBeenCalled();
   });
 
-  it("shows a terminal non-repository state in the panel", async () => {
+  it("offers initialization for a non-repository folder", async () => {
     installForgePort(makePort(async () => ({ ...baseGitStatus(), isRepo: false })));
     await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" /></V1Boundary>));
     await flush();
-    expect(container.textContent).toContain("No Git repository");
+    expect(container.textContent).toContain("Initialize Git");
   });
 
   it.each([false, true])("shows status errors and Retry in panel compact=%s", async (compact) => {

@@ -11,6 +11,7 @@ import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
 import type { DecisionItem } from "./DecisionItem.ts";
 import type { DevImportStatus } from "./DevImportStatus.ts";
+import type { DiffFileContents } from "./DiffFileContents.ts";
 import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
@@ -104,6 +105,26 @@ remoteDeleteArchive?: boolean,
  * which before they ask. Absent from a host before this field (it soft-deletes by default).
  */
 softDeleteReceipts?: boolean,
+/**
+ * This host sends a person's answer to a secret request of a thread on another machine
+ * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
+ * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
+ * when false.
+ */
+remoteSecretAnswers?: boolean,
+/**
+ * This host serves images, files and pages of a thread on another machine
+ * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
+ * this host streams its bytes over the direct peer link. Clients send `machine` on them only
+ * when this is true. Omitted when false.
+ */
+remoteAssets?: boolean,
+/**
+ * This host reads the skills of a thread on another machine from that machine
+ * (`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.
+ * Clients send `machine` on it only when this is true. Omitted when false.
+ */
+remoteSkills?: boolean,
 /**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
@@ -292,4 +313,8 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, diff: DiffList, } | { "
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "vcs_diff_file_contents",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };

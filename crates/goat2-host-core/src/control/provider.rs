@@ -332,6 +332,8 @@ pub(crate) async fn set_default(
         snooze_limited_threads: None,
         auto_resume_limited_threads: None,
         keep_awake_while_agents_work: None,
+        automatic_runtime_updates: None,
+        automatic_server_updates: None,
         computer_use_enabled: None,
         show_agent_cursor: None,
         cursor_name_label: None,

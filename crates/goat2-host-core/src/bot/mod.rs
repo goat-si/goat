@@ -33,6 +33,7 @@ pub struct BotState {
     pub(crate) guards: Mutex<guards::Guards>,
     pub(crate) routes: Mutex<routing::Routes>,
     pub(crate) attention: Mutex<attention::Attention>,
+    pub(crate) attention_flush: Mutex<()>,
     pub(crate) alerts: Mutex<alerts::Alerts>,
     /// Newest attention event sequence ([alerts::watch]).
     pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
@@ -51,6 +52,7 @@ impl Default for BotState {
             guards: Mutex::default(),
             routes: Mutex::default(),
             attention: Mutex::default(),
+            attention_flush: Mutex::default(),
             alerts: Mutex::default(),
             alerts_seq: tokio::sync::watch::channel(0).0,
             inbox_gen: tokio::sync::watch::channel(0).0,
@@ -270,6 +272,7 @@ pub(crate) fn run_finished(
     last_answer: &str,
 ) {
     if card_kind == ThreadKind::Bot {
+        brief::note_activity(host, thread, chrono::Utc::now());
         guards::run_finished(host, thread, run, outcome, last_answer);
     }
 }

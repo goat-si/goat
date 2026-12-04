@@ -1065,11 +1065,14 @@ impl Inner {
         // (ClaudeAdapterV2.ts:2213-2223, 8970-8974).
         let mut subagents = SubagentPolicy::for_limit(self.subagent_limit);
         if let SubagentPolicy::Cap(_) = subagents {
-            let version = crate::probe::run(&self.launch, &["--version"])
+            let version = crate::probe::run_output(&self.launch, &["--version"])
                 .await
                 .ok()
-                .filter(|(ok, _)| *ok)
-                .and_then(|(_, stdout)| crate::probe::parse_version(&stdout));
+                .filter(|(ok, _, _)| *ok)
+                .and_then(|(_, stdout, stderr)| {
+                    crate::probe::parse_version(&stdout)
+                        .or_else(|| crate::probe::parse_version(&stderr))
+                });
             if crate::launch::ignores_subagent_cap(version.as_deref()) {
                 subagents = SubagentPolicy::Off;
             }
@@ -4739,6 +4742,7 @@ for line in sys.stdin:
 
         // Trigger a sparse live five_hour rate_limit_event on the pre-existing session.
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: ProviderInstanceId::new("claudeAgent"),
                 model: "claude-sonnet-4-5".into(),
@@ -5197,6 +5201,7 @@ for line in sys.stdin:
         // Give probe_instance_full a moment to record probe_started_ms, then fire a live event.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: ProviderInstanceId::new("claudeAgent"),
                 model: "claude-sonnet-4-5".into(),

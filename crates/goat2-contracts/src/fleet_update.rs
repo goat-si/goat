@@ -160,6 +160,62 @@ pub struct FleetUpdateCheckResult {
     pub timed_out_hosts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<FleetHostError>,
+    /// Each machine's automatic updates as its host last published them (this machine as
+    /// `local`); omitted by hosts before automatic updates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_update: Vec<FleetMachineAutoUpdate>,
+}
+
+/// What a machine's automatic updates did last (GOAT 1 kept a last-replacement record per
+/// runtime, apps/server/src/cli/sshHelper.ts `SSH_REPLACEMENT_RECORD_FILE` @ origin/dev).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetAutoUpdateOutcome {
+    /// Both switches are off.
+    Off,
+    /// Nothing to update.
+    UpToDate,
+    /// An update is due but waits (running threads, backoff, or its Home).
+    Waiting,
+    /// This machine's GOAT 2 server replacement was started and is not confirmed yet.
+    Updating,
+    Updated,
+    Failed,
+}
+
+/// One machine's automatic updates: its switches and its last result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetAutoUpdateState {
+    /// Provider CLIs and OpenCodex update on their own.
+    pub runtimes: bool,
+    /// The GOAT 2 server updates on its own, on this build's release channel.
+    pub servers: bool,
+    /// The OpenCodex Home whose switches this Child follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub follows_home: Option<String>,
+    pub outcome: FleetAutoUpdateOutcome,
+    /// What happened, in words people read (`Codex 0.172.0 → 0.174.0`, `2 threads running`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+    /// When the outcome was recorded (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub at: Option<String>,
+    /// When the next attempt may run (RFC 3339), while waiting or backing off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_attempt_at: Option<String>,
+}
+
+/// [FleetAutoUpdateState] of one fleet machine, keyed like the check's rows (`host`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetMachineAutoUpdate {
+    pub host: String,
+    pub state: FleetAutoUpdateState,
 }
 
 /// Outcome of applying a single server or runtime update in `fleet_update_apply`.

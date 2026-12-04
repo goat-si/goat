@@ -1,0 +1,90 @@
+/* W3-Chat S2g (Grok Bot hands-on RM-02/05/08/11): the bot chat's table copy, message actions, unread pill and divider,
+   document card and viewer, and the reply chip. Neutral ink controls on the canvas tokens; color only in the focus ring
+   (FE-COLOR-RESTRAINT-01); full outlines, never a one-sided bar (FE-SIDE-ACCENT-01); no gradients. */
+
+.bot-polish-button {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #5D5D5D);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  font: inherit;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  gap: 4px;
+  height: 24px;
+  line-height: 16px;
+  padding: 0 6px;
+  transition: background-color 120ms ease, color 120ms ease;
+  white-space: nowrap;
+}
+.bot-polish-button:hover {
+  background: var(--goat2-surface-muted, #F3F3F3);
+  color: var(--goat2-ink, #0D0D0D);
+}
+.bot-polish-button:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #2F6FED);
+  outline-offset: 1px;
+}
+.bot-polish-button[data-variant="outline"] {
+  background: var(--goat2-surface, #FFFFFF);
+  border-color: var(--goat2-border-strong, #DADADA);
+  color: var(--goat2-ink, #0D0D0D);
+  height: 28px;
+  padding: 0 10px;
+}
+.bot-polish-button[data-variant="outline"]:hover {
+  background: var(--goat2-surface-muted, #F3F3F3);
+}
+.bot-polish-button[data-variant="icon"] {
+  justify-content: center;
+  padding: 0;
+  width: 24px;
+}
+.bot-polish-button[data-variant="pill"] {
+  border-radius: 9999px;
+  color: var(--goat2-ink, #0D0D0D);
+  height: 28px;
+  padding: 0 10px;
+}
+
+/* Message actions: shown on hover and keyboard focus like v1's meta row; always shown on touch. */
+[data-bot-polish] [data-bot-slot="actions"] {
+  display: flex;
+  gap: 2px;
+  margin-top: 6px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+[data-bot-polish] [data-timeline-row-kind="message"]:hover [data-bot-slot="actions"],
+[data-bot-polish] [data-bot-slot="actions"]:focus-within {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  [data-bot-polish] [data-bot-slot="actions"] {
+    opacity: 1;
+  }
+}
+[data-bot-polish] [data-bot-slot="meta-actions"] {
+  display: inline-flex;
+}
+
+/* Tables: one labelled Copy table (TSV) replaces v1's icon menu of the same name in the bot chat. */
+[data-bot-polish] [data-bot-table-tools] > :not([data-bot-slot]) {
+  display: none;
+}
+[data-bot-polish] [data-bot-slot="table"] {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-polish-button,
+  [data-bot-polish] [data-bot-slot="actions"] {
+    transition: none;
+  }
+}

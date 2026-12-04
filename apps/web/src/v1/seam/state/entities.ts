@@ -20,6 +20,7 @@ import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort
 import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
 import { useForgePort } from "../goat2/forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
+export { useTurnThreadCardPlace } from "./turnThreadCardPlace.ts";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
 const EMPTY_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];

@@ -175,6 +175,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn host_status(&self) -> Option<HostStatusValue> {
         None
     }
+    /// This machine's automatic updates (S2/S3), published to peers in host status so an OpenCodex
+    /// Child can follow its Home's switches and the Home's Update dialog shows each machine's
+    /// last result. None = this host runs no automatic updates.
+    fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
+        None
+    }
     /// Dev-to-Nightly/Release import availability and one-time prompt state; served on owner
     /// sessions (local UI and owner-paired Pen sockets).
     fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
@@ -266,6 +272,18 @@ pub trait WsHost: Send + Sync + 'static {
         Err(command_error(
             Reason::NotAvailable,
             "remote panels are not available on this host",
+        ))
+    }
+    /// A URL of this host for a file of a thread on `machine` (`workspace_asset_url` /
+    /// `create_asset_url` with `machine`): that machine mints it, this host serves its bytes (H3).
+    async fn remote_asset_url(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> CommandReply {
+        Err(command_error(
+            Reason::NotAvailable,
+            "files of another machine are not available on this host",
         ))
     }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).

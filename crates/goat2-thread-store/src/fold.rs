@@ -77,6 +77,7 @@ pub fn initial(
         card_seq: 0,
         open_asks: 0,
         unread: false,
+        woke_at: None,
         context_usage: None,
         open_resends: None,
     };

@@ -821,6 +821,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GetTurnItem { .. }
         | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
+        | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. }
         | ClientFrame::GitStatus { .. }
         | ClientFrame::ForgeProviders { .. }
@@ -947,7 +948,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } | ClientFrame::GitPull { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitPull { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1045,7 +1046,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
         // Desktop live preview frame streams stay local UI only.
-        | ClientFrame::SubscribePreviewFrames { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::SubscribePreviewFrames { .. }
+        | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

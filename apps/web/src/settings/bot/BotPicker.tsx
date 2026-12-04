@@ -1,0 +1,57 @@
+// Settings > Bots (S2e) picker: the main bot first (Main badge), then active member bots, then archived bots folded
+// under "Archived (N)" (open by default while an archived bot is selected). A member bot's color shows only in its face;
+// a bot with unsaved edits says so.
+import { useState } from "react";
+import type { BotProfile } from "@goat2/contracts-rs";
+import { V1BotFaceAt } from "@v1/surfaces";
+import { Chevron, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import type { OrderedBots } from "./botSettingsModel.ts";
+import { BORDER, SUBTLE, SURFACE } from "./ui.tsx";
+
+function BotRow({ bot, selected, unsaved, onSelect }: { bot: BotProfile; selected: boolean; unsaved: boolean; onSelect: (botId: string) => void }) {
+  const main = bot.role === "main";
+  return (
+    <button type="button" data-bot-id={bot.botId} aria-current={selected ? "true" : undefined} onClick={() => onSelect(bot.botId)}
+      style={{ all: "unset", alignItems: "center", backgroundColor: selected ? "var(--goat2-selected, #F0F0F2)" : undefined, borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 10, minHeight: 44, padding: "6px 8px", width: "100%" }}>
+      <span aria-hidden="true" style={{ display: "flex", flexShrink: 0, opacity: bot.archivedAt ? 0.6 : 1 }}>
+        <V1BotFaceAt shape={bot.face.shape} color={bot.face.color} main={main} size={28} place="list" state="idle" />
+      </span>
+      <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <span style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
+          <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{bot.name}</span>
+          {main ? <span data-main-badge="" style={{ ...text(11, MUTED, 500), border: "1px solid " + BORDER, borderRadius: 999, flexShrink: 0, paddingInline: 6 }}>Main</span> : null}
+          {unsaved ? <span data-unsaved="" style={{ ...text(11, FAINT), flexShrink: 0, marginLeft: "auto" }}>Unsaved</span> : null}
+        </span>
+        <span style={{ ...text(12, FAINT), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{bot.purpose || (main ? "Main bot" : "Member bot")}</span>
+      </span>
+    </button>
+  );
+}
+
+export function BotPicker({ ordered, selectedId, unsavedIds, onSelect }: { ordered: OrderedBots; selectedId: string | null; unsavedIds: ReadonlySet<string>; onSelect: (botId: string) => void }) {
+  const selectedArchived = ordered.archived.some((b) => b.botId === selectedId);
+  // null until the person toggles it: then their choice wins, also while an archived bot is selected.
+  const [archivedOpen, setArchivedOpen] = useState<boolean | null>(null);
+  const showArchived = archivedOpen ?? selectedArchived;
+  const row = (b: BotProfile) => <BotRow key={b.botId} bot={b} selected={b.botId === selectedId} unsaved={unsavedIds.has(b.botId)} onSelect={onSelect} />;
+  return (
+    <nav aria-label="Bots" data-bot-picker=""
+      style={{ alignSelf: "flex-start", backgroundColor: SURFACE, border: "1px solid " + BORDER, borderRadius: 12, boxSizing: "border-box", display: "flex", flex: "0 0 240px", flexDirection: "column", gap: 2, padding: 6 }}>
+      {ordered.main ? row(ordered.main) : null}
+      {ordered.active.map(row)}
+      {ordered.archived.length > 0 ? (
+        <>
+          <button type="button" aria-expanded={showArchived} onClick={() => setArchivedOpen(!showArchived)}
+            style={{ all: "unset", alignItems: "center", borderTop: "1px solid " + BORDER, boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 6, marginTop: 4, padding: "10px 8px 6px", width: "100%", ...text(12, MUTED, 500) }}>
+            <Chevron open={showArchived} />
+            {"Archived (" + ordered.archived.length + ")"}
+          </button>
+          {showArchived ? ordered.archived.map(row) : null}
+        </>
+      ) : null}
+      {ordered.main === null && ordered.active.length === 0 && ordered.archived.length === 0
+        ? <div style={{ ...text(12, MUTED), backgroundColor: SUBTLE, borderRadius: 8, padding: 10 }}>The host lists no bots yet. Create one with New bot.</div>
+        : null}
+    </nav>
+  );
+}

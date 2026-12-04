@@ -18,7 +18,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::elicitation::parse_elicitation_form;
-use crate::flavor::{ExtRequest, NativeElicitationForm};
+use crate::flavor::{BackgroundMutation, BackgroundStatus, ExtRequest, NativeElicitationForm};
 use crate::policy::{
     self, ACP_RAW_INPUT_PATH_KEYS, ChangedPaths, Disposition, RuntimePolicy,
     changed_paths_of_tool_call,
@@ -27,6 +27,9 @@ use crate::policy::{
 use super::antigravity_goat_tools::is_goat_mcp_tool;
 
 const TOOL_TEXT_LIMIT: usize = 8_000;
+/// v1 #4040 `OVERSIZED_DIFF_TEXT_LIMIT`: the full file texts one notification may diff (#4041
+/// made it one budget shared by the notification's entries).
+const OVERSIZED_DIFF_INPUT_LIMIT: usize = 1024 * 1024;
 const TOOL_TEXT_TRUNCATED: &str = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED: &str = "\n\n[Command truncated]";
 const QUESTION_LABEL_LIMIT: usize = 512;
@@ -449,11 +452,95 @@ fn is_tool_call_content(entry: &Value) -> bool {
         }
         Some("diff") => {
             entry.get("path").is_some_and(Value::is_string)
-                && entry.get("newText").is_some_and(Value::is_string)
+                && (entry.get("newText").is_some_and(Value::is_string)
+                    || entry
+                        .get("patch")
+                        .and_then(|patch| patch.get("text"))
+                        .is_some_and(Value::is_string))
         }
         Some("terminal") => entry.get("terminalId").is_some_and(Value::is_string),
         _ => false,
     }
+}
+
+/// v1 #4041 `isRawInputSnippetMatch`: the diff texts are the edit's own snippet (its
+/// Target/Replacement or chunks), whose line numbers a full-file diff would make up.
+fn is_raw_input_snippet_match(raw_input: Option<&Value>, old: &str, new: &str) -> bool {
+    let Some(raw) = raw_input.and_then(Value::as_object) else {
+        return false;
+    };
+    if ["ReplacementChunks", "replacement_chunks"]
+        .iter()
+        .any(|key| raw.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return true;
+    }
+    ["TargetContent", "target_content", "Target", "target"]
+        .iter()
+        .any(|key| raw.get(*key).and_then(Value::as_str) == Some(old))
+        || [
+            "ReplacementContent",
+            "replacement_content",
+            "Replacement",
+            "replacement",
+        ]
+        .iter()
+        .any(|key| raw.get(*key).and_then(Value::as_str) == Some(new))
+}
+
+/// v1 #4040/#4041 `compactOversizedAntigravityDiffEntry`: agy sends a large file's full texts
+/// before and after an edit; the tool text bound would keep only their tails, so the change is
+/// diffed first and the entry becomes compact hunks (ACP V2 `patch`, `git_patch` format).
+/// None (the entry is bounded as before) for a new or emptied file, a size change past the
+/// limit, a snippet of the raw input, text already cut, hunks past the limit, or when the
+/// notification's shared `input_left` budget or the content budget runs out.
+fn compact_oversized_diff(
+    entry: &Value,
+    raw_input: Option<&Value>,
+    budget: &mut Budget,
+    input_left: &mut usize,
+) -> Option<Value> {
+    if str_at(entry, "type") != Some("diff") || entry.get("patch").is_some() {
+        return None;
+    }
+    let (path, old, new) = (
+        str_at(entry, "path")?,
+        str_at(entry, "oldText")?,
+        str_at(entry, "newText")?,
+    );
+    let (old_len, new_len, path_len) = (char_len(old), char_len(new), char_len(path));
+    if old_len <= TOOL_TEXT_LIMIT && new_len <= TOOL_TEXT_LIMIT {
+        return None;
+    }
+    let input = old.len() + new.len();
+    if budget.nodes <= 0
+        || path.is_empty()
+        || path_len as i64 >= budget.text
+        || path_len > TOOL_TEXT_LIMIT
+        || old.is_empty()
+        || new.is_empty()
+        || old_len.abs_diff(new_len) > TOOL_TEXT_LIMIT
+        || input > *input_left
+        || old.starts_with(TOOL_TEXT_TRUNCATED)
+        || new.starts_with(TOOL_TEXT_TRUNCATED)
+        || is_raw_input_snippet_match(raw_input, old, new)
+    {
+        return None;
+    }
+    *input_left -= input;
+    let hunks = crate::items::build_unified_hunks(old, new, 1, 1)?;
+    let hunks_len = char_len(&hunks);
+    if hunks_len > TOOL_TEXT_LIMIT || (path_len + hunks_len) as i64 > budget.text {
+        return None;
+    }
+    budget.nodes -= 1;
+    budget.text -= (path_len + hunks_len) as i64;
+    Some(json!({
+        "type": "diff",
+        "path": path,
+        "changes": [{"operation": "modify", "path": path}],
+        "patch": {"format": "git_patch", "text": hunks},
+    }))
 }
 
 /// v1 `namesSamePaths` (:485-496).
@@ -682,6 +769,9 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         let bounded = bound_text(title, TOOL_TEXT_LIMIT);
         update.insert("title".into(), Value::String(bounded));
     }
+    // The edit's raw input as agy sent it, before its bound: oversized-diff compaction compares
+    // the diff texts with its snippets.
+    let sent_raw_input = update.get("rawInput").filter(|v| !v.is_null()).cloned();
     if let Some(raw_input) = update.get("rawInput").cloned() {
         let bounded = with_sent_raw_input_paths(&raw_input, sanitize_tool_payload(&raw_input));
         update.insert("rawInput".into(), bounded.unwrap_or(Value::Null));
@@ -697,8 +787,18 @@ pub fn normalize_session_update(mut params: Value) -> Value {
             nodes: 512,
             text: 32_000,
         };
+        let mut diff_input_left = OVERSIZED_DIFF_INPUT_LIMIT;
         let mut out = Vec::new();
         for entry in content.as_array().into_iter().flatten() {
+            if let Some(compacted) = compact_oversized_diff(
+                entry,
+                sent_raw_input.as_ref(),
+                &mut budget,
+                &mut diff_input_left,
+            ) {
+                out.push(compacted);
+                continue;
+            }
             let kept: Vec<Value> = sanitize_value(entry, &mut budget, 0, None)
                 .filter(is_tool_call_content)
                 .into_iter()
@@ -1013,7 +1113,7 @@ static BACKGROUND_TASK_ID_PATTERNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
 /// v1 `AntigravityProtocol.ts:91`: injected task completion message
 /// (`Task id "<id>/task-<n>" finished with result:` or `failed with error:`).
 static TASK_FINISHED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^Task id "([^"\r\n]+/task-\d+)" (?:finished with result|failed with error):"#)
+    Regex::new(r#"(?m)^Task id "([^"\r\n]+/task-\d+)" (finished with result|failed with error):"#)
         .expect("task finished pattern")
 });
 
@@ -1048,7 +1148,53 @@ pub fn is_native_schedule_tool(tool: &crate::items::ToolState) -> bool {
 /// Task id of a completed non-daemon Antigravity `run_command` call that returned early and
 /// continues running as a native background task holding `session/prompt` open until exit.
 pub fn background_command_task_id(tool: &crate::items::ToolState) -> Option<String> {
-    if is_mcp_tool(tool) || tool.status.as_deref() != Some("completed") {
+    if tool.status.as_deref() != Some("completed") {
+        return None;
+    }
+    background_ack(tool).map(|id| id.unwrap_or_else(|| tool.tool_call_id.clone()))
+}
+
+/// v1 #3823 `extractAntigravityBackgroundTaskId`: the native task a `run_command` handed off to
+/// (`Tool is running as a background task with task id: <session>/task-N`), whatever the call's
+/// status, so the turn waits for the task's report (GOAT 1 #3822). Only a named task: one
+/// without an id could never be matched to its report.
+pub fn background_task_id(tool: &crate::items::ToolState) -> Option<String> {
+    if tool.status.as_deref() == Some("failed") {
+        return None;
+    }
+    background_ack(tool).flatten()
+}
+
+/// A tool call's content text and its raw output text together: agy can report a task's end on
+/// the call that started it, with the start ACK kept in rawOutput and the report in content
+/// (v1 #3823 reads both).
+fn all_tool_text(tool: &crate::items::ToolState) -> String {
+    let content = tool
+        .content
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| str_at(entry, "type") == Some("content"))
+        .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str));
+    let raw = tool
+        .raw_output
+        .as_ref()
+        .and_then(crate::items::text_from_unknown);
+    content
+        .map(str::to_owned)
+        .chain(raw)
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
+/// The non-daemon native command call whose output says it went on as a background task, with
+/// the task id it names (if any).
+fn background_ack(tool: &crate::items::ToolState) -> Option<Option<String>> {
+    if is_mcp_tool(tool) {
         return None;
     }
     let is_command =
@@ -1067,7 +1213,10 @@ pub fn background_command_task_id(tool: &crate::items::ToolState) -> Option<Stri
     }
     let output = crate::items::final_output_text(tool)?;
     let lower = output.to_ascii_lowercase();
-    if lower.contains("command exited with code") {
+    if lower.contains("command exited with code")
+        || !ended_background_command_tasks(&all_tool_text(tool)).is_empty()
+    {
+        // Finished, or already reporting its task's end: nothing left to wait for.
         return None;
     }
     if !(lower.contains("running in the background")
@@ -1082,7 +1231,25 @@ pub fn background_command_task_id(tool: &crate::items::ToolState) -> Option<Stri
             .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_owned())
             .filter(|id| !id.is_empty())
     });
-    Some(extracted.unwrap_or_else(|| tool.tool_call_id.clone()))
+    Some(extracted)
+}
+
+/// v1 #3823 `extractAntigravityBackgroundTaskCompletion`: a finished command call that reports
+/// on native background tasks (`Task id "<id>" finished with result:` / `failed with error:`).
+pub fn background_task_completions(tool: &crate::items::ToolState) -> Vec<BackgroundMutation> {
+    if is_mcp_tool(tool) || !tool.is_terminal() {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    ended_background_command_tasks(&all_tool_text(tool))
+        .into_iter()
+        .filter(|(task_id, _)| seen.insert(task_id.clone()))
+        .map(|(task_id, status)| BackgroundMutation {
+            task_id,
+            status,
+            append_output: std::sync::Arc::from(""),
+        })
+        .collect()
 }
 
 /// Task id when a completed native `manage_task` call killed a specific background task.
@@ -1115,12 +1282,63 @@ pub fn cleared_background_command_task_id(tool: &crate::items::ToolState) -> Opt
 /// Native background task ids reported finished in an injected user message
 /// (v1 `AntigravityProtocol.ts:91`: `Task id "<id>" finished`).
 pub fn finished_background_command_task_ids(text: &str) -> Vec<String> {
+    ended_background_command_tasks(text)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// v1 #3823 `isAntigravityBackgroundTaskWakeNotification`: a message chunk that reports a native
+/// background task's end (`Task id "<id>" finished with result:`), so a report arriving after the
+/// run ended wakes the thread instead of being dropped. Agent messages only, as in v1: an injected
+/// user message is how a held run learns the task ended, so it must reach the run.
+pub fn is_background_task_wake_notification(params: &Value) -> bool {
+    let Some(update) = params.get("update") else {
+        return false;
+    };
+    if !matches!(
+        str_at(update, "sessionUpdate"),
+        Some("agent_message_chunk" | "agent_message")
+    ) {
+        return false;
+    }
+    let content = update.get("content");
+    let text = match content {
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| str_at(block, "text"))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            ),
+        Some(block) => str_at(block, "text").unwrap_or_default().to_owned(),
+        None => String::new(),
+    };
+    !ended_background_command_tasks(&text).is_empty()
+}
+
+/// [finished_background_command_task_ids] with how each task ended.
+pub fn ended_background_command_tasks(text: &str) -> Vec<(String, BackgroundStatus)> {
     TASK_FINISHED_PATTERN
         .captures_iter(text)
         .filter_map(|caps| {
-            caps.get(1)
-                .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_owned())
-                .filter(|id| !id.is_empty())
+            let id = caps
+                .get(1)?
+                .as_str()
+                .trim_end_matches(['.', ',', ';', ')'])
+                .to_owned();
+            let failed = caps
+                .get(2)
+                .is_some_and(|m| m.as_str().starts_with("failed"));
+            (!id.is_empty()).then_some((
+                id,
+                if failed {
+                    BackgroundStatus::Failed
+                } else {
+                    BackgroundStatus::Completed
+                },
+            ))
         })
         .collect()
 }
@@ -1426,6 +1644,121 @@ mod tests {
                 json!({"path": "code.run"})
             );
         }
+    }
+
+    fn big_file(lines: usize) -> String {
+        (1..=lines)
+            .map(|i| format!("export const line{i} = \"xxxxxxxxxxxxxxxxxxxxxxxx\";\n"))
+            .collect()
+    }
+
+    fn edit_update(raw_input: Value, content: Value) -> Value {
+        json!({"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "edit-large", "title": "Running edit_file",
+            "kind": "edit", "status": "completed", "rawInput": raw_input, "content": content
+        }})
+    }
+
+    /// v1 #4040/#4041 `compactOversizedAntigravityDiffEntry`: a full-file diff over the 8,000
+    /// character tool text limit becomes compact unified hunks before the bound cuts its head off,
+    /// so a large file's edit still shows an inline diff.
+    #[test]
+    fn oversized_full_file_diffs_are_compacted_before_truncation() {
+        let path = "/w/big.ts";
+        let old = big_file(300);
+        assert!(old.len() > TOOL_TEXT_LIMIT);
+        let new = old.replace(
+            "line250 = \"xxxxxxxxxxxxxxxxxxxxxxxx\"",
+            "line250 = \"updated\"",
+        );
+        let out = normalize_session_update(edit_update(
+            json!({"Path": path}),
+            json!([{"type": "diff", "path": path, "oldText": old, "newText": new}]),
+        ));
+        let content = out["update"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "{content:?}");
+        let entry = &content[0];
+        assert_eq!(entry["type"], "diff");
+        assert_eq!(entry["path"], path);
+        assert_eq!(
+            entry["changes"],
+            json!([{"operation": "modify", "path": path}])
+        );
+        assert_eq!(entry["patch"]["format"], "git_patch");
+        assert!(entry.get("oldText").is_none() && entry.get("newText").is_none());
+        let hunks = entry["patch"]["text"].as_str().unwrap();
+        assert!(hunks.starts_with("@@ -247,7 +247,7 @@"), "{hunks}");
+        assert!(
+            hunks.contains("-export const line250 = \"xxxxxxxxxxxxxxxxxxxxxxxx\";"),
+            "{hunks}"
+        );
+        assert!(
+            hunks.contains("+export const line250 = \"updated\";"),
+            "{hunks}"
+        );
+        assert!(!hunks.contains(TOOL_TEXT_TRUNCATED.trim()), "{hunks}");
+
+        // An oversized snippet that is the edit's own Target/Replacement stays a bounded snippet
+        // (v1 #4041): hunks numbered from line 1 would be made up.
+        for raw_input in [
+            json!({"Path": path, "Target": old, "Replacement": new}),
+            json!({"Path": path, "target_content": old}),
+            json!({"Path": path, "ReplacementChunks": []}),
+        ] {
+            let out = normalize_session_update(edit_update(
+                raw_input,
+                json!([{"type": "diff", "path": path, "oldText": old, "newText": new}]),
+            ));
+            let entry = &out["update"]["content"][0];
+            assert!(entry.get("patch").is_none(), "{entry}");
+            assert!(
+                entry["newText"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(TOOL_TEXT_TRUNCATED)
+            );
+        }
+
+        // A new file, an emptied file or a size change beyond the limit is never compacted.
+        let grown = format!("{old}{}", "y".repeat(TOOL_TEXT_LIMIT + 1));
+        for (old_text, new_text) in [
+            (json!(null), json!(new)),
+            (json!(""), json!(new)),
+            (json!(old), json!("")),
+            (json!(old), json!(grown)),
+        ] {
+            let mut entry = json!({"type": "diff", "path": path, "newText": new_text});
+            if !old_text.is_null() {
+                entry["oldText"] = old_text;
+            }
+            let out = normalize_session_update(edit_update(json!({"Path": path}), json!([entry])));
+            assert!(
+                out["update"]["content"][0].get("patch").is_none(),
+                "{}",
+                out["update"]["content"][0]
+            );
+        }
+    }
+
+    /// v1 #4041: the full texts one notification may diff share a 1 MiB budget.
+    #[test]
+    fn oversized_diff_compaction_shares_one_input_budget_per_notification() {
+        let old = big_file(10_000);
+        assert!(2 * old.len() < 1024 * 1024);
+        assert!(4 * old.len() > 1024 * 1024);
+        let new = old.replace(
+            "line5000 = \"xxxxxxxxxxxxxxxxxxxxxxxx\"",
+            "line5000 = \"updated\"",
+        );
+        let entry =
+            |path: &str| json!({"type": "diff", "path": path, "oldText": old, "newText": new});
+        let out = normalize_session_update(edit_update(
+            json!({}),
+            json!([entry("/w/a.ts"), entry("/w/b.ts")]),
+        ));
+        let content = out["update"]["content"].as_array().unwrap();
+        assert_eq!(content[0]["patch"]["format"], "git_patch");
+        assert!(content[1].get("patch").is_none(), "{}", content[1]);
     }
 
     #[test]

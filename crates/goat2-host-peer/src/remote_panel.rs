@@ -21,12 +21,15 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "terminal_resize",
     "vcs_diff",
     "vcs_patch",
+    "vcs_diff_file_contents",
     "list_refs",
     "git_status",
     "git_run_action",
     "git_pull",
     "git_create_branch",
     "git_checkout_branch",
+    "git_init",
+    "publish_repository",
     "git_delete_branch",
     "forge_providers",
     "pull_request_list",
@@ -34,6 +37,8 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
+    // ui_remote_panels.skills/1: the thread's own skill roots (the owner ignores any cwd).
+    "rescan_global_skills",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiThreadPanel`: accepts only thread-scoped panel frames
@@ -85,17 +90,21 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::GitRunAction { thread_id, .. }
         | ClientFrame::GitCreateBranch { thread_id, .. }
         | ClientFrame::GitCheckoutBranch { thread_id, .. }
+        | ClientFrame::GitInit { thread_id, .. }
+        | ClientFrame::PublishRepository { thread_id, .. }
         | ClientFrame::GitDeleteBranch { thread_id, .. }
         | ClientFrame::ForgeProviders { thread_id, .. }
         | ClientFrame::PullRequestList { thread_id, .. }
         | ClientFrame::PullRequestGet { thread_id, .. }
-        | ClientFrame::SubscribePullRequest { thread_id, .. } => thread_id.as_ref(),
+        | ClientFrame::SubscribePullRequest { thread_id, .. }
+        | ClientFrame::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
         ClientFrame::WorkspaceWriteFile { thread_id, .. }
         | ClientFrame::TerminalOpen { thread_id, .. }
         | ClientFrame::TerminalOpenTui { thread_id, .. }
         | ClientFrame::TerminalList { thread_id, .. }
         | ClientFrame::VcsDiff { thread_id, .. }
         | ClientFrame::VcsPatch { thread_id, .. }
+        | ClientFrame::VcsDiffFileContents { thread_id, .. }
         | ClientFrame::ThreadPullRequest { thread_id, .. }
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
         | ClientFrame::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
@@ -124,12 +133,15 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::TerminalResize { machine, .. }
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
+        | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
         | ClientFrame::GitPull { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
@@ -137,7 +149,8 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
-        | ClientFrame::SubscribePullRequest { machine, .. } => machine.as_ref(),
+        | ClientFrame::SubscribePullRequest { machine, .. }
+        | ClientFrame::RescanGlobalSkills { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

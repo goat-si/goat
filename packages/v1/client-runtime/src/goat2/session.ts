@@ -1,4 +1,5 @@
 import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "./gitPullCapability.ts";
+import { clearRemotePanelCapability, setRemotePanelCapability } from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
@@ -770,8 +771,8 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
-      // One host_status subscription per identified session feeds both git capabilities: Pull
-      // (gitPull) and automatic commit/branch/PR text (gitTextGeneration). Probe sessions
+      // One host_status subscription per identified session feeds the remote panel capability
+      // (remotePanels), Pull (gitPull) and automatic commit/branch/PR text (gitTextGeneration). Probe sessions
       // (recordIdentity false) subscribe to neither.
       const gitTextOwner = {};
       if (target.environmentId) {
@@ -786,9 +787,11 @@ export const makeGoat2RpcSession = (
           yield* Effect.addFinalizer(() => Effect.sync(() => clearGitPullCapability(hello.environmentId, owner)));
           yield* Effect.sync(() => beginGitTextGeneration(hello.environmentId, gitTextOwner));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(hello.environmentId, gitTextOwner)));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire)));
           yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
             Stream.runForEach((frame) => Effect.sync(() => {
               if (frame.type !== "host_status") return;
+              setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
               setGitPullCapability(hello.environmentId, owner, frame.gitPull === true);
               setGitTextGeneration(hello.environmentId, gitTextOwner, frame.gitTextGeneration === true);
             })),
@@ -966,6 +969,10 @@ export const makeGoat2RpcSession = (
             goatBotNotes: true,
             goatBotInstructions: true,
             goatBotProfileColor: true,
+            // Isolation is a host memory setting, so only a host that serves memory takes it.
+            ...(hostCapabilities.has(GOAT2_PHONE_CAPABILITY_HOST_MEMORY)
+              ? { goatBotMemoryIsolation: true }
+              : {}),
             hostProviderEnablement: true,
           },
         },

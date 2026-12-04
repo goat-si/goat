@@ -1843,7 +1843,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 28);
+    assert_eq!(descriptors.len(), 30);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1910,7 +1910,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 15);
-    assert_eq!(person_count, 13);
+    assert_eq!(person_count, 15);
 }
 
 #[test]
@@ -2001,6 +2001,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             snooze_limited_threads,
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
+            automatic_runtime_updates,
+            automatic_server_updates,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -2043,6 +2045,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(snooze_limited_threads, Some(true));
             assert_eq!(auto_resume_limited_threads, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
+            assert_eq!(automatic_runtime_updates, None);
+            assert_eq!(automatic_server_updates, None);
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
@@ -2548,6 +2552,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         PeerRpcRequest {
             req_id: "rpc-1".into(),
             body: PeerRpcBody::LaunchThread {
+                interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
                 correlation_id: "corr-cordon-1".into(),
@@ -2675,6 +2680,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         PeerRpcRequest {
             req_id: "rpc-launch-1".into(),
             body: PeerRpcBody::LaunchThread {
+                interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
                 correlation_id: "corr-idem-1".into(),
@@ -2730,6 +2736,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         PeerRpcRequest {
             req_id: "rpc-launch-retry".into(),
             body: PeerRpcBody::LaunchThread {
+                interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
                 correlation_id: "corr-idem-1-retry".into(),
@@ -2807,6 +2814,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
             PeerRpcRequest {
                 req_id: req_id.into(),
                 body: PeerRpcBody::LaunchThread {
+                    interaction_mode: None,
                     caller_thread_id: full_id.clone(),
                     caller_runtime_mode: RuntimeMode::FullAccess,
                     correlation_id: format!("corr-{req_id}"),
@@ -2853,6 +2861,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         .thread_launch(
             &full_caller,
             ThreadLaunchArgs {
+                interaction_mode: None,
                 host: Some("remote-worker-1".into()),
                 title: "Outbound to cordoned peer".into(),
                 project_id: None,
@@ -2878,11 +2887,12 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
 async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
     let (host, codex, dir) = make_host(probe).await;
+    codex.set_supports_plan_mode(true);
     let cwd = dir.path().display().to_string();
     let tid = host
         .command(ClientFrame::StartThread {
             context_records: None,
-            interaction_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             attachments: None,
             machine: None,
             req_id: "r-plan".into(),

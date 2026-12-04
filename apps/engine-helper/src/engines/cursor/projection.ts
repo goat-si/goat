@@ -90,9 +90,13 @@ export class CursorProjection {
         if (id && this.#pending.get(id)?.type === "shell" && (update.event.case === "stdout" || update.event.case === "stderr") && typeof value === "object" && value !== null && "data" in value && typeof value.data === "string") {
           this.host.emit({ type: "content_delta", turnId: this.turnId, itemId: `${this.sessionId}:${this.turnId}:tool:${id}`, streamKind: "command_output", text: value.data });
           // Collected whole for the finished item (the store makes the one cut); past the read
-          // bound only the length matters, since that output is omitted.
-          const output = (this.#shellOutput.get(id) ?? "") + value.data;
-          this.#shellOutput.set(id, output.length > TOOL_OUTPUT_READ_MAX_BYTES ? output.slice(0, TOOL_OUTPUT_READ_MAX_BYTES + 1) : output);
+          // bound only the length matters, since that output is omitted. Once past it the kept
+          // text is left alone: appending and cutting again copied all 64 MiB per chunk (#3589).
+          const kept = this.#shellOutput.get(id) ?? "";
+          if (kept.length <= TOOL_OUTPUT_READ_MAX_BYTES) {
+            const output = kept + value.data;
+            this.#shellOutput.set(id, output.length > TOOL_OUTPUT_READ_MAX_BYTES ? output.slice(0, TOOL_OUTPUT_READ_MAX_BYTES + 1) : output);
+          }
         }
         break;
       }

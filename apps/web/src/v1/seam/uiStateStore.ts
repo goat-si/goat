@@ -15,6 +15,7 @@ interface Goat2UiStateStore {
   /** Lane F (draft hero project picker, CommandPaletteLookups): v1's manual project order; GOAT 2 keeps none yet. */
   readonly projectOrder: ReadonlyArray<string>;
   readonly setThreadChangedFilesExpanded: (threadId: string, turnId: string, expanded: boolean) => void;
+  readonly markThreadVisited: (threadId: string, visitedAt: string) => void;
 }
 
 export const useUiStateStore = create<Goat2UiStateStore>((set) => ({
@@ -28,4 +29,14 @@ export const useUiStateStore = create<Goat2UiStateStore>((set) => ({
         [threadId]: { ...state.threadChangedFilesExpandedById[threadId], [turnId]: expanded },
       },
     })),
+  markThreadVisited: (threadId, visitedAt) =>
+    set((state) => {
+      const nextMs = Date.parse(visitedAt);
+      if (!Number.isFinite(nextMs)) return state;
+      const prev = state.threadLastVisitedAtById[threadId];
+      if (prev && Number.isFinite(Date.parse(prev)) && Date.parse(prev) >= nextMs) return state;
+      return {
+        threadLastVisitedAtById: { ...state.threadLastVisitedAtById, [threadId]: visitedAt },
+      };
+    }),
 }));

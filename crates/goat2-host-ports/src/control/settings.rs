@@ -37,10 +37,12 @@ pub const AGENT_WRITABLE_KEYS: [&str; 15] = [
     "autoResumeLimitedThreads",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 13] = [
+pub const PERSON_ONLY_KEYS: [&str; 15] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "automaticRuntimeUpdates",
+    "automaticServerUpdates",
     "enableAgentThemeWrites",
     "showAgentCursor",
     "cursorNameLabel",
@@ -53,7 +55,7 @@ pub const PERSON_ONLY_KEYS: [&str; 13] = [
     "memorySemanticEnabled",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 28] = [
+pub const ALL_KNOWN_KEYS: [&str; 30] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -72,6 +74,8 @@ pub const ALL_KNOWN_KEYS: [&str; 28] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "automaticRuntimeUpdates",
+    "automaticServerUpdates",
     "enableAgentThemeWrites",
     "showAgentCursor",
     "cursorNameLabel",
@@ -94,7 +98,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 28] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 30] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -204,6 +208,18 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 28] = [
         description: "Keep this machine awake while agents are actively running.",
     },
     SettingDescriptor {
+        key: "automaticRuntimeUpdates",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Update provider CLIs and OpenCodex on this machine while it is idle (an OpenCodex Child follows its Home).",
+    },
+    SettingDescriptor {
+        key: "automaticServerUpdates",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Update this machine's GOAT 2 server on its release channel while it is idle (an OpenCodex Child follows its Home).",
+    },
+    SettingDescriptor {
         key: "enableAgentThemeWrites",
         value_type: "boolean",
         agent_writable: false,
@@ -289,6 +305,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "mcpServers" => "External MCP server configuration is person-only.",
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
+        "automaticRuntimeUpdates" | "automaticServerUpdates" => {
+            "Automatic update policy is person-only."
+        }
         "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
         "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
         "cursorNameLabel" => "Agent cursor badge display mode is person-only.",
@@ -775,6 +794,8 @@ pub fn build_update_frame(
         snooze_limited_threads,
         auto_resume_limited_threads,
         keep_awake_while_agents_work: None,
+        automatic_runtime_updates: None,
+        automatic_server_updates: None,
         computer_use_enabled,
         show_agent_cursor: None,
         cursor_name_label: None,
@@ -873,6 +894,8 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "keepAwakeWhileAgentsWork"
+        | "automaticRuntimeUpdates"
+        | "automaticServerUpdates"
         | "enableAgentThemeWrites"
         | "showAgentCursor"
         | "cursorWindowBorder"
@@ -961,6 +984,8 @@ pub fn build_human_update_frame(
     let mut snooze_limited_threads = None;
     let mut auto_resume_limited_threads = None;
     let mut keep_awake_while_agents_work = None;
+    let mut automatic_runtime_updates = None;
+    let mut automatic_server_updates = None;
     let mut computer_use_enabled = None;
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
@@ -1004,6 +1029,12 @@ pub fn build_human_update_frame(
             }
             "keepAwakeWhileAgentsWork" => {
                 keep_awake_while_agents_work = Some(parse_bool_value(key, value)?);
+            }
+            "automaticRuntimeUpdates" => {
+                automatic_runtime_updates = Some(parse_bool_value(key, value)?);
+            }
+            "automaticServerUpdates" => {
+                automatic_server_updates = Some(parse_bool_value(key, value)?);
             }
             "computerUseEnabled" => {
                 computer_use_enabled = Some(parse_bool_value(key, value)?);
@@ -1089,6 +1120,8 @@ pub fn build_human_update_frame(
         snooze_limited_threads,
         auto_resume_limited_threads,
         keep_awake_while_agents_work,
+        automatic_runtime_updates,
+        automatic_server_updates,
         computer_use_enabled,
         show_agent_cursor,
         cursor_name_label,
@@ -1252,6 +1285,8 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "snoozeLimitedThreads"
             | "autoResumeLimitedThreads"
             | "keepAwakeWhileAgentsWork"
+            | "automaticRuntimeUpdates"
+            | "automaticServerUpdates"
             | "enableAgentThemeWrites"
             | "showAgentCursor"
             | "cursorWindowBorder"

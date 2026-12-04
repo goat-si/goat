@@ -572,3 +572,33 @@ test("museMcpServers forwards stdio+http external MCP servers with goat preceden
     await resumed.shutdown();
   }
 });
+
+test("Muse probe falls back to stderr for --version and returns null when empty", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "goat2-muse-ver-"));
+  try {
+    const h = setup();
+    const stderrScript = join(dir, "stderr-ver.mjs");
+    await writeFile(stderrScript, "process.stderr.write('muse 1.4.2\\n');\n");
+    const stderrResult = await museEngine.probe!(
+      { protocol: 1, engine: "muse", cwd: dir, launch: { binary: process.execPath, args: [stderrScript], env: {} } },
+      h.host,
+    );
+    assert.equal(stderrResult.installed, true);
+    assert.equal(stderrResult.version, "1.4.2");
+
+    const emptyScript = join(dir, "empty-ver.mjs");
+    await writeFile(emptyScript, "process.exit(0);\n");
+    const emptyResult = await museEngine.probe!(
+      { protocol: 1, engine: "muse", cwd: dir, launch: { binary: process.execPath, args: [emptyScript], env: {} } },
+      h.host,
+    );
+    assert.equal(emptyResult.installed, true);
+    assert.equal(emptyResult.version, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    delete process.env.GOAT2_ENGINE_HELPER_SDK_MUSE;
+  }
+});

@@ -1,6 +1,8 @@
-import { describe, expect, it } from "@effect/vitest";
+import { beforeEach, describe, expect, it } from "@effect/vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { projectShellSnapshot } from "./shellProjection.ts";
+import { isThreadWoke } from "../state/threadListPriority.ts";
+import { threadWokeAt } from "../state/threadSettled.ts";
 
 const card = (id: string): ThreadCard => ({ id, kind: "human", title: id, projectId: null, botId: null, parent: null, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "model" }, runtimeMode: "full-access", cwd: "/repo" }, engineRef: null, status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { total: 0, running: 0, needsYou: 0 }, followUpMode: "steer", archivedAt: null, updatedAt: "2026-11-01T00:00:00Z", epoch: "epoch", appliedSeq: 1, cardSeq: 1 } as ThreadCard);
 
@@ -60,6 +62,10 @@ const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
 } });
 
 describe("GOAT 2 shell stream", () => {
+  // Each test is a fresh process: a subscribe resumes from whatever the default cursor store holds for its environment.
+  beforeEach(() => {
+    clearDefaultGoat2ShellCursorStoreForTests();
+  });
   it("exposes a remote card's request hint without inventing a request id", async () => {
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
     const host = makeHostDouble({ subscriptions: {
@@ -352,7 +358,6 @@ describe("GOAT 2 shell stream", () => {
           const p = yield* Queue.take(q);
           const t = yield* Queue.take(q);
           const s = yield* Queue.take(q);
-          // Unexpected transport drop marks disconnectedUnexpectedly = true
           host3.drop(4001, "network lost");
           const dropErr = yield* Fiber.join(fiber);
           return { p, t, s, dropErr };
@@ -363,10 +368,10 @@ describe("GOAT 2 shell stream", () => {
     expect(deltaItems.t).toMatchObject({ kind: "thread.updated", thread: { id: "two", projectId: "goat2-folder:/other" } });
     expect(deltaItems.s.kind).toBe("synchronized");
     expect(deltaItems.dropErr).toMatchObject({ code: 4001 });
-    expect(cursorStore.get("machine")?.disconnectedUnexpectedly).toBe(true);
 
-    // 4. Reconnect with afterSequence: undefined after unexpected drop -> STILL sends after: { epoch: "ep-1", cardSeq: 6 } over wire
-    //    and emits local snapshot (combining retained cards + wire delta) + synchronized!
+    // 4. Reconnect with afterSequence: undefined after the drop -> STILL sends after: { epoch: "ep-1", cardSeq: 6 } over wire
+    //    and emits local snapshot (combining retained cards + wire delta) + synchronized! (A clean close resumes
+    //    the same way: apps/mobile/src/connection/shell-reconnect.test.ts, PERF-P0-08.)
     const host4 = makeHostDouble({
       subscriptions: {
         subscribe_cards: (frame) => {
@@ -880,7 +885,9 @@ describe("GOAT 2 shell stream", () => {
       }
       expect(savedCursors.get("env-cold-shell")).toEqual({ epoch: "ep-cold", cardSeq: 3 });
 
-      // Mismatched cursor vs baseline safely falls back to after: null (full snapshot, never drops prior cards).
+      // Mismatched cursor vs baseline on a cold start safely falls back to after: null (full snapshot, never drops
+      // prior cards). A process that still holds its cards resumes from them instead (PERF-P0-08).
+      clearDefaultGoat2ShellCursorStoreForTests();
       savedCursors.set("env-cold-shell", { epoch: "ep-cold", cardSeq: 99 });
       const hostMismatch = makeDeltaHost(allCards, 3);
       const mismatchOut = await Effect.runPromise(
@@ -905,7 +912,8 @@ describe("GOAT 2 shell stream", () => {
         ]);
       }
 
-      // Missing baseline safely falls back to after: null.
+      // Missing baseline on a cold start safely falls back to after: null.
+      clearDefaultGoat2ShellCursorStoreForTests();
       savedBaselines.delete("env-cold-shell");
       const hostMissing = makeDeltaHost(allCards, 3);
       const missingOut = await Effect.runPromise(
@@ -1157,6 +1165,213 @@ describe("GOAT 2 shell stream", () => {
         machine: cc02,
         seq: 42,
       }),
+    );
+  });
+
+  it("projects remote host wokeAt, clears on host mark_read refresh, keeps cleared across cards_reset and a second client, and ignores manual unsnooze", async () => {
+    const cc02 = { nodeId: "cc-02", name: "cc-02" };
+    const wokeAt = "2026-12-03T12:04:00.000Z";
+    const now = "2026-12-03T12:05:00.000Z";
+    const remoteWokeId = encodeRemoteMachineThreadId("cc-02", "thr-remote-woke");
+    const remoteManualId = encodeRemoteMachineThreadId("cc-02", "thr-remote-manual");
+
+    let dismissedOnHost = false;
+    let refuseNextMarkRead = true;
+    let cardsSubId: string | null = null;
+    const currentRemoteWokeCard = (): ThreadCard =>
+      ({
+        ...card("thr-remote-woke"),
+        machine: cc02,
+        appliedSeq: 42,
+        cardSeq: 3,
+        unread: false,
+        lastSnoozeWakeAt: wokeAt,
+        ...(dismissedOnHost ? {} : { wokeAt }),
+        updatedAt: "2026-12-03T12:04:00.050Z",
+      }) as ThreadCard;
+    const manualUnsnoozeCard: ThreadCard = {
+      ...card("thr-remote-manual"),
+      machine: cc02,
+      appliedSeq: 19,
+      cardSeq: 4,
+      unread: false,
+      lastSnoozeWakeAt: wokeAt,
+      updatedAt: "2026-12-03T12:04:10.000Z",
+    } as ThreadCard;
+
+    let hostStatusDelivered!: () => void;
+    const hostStatusReady = new Promise<void>((resolve) => {
+      hostStatusDelivered = resolve;
+    });
+
+    const makeClientHost = () => {
+      let pushFrame: ((frame: Record<string, unknown>) => void) | null = null;
+      const double = makeHostDouble({
+        subscriptions: {
+          subscribe_projects: [{ type: "projects", projects: [] }],
+          subscribe_inbox: [{ type: "inbox", items: [] }],
+        },
+        onSend: (frame, { push }) => {
+          pushFrame = push;
+          if (frame.type === "subscribe_host_status") {
+            push({ type: "host_status", subId: frame.subId, remoteMarkRead: true });
+            hostStatusDelivered();
+          }
+          if (frame.type === "subscribe_cards") {
+            cardsSubId = String(frame.subId);
+            push({ type: "card_changed", subId: frame.subId, card: currentRemoteWokeCard() });
+            push({ type: "card_changed", subId: frame.subId, card: manualUnsnoozeCard });
+            push({ type: "cards_caught_up", subId: frame.subId, cursor: { epoch: "e", cardSeq: 4 } });
+          }
+          if (frame.type === "mark_read") {
+            if (refuseNextMarkRead) {
+              refuseNextMarkRead = false;
+              push({
+                type: "command_result",
+                reqId: frame.reqId,
+                ok: false,
+                error: { code: "failed_precondition", reason: "remote_outdated", message: "Update remote host" },
+              });
+              return;
+            }
+            dismissedOnHost = true;
+            push({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+            if (cardsSubId) {
+              push({ type: "card_changed", subId: cardsSubId, card: currentRemoteWokeCard() });
+            }
+          }
+        },
+      });
+      return { double, push: (frame: Record<string, unknown>) => pushFrame?.(frame) };
+    };
+
+    const target = new Goat2PenConnectionTarget({
+      environmentId: EnvironmentId.make("machine"),
+      label: "Machine",
+      connectionId: "pen",
+      nodeId: "pen-node-mac",
+      noisePub: "key",
+      relays: [],
+      phoneKeyRef: "ref",
+    });
+    const wokeOf = (shell: ReturnType<typeof presentThreadShell> | undefined) => {
+      if (!shell) return null;
+      const candidate = threadWokeAt(shell, { now });
+      return isThreadWoke(candidate, shell.lastVisitedAt ?? undefined) ? candidate : null;
+    };
+
+    // First client: observes Woke, refuses first mark_read (Woke stays), accepts second (Woke clears),
+    // and survives a subsequent cards_reset with Woke still cleared.
+    const client1 = makeClientHost();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            client1.double.socket,
+            { subscribeProvidersOnConnect: false },
+          );
+          yield* session.ready;
+          yield* Effect.promise(() => hostStatusReady);
+          const events = yield* Queue.unbounded<unknown>();
+          const fiber = yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+            Stream.runForEach((item) => Queue.offer(events, item)),
+            Effect.forkScoped,
+          );
+          const takeKind = <T extends { kind: string }>(kind: T["kind"]) =>
+            Effect.gen(function* () {
+              while (true) {
+                const item = (yield* Queue.take(events)) as { kind: string };
+                if (item.kind === kind) return item as T;
+              }
+            });
+          const snap = yield* takeKind<{
+            kind: "snapshot";
+            snapshot: { threads: ReadonlyArray<Parameters<typeof presentThreadShell>[1]> };
+          }>("snapshot");
+          const initialWoke = snap.snapshot.threads.find((t) => t.id === remoteWokeId);
+          const initialManual = snap.snapshot.threads.find((t) => t.id === remoteManualId);
+          expect(wokeOf(initialWoke ? presentThreadShell(target.environmentId, initialWoke) : undefined)).toBe(wokeAt);
+          expect(wokeOf(initialManual ? presentThreadShell(target.environmentId, initialManual) : undefined)).toBeNull();
+
+          // Refused mark_read fails and does not clear Woke.
+          const refused = yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.visit",
+            commandId: "cmd-woke-refused" as never,
+            threadId: remoteWokeId as never,
+            visitedAt: wokeAt,
+          }).pipe(Effect.exit);
+          expect(refused._tag).toBe("Failure");
+
+          // Accepted mark_read triggers host card_changed refresh with wokeAt omitted.
+          yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.visit",
+            commandId: "cmd-woke-ok" as never,
+            threadId: remoteWokeId as never,
+            visitedAt: wokeAt,
+          });
+          const updated = yield* takeKind<{
+            kind: "thread.updated";
+            thread: Parameters<typeof presentThreadShell>[1];
+          }>("thread.updated");
+          expect(updated.thread.id).toBe(remoteWokeId);
+          expect(wokeOf(presentThreadShell(target.environmentId, updated.thread))).toBeNull();
+
+          // Reconnect/cards_reset from host keeps Woke cleared and manual unsnooze clear.
+          client1.push({ type: "cards_reset", subId: cardsSubId, epoch: "e2", reason: "resync" });
+          client1.push({ type: "card_changed", subId: cardsSubId, card: currentRemoteWokeCard() });
+          client1.push({ type: "card_changed", subId: cardsSubId, card: manualUnsnoozeCard });
+          client1.push({ type: "cards_caught_up", subId: cardsSubId, cursor: { epoch: "e2", cardSeq: 4 } });
+          const resetSnap = yield* takeKind<{
+            kind: "snapshot";
+            snapshot: { threads: ReadonlyArray<Parameters<typeof presentThreadShell>[1]> };
+          }>("snapshot");
+          const afterResetWoke = resetSnap.snapshot.threads.find((t) => t.id === remoteWokeId);
+          const afterResetManual = resetSnap.snapshot.threads.find((t) => t.id === remoteManualId);
+          expect(wokeOf(afterResetWoke ? presentThreadShell(target.environmentId, afterResetWoke) : undefined)).toBeNull();
+          expect(wokeOf(afterResetManual ? presentThreadShell(target.environmentId, afterResetManual) : undefined)).toBeNull();
+          yield* Fiber.interrupt(fiber);
+        }),
+      ),
+    );
+
+    // Second client (or app restart): fresh wire connects to host and sees Woke already cleared.
+    const client2 = makeClientHost();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            client2.double.socket,
+            { subscribeProvidersOnConnect: false },
+          );
+          yield* session.ready;
+          const snap = yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+            Stream.filter((item) => item.kind === "snapshot"),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+          if (snap.kind !== "snapshot") throw new Error("expected snapshot");
+          const secondWoke = snap.snapshot.threads.find((t) => t.id === remoteWokeId);
+          const secondManual = snap.snapshot.threads.find((t) => t.id === remoteManualId);
+          expect(wokeOf(secondWoke ? presentThreadShell(target.environmentId, secondWoke) : undefined)).toBeNull();
+          expect(wokeOf(secondManual ? presentThreadShell(target.environmentId, secondManual) : undefined)).toBeNull();
+        }),
+      ),
     );
   });
 });

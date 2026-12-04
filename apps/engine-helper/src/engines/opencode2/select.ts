@@ -41,7 +41,7 @@ export async function selectOpenCodeRuntime(options: { binary?: string; args?: R
   if (!options.serverUrl?.trim()) {
     try {
       const result = await run(options.binary ?? "opencode", [...(options.args ?? []), "--version"], { cwd: options.cwd, env: options.environment, timeout: 10_000, maxBuffer: 64 * 1024 });
-      const found = classifyOpenCodeCliVersion(result.stdout);
+      const found = classifyOpenCodeCliVersion(result.stdout) ?? classifyOpenCodeCliVersion(result.stderr);
       if (found) return found;
     } catch { /* Fixed message avoids leaking launch environment or command output. */ }
     throw new Error("Unable to determine OpenCode version from `opencode --version` output.");

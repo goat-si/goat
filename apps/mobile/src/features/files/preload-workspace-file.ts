@@ -21,8 +21,9 @@ function preloadKey(input: {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly relativePath: string;
+  readonly threadId?: string | null;
 }): string {
-  return JSON.stringify([input.environmentId, input.cwd, input.relativePath]);
+  return JSON.stringify([input.environmentId, input.cwd, input.threadId ?? null, input.relativePath]);
 }
 
 export function preloadWorkspaceFileContents(input: {
@@ -30,6 +31,7 @@ export function preloadWorkspaceFileContents(input: {
   readonly environmentId: EnvironmentId;
   readonly relativePath: string;
   readonly theme: HighlightScheme;
+  readonly threadId?: string | null;
 }): void {
   if (
     !readEnvironmentScope(input.environmentId, AuthFilesystemReadScope) ||
@@ -49,7 +51,7 @@ export function preloadWorkspaceFileContents(input: {
     appAtomRegistry,
     projectEnvironment.readFile({
       environmentId: input.environmentId,
-      input: { cwd: input.cwd, relativePath: input.relativePath },
+      input: { cwd: input.cwd, relativePath: input.relativePath, ...(input.threadId?.startsWith("goat2-remote:") ? { threadId: input.threadId } : {}) },
     }),
     {
       label: "workspace file preload",
