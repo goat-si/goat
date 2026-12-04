@@ -110,7 +110,7 @@ it.layer(layerTest)("GrokDriver", (it) => {
   );
 
   it.effect("regression #3079: status reads the current host PATH while instance PATH wins", () => {
-    const host = { PATH: "/old/bin", HOME: "/tmp", XAI_API_KEY: "" };
+    const host = { PATH: "", HOME: "/tmp", XAI_API_KEY: "" };
     const paths: Array<string | undefined> = [];
     let failSpawn = false;
     const spawner = lazyChildProcessSpawner((command) => {
@@ -142,23 +142,36 @@ it.layer(layerTest)("GrokDriver", (it) => {
       );
     });
     return Effect.gen(function* () {
+      // On Linux, ACP launch looks the command up on PATH before spawning it inside a cgroup
+      // (AcpSessionRuntime linuxCgroupLease), so each PATH entry holds a stub `grok` that lookup finds.
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "grok-status-path-" });
+      const oldBin = path.join(root, "old", "bin");
+      const newBin = path.join(root, "new", "bin");
+      for (const dir of [oldBin, newBin]) {
+        yield* fs.makeDirectory(dir, { recursive: true });
+        yield* fs.writeFileString(path.join(dir, "grok"), "#!/bin/sh\n");
+        yield* fs.chmod(path.join(dir, "grok"), 0o755);
+      }
+      host.PATH = oldBin;
       const make = (override: boolean) =>
         GrokDriver.create({
           instanceId: ProviderInstanceId.make(override ? "grok-override" : "grok-inherit"),
           displayName: undefined,
           enabled: true,
           environment: override
-            ? [{ name: "PATH", value: "/old/bin", sensitive: false }]
+            ? [{ name: "PATH", value: oldBin, sensitive: false }]
             : [{ name: "TEST_VAR", value: "1", sensitive: false }],
           config: GrokDriver.defaultConfig(),
         });
       const inherited = yield* make(false);
       const overridden = yield* make(true);
-      host.PATH = "/new/bin";
+      host.PATH = newBin;
       yield* inherited.snapshot.refresh;
-      expect(paths.at(-1)).toBe("/new/bin");
+      expect(paths.at(-1)).toBe(newBin);
       yield* overridden.snapshot.refresh;
-      expect(paths.at(-1)).toBe("/old/bin");
+      expect(paths.at(-1)).toBe(oldBin);
       failSpawn = true;
       const runtimePolicy = ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "approval-required",
@@ -176,9 +189,9 @@ it.layer(layerTest)("GrokDriver", (it) => {
           .pipe(Effect.result);
       paths.length = 0;
       yield* launch(inherited, "inherited-session");
-      expect(paths.at(-1)).toBe("/new/bin");
+      expect(paths.at(-1)).toBe(newBin);
       yield* launch(overridden, "overridden-session");
-      expect(paths.at(-1)).toBe("/old/bin");
+      expect(paths.at(-1)).toBe(oldBin);
     }).pipe(
       Effect.provideService(HostProcess.Environment, host),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
