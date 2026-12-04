@@ -467,7 +467,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 }))
             }
             ClientFrame::RefreshProviders { .. } => {
-                let value = WsHost::command(host, *frame).await?;
+                let value = Box::pin(WsHost::command(host, *frame)).await?;
                 let mut providers = host.inner.providers.current().unwrap_or_default();
                 filter.sanitize_providers(&mut providers);
                 let addable_drivers: Vec<String> = host
@@ -490,7 +490,7 @@ pub(crate) async fn execute_peer_settings_frame(
             ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. } => {
-                let value = WsHost::command(host, *frame).await?;
+                let value = Box::pin(WsHost::command(host, *frame)).await?;
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value_json);
