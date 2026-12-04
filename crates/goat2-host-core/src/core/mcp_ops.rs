@@ -211,6 +211,9 @@ fn attachment_target(
 const SUMMARY_LINE_MAX_CHARS: usize = 160;
 const SUMMARY_MODEL_MAX_CHARS: usize = 80;
 const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
+/// Room a `child.started` or `input.accepted` line needs besides its task text (ids, keys,
+/// field names), so a task that passes `thread.start`'s check also fits both lines.
+const TASK_LOG_LINE_ROOM: usize = 1024;
 
 /// Return the first non-empty trimmed line of `text`, capped cleanly to `max_chars` characters.
 fn compact_single_line(text: &str, max_chars: usize) -> Option<String> {
@@ -4233,6 +4236,28 @@ impl McpHost for Host {
                 "task is larger than 64 KB",
             );
         }
+        // The parent's `child.started` and the child's first input each carry the task as one
+        // JSON log line: a task the log cannot take is refused before anything is made, where it
+        // used to leave a child half made (GOAT 1 #3599, P0-03.3 orphaned children).
+        let first_text = task_with_role_prefix(&args.task, args.role);
+        // The key names the child in `child.started` (`by_item_id`), escaped like the task.
+        let key_room = args.client_request_id.as_deref().map_or(0, |key| {
+            serde_json::to_vec(key).map_or(BLOB_THRESHOLD_BYTES, |line| line.len())
+        });
+        if [args.task.as_str(), first_text.as_str()]
+            .into_iter()
+            .any(|text| {
+                serde_json::to_vec(text).map_or(true, |line| {
+                    line.len() + key_room + TASK_LOG_LINE_ROOM > BLOB_THRESHOLD_BYTES
+                })
+            })
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "payload_too_large",
+                "task is larger than 64 KB once written to the log (quotes, backslashes and control characters count twice or more)",
+            );
+        }
         if let Some(continue_from) = args.continue_from.clone() {
             return self.continue_child_round(caller, args, continue_from).await;
         }
@@ -4314,10 +4339,19 @@ impl McpHost for Host {
             // A crash may have stopped an earlier attempt between its steps (child created,
             // workspace bound, parent `child.started`, child's first input). Finish the missing
             // ones before answering, so a retry never reports a start that did not happen.
+            //
+            // A child slot of this parent is held while deciding: the orphan watchdog leaves a
+            // child alone while its parent has a start in flight, so it cannot settle this child
+            // between the reads below and the first input (P0-03.3). A full budget only refuses
+            // when the input still has to be sent.
+            let held = self.reserve_child(&caller.thread_id);
             let parent_log = match self.whole_log(&caller.thread_id).await {
                 Ok(lines) => lines,
                 Err(e) => return *e,
             };
+            #[cfg(test)]
+            super::commands::pause_test_memory(&format!("thread-start-replay:{}", existing.id))
+                .await;
             let recorded = parent_log.iter().any(|l| {
                 matches!(&l.event, LogEvent::ChildStarted(c) if c.child_thread_id == existing.id)
             });
@@ -4325,6 +4359,36 @@ impl McpHost for Host {
             let input = match self.input_with_key(&existing.id, &start_key).await {
                 Ok(input) => input,
                 Err(e) => return *e,
+            };
+            // A child that never got its task and was settled `not_started` (by the parent's
+            // report, or by its own failed preparation with no input ever accepted: the orphan
+            // watchdog, a restart) is dead: the replay answers that and sends nothing into it
+            // (GOAT 1 records the failed attempt, `Orchestrator.ts:9160-9253`).
+            if input.is_none()
+                && let Some(answer) = settled_not_started(self, &parent_log, &existing.id)
+            {
+                return SurfaceResult::ok(json!({
+                    "started": started_json(&existing, None),
+                    "deduplicated": true,
+                    "released": "completed",
+                    "result": outcome_json(&answer),
+                }));
+            }
+            // A child slot is held before anything is written: a full budget refuses the retry
+            // with nothing registered, never a registered child with no task.
+            let reservation = if input.is_none() {
+                let Some(reservation) = held else {
+                    return SurfaceResult::err(
+                        ErrorCode::ResourceExhausted,
+                        "child_budget",
+                        self.child_budget_message(),
+                        true,
+                    );
+                };
+                Some(reservation)
+            } else {
+                drop(held);
+                None
             };
             let mut completed = Vec::new();
             if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
@@ -4356,14 +4420,7 @@ impl McpHost for Host {
                 completed.push("child.started");
             }
             if input.is_none() {
-                let Some(_reservation) = self.reserve_child(&caller.thread_id) else {
-                    return SurfaceResult::err(
-                        ErrorCode::ResourceExhausted,
-                        "child_budget",
-                        self.child_budget_message(),
-                        true,
-                    );
-                };
+                let _reservation = reservation;
                 let first = NewInput {
                     context_records: Vec::new(),
                     caller_run: None,
@@ -4381,6 +4438,7 @@ impl McpHost for Host {
                     client_request_id: start_key,
                 };
                 if let Err(r) = ask(self, &existing.id, |tx| Msg::Input(first, tx)).await {
+                    record_child_not_started(self, &caller.thread_id, &existing, &r.message);
                     return internal(r.message);
                 }
                 completed.push("first input");
@@ -4581,6 +4639,8 @@ impl McpHost for Host {
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
         };
+        // Never fires for a child made above: bot_of_thread matches a bot's session thread
+        // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
         {
@@ -4591,6 +4651,7 @@ impl McpHost for Host {
             );
         }
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
+            record_child_not_started(self, &caller.thread_id, &child, &r.message);
             return internal(r.message);
         }
         drop(reservation);
@@ -11331,6 +11392,72 @@ fn child_selection(
         model,
         options,
     })
+}
+
+/// A delegated child that never got its first input and was settled `not_started`: the
+/// parent's last word on it is that report, or the child's own preparation failed with no input
+/// ever accepted (the orphan watchdog and a restart write that before the parent hears of it).
+fn settled_not_started(
+    host: &Host,
+    parent_log: &[goat2_contracts::LogLine],
+    child: &ThreadId,
+) -> Option<ChildOutcome> {
+    let store = &host.inner.store;
+    let card = store.card(child)?;
+    let cursor = goat2_contracts::ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: store.last_seq(child).unwrap_or(card.applied_seq),
+    };
+    let last_word = parent_log.iter().rev().find_map(|l| match &l.event {
+        LogEvent::ChildStarted(c) if &c.child_thread_id == child => Some(None),
+        LogEvent::ChildReported(r) if &r.child_thread_id == child => Some(Some(r)),
+        _ => None,
+    });
+    if let Some(Some(reported)) = last_word
+        && reported.status == goat2_contracts::ChildResultStatus::NotStarted
+    {
+        return Some(ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::NotStarted,
+            summary: reported.summary.clone(),
+            cursor,
+        });
+    }
+    let failed = card
+        .workspace
+        .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed));
+    (failed && store.fold(child).is_some_and(|f| f.counters.inputs == 0)).then(|| ChildOutcome {
+        child_thread_id: child.clone(),
+        child_run_id: None,
+        status: goat2_contracts::ChildResultStatus::NotStarted,
+        summary: "Child did not start: its workspace preparation failed before its first message."
+            .into(),
+        cursor,
+    })
+}
+
+/// A child whose first input was refused never got its task: it must not stay running for its
+/// parent (P0-03.3 orphaned children, GOAT 1 #3599). Its waiters go and the parent records it as
+/// not started; a keyed retry of the same call registers it again before resending.
+fn record_child_not_started(host: &Host, parent: &ThreadId, child: &ThreadCard, refusal: &str) {
+    host.detach_child_waiters(&child.id);
+    let reported = goat2_contracts::ChildReported {
+        child_thread_id: child.id.clone(),
+        child_run_id: None,
+        status: goat2_contracts::ChildResultStatus::NotStarted,
+        summary: goat2_contracts::text::clamp_bytes(
+            &format!("Child did not start: its first message was refused: {refusal}"),
+            goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES,
+        ),
+        child_cursor: goat2_contracts::ThreadCursor {
+            epoch: child.epoch.clone(),
+            seq: host.inner.store.last_seq(&child.id).unwrap_or(0),
+        },
+    };
+    if let Err(error) = host.append(parent, vec![LogEvent::ChildReported(reported)]) {
+        tracing::warn!(child = %child.id, %error, "could not record a child that did not start");
+    }
 }
 
 /// Prefix the child task prompt with its delegated role, matching GOAT 1

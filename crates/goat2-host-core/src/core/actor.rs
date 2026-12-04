@@ -3982,9 +3982,17 @@ impl Actor {
             return;
         };
         let events = crate::worktree::wiring::prepared_events(&self.id, card.workspace, result);
+        // A delegated child's failed preparation ends no run: its parent hears it here (P1-01.7).
+        let parent_notice =
+            super::child_preparation::notice(&self.id, self.parent.as_ref(), &events);
         // The saved launch goes only once the ready workspace is in the log.
-        if self.append(events).is_some() && ready {
-            crate::worktree::wiring::forget_launch(&self.host.inner.opts.data_dir, &self.id);
+        if self.append(events).is_some() {
+            if ready {
+                crate::worktree::wiring::forget_launch(&self.host.inner.opts.data_dir, &self.id);
+            }
+            if let Some(notice) = parent_notice {
+                notice.send(&self.host);
+            }
         }
         self.maybe_start();
     }
@@ -4459,7 +4467,14 @@ impl Actor {
                 setup_script_approval: None,
             }),
         );
-        self.append(events);
+        // A delegated child's parent hears of it, as in on_prepared (P1-01.7).
+        let parent_notice =
+            super::child_preparation::notice(&self.id, self.parent.as_ref(), &events);
+        if self.append(events).is_some()
+            && let Some(notice) = parent_notice
+        {
+            notice.send(&self.host);
+        }
     }
 
     fn persist_deferred_bot_switch(

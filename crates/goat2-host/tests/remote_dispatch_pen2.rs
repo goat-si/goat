@@ -9,6 +9,11 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "remote_dispatch_pen2/delegation_delivery.rs"]
+mod delegation_delivery;
+#[path = "remote_dispatch_pen2/preparation_retry.rs"]
+mod preparation_retry;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

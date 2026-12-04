@@ -293,6 +293,12 @@ pub struct LocalLaunchBinding {
     #[serde(default)]
     pub report_receipts: HashMap<String, OriginReportReceipt>,
     pub created_at: String,
+    /// Log seq of the launched thread through which every `RunFinished` has been handled (its
+    /// wake appended to the launcher, or the launcher gone). A restart resumes the watcher here,
+    /// as [RemoteOriginBinding::completion_seq] does, so a run that ended while this host was
+    /// stopping (or that the restart settled) still wakes the launcher once.
+    #[serde(default)]
+    pub completion_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -641,6 +647,10 @@ impl RemoteDispatchService {
                 }
             }
             if binding.notify_on_completion && binding.report_delivery == ReportDeliveryMode::Wake {
+                let mut binding = binding;
+                if binding.completion_seq.is_none() {
+                    binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
+                }
                 spawn_remote_completion_watcher(host.clone(), binding);
             }
         }
@@ -681,11 +691,15 @@ impl RemoteDispatchService {
                 && binding.report_delivery == ReportDeliveryMode::Wake
                 && launcher_card.is_some()
             {
+                let resume = binding
+                    .completion_seq
+                    .or_else(|| legacy_resume_seq(host, &binding.thread_id));
                 spawn_local_completion_watcher(
                     host.clone(),
                     binding.thread_id,
                     binding.launcher_thread_id,
                     binding.correlation_id,
+                    resume,
                 );
             }
         }
@@ -699,16 +713,22 @@ impl RemoteDispatchService {
         }
     }
 
-    /// Records that question and run-end wakes through `seq` have been handled.
+    /// Records that question and run-end wakes through `seq` have been handled, for a thread
+    /// launched from another machine or from a thread on this one.
     fn record_completion_handled(&self, thread_id: &ThreadId, seq: u64) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(binding) = guard.persisted.origin_bindings.get_mut(thread_id.as_str()) else {
+        let persisted = &mut guard.persisted;
+        let done = if let Some(binding) = persisted.origin_bindings.get_mut(thread_id.as_str()) {
+            &mut binding.completion_seq
+        } else if let Some(binding) = persisted.local_launches.get_mut(thread_id.as_str()) {
+            &mut binding.completion_seq
+        } else {
             return;
         };
-        if binding.completion_seq.is_some_and(|done| done >= seq) {
+        if done.is_some_and(|done| done >= seq) {
             return;
         }
-        binding.completion_seq = Some(seq);
+        *done = Some(seq);
         self.persist_locked(&guard.persisted);
     }
 
@@ -2015,6 +2035,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     next_report_seq: 0,
                     report_receipts: HashMap::new(),
                     created_at: now_rfc3339(),
+                    completion_seq: None,
                 },
             );
             host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -2036,6 +2057,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 card.id.clone(),
                 caller.thread_id.clone(),
                 correlation_id.clone(),
+                None,
             );
         }
     }
@@ -6720,6 +6742,28 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                         .await;
                         true
                     }
+                    // A failed workspace preparation ends no run (nothing reached the engine,
+                    // `worktree::wiring::prepared_events`), so it is reported by itself, once per
+                    // attempt. The watcher stays: a Retry that succeeds reports its run end after
+                    // it (GOAT 1 PR #4031, `preparationAttempt`).
+                    LogEvent::ItemCompleted(completed) => match &completed.item.body {
+                        TurnItemBody::WorkspacePreparation {
+                            error, can_retry, ..
+                        } => {
+                            deliver_remote_wake(
+                                &watched_host,
+                                &binding,
+                                Some(completed.run_id.clone()),
+                                OriginReportStatus::Failed,
+                                preparation_failure_summary(error, *can_retry),
+                                Some(format!("preparation:{}", completed.run_id)),
+                                None,
+                            )
+                            .await;
+                            true
+                        }
+                        _ => false,
+                    },
                     _ => false,
                 };
                 if handled {
@@ -6742,11 +6786,16 @@ async fn deliver_remote_run_completion(
     binding: &RemoteOriginBinding,
     finished: &goat2_contracts::RunFinished,
 ) {
-    let status = match finished.outcome {
-        RunOutcome::Completed => OriginReportStatus::Completed,
-        _ => OriginReportStatus::Failed,
+    let (status, summary) = match reported_result(host, &binding.thread_id, finished).await {
+        Some(reported) => reported,
+        None => (
+            match finished.outcome {
+                RunOutcome::Completed => OriginReportStatus::Completed,
+                _ => OriginReportStatus::Failed,
+            },
+            completion_summary(host, &binding.thread_id, finished).await,
+        ),
     };
-    let summary = completion_summary(host, &binding.thread_id, finished).await;
     deliver_remote_wake(
         host,
         binding,
@@ -6757,6 +6806,85 @@ async fn deliver_remote_run_completion(
         None,
     )
     .await;
+}
+
+/// The result a worker recorded for `finished`'s run with `thread.report_result`, as the origin
+/// receives it: the report wins over the last answer and the run's own outcome, as it does for a
+/// local child (`actor::after_run`; GOAT 1 settles a remote run from the worker's report,
+/// `apps/server/src/remoteReports/RemoteReportService.ts:767-800` @ 916b5ccc1).
+async fn reported_result(
+    host: &Host,
+    thread_id: &ThreadId,
+    finished: &goat2_contracts::RunFinished,
+) -> Option<(OriginReportStatus, String)> {
+    use goat2_contracts::ThreadReportOutcome;
+    let store = host.inner.store.clone();
+    let tid = thread_id.clone();
+    let run_id = finished.run_id.clone();
+    // The run's own report from the log: when a restart or a lag replays an older run end, the
+    // fold already holds a later run's report (GOAT 1 keeps one per run,
+    // `apps/server/src/threadResults/ThreadResultService.ts:172-177`).
+    let report = tokio::task::spawn_blocking(move || {
+        store.read_after(&tid, 0).ok().and_then(|lines| {
+            lines.into_iter().rev().find_map(|line| match line.event {
+                LogEvent::ThreadChanged(changed) => match changed.report {
+                    Some(Some(report)) if report.run_id == run_id => Some(report),
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some(match report.outcome {
+        ThreadReportOutcome::Succeeded => (OriginReportStatus::Completed, report.summary),
+        ThreadReportOutcome::Failed => (OriginReportStatus::Failed, report.summary),
+        ThreadReportOutcome::Blocked => (
+            OriginReportStatus::Failed,
+            format!("blocked: {}", report.summary),
+        ),
+        ThreadReportOutcome::Cancelled => (
+            OriginReportStatus::Failed,
+            format!("cancelled: {}", report.summary),
+        ),
+        ThreadReportOutcome::Unknown(_) => return None,
+    })
+}
+
+/// Where a watcher restored from a binding saved before `completionSeq` existed resumes: just
+/// before the thread's last run end or failed preparation, so the one this start settled (or an
+/// upgrade found unreported) is delivered; the receiver skips a wake it already has by its key.
+/// Older ones were handled by the previous process. None: nothing to report, start at the end.
+fn legacy_resume_seq(host: &Host, thread_id: &ThreadId) -> Option<u64> {
+    let lines = host.inner.store.read_after(thread_id, 0).ok()?;
+    lines.iter().rev().find_map(|line| {
+        let reportable = match &line.event {
+            LogEvent::RunFinished(_) => true,
+            LogEvent::ItemCompleted(completed) => {
+                matches!(
+                    completed.item.body,
+                    TurnItemBody::WorkspacePreparation { .. }
+                )
+            }
+            _ => false,
+        };
+        reportable.then_some(line.seq.saturating_sub(1))
+    })
+}
+
+/// What the origin reads when a delegated task's workspace preparation failed on this machine.
+fn preparation_failure_summary(error: &str, can_retry: bool) -> String {
+    if can_retry {
+        format!(
+            "Workspace preparation failed: {error}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
+        )
+    } else {
+        format!(
+            "Workspace preparation failed: {error}\nNothing was sent to the agent, and this preparation cannot be retried."
+        )
+    }
 }
 
 async fn deliver_remote_wake(
@@ -6850,61 +6978,76 @@ fn spawn_local_completion_watcher(
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,
     correlation_id: String,
+    completion_seq: Option<u64>,
 ) {
     let (mut rx, _) = host.watch_thread(&thread_id);
-    let initial_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
+    let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
+    // As for a remote origin: a new binding starts at the log's end, a restored one resumes where
+    // delivery last stood, so a run that ended while this host stopped still wakes the launcher.
+    let initial_seq = match completion_seq {
+        Some(done) => done.min(now_seq),
+        None => {
+            host.inner
+                .remote_dispatch
+                .record_completion_handled(&thread_id, now_seq);
+            now_seq
+        }
+    };
     let watched = thread_id.clone();
     let watched_host = host.clone();
     let handle = tokio::spawn(async move {
         let mut last_seq = initial_seq;
         let mut seen_runs: HashSet<RunId> = HashSet::new();
+        let mut catch_up = initial_seq < now_seq;
+        // Once a wake was not taken, the saved position stays before it for the rest of this
+        // process: later run ends are still delivered, and the next start replays from there
+        // (wakes the launcher already has are skipped by their key).
+        let mut position_held = false;
         loop {
-            match rx.recv().await {
-                Ok(ThreadLive::Line(line)) => {
-                    if line.seq > last_seq {
-                        last_seq = line.seq;
+            let lines = if catch_up {
+                catch_up = false;
+                let store = watched_host.inner.store.clone();
+                let tid = watched.clone();
+                let after = last_seq;
+                match tokio::task::spawn_blocking(move || store.read_after(&tid, after)).await {
+                    Ok(Ok(lines)) => lines,
+                    _ => Vec::new(),
+                }
+            } else {
+                match rx.recv().await {
+                    Ok(ThreadLive::Line(line)) => vec![Arc::unwrap_or_clone(line)],
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        catch_up = true;
+                        continue;
                     }
-                    if let LogEvent::RunFinished(finished) = &line.event
-                        && seen_runs.insert(finished.run_id.clone())
-                    {
-                        deliver_local_run_completion(
-                            &watched_host,
-                            &watched,
-                            &launcher_thread_id,
-                            &correlation_id,
-                            finished,
-                        )
-                        .await;
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            };
+            for line in lines {
+                if line.seq <= last_seq {
+                    continue;
+                }
+                last_seq = line.seq;
+                if let LogEvent::RunFinished(finished) = &line.event
+                    && seen_runs.insert(finished.run_id.clone())
+                {
+                    let delivered = deliver_local_run_completion(
+                        &watched_host,
+                        &watched,
+                        &launcher_thread_id,
+                        &correlation_id,
+                        finished,
+                    )
+                    .await;
+                    position_held |= !delivered;
+                    if !position_held {
+                        watched_host
+                            .inner
+                            .remote_dispatch
+                            .record_completion_handled(&watched, line.seq);
                     }
                 }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let store = watched_host.inner.store.clone();
-                    let tid = watched.clone();
-                    let after = last_seq;
-                    if let Ok(Ok(lines)) =
-                        tokio::task::spawn_blocking(move || store.read_after(&tid, after)).await
-                    {
-                        for line in lines {
-                            if line.seq > last_seq {
-                                last_seq = line.seq;
-                            }
-                            if let LogEvent::RunFinished(finished) = &line.event
-                                && seen_runs.insert(finished.run_id.clone())
-                            {
-                                deliver_local_run_completion(
-                                    &watched_host,
-                                    &watched,
-                                    &launcher_thread_id,
-                                    &correlation_id,
-                                    finished,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     })
@@ -6914,13 +7057,16 @@ fn spawn_local_completion_watcher(
         .register_watcher(thread_id, handle);
 }
 
+/// Wakes the launcher with `finished`'s run end. True when that is settled: woken now or before,
+/// answered by a live `thread.wait`, or the launcher is gone. False when the wake was not taken
+/// (the host is stopping, the launcher refused): the position stays, so the next start retries.
 async fn deliver_local_run_completion(
     host: &Host,
     thread_id: &ThreadId,
     launcher_thread_id: &ThreadId,
     correlation_id: &str,
     finished: &goat2_contracts::RunFinished,
-) {
+) -> bool {
     // Owner rule (2026-11-28): if a live `thread.wait` already received this run's outcome,
     // skip emitting a duplicate completion wake input to the launcher.
     if host
@@ -6929,7 +7075,7 @@ async fn deliver_local_run_completion(
         .was_local_run_wait_delivered(host, thread_id, &finished.run_id)
         .await
     {
-        return;
+        return true;
     }
     let status = match finished.outcome {
         RunOutcome::Completed => OriginReportStatus::Completed,
@@ -6939,6 +7085,23 @@ async fn deliver_local_run_completion(
     let local_label = crate::api::WsHost::this_machine(host)
         .map(|m| m.name)
         .unwrap_or_else(|| "local".to_owned());
+    let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
+    // A restart resumes delivery from the last handled seq; a wake the launcher already took
+    // before the process stopped is not appended twice.
+    let store = host.inner.store.clone();
+    let launcher = launcher_thread_id.clone();
+    let key = client_request_id.clone();
+    if let Ok(Ok(true)) = tokio::task::spawn_blocking(move || {
+        store.read_after(&launcher, 0).map(|lines| {
+            lines.iter().any(
+                |l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == key),
+            )
+        })
+    })
+    .await
+    {
+        return true;
+    }
     let framed = frame_remote_report_block(
         &local_label,
         correlation_id,
@@ -6964,9 +7127,22 @@ async fn deliver_local_run_completion(
         text: framed,
         attachments: Vec::new(),
         mode: None,
-        client_request_id: format!("local-complete:{correlation_id}:{}", finished.run_id),
+        client_request_id,
     };
-    let _ = ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await;
+    match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
+        Ok(_) => true,
+        Err(refusal) => {
+            let gone = host.inner.store.card(launcher_thread_id).is_none();
+            tracing::warn!(
+                thread = %thread_id,
+                launcher = %launcher_thread_id,
+                gone,
+                reason = %refusal.message,
+                "launcher did not take the run-end wake"
+            );
+            gone
+        }
+    }
 }
 
 async fn completion_summary(

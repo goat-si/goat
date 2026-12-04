@@ -7,6 +7,7 @@
 
 pub mod actor;
 pub mod card_forward;
+pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
 pub mod commands;
@@ -4793,6 +4794,8 @@ mod command_tail_tests {
 
 #[cfg(test)]
 mod phone_invite_tests;
+#[cfg(test)]
+mod thread_start_replay_tests;
 
 #[cfg(test)]
 mod shutdown_tests {
