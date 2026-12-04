@@ -1950,6 +1950,12 @@
           "$ref": "#/$defs/PullRequestSummary",
           "description": "Result of `pull_request_get` (P3-G). Absent-only; null is invalid."
         },
+        "pullRequestAction": {
+          "$ref": "#/$defs/PullRequestActionResult"
+        },
+        "pullRequestCapabilities": {
+          "$ref": "#/$defs/PullRequestPermissionsResult"
+        },
         "pullRequestDetail": {
           "$ref": "#/$defs/PullRequestDetail",
           "description": "Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid."
@@ -1960,11 +1966,17 @@
         "pullRequestDiffFileContents": {
           "$ref": "#/$defs/PullRequestDiffFileContentsResult"
         },
+        "pullRequestLabelCandidates": {
+          "$ref": "#/$defs/PullRequestLabelCandidateList"
+        },
         "pullRequestLinkedThreads": {
           "$ref": "#/$defs/PullRequestLinkedThreads"
         },
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
+        },
+        "pullRequestReviewerCandidates": {
+          "$ref": "#/$defs/PullRequestReviewerCandidateList"
         },
         "pullRequestTimeline": {
           "$ref": "#/$defs/PullRequestActivity"
@@ -11712,6 +11724,15 @@
       ],
       "type": "object"
     },
+    "PullRequestActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/PullRequestSummary"
+        }
+      },
+      "type": "object"
+    },
     "PullRequestActivity": {
       "additionalProperties": false,
       "properties": {
@@ -11841,6 +11862,95 @@
       },
       "required": [
         "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestCapabilities": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checksAlwaysReport": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "deleteBranch": {
+          "type": "boolean"
+        },
+        "diff": {
+          "type": "boolean"
+        },
+        "edit": {
+          "$ref": "#/$defs/PullRequestEditCapabilities"
+        },
+        "expectedHeadMergeMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "mentions": {
+          "type": "boolean"
+        },
+        "mergeMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reactions": {
+          "type": "boolean"
+        },
+        "referenceSigils": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "review": {
+          "$ref": "#/$defs/PullRequestReviewCapabilities"
+        },
+        "reviewers": {
+          "$ref": "#/$defs/PullRequestReviewerCapabilities"
+        },
+        "search": {
+          "type": "boolean"
+        },
+        "stackActions": {
+          "type": "boolean"
+        },
+        "stacks": {
+          "type": "boolean"
+        },
+        "updateMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "viewedFiles": {
+          "type": "string"
+        },
+        "withheldFileDiff": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "diff",
+        "comment",
+        "actions",
+        "mergeMethods",
+        "search",
+        "review",
+        "reviewers"
       ],
       "type": "object"
     },
@@ -12141,6 +12251,71 @@
       ],
       "type": "string"
     },
+    "PullRequestEditCapabilities": {
+      "properties": {
+        "changeRequest": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "maintainerEdits": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "changeRequest",
+        "comment"
+      ],
+      "type": "object"
+    },
+    "PullRequestLabelCandidate": {
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isApplied": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description",
+        "isApplied"
+      ],
+      "type": "object"
+    },
+    "PullRequestLabelCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestLabelCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "PullRequestLinkedThread": {
       "additionalProperties": false,
       "properties": {
@@ -12360,6 +12535,22 @@
       ],
       "type": "object"
     },
+    "PullRequestPermissionsResult": {
+      "description": "Capability data is fetched separately until host frame wiring lands.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/PullRequestCapabilities"
+        },
+        "viewerPermissions": {
+          "$ref": "#/$defs/PullRequestViewerPermissions"
+        }
+      },
+      "required": [
+        "capabilities",
+        "viewerPermissions"
+      ],
+      "type": "object"
+    },
     "PullRequestReaction": {
       "additionalProperties": false,
       "properties": {
@@ -12402,6 +12593,35 @@
         "eyes"
       ],
       "type": "string"
+    },
+    "PullRequestReviewCapabilities": {
+      "properties": {
+        "inlineComment": {
+          "type": "boolean"
+        },
+        "rangeComment": {
+          "type": "boolean"
+        },
+        "reply": {
+          "type": "boolean"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "verdicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "inlineComment",
+        "reply",
+        "resolve",
+        "verdicts"
+      ],
+      "type": "object"
     },
     "PullRequestReviewDecision": {
       "anyOf": [
@@ -12477,6 +12697,89 @@
         "comments"
       ],
       "type": "object"
+    },
+    "PullRequestReviewerCandidate": {
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "isRequested": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestReviewerKind"
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "isRequested",
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewerCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCapabilities": {
+      "properties": {
+        "listCandidates": {
+          "type": "boolean"
+        },
+        "request": {
+          "type": "boolean"
+        },
+        "searchCandidates": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request",
+        "listCandidates"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerKind": {
+      "enum": [
+        "user",
+        "team"
+      ],
+      "type": "string"
     },
     "PullRequestState": {
       "anyOf": [
@@ -12682,6 +12985,57 @@
         "body",
         "createdAt",
         "url"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewerPermissions": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "editChangeRequest": {
+          "type": "boolean"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "maintainerEdits": {
+          "type": "boolean"
+        },
+        "requestReviewers": {
+          "type": "boolean"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "stackRebase": {
+          "type": "boolean"
+        },
+        "updateMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verdicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions",
+        "comment",
+        "resolve",
+        "verdicts",
+        "requestReviewers"
       ],
       "type": "object"
     },

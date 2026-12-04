@@ -57,12 +57,16 @@ import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
+import type { PullRequestActionResult } from "./PullRequestActionResult.ts";
 import type { PullRequestActivity } from "./PullRequestActivity.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { PullRequestDiffFileContentsResult } from "./PullRequestDiffFileContentsResult.ts";
 import type { PullRequestDiffResult } from "./PullRequestDiffResult.ts";
+import type { PullRequestLabelCandidateList } from "./PullRequestLabelCandidateList.ts";
 import type { PullRequestLinkedThreads } from "./PullRequestLinkedThreads.ts";
 import type { PullRequestListResult } from "./PullRequestListResult.ts";
+import type { PullRequestPermissionsResult } from "./PullRequestPermissionsResult.ts";
+import type { PullRequestReviewerCandidateList } from "./PullRequestReviewerCandidateList.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
@@ -398,4 +402,4 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads, };
+devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads, };

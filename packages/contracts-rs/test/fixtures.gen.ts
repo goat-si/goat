@@ -1725,6 +1725,34 @@ export const client_frame__provider_install_start = {
   "type": "provider_install_start"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_capabilities = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "expectedAccountId": "account",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_capabilities"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_comment = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "body": "hello"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_comment"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_diff = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -1766,6 +1794,19 @@ export const client_frame__pull_request_get = {
   "type": "pull_request_get"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_label_candidates = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {},
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_label_candidates"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_linked_threads = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -1789,6 +1830,133 @@ export const client_frame__pull_request_list = {
   "type": "pull_request_list"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_reply_thread = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "body": "hello",
+    "threadId": "t"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_reply_thread"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_request_reviewers = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "requested": true,
+    "reviewers": []
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_request_reviewers"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_reviewer_candidates = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "query": "a"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_reviewer_candidates"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_run_action = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "action": "close"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_run_action"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_set_labels = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "applied": true,
+    "labels": []
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_set_labels"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_set_reaction = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "content": "thumbs-up",
+    "reacted": true
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_set_reaction"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_set_thread_resolution = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "resolved": true,
+    "threadId": "t"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_set_thread_resolution"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_submit_review = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "body": "hello",
+    "comments": [],
+    "verdict": "comment"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_submit_review"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_timeline = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -1799,6 +1967,38 @@ export const client_frame__pull_request_timeline = {
   },
   "reqId": "r",
   "type": "pull_request_timeline"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_update = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "title": "new"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_update"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_update_comment = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "body": "hello",
+    "commentId": "c",
+    "kind": "issue-comment"
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_update_comment"
 } satisfies ClientFrame;
 
 export const client_frame__purge_delete_receipt = {
