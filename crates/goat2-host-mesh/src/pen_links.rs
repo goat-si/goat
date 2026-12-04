@@ -55,7 +55,7 @@ const REFUSED_RETRY: Duration = Duration::from_secs(60);
 const OPEN_MACHINE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Bounded wait for a single Pen 2 `host.status` peer RPC (strict per-peer deadline so dead peers never stall callers).
-pub(crate) const HOST_STATUS_RPC_TIMEOUT: Duration = Duration::from_secs(3);
+pub const HOST_STATUS_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Periodic refresh cadence for live status of machines with active UI interest (`Focus`/`Visible`).
 const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
@@ -1457,7 +1457,7 @@ impl PenLinks {
     }
 
     /// Resolve a Pen node to its persisted device binding, including offline peers.
-    pub(crate) fn bound_device_for_node(&self, node_id: &str) -> Option<String> {
+    pub fn bound_device_for_node(&self, node_id: &str) -> Option<String> {
         self.bindings.device_of(node_id)
     }
 
@@ -3574,7 +3574,3 @@ async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64) {
 #[cfg(test)]
 #[path = "pen_links_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "pen_links_integration_tests.rs"]
-mod integration_tests;

@@ -791,29 +791,7 @@ pub async fn reply(req_id: String, request: ListRefsRequest) -> HostFrame {
     }
 }
 
-/// Answers one `list_refs` frame either locally or via the target peer machine.
-pub async fn reply_for_host(
-    host: &dyn crate::api::WsHost,
-    req_id: String,
-    machine: Option<goat2_contracts::MachineRef>,
-    request: ListRefsRequest,
-) -> HostFrame {
-    let Some(machine) = machine else {
-        return reply(req_id, request).await;
-    };
-    match host.remote_list_refs(&machine, request).await {
-        Ok(list) => HostFrame::command_ok(
-            req_id,
-            CommandValue {
-                list_refs: Some(list),
-                ..Default::default()
-            },
-        ),
-        Err(error) => HostFrame::command_err(req_id, error),
-    }
-}
-
-pub(crate) fn error_reply(error: &ListRefsError) -> CommandError {
+pub fn error_reply(error: &ListRefsError) -> CommandError {
     let reason = match error {
         ListRefsError::RelativeCwd => Reason::InvalidRequest,
         ListRefsError::Spawn(e) if e.kind() == std::io::ErrorKind::NotFound => {

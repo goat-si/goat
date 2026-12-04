@@ -3,8 +3,9 @@
 //! `access`, `bot_notes`, `extract`, `model_manager`, `receipts` and `watcher` moved to
 //! goat2-host-memory in PART_HOT Wave 1c, and `service`, `dream`, `mcp`, `commands`, `context`,
 //! `recall`, `links` and `peer` followed in Wave 2 W2-memA; `crate::memory::...` keeps resolving
-//! through the re-export below. Only the host half of [`dream`] stays here: the dream leader oracle
-//! ([`HostDreamLeaderOracle`]) reads `control_plane` and `pen_links` (W2-mesh moves it).
+//! through the re-export below. The dream leader oracle ([`HostDreamLeaderOracle`]) reads
+//! `control_plane` and `pen_links`, so it moved to goat2-host-mesh in Wave 2 W2-mesh; [`dream`] is
+//! that crate's `memory::dream`, which re-exports the whole dreaming engine next to the oracle.
 //!
 //! - [`service`]: Owns the thread-safe [`goat2_memory::MemoryStore`] wrapper, `spawn_blocking`
 //!   dispatch, 500ms-debounced `HostFrame::MemoryStatus` watch broadcaster, periodic/post-ACK
@@ -25,6 +26,6 @@
 
 pub use goat2_host_memory::*;
 
-pub mod dream;
+pub use goat2_host_mesh::memory::dream;
 
 pub use dream::HostDreamLeaderOracle;

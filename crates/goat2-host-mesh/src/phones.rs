@@ -562,14 +562,14 @@ impl Phones {
     }
 
     /// Tests: the node as the Pen service last set it.
-    #[cfg(test)]
-    pub(crate) fn node_for_test(&self) -> Option<NodeInfo> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn node_for_test(&self) -> Option<NodeInfo> {
         self.node.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Tests: an invite of this id is this machine's live one (as create_invite leaves it), with no Pen node.
-    #[cfg(test)]
-    pub(crate) fn live_invite_for_test(&self, id: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn live_invite_for_test(&self, id: &str) {
         self.pairing
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -593,8 +593,8 @@ impl Phones {
     }
 
     /// Tests: insert a paired phone directly in memory without a Pen pairing handshake.
-    #[cfg(test)]
-    pub(crate) fn add_phone_for_test(&self, id: &str, noise_pub: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_phone_for_test(&self, id: &str, noise_pub: &str) {
         self.add_phone_with_grant_for_test(
             id,
             noise_pub,
@@ -604,8 +604,8 @@ impl Phones {
     }
 
     /// Tests: insert a paired phone with an explicit trust level and scope list.
-    #[cfg(test)]
-    pub(crate) fn add_phone_with_grant_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_phone_with_grant_for_test(
         &self,
         id: &str,
         noise_pub: &str,
