@@ -63,12 +63,12 @@ Verdicts are for GOAT 2 against GOAT 1. "v1" anchors are `916b5ccc1b2`; GOAT 2 a
 
 | # | Capability | GOAT 1 | GOAT 2 today | Verdict |
 |---|---|---|---|---|
-| 3.1 | `goat_ssh_host_add` / `goat_connection_add_ssh` (needs_human for the key, fingerprints withheld) | `entries/ssh.ts:5-23`, `SshDeviceAdd.ts:60-129` | none (`crates/goat2-host-mcp-catalog/src/catalog/ssh.json`: thread_launch, host_list, host_status, host_prepare) | missing |
-| 3.2 | `goat_ssh_host_list` incl. config aliases, optional probe | `entries/ssh.ts:110-130` | Pen members only (`ssh.json:44`) | partial |
+| 3.1 | `goat_ssh_host_add` / `goat_connection_add_ssh` (needs_human for the key, fingerprints withheld) | `entries/ssh.ts:5-23`, `SshDeviceAdd.ts:60-129` | S4: `ssh.host_add` (alias `connection.add_ssh`), owner threads only; needs_trust becomes needs_human `host_trust` pointing the person to Fleet > Add a machine or `goat2 ssh add`; no hostKey, trustToken or SHA256 in agent results, no trustToken argument (`crates/goat2-host-core/src/mcp/ssh_connect.rs`) | present |
+| 3.2 | `goat_ssh_host_list` incl. config aliases, optional probe | `entries/ssh.ts:110-130` | S4: `sshTargets` (target + source from ~/.ssh/config, Pen, GOAT aliases, known_hosts) beside the Pen members; no probe | partial |
 | 3.3 | `goat_ssh_host_status` | `entries/ssh.ts:65-85` | `ssh.json:70` | present |
 | 3.4 | `goat_ssh_host_prepare` | `entries/ssh.ts:24-44` | `ssh.json:100`, `crates/goat2-host-core/src/mcp/extra_dispatch.rs:4310` | present |
-| 3.5 | `goat_ssh_host_forget` | `entries/ssh.ts:45-64` | none | missing |
-| 3.6 | CLI add / hosts | `goat ssh host-add` (`apps/server/src/cli/agentSurfaceCommand.ts:96-171`) | `goat2 ssh list|status` only (`crates/goat2-host-cli/src/cli/domains/ssh_cmd.rs:14-19`) | missing |
+| 3.5 | `goat_ssh_host_forget` | `entries/ssh.ts:45-64` | S4: `ssh.host_forget` removes GOAT's alias and pin (no runtime stop: GOAT 2 keeps the machine in the fleet until machine.forget) | present |
+| 3.6 | CLI add / hosts | `goat ssh host-add` (`apps/server/src/cli/agentSurfaceCommand.ts:96-171`) | S4: `goat2 ssh hosts`, `goat2 ssh add <target> [--user] [--port] [--trust]` (asks "Trust this key and connect? [y/N]" on a terminal), `goat2 ssh forget <alias>` | present |
 
 ### 4. Fleet page and versions
 
@@ -101,5 +101,8 @@ Verdicts are for GOAT 2 against GOAT 1. "v1" anchors are `916b5ccc1b2`; GOAT 2 a
 - Cycle 1 (S1, TS): Fleet Version and Providers columns from the shared update check; red-first screen test
   `apps/web/src/v1/seam/goat2/fleet/FleetScreen.versions.test.tsx` (3 failed before, 3 pass after). Rows 4.2-4.4 present.
   28 rows: 8 present, 5 partial, 15 missing.
+- Cycle 4 (S4, branch `goat2_ssh_connect_agents`): MCP `ssh.host_add` / `ssh.host_forget` / `ssh.host_list` sshTargets and
+  CLI `goat2 ssh hosts|add|forget`, red-first (host-core `mcp::ssh_connect::tests` 5 failed before, CLI
+  `domains::ssh_cmd::tests` 8 failed before). Rows 3.1, 3.5, 3.6 present; 3.2 partial (no probe).
 
 
