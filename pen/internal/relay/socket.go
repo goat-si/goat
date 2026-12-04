@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -25,14 +26,24 @@ func dialWS(ctx context.Context, wsURL string) (*websocket.Conn, error) {
 
 // noRedirect makes an HTTP client stop at a redirect: the upgrade then fails, so a direct dial never sends a request
 // anywhere but the published address.
-var noRedirect = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+var noRedirect = newDirectClient(nil)
+
+// newDirectClient builds the direct listener's HTTP client; dial, when set, replaces its dialer (tests).
+func newDirectClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
 	// No proxy either (HTTP_PROXY and friends): the request goes to the published address itself or nowhere.
-	Transport: func() *http.Transport {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.Proxy = nil
-		return t
-	}(),
+	t.Proxy = nil
+	// No idle pool: every direct dial is one WebSocket on its own connection, so a connection is never reused, and a
+	// connect that finishes after its dial was cancelled (a path race loser) is closed instead of kept idle for the
+	// transport's idle timeout. Go sends no "Connection: close" on an Upgrade request, so the upgrade is unchanged.
+	t.DisableKeepAlives = true
+	if dial != nil {
+		t.DialContext = dial
+	}
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     t,
+	}
 }
 
 func dialWSWith(ctx context.Context, wsURL string, client *http.Client) (*websocket.Conn, error) {

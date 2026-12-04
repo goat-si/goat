@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,7 +163,18 @@ func TestOpenPathsWakesWaitingRelaysImmediatelyOnDirectWin(t *testing.T) {
 
 // When a direct candidate is blackholed (accepts TCP, never answers HTTP upgrade) and the relay
 // wins after the head-start, the losing direct dial is cancelled immediately with zero goroutine leaks.
+//
+// Deadlines are armed only after a proven milestone (AGENTS.md "Tests with a fake child and a short deadline"): each
+// round waits (bounded) for the race's own trace to show the relay winner and the direct dial ending, then requires
+// that the direct dial ended as cancelled within directCancelBound of the winner. The regression this guards against
+// lets the dial run to DialRaceTimeout (15 s), so both bounds stay well below it while leaving a loaded machine room
+// for relay sockets and close handshakes, which the old fixed 2 s goroutine count did not.
 func TestOpenPathsCancelsBlackholedDirectDialImmediatelyOnRelayWin(t *testing.T) {
+	const (
+		directCancelBound = 5 * time.Second
+		goroutineBound    = 10 * time.Second
+		milestoneBound    = 10 * time.Second
+	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -182,12 +194,14 @@ func TestOpenPathsCancelsBlackholedDirectDialImmediatelyOnRelayWin(t *testing.T)
 		t.Fatal(err)
 	}
 	defer silent.Close()
+	var accepted atomic.Int32
 	go func() {
 		for {
 			c, err := silent.Accept()
 			if err != nil {
 				return
 			}
+			accepted.Add(1)
 			// Read until peer closes so helper exits as soon as directCancel aborts the dial.
 			go func(conn net.Conn) {
 				defer conn.Close()
@@ -195,6 +209,29 @@ func TestOpenPathsCancelsBlackholedDirectDialImmediatelyOnRelayWin(t *testing.T)
 			}(c)
 		}
 	}()
+	directURL := "ws://" + silent.Addr().String()
+
+	// The race's trace: when each round's winner was named and when its direct dial ended, and how.
+	var mu sync.Mutex
+	var winners, directEnds []time.Time
+	var directHow []string
+	traced := relay.WithTrace(ctx, func(event, url string, _ time.Duration) {
+		now := time.Now()
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case event == "winner":
+			winners = append(winners, now)
+		case url == directURL && (event == "cancelled" || event == "failed"):
+			directEnds = append(directEnds, now)
+			directHow = append(directHow, event)
+		}
+	})
+	seen := func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(winners), len(directEnds)
+	}
 
 	defer SetDirectHeadStart(50 * time.Millisecond)()
 
@@ -203,12 +240,39 @@ func TestOpenPathsCancelsBlackholedDirectDialImmediatelyOnRelayWin(t *testing.T)
 	base := runtime.NumGoroutine()
 
 	const rounds = 5
-	for range rounds {
-		sec, used, err := OpenPaths(ctx, []string{"ws://" + silent.Addr().String()}, []string{rs.URL}, node.NodeID(),
-			func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
-				return session.InitiateHandshake(ctx, conn, session.KindSession, node.NodeID(), node.NoisePub, client, nil,
-					session.Payload{V: 1, Stream: "service", Name: "goat2"})
-			})
+	for i := range rounds {
+		// The relay cannot win until the blackholed direct dial is proven in flight: its handshake is held at the relay
+		// until the silent listener has accepted this round's connection.
+		release := rs.HoldForwarding()
+		type opened struct {
+			sec  *session.Secure
+			used string
+			err  error
+		}
+		done := make(chan opened, 1)
+		go func() {
+			sec, used, err := OpenPaths(traced, []string{directURL}, []string{rs.URL}, node.NodeID(),
+				func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
+					return session.InitiateHandshake(ctx, conn, session.KindSession, node.NodeID(), node.NoisePub, client, nil,
+						session.Payload{V: 1, Stream: "service", Name: "goat2"})
+				})
+			done <- opened{sec, used, err}
+		}()
+		for limit := time.Now().Add(milestoneBound); accepted.Load() < int32(i+1); {
+			if time.Now().After(limit) {
+				release()
+				t.Fatalf("round %d: the direct dial never reached the silent listener", i)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		release()
+		var o opened
+		select {
+		case o = <-done:
+		case <-time.After(milestoneBound):
+			t.Fatalf("round %d: the race did not end within %v", i, milestoneBound)
+		}
+		sec, used, err := o.sec, o.used, o.err
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,10 +281,30 @@ func TestOpenPathsCancelsBlackholedDirectDialImmediatelyOnRelayWin(t *testing.T)
 			t.Fatalf("used = %q, want %q", used, rs.URL)
 		}
 		sec.Close(wire.CodeNormal)
+		// Milestone: this round's winner and its direct dial's end are both in the trace.
+		limit := time.Now().Add(milestoneBound)
+		for {
+			w, d := seen()
+			if w >= i+1 && d >= i+1 {
+				break
+			}
+			if time.Now().After(limit) {
+				t.Fatalf("round %d: after %v the trace shows %d winners and %d direct dial ends", i, milestoneBound, w, d)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		mu.Lock()
+		how, lag := directHow[i], directEnds[i].Sub(winners[i])
+		mu.Unlock()
+		// Blackholed direct dials must cancel right away, not linger for DialRaceTimeout (15s).
+		if how != "cancelled" || lag > directCancelBound {
+			t.Fatalf("round %d: the blackholed direct dial ended %q %v after the relay won; want cancelled within %v",
+				i, how, lag, directCancelBound)
+		}
 	}
 
-	// Blackholed direct dials must cancel right away, not linger for DialRaceTimeout (15s).
-	deadline := time.Now().Add(2 * time.Second)
+	// And nothing of the races stays behind: armed only once every direct dial is known to have ended.
+	deadline := time.Now().Add(goroutineBound)
 	for time.Now().Before(deadline) {
 		runtime.GC()
 		if runtime.NumGoroutine() <= base+1 {
