@@ -49,6 +49,14 @@ add_server_pieces() {
   printf '{}\n' > "$1/$helper/node_modules/dep/package.json"
  done
  printf '#!/bin/sh\n' > "$1/hc"; chmod +x "$1/hc"
+ # The bundled Pen 2 node: a verified goat2-pen (identity usage probe) that logs its calls and the node folder.
+ cat > "$1/goat2-pen" <<'PEN'
+#!/bin/sh
+printf 'bundled %s home=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" >> "$HOME/bundled-pen.log"
+if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
+[ "$1" = join ]
+PEN
+ chmod +x "$1/goat2-pen"
  printf 'Apache-2.0\n' > "$1/herdr-core/LICENSE"; printf 'notices\n' > "$1/herdr-core/THIRD-PARTY-NOTICES"
  printf 'elf\n' > "$1/libonnxruntime.so"
 }
@@ -97,7 +105,9 @@ for dir in $PATH; do
 done
 IFS=$old_ifs
 PATH="$scratch/bin:${clean_path:-/usr/bin:/bin}"; export PATH
-install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+# A host installed alone (--binary) has no bundled Pen 2 node, so the join looks on PATH.
+host_sum=$(sum_of "$scratch/fixture/goat2-host")
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 [ ! -e "$HOME/v1-pen.log" ]
 grep -q 'Join skipped:.*This machine is not joined' "$scratch/out"
 grep -q 'goat2-pen join <code>' "$scratch/out"
@@ -108,7 +118,7 @@ printf '%s\n' "$*" >> "$HOME/pen.log"
 exit 2
 PEN
 chmod +x "$scratch/bin/goat2-pen"
-install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 grep -q 'Join skipped:' "$scratch/out"
 if grep -q '^join ' "$HOME/pen.log"; then echo 'unverified goat2-pen received the join code' >&2; exit 1; fi
 # Identity usage is the actual Pen 2 probe; a verified binary gets the join.
@@ -118,8 +128,17 @@ printf '%s\n' "$*" >> "$HOME/pen.log"
 if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
 [ "$1" = join ] && [ "$2" = test-code ]
 PEN
-install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 grep -q '^join test-code$' "$HOME/pen.log"
+[ ! -e "$HOME/v1-pen.log" ]
+[ ! -e "$HOME/bundled-pen.log" ]
+# A server archive's own goat2-pen (beside goat2-host, the one goat2-host runs) gets the join before PATH's, into the
+# node folder goat2-host supervises (<data dir>/pen).
+: > "$HOME/pen.log"
+install --archive "$scratch/host.tar.gz" --version v1 --no-service --data-dir "$scratch/joined-data" --join test-code
+grep -q "^bundled join test-code home=$scratch/joined-data/pen\$" "$HOME/bundled-pen.log" || { echo 'the bundled goat2-pen did not get the join' >&2; exit 1; }
+grep -q "Joining with $HOME/.local/share/goat2-host/versions/v1/goat2-pen" "$scratch/out"
+if grep -q '^join ' "$HOME/pen.log"; then echo 'PATH goat2-pen got the join over the bundled one' >&2; exit 1; fi
 [ ! -e "$HOME/v1-pen.log" ]
 # Exercise both supported service managers independently of the host running the test.
 cat > "$scratch/bin/uname" <<'UNAME'
@@ -474,10 +493,10 @@ done
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
-for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell; do
+for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
  [ -f "$HOME/.local/share/goat2-host/versions/linux-full/$piece" ] || { echo "linux install lacks $piece" >&2; exit 1; }
 done
-[ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ]
+[ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/goat2-pen" ]
 # Reinstalling the same version with a piece removed there is not the same install.
 rm "$HOME/.local/share/goat2-host/versions/linux-full/forge-helper/dist/main.js"
 if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service; then
@@ -491,7 +510,7 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version with a changed helper dependency accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in forge-helper/dist/main.js node/bin/node hc libonnxruntime.so goat2-screen-cell engine-helper/node_modules release-public-key.pem; do
+for missing in forge-helper/dist/main.js node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then

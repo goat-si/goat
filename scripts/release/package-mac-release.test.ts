@@ -8,6 +8,7 @@ import {
   ALL_TARGET_KEYS,
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
+  GOAT2_PEN_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -62,7 +63,7 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   const binDir = join(resDir, "bin");
   await mkdir(binDir, { recursive: true });
   await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc"]) {
     await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
   }
   await mkdir(join(resDir, "herdr-core"), { recursive: true });
@@ -353,7 +354,7 @@ describe("packageMacRelease", () => {
         commit: TEST_SHA,
         platform: "darwin",
         arch: "arm64",
-        binaries: [...GOAT2_CLI_BINARIES],
+        binaries: [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY],
       });
 
       // Verify notarytool was called 3 times (app zip, dmg, cli zip) and stapler stapled app + dmg.
@@ -516,7 +517,7 @@ async function seedCrossPlatformRepo(
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
   const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
   await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), binBytes);
-  for (const bin of GOAT2_CLI_BINARIES) {
+  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
     const name = platform === "windows" ? `${bin}.exe` : bin;
     await writeFile(join(binDir, name), binBytes, { mode: 0o755 });
   }
@@ -598,6 +599,14 @@ describe("packagePlatformRelease", () => {
       await rm(join(serverRuntimeDir, "hc"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
+
+      // The Pen 2 node ships beside goat2-host: no goat2-pen in --bin-dir (scripts/release/build-pen.sh) builds no archive,
+      // and neither does one built for the wrong architecture.
+      await rm(join(binDir, GOAT2_PEN_BINARY));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /Pen 2 node goat2-pen/u);
+      await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
+      await assert.rejects(() => packagePlatformRelease(options, runner), /ELF architecture mismatch for Pen 2 node goat2-pen/u);
+      await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
       // An isolated pnpm layout (package symlinks) cannot be installed by install-goat2-server.sh, which refuses links.
       const nm = join(repoRoot, "build", "engine-helper-deploy", "node_modules");

@@ -669,6 +669,13 @@ jobs:
           node-version: "26.12.1"
           cache: pnpm
 
+      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
+      - name: Setup Go (Pen 2)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache-dependency-path: pen/go.sum
+
       - name: Ensure NSIS makensis on Windows
         if: matrix.platform == 'windows'
         run: |
@@ -740,6 +747,16 @@ jobs:
               -p goat2-acp-mcp-bridge \
               -p goat2-screen-cell
           fi
+
+      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
+      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
+      - name: Build Pen 2 node (goat2-pen)
+        run: |
+          set -euo pipefail
+          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
+          pen_out="target/${RUST_TARGET}/release/goat2-pen"
+          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
+          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
 
       - name: Build web, desktop, and stage helpers
         run: |

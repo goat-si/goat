@@ -415,7 +415,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, "hc", "node/bin/node"]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, rt.serverPenRelPath("darwin"), "hc", "node/bin/node"]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -432,13 +432,13 @@ export async function verifyMacArtifacts(
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
-            sha, binaries: rt.GOAT2_CLI_BINARIES, runSmoke: !cliSigFailed,
+            sha, binaries: [...rt.GOAT2_CLI_BINARIES, rt.serverPenRelPath("darwin")], runSmoke: !cliSigFailed,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
             ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
             runner, problems, checks,
           });
           await checkServerPieces({
-            rootDir, cliName, platform: "darwin", arch: "arm64", runNode: !cliSigFailed, runner, problems, checks,
+            rootDir, cliName, platform: "darwin", arch: "arm64", runNode: !cliSigFailed, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
@@ -605,11 +605,11 @@ export async function verifyPlatformArtifacts(
           });
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
-            sha, binaries: expectedBins, runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            sha, binaries: [...expectedBins, rt.serverPenRelPath(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({
-            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks,
+            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),

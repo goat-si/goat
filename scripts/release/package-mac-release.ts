@@ -23,6 +23,7 @@ import {
   parseTeamIdentifier,
   requireCommand,
   requiredServerArchiveEntries,
+  serverPenRelPath,
   shortShaOf,
   validateAppleTeamId,
   validateFullSha,
@@ -302,6 +303,15 @@ export async function buildCliArchive(
         runner,
       );
     }
+    // The Pen 2 node the desktop bundle signs beside goat2-host (Contents/Resources/bin); goat2-host finds it beside
+    // itself before PATH, so the server archive carries the same signed copy.
+    const penRel = serverPenRelPath("darwin");
+    const penSrc = join(binDir, penRel);
+    await assertRegularFile(penSrc, `Pen 2 node ${penRel}`);
+    const penDest = join(stageDir, penRel);
+    await copyFile(penSrc, penDest);
+    await chmod(penDest, 0o755);
+    await verifyCodeSignature(penDest, teamId, { deep: false, requireRuntime: true }, runner);
 
     const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
@@ -317,7 +327,7 @@ export async function buildCliArchive(
       commit: sha,
       platform: "darwin",
       arch: "arm64",
-      binaries: [...GOAT2_CLI_BINARIES],
+      binaries: [...GOAT2_CLI_BINARIES, penRel],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),

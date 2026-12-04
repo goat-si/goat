@@ -219,6 +219,9 @@ function createMockVerifyRunner(
     if (program.endsWith("/hc") && args[0] === "--version") {
       return { exitCode: 0, stdout: "herdr-core 0.1.22\n", stderr: "" };
     }
+    if (program.endsWith("/goat2-pen") && args[0] === "version") {
+      return { exitCode: 0, stdout: `pen ${cfg.version}\n`, stderr: "" };
+    }
     if (program === "tar" && args[0] === "-xzf") {
       const dest = args[args.indexOf("-C") + 1] ?? "";
       const rootDir = join(dest, cliStem);
@@ -236,7 +239,7 @@ function createMockVerifyRunner(
           commit: cfg.manifestCommit ?? cfg.sha,
           platform: "darwin",
           arch: "arm64",
-          binaries: [...GOAT2_CLI_BINARIES],
+          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen"],
         }),
       );
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, cfg.dmgPubKeyPem ?? SERVER_ONLY_KEY_PEM);
@@ -282,7 +285,7 @@ async function seedServerPieces(
     } else {
       await mkdir(join(rootDir, rel, ".."), { recursive: true });
       const isWinX64Hc = platform === "windows" && (rel === "hc.exe" || rel === "conpty/conpty.dll" || rel === "conpty/x64/OpenConsole.exe");
-      const isBin = rel === "hc" || rel === "node/bin/node" || rel === "node/node.exe" || rel === "libonnxruntime.so" || rel === "onnxruntime.dll";
+      const isBin = rel === "hc" || rel === "node/bin/node" || rel === "node/node.exe" || rel === "libonnxruntime.so" || rel === "onnxruntime.dll" || rel === "goat2-pen" || rel === "goat2-pen.exe";
       const content = isWinX64Hc ? buildMinimalPeBuffer("x64") : isBin ? exeBytes : rel === "release-public-key.pem" ? keyPem : "piece\n";
       await writeFile(join(rootDir, rel), content, { mode: 0o755 });
     }
@@ -304,16 +307,21 @@ function createMockPlatformRunner(params: {
   readonly omitServerPieces?: readonly string[];
   readonly serverKeyPem?: string;
   readonly nodeVersionStdout?: string;
+  readonly penVersionStdout?: string;
 }): CommandRunner {
   const stem = cliArchiveStem(params.platform, params.arch);
   const desktopStem = desktopPackageFileName(params.channel, params.version, params.shortSha, params.platform, params.arch).replace(/\.tar\.gz$/u, "");
   const linuxExe = params.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
   const binArch = params.binaryArchOverride ?? params.arch;
   const expectedBins = params.platform === "windows" ? GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...GOAT2_CLI_BINARIES];
+  const manifestBins = [...expectedBins, params.platform === "windows" ? "goat2-pen.exe" : "goat2-pen"];
 
   return async (program, args, options): Promise<CommandResult> => {
     if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
       return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
+    }
+    if ((program.endsWith("/goat2-pen") || program.endsWith("goat2-pen.exe")) && args[0] === "version") {
+      return { exitCode: 0, stdout: params.penVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
     }
     if (program === "tar" && args[0] === "-tzf") {
       const target = args[1] ?? "";
@@ -375,7 +383,7 @@ function createMockPlatformRunner(params: {
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(
         join(rootDir, "runtime-manifest.json"),
-        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: expectedBins }),
+        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
       );
       await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -401,7 +409,7 @@ function createMockPlatformRunner(params: {
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(
         join(rootDir, "runtime-manifest.json"),
-        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: expectedBins }),
+        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
       );
       await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -761,6 +769,29 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       assert.match(missing, /missing server piece node\/bin\/node/u);
       assert.match(missing, /missing server piece hc/u);
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);
+
+      // The Pen 2 node ships beside goat2-host in every server archive; one without it is refused.
+      assert.ok(ok.checks.some((c) => c.includes(`goat2-pen version (pen ${STABLE_VERSION})`)), ok.checks.join("\n"));
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "no-pen.json") },
+          createMockPlatformRunner({ ...base, omitServerPieces: ["goat2-pen"] }),
+        ),
+      );
+      assert.match(
+        (JSON.parse(await readFile(join(work, "no-pen.json"), "utf8")) as PlatformVerifyReport).problems.join("\n"),
+        /missing server piece goat2-pen/u,
+      );
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "pen-version.json") },
+          createMockPlatformRunner({ ...base, penVersionStdout: "pen dev\n" }),
+        ),
+      );
+      assert.match(
+        (JSON.parse(await readFile(join(work, "pen-version.json"), "utf8")) as PlatformVerifyReport).problems.join("\n"),
+        /goat2-pen version printed "pen dev", expected "pen /u,
+      );
 
       await assert.rejects(() =>
         verifyPlatformArtifacts(
