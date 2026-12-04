@@ -30,6 +30,12 @@ function render(node: ReturnType<typeof createElement>) {
   return host;
 }
 
+function openMoreOptions(host: HTMLElement) {
+  const toggle = host.querySelector<HTMLButtonElement>("button[data-new-bot-more]");
+  expect(toggle).not.toBeNull();
+  if (toggle?.getAttribute("aria-expanded") !== "true") act(() => toggle?.click());
+}
+
 function setInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
   setter?.call(input, value);
@@ -183,6 +189,8 @@ describe("NewBotDialog multi-provider model picker", () => {
       </HostProvider>,
     );
 
+    openMoreOptions(host);
+
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.1-sol");
@@ -213,6 +221,8 @@ describe("NewBotDialog multi-provider model picker", () => {
     act(() => {
       setInputValue(nameInput, "Research");
     });
+
+    openMoreOptions(host);
 
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
     act(() => {
@@ -293,6 +303,8 @@ describe("NewBotDialog multi-provider model picker", () => {
       </HostProvider>,
     );
 
+    openMoreOptions(host);
+
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
     act(() => {
       trigger.click();
@@ -347,5 +359,67 @@ describe("NewBotDialog multi-provider model picker", () => {
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(noModelReason);
     expect(command).not.toHaveBeenCalled();
+  });
+});
+
+describe("NewBotDialog one-step creation (S2e)", () => {
+  it("shows name and face up front and folds Purpose and Model under More options with defaults filled in", async () => {
+    const { port } = makePort(multiProviderEntries());
+    const { client, command } = makeClient();
+    const onCreated = vi.fn();
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    expect(host.querySelector('input[aria-label="Name"]')).not.toBeNull();
+    expect(host.querySelector("[data-shape]")).not.toBeNull();
+    expect(host.querySelector('[aria-label="Shuffle"]')).not.toBeNull();
+    const more = host.querySelector<HTMLButtonElement>("button[data-new-bot-more]")!;
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(more.textContent).toContain("More options");
+    expect(more.textContent).toContain("GPT-6.1 Sol");
+    expect(host.querySelector('textarea[aria-label="What it does"]')).toBeNull();
+    expect(host.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "Scout"));
+    await act(async () => {
+      host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click();
+      await Promise.resolve();
+    });
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({
+      type: "create_bot",
+      name: "Scout",
+      purpose: "",
+      face: expect.objectContaining({ goat: false }),
+      modelSelection: expect.objectContaining({ instanceId: "codex", model: "gpt-6.1-sol" }),
+    }));
+    expect(onCreated).toHaveBeenCalledWith("bot-new");
+
+    act(() => more.click());
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('textarea[aria-label="What it does"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-haspopup="dialog"]')).not.toBeNull();
+  });
+
+  it("does not close on Escape while an IME composition is active", () => {
+    const { port } = makePort(multiProviderEntries());
+    const { client } = makeClient();
+    const onClose = vi.fn();
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={onClose} onCreated={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+    const name = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    act(() => {
+      name.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

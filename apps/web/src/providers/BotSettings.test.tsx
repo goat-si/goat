@@ -11,7 +11,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { BotRowData } from "../host/store.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
-import { BotSettingsMain } from "./BotSettings.tsx";
+import { BotModelCard } from "./BotSettings.tsx";
 import { ProvidersProvider, useProviderHandoff } from "./context.tsx";
 import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import { hostProviderPort, type HostProviderPort } from "./hostProviderPort.ts";
@@ -154,16 +154,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("BotSettingsMain multi-provider selection", () => {
+describe("BotModelCard multi-provider selection", () => {
   it("allows picking across Codex, Claude, Antigravity, Grok, Cursor, OpenCode, and Pi without any provider lock", () => {
     const entries = allSevenProviders();
     const onChange = vi.fn();
 
     const host = render(
       <ProvidersProvider port={makePort(entries)}>
-        <BotSettingsMain
+        <BotModelCard
           name="GOAT"
-          purpose="Chief of staff"
           selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
           onChange={onChange}
           error={null}
