@@ -1165,6 +1165,32 @@ pub fn background_task_id(tool: &crate::items::ToolState) -> Option<String> {
     background_ack(tool).flatten()
 }
 
+/// A tool call's content text and its raw output text together: agy can report a task's end on
+/// the call that started it, with the start ACK kept in rawOutput and the report in content
+/// (v1 #3823 reads both).
+fn all_tool_text(tool: &crate::items::ToolState) -> String {
+    let content = tool
+        .content
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| str_at(entry, "type") == Some("content"))
+        .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str));
+    let raw = tool
+        .raw_output
+        .as_ref()
+        .and_then(crate::items::text_from_unknown);
+    content
+        .map(str::to_owned)
+        .chain(raw)
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
 /// The non-daemon native command call whose output says it went on as a background task, with
 /// the task id it names (if any).
 fn background_ack(tool: &crate::items::ToolState) -> Option<Option<String>> {
@@ -1187,7 +1213,10 @@ fn background_ack(tool: &crate::items::ToolState) -> Option<Option<String>> {
     }
     let output = crate::items::final_output_text(tool)?;
     let lower = output.to_ascii_lowercase();
-    if lower.contains("command exited with code") {
+    if lower.contains("command exited with code")
+        || !ended_background_command_tasks(&all_tool_text(tool)).is_empty()
+    {
+        // Finished, or already reporting its task's end: nothing left to wait for.
         return None;
     }
     if !(lower.contains("running in the background")
@@ -1211,11 +1240,10 @@ pub fn background_task_completions(tool: &crate::items::ToolState) -> Vec<Backgr
     if is_mcp_tool(tool) || !tool.is_terminal() {
         return Vec::new();
     }
-    let Some(output) = crate::items::final_output_text(tool) else {
-        return Vec::new();
-    };
-    ended_background_command_tasks(&output)
+    let mut seen = std::collections::HashSet::new();
+    ended_background_command_tasks(&all_tool_text(tool))
         .into_iter()
+        .filter(|(task_id, _)| seen.insert(task_id.clone()))
         .map(|(task_id, status)| BackgroundMutation {
             task_id,
             status,
