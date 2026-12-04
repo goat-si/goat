@@ -90,10 +90,6 @@ pub(crate) fn evidence(frame: &Value, flavor: &dyn AcpFlavor) -> (bool, bool) {
             let tool = flavor.normalize_tool_call(tool);
             matches!(tool.status.as_deref(), Some("completed" | "failed"))
         }
-        "compaction_update" => matches!(
-            update.get("status").and_then(Value::as_str),
-            Some("completed" | "failed" | "cancelled")
-        ),
         _ => false,
     };
     (true, result)
@@ -204,5 +200,12 @@ mod tests {
         assert_eq!(evidence(&tool, &flavor), (true, false));
         assert!(!should_buffer(&frame("agent_message_chunk", "x"), true));
         assert!(should_buffer(&tool, true));
+    }
+
+    #[test]
+    fn compaction_completion_does_not_offer_a_continuation() {
+        let flavor = crate::agents::grok::Grok::default();
+        let frame = json!({"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}});
+        assert_eq!(evidence(&frame, &flavor), (true, false));
     }
 }
