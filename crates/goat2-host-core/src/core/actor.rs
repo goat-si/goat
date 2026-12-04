@@ -568,19 +568,19 @@ mod screen_driver_tests {
             (
                 "antigravity",
                 Arc::new(crate::engine::acp::antigravity_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "grok",
                 Arc::new(crate::engine::acp::grok_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "fx",
                 Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),
-                false,
+                true,
             ),
-            ("acpRegistry", registry.factory("test-agent"), false),
+            ("acpRegistry", registry.factory("test-agent"), true),
             ("pi", sdk["pi"].clone(), false),
             ("omo", sdk["omo"].clone(), false),
             ("cursor", sdk["cursor"].clone(), false),
