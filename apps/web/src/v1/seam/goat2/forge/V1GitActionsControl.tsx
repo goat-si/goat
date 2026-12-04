@@ -49,6 +49,7 @@ import {
   ActionIcon,
   BehindUpstreamHint,
   ChangesAction,
+  CommitFileOpenButton,
   GitBranchPrRow,
   isBranchToolbarShowingPr,
   QuickActionIcon,
@@ -794,14 +795,7 @@ function LocalGitActionsControl({
                                       }}
                                     />
                                   ) : null}
-                                  <span
-                                    className={cn(
-                                      "min-w-0 flex-1 truncate",
-                                      isExcluded && "text-muted-foreground line-through",
-                                    )}
-                                  >
-                                    {file.path}
-                                  </span>
+                                  <CommitFileOpenButton path={file.path} rootPath={gitStatus?.workingTree.rootPath ?? null} threadId={resolvedThreadId} excluded={isExcluded} />
                                   <span className="shrink-0 tabular-nums">
                                     {isExcluded ? (
                                       <span className="text-muted-foreground">Excluded</span>

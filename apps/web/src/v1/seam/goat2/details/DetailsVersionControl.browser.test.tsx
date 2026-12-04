@@ -29,14 +29,15 @@ const BRANCH: DiffList = {
   totals: { count: 2, additions: 12, deletions: 3 },
 } as DiffList;
 
-async function renderCard(options: { readonly behind?: number; readonly ahead?: number; readonly branch?: DiffList | Error; readonly dirty?: boolean; readonly legacyWorktree?: boolean }) {
+async function renderCard(options: { readonly behind?: number; readonly ahead?: number; readonly branch?: DiffList | Error; readonly dirty?: boolean; readonly legacyWorktree?: boolean; readonly rootPath?: string }) {
   await page.viewport(1440, 900);
   const base = createTestForgePort({ enabled: true });
   installForgePort({ ...base, getGitStatus: async (input) => {
     const status = await base.getGitStatus(input);
     const clean = { hasWorkingTreeChanges: false, workingTree: { ...status.workingTree, files: [], insertions: 0, deletions: 0 } };
     return { ...status, refName: "feat/x", aheadCount: options.ahead ?? 2, behindCount: options.behind ?? 0, aheadOfDefaultCount: 2,
-      ...(options.dirty ? {} : clean) };
+      ...(options.dirty ? {} : clean),
+      ...(options.rootPath ? { workingTree: { ...(options.dirty ? status.workingTree : clean.workingTree), rootPath: options.rootPath } } : {}) };
   } });
   const world = demoWorld();
   if (options.legacyWorktree) {
@@ -119,4 +120,27 @@ it("warns that a clean branch is behind in the git action menu, as GOAT 1 does",
     await userEvent.click(section.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!);
     await vi.waitFor(() => expect(document.body.textContent).toContain("Behind upstream. Pull/rebase first."));
   } finally { await userEvent.keyboard("{Escape}"); cleanup(); }
+});
+
+it("opens a changed file of the commit dialog in the editor at the repository root, as GOAT 1 does", async () => {
+  const openInEditor = vi.fn(async () => {});
+  (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "darwin", openInEditor,
+    getAvailableEditors: async () => ({ editors: ["cursor"], revealKind: "finder" }) };
+  // The thread works in a subfolder of a worktree; git reports paths against the worktree root.
+  const { section, cleanup } = await renderCard({ dirty: true, rootPath: "/wt/billing" });
+  try {
+    await userEvent.click(section.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!);
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')?.textContent).toContain("Commit"));
+    const commit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Commit"))!;
+    await userEvent.click(commit);
+    const open = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Open apps/web/src/App.tsx in editor"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    expect(open.disabled).toBe(false);
+    await userEvent.click(open);
+    await vi.waitFor(() => expect(openInEditor).toHaveBeenCalled());
+    expect(openInEditor.mock.calls[0]![0]).toMatchObject({ path: "/wt/billing/apps/web/src/App.tsx", editor: "cursor" });
+  } finally { await userEvent.keyboard("{Escape}"); cleanup(); delete (window as { goat2Desktop?: unknown }).goat2Desktop; }
 });

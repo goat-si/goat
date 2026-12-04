@@ -137,3 +137,62 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
     } finally { cleanup(); }
   });
 });
+
+describe("Commit on another machine (lane goat2_right_panel_git_pr S4)", () => {
+  it("writes the commit on the owner machine and offers no local editor for its files", async () => {
+    const status = {
+      isRepo: true, refName: "feat/remote", isDefaultRef: false, hasUpstream: true, hasPrimaryRemote: true,
+      aheadCount: 0, behindCount: 0, aheadOfDefaultCount: 0, hasWorkingTreeChanges: true,
+      workingTree: { rootPath: "/repo", files: [{ path: "src/a.ts", insertions: 3, deletions: 1 }], insertions: 3, deletions: 1 }, pr: null,
+    };
+    const { client, transport } = makeClient(remoteCards, (frame, emit) => {
+      if (!("reqId" in frame)) return;
+      if (frame.type === "git_status") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: status } } as HostFrame));
+      else if (frame.type === "thread_pull_request") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
+      else if (frame.type === "git_run_action") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitAction: {
+        action: "commit", branch: { status: "skipped_not_requested" }, commit: { status: "created", commitSha: "abc", subject: "Fix" },
+        push: { status: "skipped_not_requested" }, pr: { status: "skipped_not_requested" } } } } as HostFrame));
+    });
+    const box = document.createElement("div");
+    document.body.appendChild(box);
+    const root = createRoot(box);
+    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(remoteCard.id), "inline", true);
+    try {
+      await act(async () => {
+        root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1StartedThreadDetailsProvider>
+            <V1ThreadDetailsPopover threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }} />
+            <V1StartedThreadCanvas threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }}><div /></V1StartedThreadCanvas>
+          </V1StartedThreadDetailsProvider>
+        </HostProvider></V1I18n>);
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+      if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      // The contextual quick action for a dirty branch without a remote PR flow opens the commit dialog.
+      const options = document.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!;
+      await act(async () => { options.click(); await new Promise((r) => setTimeout(r, 30)); });
+      const commitItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Commit"))!;
+      await act(async () => { commitItem.click(); await new Promise((r) => setTimeout(r, 30)); });
+      const open = document.querySelector<HTMLButtonElement>('button[aria-label="Open src/a.ts in editor"]');
+      expect(open).not.toBeNull();
+      expect(open!.disabled).toBe(true);
+      const message = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Commit message"]');
+      if (message) await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+        setter.call(message, "Fix");
+        message.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submit = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Commit")!;
+      await act(async () => { submit.click(); await new Promise((r) => setTimeout(r, 30)); });
+      const writes = transport.sent.filter((f) => f.type === "git_run_action");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({ threadId: "remote-thread", machine, action: "commit" });
+    } finally {
+      act(() => root.unmount());
+      client.close();
+      box.remove();
+    }
+  });
+});

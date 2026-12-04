@@ -3989,3 +3989,10 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 | `apps/web/src/v1/seam/goat2/forge/changesTotals.ts` | `apps/web/src/components/GitActionsControl.logic.ts:540-600` (`resolveChangesTotals`), `apps/web/src/components/useChangesTotals.ts:15-74` | Adapted: the branch comparison is the host's `vcs_diff` branch scope with the Changes tab's base and whitespace choice (v1 shared the Diff panel's branch-range query); GOAT 2's git status has no `branchChanges`, so the fallback is the working tree. |
 | `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` (`ChangesAction` panel, `BehindUpstreamHint`) | `apps/web/src/components/ChangesAction.tsx:13-70`, `GitActionsControl.tsx:733-738,870-872` | Adapted: "Changes (Uncommitted / vs base)" with the breakdown tooltip; the clean-and-behind menu note. |
 | `apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx` (Version Control) | `apps/web/src/components/chat/ThreadDetailsPanel.tsx:216-247`, `chat/useRightPanelActions.ts:135-144` | Adapted: the card renders GitActionsControl's panel mode (split quick action + chevron menu + Changes row) in place of the GOAT 2 row list from `goat2_git_sync_header`; linked PRs show without a git status; Changes opens the branch comparison and clears GOAT 2's Thread scope. New in GOAT 2: a read-only branch row for a thread outside any project (v1 offered Git only inside a project). |
+
+## Right panel Git/PR: commit dialog opens a file in the editor (lane goat2_right_panel_git_pr S4, 2026-12-04)
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+|---|---|---|
+| `apps/web/src/v1/components/StartTruncatedPath.tsx` | `apps/web/src/components/StartTruncatedPath.tsx` | Verbatim. |
+| `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` (`CommitFileOpenButton`) | `apps/web/src/components/GitActionsControl.tsx:168-177,704-727,1196-1209` | Adapted: same root (git's working tree root), operate-scope gate, toasts; disabled for a thread on another machine, whose files are not on this one. |
