@@ -19,6 +19,7 @@ pub(crate) fn created() -> ThreadCreated {
     .unwrap();
     ThreadCreated {
         kind: ThreadKind::User,
+        bot_work_kind: None,
         title: "long thread".into(),
         project_id: None,
         bot_id: None,

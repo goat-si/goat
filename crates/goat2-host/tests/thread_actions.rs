@@ -908,6 +908,7 @@ async fn writes_landing_between_a_decision_and_its_commit() {
         workspace: None,
         client_request_id: None,
         request_hash: None,
+        bot_work_kind: None,
     };
     let remade = store.create(&id, created).unwrap().card;
     assert_eq!(remade.applied_seq, old.applied_seq);

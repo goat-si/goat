@@ -493,6 +493,29 @@ fn a_same_seq_republish_replaces_the_held_card() {
     assert_eq!(p.cards()[0].title, "staged again");
 }
 
+/// S1b: a relayed card keeps its `botWorkKind` (Threads list's `Bots · N running` row reads it
+/// on another machine's cards), and a card without one stays without.
+#[test]
+fn a_relayed_card_keeps_its_bot_work_kind() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    let mut coding: serde_json::Value = serde_json::from_str(CARD).unwrap();
+    coding["id"] = "coding".into();
+    coding["botWorkKind"] = "coding".into();
+    coding["activeRunId"] = "run-1".into();
+    let coding: ThreadCard = serde_json::from_value(coding).unwrap();
+    p.changed(coding);
+    p.changed(card("plain", 2, "t", T));
+    p.caught_up(Epoch::new("remote-1"), 2);
+    let relayed: std::collections::HashMap<String, serde_json::Value> = p
+        .cards()
+        .iter()
+        .map(|c| (c.id.to_string(), serde_json::to_value(c.as_ref()).unwrap()))
+        .collect();
+    assert_eq!(relayed["coding"]["botWorkKind"], "coding");
+    assert_eq!(relayed["coding"]["activeRunId"], "run-1");
+    assert!(relayed["plain"].get("botWorkKind").is_none());
+}
+
 #[test]
 fn pinning_an_omitted_card_requests_a_replay_and_keeps_it_above_the_cap() {
     let mut p = MachineCards::new(machine(), cap(2));

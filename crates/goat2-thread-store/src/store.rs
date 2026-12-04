@@ -816,6 +816,7 @@ mod rc2_machine_tests {
             request_hash: None,
             engine: cached.card.engine,
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let input = |id: &str| {
             LogEvent::InputAccepted(InputAccepted {
@@ -4631,6 +4632,7 @@ mod tests {
                 cwd: "/work".into(),
             },
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         }
     }
 

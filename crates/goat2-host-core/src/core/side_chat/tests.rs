@@ -141,6 +141,7 @@ fn create_parent(store: &LaneAStore, parent: &ThreadId) {
                 launched_by: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

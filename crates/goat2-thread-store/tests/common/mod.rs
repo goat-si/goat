@@ -29,6 +29,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
         request_hash: None,
         parent: None,
         launched_by: None,
+        bot_work_kind: None,
         engine: EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),

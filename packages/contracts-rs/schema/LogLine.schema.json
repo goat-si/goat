@@ -107,6 +107,20 @@
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
     },
+    "BotWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "coding",
+            "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "BrowserEngine": {
       "anyOf": [
         {
@@ -3740,6 +3754,10 @@
             }
           ]
         },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
+        },
         "cardSeq": {
           "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that\nmachine's projection: it never moves the local cursor.",
           "format": "uint64",
@@ -4276,6 +4294,10 @@
               "type": "null"
             }
           ]
+        },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the starting bot dispatched this thread for; the fold copies it to\n`ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid."
         },
         "clientRequestId": {
           "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",

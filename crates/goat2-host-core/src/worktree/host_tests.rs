@@ -366,6 +366,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
             request_hash: Some("a".repeat(64)),
             engine: fixture.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         },
         source_root: root.clone(),
         snapshot_oid: Some(oid),
@@ -542,6 +543,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
                 request_hash: None,
                 engine: fixture.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1112,6 +1114,7 @@ mod removal_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -1335,6 +1338,7 @@ mod removal_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -1534,6 +1538,7 @@ mod removal_tests {
                 tid,
                 ThreadCreated {
                     kind: ThreadKind::User,
+                    bot_work_kind: None,
                     title: "fresh".into(),
                     project_id: Some(ProjectId::new("proj")),
                     bot_id: None,
@@ -2234,6 +2239,7 @@ mod worktree_safety_tests {
                     request_hash: None,
                     engine: fixture.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();

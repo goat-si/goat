@@ -111,6 +111,21 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// What a bot dispatched a thread for (S1b, owner decision D5): the Threads list's
+    /// `Bots · N running` row counts a bot's threads whose kind is `coding` and whose
+    /// `activeRunId` is set. GOAT 1 recorded the same on its launcher as `workKind`
+    /// (`coding | chore`, goat `packages/contracts/src/channelChildWork.ts:37` @916b5ccc1b2);
+    /// GOAT 2 names v1's `chore` `general`. A value written by a newer build reads as
+    /// [BotWorkKind::Unknown], which a client must not count as coding.
+    pub enum BotWorkKind => BotWorkKindKnown {
+    /// Code work: a client lists it with the bot's running coding threads.
+    Coding => "coding",
+    /// Any other work a bot does (answers, chats, chores): a client keeps it under the bot.
+    General => "general",
+    }
+}
+
 /// Parent link, written on the child (`parent: {threadId, byItemId}`).
 /// For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
 /// the child budget and a bot parent's worker brief.
@@ -580,6 +595,22 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "crate::LaunchLineage")]
     pub launched_by: Option<crate::LaunchLineage>,
+    /// What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by
+    /// the host when the thread is created (`thread.created` `botWorkKind`) and never changed.
+    /// Set only on threads a bot's thread started or launched (a registered bot's session thread,
+    /// or a thread that itself carries a kind; a card's `botId` alone does not count): the bot's
+    /// `botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,
+    /// anything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or
+    /// unknown on a card created before S1b or relayed from an older host; a client never counts
+    /// an absent kind as coding. Whether the thread runs is `activeRunId`, never `status`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "BotWorkKind")]
+    pub bot_work_kind: Option<BotWorkKind>,
     /// The main thread for a side chat (v1 `sideChatOf`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

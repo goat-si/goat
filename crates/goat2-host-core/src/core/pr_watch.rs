@@ -934,6 +934,7 @@ mod tests {
                         runtime_mode: RuntimeMode::ApprovalRequired,
                         cwd: dir.path().display().to_string(),
                     },
+                    bot_work_kind: None,
                 },
             )
             .unwrap()

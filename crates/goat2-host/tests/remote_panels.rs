@@ -1306,6 +1306,7 @@ async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
                     interaction_mode: None,
                 },
                 follow_up_mode: FollowUpMode::Followup,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1657,6 +1658,7 @@ async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
                     interaction_mode: None,
                 },
                 follow_up_mode: FollowUpMode::Followup,
+                bot_work_kind: None,
             },
         )
         .unwrap();

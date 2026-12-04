@@ -633,6 +633,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
                     cwd: wt_dir.display().to_string(),
                 },
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1006,6 +1007,7 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
                 cwd: wt_dir.display().to_string(),
             },
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         },
     )
     .unwrap();
@@ -1122,6 +1124,7 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
                 cwd: wt_dir.display().to_string(),
             },
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         },
     )
     .unwrap();

@@ -37,6 +37,8 @@ export type * from "./BotNoteSearchHit.ts";
 export type * from "./BotNoteSearchResult.ts";
 export type * from "./BotProfile.ts";
 export type * from "./BotRole.ts";
+export type * from "./BotWorkKind.ts";
+export type * from "./BotWorkKindKnown.ts";
 export type * from "./BrowserEngine.ts";
 export type * from "./BuiltInSkillName.ts";
 export type * from "./CardCursor.ts";

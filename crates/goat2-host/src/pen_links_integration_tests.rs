@@ -245,6 +245,7 @@ async fn setup_two_hosts() -> TwoHostFixture {
                     runtime_mode: RuntimeMode::FullAccess,
                     cwd: "/tmp".into(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();

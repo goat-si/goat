@@ -1465,6 +1465,7 @@ nothing_to_do: None,
                         side_chat_of: None,
                         engine: engine_config(&selection, runtime_mode, cwd),
                         project_id,
+                        bot_work_kind: None,
                     },
                 )
                 .map_err(|err| {

@@ -860,3 +860,76 @@ fn backfill_launched_by_persists_emits_card_update_and_skips_children_and_existi
     assert_eq!(persisted.launched_by.as_ref(), Some(&backfilled));
     assert_eq!(persisted.applied_seq, seq_before);
 }
+
+#[test]
+fn bot_work_kind_folds_and_survives_index_rebuild_replay_and_compaction() {
+    use goat2_thread_store::{Store, StoreOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        compact_bytes: 8 * 1024,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let coding = tid("bot_coding");
+    let general = tid("bot_general");
+    let legacy = tid("legacy");
+    for (id, kind) in [
+        (&coding, Some(BotWorkKind::Coding)),
+        (&general, Some(BotWorkKind::General)),
+        (&legacy, None),
+    ] {
+        let mut creation = created("Bot work", "/repo");
+        creation.bot_id = Some(BotId::new("bot-1"));
+        creation.bot_work_kind = kind.clone();
+        let card = store.create_thread(Some(id.clone()), creation).unwrap();
+        assert_eq!(card.bot_work_kind, kind, "{id}");
+    }
+    let card_json =
+        std::fs::read_to_string(dir.path().join("threads/bot_coding/card.json")).unwrap();
+    assert!(card_json.contains("\"botWorkKind\":\"coding\""));
+    let legacy_json = std::fs::read_to_string(dir.path().join("threads/legacy/card.json")).unwrap();
+    assert!(!legacy_json.contains("botWorkKind"));
+
+    let reopen = |store: Store, drop_card_json: bool| {
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(dir.path().join(format!("cards.sqlite{suffix}")));
+        }
+        if drop_card_json {
+            // A replay rewrites card.json only for a thread that changes, so one may be gone.
+            for id in ["bot_coding", "bot_general", "legacy"] {
+                let _ = std::fs::remove_file(dir.path().join(format!("threads/{id}/card.json")));
+            }
+        }
+        Store::open(dir.path(), opts.clone()).unwrap().0
+    };
+    let kinds = |store: &Store| {
+        [&coding, &general, &legacy].map(|id| store.card(id).unwrap().unwrap().bot_work_kind)
+    };
+    let expected = [Some(BotWorkKind::Coding), Some(BotWorkKind::General), None];
+
+    // Index rebuild from card.json, then a full replay of goat.jsonl.
+    let store = reopen(store, false);
+    assert_eq!(kinds(&store), expected);
+    let store = reopen(store, true);
+    assert_eq!(kinds(&store), expected);
+
+    // Compaction moves thread.created into a sealed segment; the checkpoint carries the kind.
+    for n in 0..20 {
+        store
+            .append(
+                &coding,
+                full_run(&format!("r{n}"), &format!("i{n}"), &"x".repeat(900)),
+            )
+            .unwrap();
+    }
+    let hot = log_text(dir.path(), "bot_coding");
+    let first_hot: LogLine = serde_json::from_str(hot.lines().nth(1).unwrap()).unwrap();
+    match &first_hot.event {
+        LogEvent::Checkpoint(cp) => assert_eq!(cp.card.bot_work_kind, Some(BotWorkKind::Coding)),
+        other => panic!("expected Checkpoint, got {other:?}"),
+    }
+    let store = reopen(store, true);
+    assert_eq!(kinds(&store), expected);
+}

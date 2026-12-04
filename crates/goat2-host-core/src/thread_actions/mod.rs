@@ -1147,6 +1147,7 @@ fn fallback_thread_created_from_card(card: &ThreadCard) -> ThreadCreated {
         bot_id: card.bot_id.clone(),
         parent: card.parent.clone(),
         launched_by: card.launched_by.clone(),
+        bot_work_kind: card.bot_work_kind.clone(),
         engine: card.engine.clone(),
         follow_up_mode: card.follow_up_mode.clone(),
         side_chat_of: card.side_chat_of.clone(),

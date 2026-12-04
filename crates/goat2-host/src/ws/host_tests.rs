@@ -342,6 +342,7 @@ fn created() -> ThreadCreated {
             cwd: "/tmp".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 
@@ -2033,10 +2034,7 @@ mod phone {
     use async_trait::async_trait;
     use futures_util::StreamExt as _;
     use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
-    use goat2_contracts::{
-        EngineConfig, FollowUpMode, ModelSelection, RuntimeMode, ThreadCreated, ThreadId,
-        ThreadKind,
-    };
+    use goat2_contracts::{EngineConfig, ModelSelection, ThreadCreated, ThreadId};
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -2388,30 +2386,17 @@ mod phone {
             .create(
                 &thread_id,
                 ThreadCreated {
-                    kind: ThreadKind::User,
                     title: "Phone test".into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    launched_by: None,
-                    engine_ref: None,
-                    client_request_id: None,
-                    request_hash: None,
                     engine: EngineConfig {
-                        interaction_mode: None,
-                        provider_instance_id: "codex".into(),
                         model_selection: ModelSelection {
                             instance_id: "codex".into(),
                             model: "gpt-5".into(),
                             options: None,
                         },
-                        runtime_mode: RuntimeMode::FullAccess,
                         cwd: data.display().to_string(),
+                        ..super::created().engine
                     },
-                    follow_up_mode: FollowUpMode::Steer,
-                    workspace: None,
+                    ..super::created()
                 },
             )
             .unwrap();

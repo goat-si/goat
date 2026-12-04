@@ -565,6 +565,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
                 request_hash: None,
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

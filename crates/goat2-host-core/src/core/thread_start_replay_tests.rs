@@ -55,6 +55,7 @@ fn host_with_parent() -> (tempfile::TempDir, Host, Caller) {
             parent: None,
             launched_by: None,
             engine: engine(&dir),
+            bot_work_kind: None,
         },
     )
     .unwrap();
@@ -103,6 +104,7 @@ fn half_made_child(host: &Host, dir: &tempfile::TempDir, caller: &Caller) -> Thr
             }),
             launched_by: None,
             engine: engine(dir),
+            bot_work_kind: None,
         },
         Some((dir.path(), strategy)),
     )

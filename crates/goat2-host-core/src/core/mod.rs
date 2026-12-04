@@ -10,6 +10,8 @@ pub mod card_forward;
 pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
+#[cfg(test)]
+mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -4912,6 +4914,7 @@ mod shutdown_tests {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
@@ -5186,6 +5189,7 @@ mod shutdown_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5620,6 +5624,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -5919,6 +5924,7 @@ mod tool_output_seal_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -6123,6 +6129,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let t1 = ThreadId::new("thr-restore-1");

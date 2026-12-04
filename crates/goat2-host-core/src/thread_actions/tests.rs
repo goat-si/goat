@@ -42,6 +42,7 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
         workspace: None,
         client_request_id: None,
         request_hash: None,
+        bot_work_kind: None,
     };
     goat2_thread_store::fold::initial(
         &ThreadId::from("t1"),
@@ -957,6 +958,7 @@ mod promote_and_delete_receipt_tests {
                     cwd: wt.display().to_string(),
                 },
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1768,6 +1770,7 @@ mod promote_and_delete_receipt_tests {
                 request_hash: None,
                 engine: mk_engine(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1793,6 +1796,7 @@ mod promote_and_delete_receipt_tests {
                 request_hash: None,
                 engine: mk_engine(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1831,6 +1835,7 @@ mod promote_and_delete_receipt_tests {
                 request_hash: None,
                 engine: mk_engine(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1978,4 +1983,23 @@ mod promote_and_delete_receipt_tests {
 
         host.shutdown().await;
     }
+}
+
+/// S1b: a soft-deleted thread whose log no longer holds `thread.created` (compacted) is restored
+/// from a creation line rebuilt from its card, which keeps the card's `botWorkKind`.
+#[test]
+fn a_creation_line_rebuilt_from_a_card_keeps_its_bot_work_kind() {
+    let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        super::fallback_thread_created_from_card(&card).bot_work_kind,
+        None
+    );
+    card.bot_work_kind = Some(goat2_contracts::BotWorkKind::Coding);
+    assert_eq!(
+        super::fallback_thread_created_from_card(&card).bot_work_kind,
+        Some(goat2_contracts::BotWorkKind::Coding)
+    );
 }

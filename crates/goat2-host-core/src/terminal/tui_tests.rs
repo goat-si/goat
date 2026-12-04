@@ -924,6 +924,7 @@ async fn merge_back_refused_by_tui_hold_can_retry_same_key() {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Followup,
+                bot_work_kind: None,
             },
         )
         .unwrap();

@@ -439,6 +439,7 @@ pub(crate) async fn fork_thread(
         request_hash: Some(request_hash),
         engine: target_engine,
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     };
     if let Some(strategy) = &fork_workspace {
         crate::worktree::wiring::save_launch(

@@ -957,6 +957,7 @@ mod tests {
                         cwd: "/tmp".into(),
                     },
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap()

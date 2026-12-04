@@ -16,7 +16,8 @@
         "cwd": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1 },
         "message": { "type": "string" },
-        "clientRequestId": { "type": "string" }
+        "clientRequestId": { "type": "string" },
+        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: what this work is for. coding: code changes (the Threads list shows a bot's running coding threads); general: anything else. Omitted by a bot: general (this launch makes no worktree). Other callers leave it out." }
       },
       "required": ["host", "cwd", "title"],
       "additionalProperties": false

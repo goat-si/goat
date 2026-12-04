@@ -325,6 +325,7 @@ async fn headless_host_screen_run_routes_tabs_through_fallback_helper() {
                 cwd: dir.path().display().to_string(),
                 interaction_mode: None,
             },
+            bot_work_kind: None,
         },
     )
     .unwrap();

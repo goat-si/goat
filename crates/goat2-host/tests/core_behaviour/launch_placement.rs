@@ -46,6 +46,7 @@ fn launch(
         notify_on_completion: None,
         report_delivery: None,
         client_request_id: None,
+        bot_work_kind: None,
     }
 }
 

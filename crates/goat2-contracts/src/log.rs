@@ -220,6 +220,16 @@ pub struct ThreadCreated {
     #[ts(optional)]
     #[schemars(with = "crate::LaunchLineage")]
     pub launched_by: Option<crate::LaunchLineage>,
+    /// What the starting bot dispatched this thread for; the fold copies it to
+    /// `ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::BotWorkKind")]
+    pub bot_work_kind: Option<crate::BotWorkKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub side_chat_of: Option<ThreadId>,

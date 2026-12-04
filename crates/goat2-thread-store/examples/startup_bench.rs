@@ -78,6 +78,7 @@ fn created(i: usize) -> ThreadCreated {
             cwd: format!("/Users/me/work/repo-{}", i % 13),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 

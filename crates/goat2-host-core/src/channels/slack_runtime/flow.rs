@@ -389,6 +389,7 @@ async fn conversation_thread(
         Some(thread_id.clone()),
         NewThread {
             kind: ThreadKind::Bot,
+            bot_work_kind: None,
             title: goat2_contracts::text::clamp_chars(&format!("Slack: {}", first.trim()), 80),
             bot_id: Some(bot.bot_id.clone()),
             parent: Some(ParentRef {

@@ -50,6 +50,7 @@ fn created(title: &str) -> ThreadCreated {
             cwd: "/tmp".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 

@@ -101,6 +101,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -291,6 +292,7 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

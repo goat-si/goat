@@ -33,6 +33,7 @@ fn fork_read_source_lines_pages_real_store_in_order() {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -83,6 +84,7 @@ fn fork_reused_session_resolves_effective_ref_from_real_store() {
                 request_hash: None,
                 engine: template.engine.clone(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
