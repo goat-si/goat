@@ -5,7 +5,7 @@
 //!
 //! The data types (arguments, envelope, commands, live updates) live in goat2-host-api (PART_HOT
 //! Wave 0b) and are re-exported here, so `crate::api::...` and `goat2_host::api::...` keep
-//! resolving. WsHost and McpHost stay here: they name facade and feature types.
+//! resolving. WsHost and McpHost moved here from goat2-host (PART_HOT Wave 2 W2-ports).
 
 pub use goat2_host_api::*;
 

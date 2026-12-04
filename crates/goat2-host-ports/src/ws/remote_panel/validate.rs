@@ -10,7 +10,7 @@ use crate::terminal::{TerminalInfo, TerminalService};
 use crate::ws::WsHost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WorkspaceAccess {
+pub enum WorkspaceAccess {
     Read,
     ReadWorkspace,
     Terminal,
@@ -18,13 +18,13 @@ pub(crate) enum WorkspaceAccess {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ValidatedWorkspace {
-    pub(crate) canonical_root: PathBuf,
-    pub(crate) canonical_cwd: String,
+pub struct ValidatedWorkspace {
+    pub canonical_root: PathBuf,
+    pub canonical_cwd: String,
 }
 
 #[allow(clippy::result_large_err)]
-pub(crate) fn canonical_project_text(path: &str) -> Result<ProjectText, CommandError> {
+pub fn canonical_project_text(path: &str) -> Result<ProjectText, CommandError> {
     ProjectText::parse(path)
         .map_err(|_| command_error(Reason::NotAllowed, "resolved workspace path is invalid"))
 }
@@ -33,7 +33,7 @@ pub(crate) fn canonical_project_text(path: &str) -> Result<ProjectText, CommandE
 /// requires a folder) resolves and canonicalizes both the thread's workspace root and `cwd` so
 /// handlers consume the exact canonical directory that passed confinement.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn validate_peer_thread_cwd(
+pub async fn validate_peer_thread_cwd(
     host: &dyn WsHost,
     thread_id: &ThreadId,
     cwd: Option<&str>,
@@ -133,9 +133,7 @@ pub(crate) async fn validate_peer_thread_cwd(
 /// Uses the same bounded, selector-stripped Git runner as `checkpoint` so discovery and execution
 /// always resolve the exact same repository.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn validate_peer_git_repo_boundary(
-    ws: &ValidatedWorkspace,
-) -> Result<(), CommandError> {
+pub async fn validate_peer_git_repo_boundary(ws: &ValidatedWorkspace) -> Result<(), CommandError> {
     let out = crate::checkpoint::git::Git::new(&ws.canonical_cwd, ["rev-parse", "--show-toplevel"])
         .allow_nonzero()
         .run()
@@ -170,7 +168,7 @@ pub(crate) async fn validate_peer_git_repo_boundary(
 
 /// Verifies `terminal_id` belongs to `thread_id` on this host and returns the service and record.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn validate_peer_terminal_owner_info(
+pub async fn validate_peer_terminal_owner_info(
     host: &dyn WsHost,
     thread_id: &ThreadId,
     terminal_id: &str,
@@ -200,7 +198,7 @@ pub(crate) async fn validate_peer_terminal_owner_info(
 
 /// Verifies `terminal_id` belongs to `thread_id` on this host before any peer terminal action.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn validate_peer_terminal_owner(
+pub async fn validate_peer_terminal_owner(
     host: &dyn WsHost,
     thread_id: &ThreadId,
     terminal_id: &str,

@@ -320,9 +320,9 @@ async fn upgrade(
 const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
 
 /// One frame on a connection's outgoing queue, with the subscription that queued it.
-/// A frame on a connection's terminal or workspace channel, with the subscription that sent it
-/// ([Sub]; None for an answer to a request): the writer skips it once that subscription ended.
-pub(crate) type Tagged = (Value, Option<Arc<AtomicBool>>);
+// `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers
+// moved there send it.
+pub(crate) use goat2_host_ports::ws::Tagged;
 
 /// The subscription that sent a frame has been replaced or unsubscribed.
 pub(crate) fn retired(live: &Option<Arc<AtomicBool>>) -> bool {

@@ -5,6 +5,9 @@
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{StartMode, ThreadKind};
 
+// The /mesh/rpc wire types and the PeerDialer transport abstraction (goat2-host-peer), as at the old path.
+pub use goat2_host_peer::rpc::*;
+
 use crate::api::{
     Caller, ErrorCode, OriginReportArgs, ReportDeliveryMode, SurfaceResult, TaskCreateArgs,
     ThreadLaunchArgs, ThreadSendArgs,

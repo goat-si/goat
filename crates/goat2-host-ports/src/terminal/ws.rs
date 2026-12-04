@@ -22,14 +22,14 @@ use super::service::{
 };
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
-pub(crate) type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;
+pub type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;
 
 /// Bytes per `terminal_output` frame while replaying the buffer.
 const REPLAY_CHUNK: usize = 64 << 10;
 /// Keystroke and resize frames waiting for the core, per connection.
-pub(crate) const INPUT_QUEUE: usize = 1024;
+pub const INPUT_QUEUE: usize = 1024;
 /// The one notice of an overflow episode, after the terminal id (web `TERMINAL_INPUT_OVERFLOW`).
-pub(crate) const INPUT_OVERFLOW: &str =
+pub const INPUT_OVERFLOW: &str =
     ": input dropped: the terminal core is not keeping up; type or paste it again";
 /// How long a stream waits for a kept terminal's new shell before it looks again.
 const RESTART_WAIT: Duration = if cfg!(test) {
@@ -44,10 +44,10 @@ enum Input {
 }
 
 /// Frames of terminal output a connection holds for its socket, across all its subscriptions.
-pub(crate) const TERMINAL_FRAMES: usize = 64;
+pub const TERMINAL_FRAMES: usize = 64;
 
 /// Per-connection terminal state.
-pub(crate) struct Conn {
+pub struct Conn {
     input: Option<mpsc::Sender<Input>>,
     /// Terminals whose input was stopped after the queue overflowed: nothing more is typed into them
     /// (a key lost in the middle of a command line could change what it does) until a new view
@@ -63,7 +63,7 @@ pub(crate) struct Conn {
 }
 
 impl Conn {
-    pub(crate) fn new(frames: mpsc::Sender<crate::ws::Tagged>) -> Self {
+    pub fn new(frames: mpsc::Sender<crate::ws::Tagged>) -> Self {
         Self {
             input: None,
             stopped: HashSet::new(),
@@ -113,7 +113,7 @@ fn error(tx: &Tx, sub_id: Option<String>, terminal_id: &str, message: impl std::
 }
 
 /// v1's grid bounds; `None` when the size is acceptable.
-pub(crate) fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
+pub fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
     if cols == 0 || rows == 0 {
         Some("cols and rows must be at least 1")
     } else if cols > limits::TERMINAL_COLS_MAX || rows > limits::TERMINAL_ROWS_MAX {
@@ -125,7 +125,7 @@ pub(crate) fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
 
 /// v1's input bounds, counted in UTF-16 units like a JavaScript string. The message never
 /// repeats the data: it may be a password.
-pub(crate) fn input_problem(data: &str) -> Option<&'static str> {
+pub fn input_problem(data: &str) -> Option<&'static str> {
     if data.is_empty() {
         Some("terminal input is empty")
     } else if data.len() > limits::TERMINAL_INPUT_MAX_UTF16
@@ -137,7 +137,7 @@ pub(crate) fn input_problem(data: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn summary(info: TerminalInfo) -> TerminalSummary {
+pub fn summary(info: TerminalInfo) -> TerminalSummary {
     TerminalSummary {
         terminal_id: info.address,
         thread_id: ThreadId::from(info.thread_id),
@@ -150,7 +150,7 @@ pub(crate) fn summary(info: TerminalInfo) -> TerminalSummary {
     }
 }
 
-pub(crate) fn command_err(e: TerminalError) -> CommandError {
+pub fn command_err(e: TerminalError) -> CommandError {
     command_error(reason(&e), e.to_string())
 }
 
@@ -175,7 +175,7 @@ fn reason(e: &TerminalError) -> Reason {
 }
 
 /// Handles a terminal frame; any other frame comes back untouched.
-pub(crate) fn handle(
+pub fn handle(
     frame: ClientFrame,
     host: &Arc<dyn WsHost>,
     tx: &Tx,
@@ -406,7 +406,7 @@ fn frame_req_id(frame: &ClientFrame) -> Option<String> {
 
 /// `terminal_restart`: the checks of `terminal_open`, then the restarted terminal (a new id) with
 /// the environment `terminal_open` gives its thread.
-pub(crate) async fn restart(
+pub async fn restart(
     host: &dyn WsHost,
     service: &TerminalService,
     client_request_id: &str,
@@ -426,7 +426,7 @@ pub(crate) async fn restart(
     .await
 }
 
-pub(crate) async fn restart_in_cwd(
+pub async fn restart_in_cwd(
     host: &dyn WsHost,
     service: &TerminalService,
     client_request_id: &str,
@@ -470,7 +470,7 @@ pub(crate) async fn restart_in_cwd(
 /// (`useThreadTerminalActions.ts:110`), from the thread's workspace: root is v1's
 /// `project.workspaceRoot`, `worktreePath` v1's `worktreePath`, and `GOAT_SCRATCH` is resolved
 /// consistently with `worktree/directory.rs`. Empty for a thread without a workspace.
-pub(crate) fn workspace_env_with_options(
+pub fn workspace_env_with_options(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
     home: Option<&std::path::Path>,
     data_dir: &std::path::Path,
@@ -517,7 +517,7 @@ fn workspace_env_for_data_dir(
     workspace_env_with_options(workspace, home.as_deref(), data_dir)
 }
 
-pub(crate) fn workspace_env(
+pub fn workspace_env(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
     data_dir: &std::path::Path,
 ) -> std::collections::BTreeMap<String, String> {
@@ -525,7 +525,7 @@ pub(crate) fn workspace_env(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn open(
+pub async fn open(
     host: &dyn WsHost,
     service: &TerminalService,
     client_request_id: &str,

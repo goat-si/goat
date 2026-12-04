@@ -22,12 +22,27 @@ test-support = []
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-api.workspace = true
+goat2-host-assets.workspace = true
+goat2-host-checkpoint.workspace = true
+goat2-host-cua.workspace = true
+goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
+goat2-host-memory.workspace = true
+goat2-host-mesh.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-projects.workspace = true
 goat2-host-screen.workspace = true
+goat2-host-search.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-store.workspace = true
+goat2-host-terminal.workspace = true
+goat2-host-worktree.workspace = true
+goat2-host-forge.workspace = true
+goat2-fleet.workspace = true
+goat2-mesh.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 rand.workspace = true
@@ -42,6 +57,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

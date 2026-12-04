@@ -9,7 +9,9 @@
 //!   filesystem, git, and terminal operations to that thread's workspace or terminals. Never bounces two hops.
 
 mod stream;
-mod validate;
+// The peer workspace and terminal checks live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP remote
+// dispatch and the host functions below both validate with them.
+use goat2_host_ports::ws::remote_panel::validate;
 
 use goat2_contracts::{ClientFrame, CommandError, CommandValue, ThreadId};
 use serde_json::Value;
