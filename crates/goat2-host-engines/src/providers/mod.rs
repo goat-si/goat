@@ -863,28 +863,28 @@ impl Providers {
                 let usage_epoch = self.usage_epoch(&id);
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
                 // never probed (it would fall back to the shared home's credentials).
-                let (probe, usage_update, target) = if !i.enabled {
+                let (probe, usage_update, target, machine_skills) = if !i.enabled {
                     (
                         status_only(ServerProviderState::Disabled, "Turned off in settings."),
                         ProbeUsageUpdate::Unchanged,
                         None,
+                        Vec::new(),
                     )
                 } else {
                     match self.target_of(i) {
                         Ok(target) => {
+                            // First, so an ACP waiting_row lands as its sign-in is published.
+                            let skills = host.host_skills(&i.driver, None).await;
                             let (probe, usage_update) = probe(factory, &target, options).await;
-                            (probe, usage_update, Some(target))
+                            (probe, usage_update, Some(target), skills)
                         }
                         Err(why) => (
                             status_only(ServerProviderState::Error, &why),
                             ProbeUsageUpdate::Unchanged,
                             None,
+                            Vec::new(),
                         ),
                     }
-                };
-                let machine_skills = match target {
-                    Some(_) => host.host_skills(&i.driver, None).await,
-                    None => Vec::new(),
                 };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
                 let turned_off = !i.enabled && i.driver == ACP_REGISTRY;
