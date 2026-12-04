@@ -826,6 +826,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestDiff { .. }
+        | ClientFrame::PullRequestDiffFileContents { .. }
+        | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }
         | ClientFrame::SubscribePullRequest { .. }
         | ClientFrame::SearchThreads { .. }
@@ -1165,6 +1169,28 @@ mod tests {
 
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        for kind in [
+            "pull_request_timeline",
+            "pull_request_diff",
+            "pull_request_diff_file_contents",
+            "pull_request_linked_threads",
+        ] {
+            let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_diff_file_contents" {
+                value["changeType"] = "change".into();
+                value["oldPath"] = "a".into();
+                value["newPath"] = "a".into();
+            }
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert!(phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:read"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:operate"]
+            ));
+        }
         let browse: ClientFrame = serde_json::from_value(json!({
             "type": "browse_directory",
             "reqId": "r1",
