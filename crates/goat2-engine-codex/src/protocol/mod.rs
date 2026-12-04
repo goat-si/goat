@@ -166,10 +166,15 @@ pub mod methods {
     pub const THREAD_START: &str = "thread/start";
     pub const THREAD_RESUME: &str = "thread/resume";
     pub const THREAD_TURNS_LIST: &str = "thread/turns/list";
+    /// The thread's status, without turns (a start waiting behind a refused steer reads it).
+    pub const THREAD_READ: &str = "thread/read";
     pub const CONFIG_READ: &str = "config/read";
     pub const TURN_START: &str = "turn/start";
     pub const TURN_STEER: &str = "turn/steer";
     pub const TURN_INTERRUPT: &str = "turn/interrupt";
+    /// Sets a thread goal's status (GOAT sends only `{"status": "paused"}`, v1
+    /// CodexAdapterV2.ts:4081,5606,6403).
+    pub const THREAD_GOAL_SET: &str = "thread/goal/set";
     pub const ACCOUNT_READ: &str = "account/read";
     pub const ACCOUNT_LOGIN_START: &str = "account/login/start";
     pub const ACCOUNT_LOGOUT: &str = "account/logout";
@@ -191,6 +196,10 @@ pub mod methods {
     pub const FILE_CHANGE_OUTPUT_DELTA: &str = "item/fileChange/outputDelta";
     pub const SERVER_REQUEST_RESOLVED: &str = "serverRequest/resolved";
     pub const TOKEN_USAGE_UPDATED: &str = "thread/tokenUsage/updated";
+    /// A thread goal was set or changed status (pinned ThreadGoalUpdatedNotification).
+    pub const THREAD_GOAL_UPDATED: &str = "thread/goal/updated";
+    /// A thread goal was removed (pinned ThreadGoalClearedNotification).
+    pub const THREAD_GOAL_CLEARED: &str = "thread/goal/cleared";
     pub const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
     pub const ACCOUNT_LOGIN_COMPLETED: &str = "account/login/completed";
     /// The account's rate limits changed (sparse, see crate::usage).

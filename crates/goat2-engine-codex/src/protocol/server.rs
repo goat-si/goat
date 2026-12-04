@@ -43,6 +43,17 @@ pub enum Notification {
         turn_id: Option<String>,
         usage: Value,
     },
+    /// A thread goal was set or changed (`thread/goal/updated`). Only the status is read: an
+    /// active goal makes Codex start the next turn by itself when a turn completes, also right
+    /// after a resume (codex 0.167.2, v1 CodexAdapterV2.ts:4106-4112).
+    GoalUpdated {
+        thread_id: String,
+        status: String,
+    },
+    /// The thread goal was removed (`thread/goal/cleared`, v1 CodexAdapterV2.ts:4113-4118).
+    GoalCleared {
+        thread_id: String,
+    },
     McpStartupStatus(Value),
     /// The account's rate limits changed (pinned AccountRateLimitsUpdatedNotification).
     RateLimitsUpdated(crate::usage::RateLimitSnapshot),
@@ -224,6 +235,28 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
             })
         }
         methods::MCP_STARTUP_STATUS => Ok(Notification::McpStartupStatus(params)),
+        methods::THREAD_GOAL_UPDATED => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Goal {
+                status: String,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Updated {
+                thread_id: String,
+                goal: Goal,
+            }
+            decode::<Updated>(params).map(|u| Notification::GoalUpdated {
+                thread_id: u.thread_id,
+                status: u.goal.status,
+            })
+        }
+        methods::THREAD_GOAL_CLEARED => {
+            decode::<ThreadOnly>(params).map(|c| Notification::GoalCleared {
+                thread_id: c.thread_id,
+            })
+        }
         methods::ACCOUNT_RATE_LIMITS_UPDATED => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
