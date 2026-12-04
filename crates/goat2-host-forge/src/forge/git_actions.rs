@@ -1972,7 +1972,8 @@ async fn read_current_branch(
     }
     Ok(out
         .stdout
-        .trim()
+        // Only the line break: ref names may contain non-ASCII whitespace (v1 GitRefName).
+        .trim_end_matches(['\n', '\r'])
         .strip_prefix("refs/heads/")
         .filter(|b| !b.is_empty())
         .map(str::to_owned))

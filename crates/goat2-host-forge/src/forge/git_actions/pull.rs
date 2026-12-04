@@ -29,8 +29,32 @@ async fn config(git: &Git, cwd: &Path, key: &str) -> Result<Option<String>, GitA
     let result = read(git, cwd, &["config", "--get", key]).await?;
     Ok(result
         .success()
-        .then(|| result.stdout.trim().to_owned())
+        .then(|| line(&result.stdout).to_owned())
         .filter(|v| !v.is_empty()))
+}
+
+/// Fixed text for a pull run that could not finish. The runner's detail repeats the command and
+/// stderr, and the single-upstream retry names the configured remote, which can be a URL with
+/// credentials, so none of it is returned (v1 runs pull through executeGitWithStableDiagnostics,
+/// GitVcsDriverCore.ts:2441-2446 @ 064e2b2814d).
+pub(super) fn pull_run_error(err: crate::worktree::git::GitCommandError) -> GitActionError {
+    use crate::worktree::git::GitFailureReason;
+    match err.reason {
+        GitFailureReason::Stalled | GitFailureReason::TimedOut => GitActionError::GitFailed(
+            "git pull stopped making progress. Check the server's network and repository, then retry."
+                .to_owned(),
+        ),
+        GitFailureReason::Spawn => {
+            GitActionError::Unavailable("Git could not be started on the server.".to_owned())
+        }
+        _ => GitActionError::GitFailed("git pull failed".to_owned()),
+    }
+}
+
+/// One line of git output without its line break; never trims other whitespace, which ref names
+/// may contain (v1 GitRefName).
+fn line(stdout: &str) -> &str {
+    stdout.trim_end_matches(['\n', '\r'])
 }
 
 async fn run_pull(git: &Git, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitActionError> {
@@ -47,7 +71,7 @@ async fn run_pull(git: &Git, cwd: &Path, args: &[&str]) -> Result<GitOutput, Git
         },
     )
     .await
-    .map_err(map_git_error)
+    .map_err(pull_run_error)
 }
 
 // v1 gitRemoteParsing.ts:108-116 @ 064e2b2814d, limited to pull's retry.
@@ -129,7 +153,7 @@ pub async fn pull_current_branch(git: &Git, cwd: &Path) -> Result<GitPullResult,
     .await?;
     let mut upstream_ref = upstream
         .success()
-        .then(|| upstream.stdout.trim().to_owned())
+        .then(|| line(&upstream.stdout).to_owned())
         .filter(|v| !v.is_empty());
     let before = read(git, cwd, &["rev-parse", "--verify", "--quiet", "HEAD"]).await?;
     let before_sha = before.ok_stdout().to_owned();
@@ -161,7 +185,8 @@ pub async fn pull_current_branch(git: &Git, cwd: &Path) -> Result<GitPullResult,
         let merge_refs: Vec<_> = refs
             .stdout
             .lines()
-            .map(str::trim)
+            // v1 trimAsciiWhitespace: ASCII only, so non-ASCII whitespace in a ref stays.
+            .map(|v| v.trim_matches(|c: char| c.is_ascii_whitespace()))
             .filter(|v| !v.is_empty())
             .collect();
         let current_branch = read_current_branch(git, cwd).await?;

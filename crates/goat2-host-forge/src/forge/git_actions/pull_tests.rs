@@ -178,3 +178,61 @@ async fn local_overwrite_is_refused_without_touching_tree() {
     );
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), before);
 }
+
+/// Review R1 P1: a failed or stalled pull run (the retry names the configured remote, which can
+/// be a URL with credentials) never puts the command, cwd or stderr into the returned error.
+#[test]
+fn pull_runner_errors_never_carry_the_command_cwd_or_stderr() {
+    use crate::worktree::git::{GitCommandError, GitFailureReason};
+    let url = "https://user:s3cr3t@example.invalid/repo.git";
+    for reason in [
+        GitFailureReason::Stalled,
+        GitFailureReason::TimedOut,
+        GitFailureReason::Spawn,
+        GitFailureReason::OutputIncomplete,
+        GitFailureReason::NonZeroExit,
+    ] {
+        let err = GitCommandError {
+            operation: "git_actions.pull.pull",
+            command: format!("git pull --ff-only --progress -- {url} refs/heads/main"),
+            cwd: PathBuf::from("/private/cwd"),
+            detail: format!(
+                "git pull --ff-only --progress -- {url} refs/heads/main stalled: fatal: {url}"
+            ),
+            reason,
+            exit_code: None,
+        };
+        let message = super::pull::pull_run_error(err).to_string();
+        assert!(
+            !message.contains("s3cr3t")
+                && !message.contains("example.invalid")
+                && !message.contains("/private/cwd"),
+            "{reason:?}: {message}"
+        );
+    }
+}
+
+/// Review R1 P2: git ref names may contain non-ASCII whitespace (only ASCII space and control
+/// characters are forbidden), so reads drop line breaks only (v1 GitRefName).
+#[tokio::test]
+async fn branch_names_keep_unicode_whitespace() {
+    let (_dir, work, other) = fixture();
+    let name = "feat\u{3000}";
+    git(&work, &["checkout", "-b", name]);
+    git(&work, &["push", "-u", "origin", name]);
+    git(&other, &["fetch", "origin"]);
+    git(
+        &other,
+        &["checkout", "-b", name, "--track", &format!("origin/{name}")],
+    );
+    remote_change(&other);
+    let before = git(&work, &["rev-parse", "HEAD"]);
+    let result = pull_current_branch(&Git::default(), &work).await.unwrap();
+    assert_eq!(result.status, GitPullStatus::Pulled);
+    assert_eq!(result.ref_name, name);
+    assert_eq!(
+        result.upstream_ref.as_deref(),
+        Some(format!("origin/{name}").as_str())
+    );
+    assert_ne!(git(&work, &["rev-parse", "HEAD"]), before);
+}
