@@ -127,7 +127,7 @@ function isNoRepositoryWireError(error: unknown): error is Goat2CommandError {
   return reason === "no_repository" || reason === "not_a_repository" || code === "no_repository";
 }
 
-function mapPullRequestError(
+export function mapPullRequestError(
   operation: string,
   error: unknown,
   listResult?: PullRequestListResult,
@@ -186,7 +186,7 @@ function mapPullRequestError(
   });
 }
 
-function toWirePullRequestRef(ref: PullRequestRef) {
+export function toWirePullRequestRef(ref: PullRequestRef) {
   return {
     host: ref.host ?? "github.com",
     repository: ref.repository,
@@ -194,7 +194,7 @@ function toWirePullRequestRef(ref: PullRequestRef) {
   };
 }
 
-function resolveProjectCwd(
+export function resolveProjectCwd(
   wire: Goat2Wire,
   ref: PullRequestRef,
   operation: string,

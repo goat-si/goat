@@ -43,6 +43,9 @@ use super::{
 use crate::secrets::ReferenceReader;
 use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
+#[path = "pr_reads.rs"]
+mod pr_reads;
+
 /// Default polling intervals for open `subscribe_pull_request` surfaces (v1
 /// `PullRequestService.ts:159-173`).
 pub const DEFAULT_OPEN_POLL: Duration = Duration::from_secs(60);
@@ -767,6 +770,24 @@ impl ForgeHost {
             .get(thread_id)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Find threads linked to a PR (v1 apps/server/src/ws.ts:2564-2572).
+    pub fn pull_request_linked_threads(
+        &self,
+        pr: &goat2_contracts::PullRequestRef,
+    ) -> Vec<ThreadId> {
+        let target = pr_identity_key(&pr.host, &pr.repository, pr.number);
+        let mut threads: Vec<_> = self
+            .thread_prs
+            .lock()
+            .expect("thread prs")
+            .iter()
+            .filter(|(_, links)| links.iter().any(|link| link.identity_key() == target))
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        threads.sort();
+        threads
     }
 
     /// Backward-compatible primary PR accessor (prefers the most recently linked open PR, else

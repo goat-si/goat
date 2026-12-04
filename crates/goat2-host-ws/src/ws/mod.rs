@@ -2439,6 +2439,8 @@ async fn host_status(
                         remote_panels: true,
                         remote_mark_read: true,
                         remote_thread_commands: true,
+                        remote_delete_archive: true,
+                        soft_delete_receipts: host.soft_delete_receipts(),
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,
@@ -11104,8 +11106,8 @@ mod tests {
     /// registered it takes a shortcut: a callsite first hit on another thread (another test, no
     /// subscriber there) asks only that thread's default, caches `never`, and this capture then
     /// never sees the event (tracing-core 0.1.36 `callsite.rs`, `Dispatchers::rebuilder` /
-    /// `has_just_one`). [interest_keeper] keeps a second dispatcher registered, so every rebuild
-    /// asks all live dispatchers, this capture included.
+    /// `has_just_one`). [interest_keeper] keeps two more dispatchers registered, so every
+    /// rebuild asks all live dispatchers, this capture included.
     #[derive(Clone, Default)]
     struct WarnLog(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for WarnLog {
@@ -11134,12 +11136,11 @@ mod tests {
         }
     }
 
-    /// A dispatcher that is registered for the whole test process and enabled for nothing (see
-    /// [WarnLog]): with it, tracing-core never takes its one-dispatcher shortcut, and a callsite
-    /// is cached `never` only when every live dispatcher says never.
+    /// Dispatchers registered for the whole test process and enabled for nothing (see [WarnLog]):
+    /// with them tracing-core never takes its one-dispatcher shortcut, also between two captures
+    /// (`goat2_host_testkit::keep_tracing_callsites_live`, shared with the other crates' captures).
     fn interest_keeper() {
-        static KEEPER: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
-        KEEPER.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+        goat2_host_testkit::keep_tracing_callsites_live();
     }
 
     /// The over-cap warning of a command answer (reqId "big") reaches the capture with its type,

@@ -128,7 +128,11 @@ vi.mock("react-native-reanimated", async () => {
     withTiming: (value: number) => value,
   };
 });
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => ({}), useAtomRefresh: () => () => {} }));
+vi.mock("@effect/atom-react", async () => {
+  // The composer's Retry on a stalled run runs an atom command through the registry context.
+  const { createContext } = await import("react");
+  return { useAtomValue: () => ({}), useAtomRefresh: () => () => {}, RegistryContext: createContext(null) };
+});
 vi.mock("../../state/queued-run-edit", () => ({ setActiveComposerDraftText: () => {} }));
 vi.mock("../../state/use-composer-drafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/use-composer-drafts")>()),

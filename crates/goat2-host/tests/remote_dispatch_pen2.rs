@@ -4658,3 +4658,193 @@ async fn lost_reply_to_a_remote_stop_is_an_unknown_outcome_not_a_retry() {
     );
     a.host.shutdown().await;
 }
+
+/// P0 "Threads on another machine cannot be deleted or archived": a person's archive and delete
+/// naming the thread's machine run there, from an owner-trusted (full) peer.
+#[tokio::test]
+async fn person_archives_and_deletes_a_remote_thread_on_its_machine() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+    let (id, _) =
+        create_active_thread(&b.host, &b.fake, "ui-del-boot", "Remote", RuntimeMode::Auto).await;
+    let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
+    let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
+
+    // Archive and unarchive run on peer-b (peer-a has no such thread).
+    let archive = frame(
+        serde_json::json!({"type":"archive_thread", "reqId":"arc", "clientRequestId":"ui-arc",
+        "threadId": id, "archived": true, "machine": machine}),
+    );
+    a.host.command(archive.clone()).await.unwrap();
+    assert!(b.host.store().card(&id).unwrap().archived_at.is_some());
+    assert_eq!(a.host.command(archive).await.unwrap().deduped, Some(true));
+    let unarchive = frame(
+        serde_json::json!({"type":"archive_thread", "reqId":"unarc", "clientRequestId":"ui-unarc",
+        "threadId": id, "archived": false, "machine": machine}),
+    );
+    a.host.command(unarchive).await.unwrap();
+    assert!(b.host.store().card(&id).unwrap().archived_at.is_none());
+
+    // Delete: gone on peer-b, recoverable there, and the answer carries no receipt peer-a cannot restore.
+    let delete = frame(
+        serde_json::json!({"type":"delete_thread", "reqId":"del", "clientRequestId":"ui-del",
+        "threadId": id, "machine": machine}),
+    );
+    let deleted = a.host.command(delete.clone()).await.unwrap();
+    assert_eq!(deleted.thread_id.as_ref(), Some(&id));
+    assert!(deleted.delete_receipt.is_none(), "{deleted:?}");
+    assert!(b.host.store().card(&id).is_none());
+    let receipts = b
+        .host
+        .command(frame(serde_json::json!({"type":"list_delete_receipts", "reqId":"l", "clientRequestId":"ui-l"})))
+        .await
+        .unwrap();
+    assert!(
+        receipts
+            .delete_receipts
+            .unwrap()
+            .iter()
+            .any(|r| r.thread_id == id),
+        "peer-b keeps its 7-day receipt"
+    );
+    // The same key replays without deleting again; a thread that is not there is thread_not_found.
+    assert_eq!(a.host.command(delete).await.unwrap().deduped, Some(true));
+    let missing = frame(
+        serde_json::json!({"type":"delete_thread", "reqId":"miss", "clientRequestId":"ui-miss",
+        "threadId": "missing", "machine": machine}),
+    );
+    assert_eq!(
+        a.host.command(missing).await.unwrap_err().reason,
+        "thread_not_found"
+    );
+    dialer.unregister("peer-b");
+    let offline = frame(
+        serde_json::json!({"type":"archive_thread", "reqId":"off", "clientRequestId":"ui-off",
+        "threadId": "x", "archived": true, "machine": machine}),
+    );
+    assert_eq!(
+        a.host.command(offline).await.unwrap_err().reason,
+        "peer_unreachable"
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// Delete and archive fail closed on the owning machine without a peer policy that grants them.
+#[tokio::test]
+async fn remote_delete_needs_an_owner_trusted_peer_policy() {
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (id, _) =
+        create_active_thread(&b.host, &b.fake, "ui-pol-boot", "Remote", RuntimeMode::Auto).await;
+    let peer_a = Peer {
+        node_id: "peer-a".into(),
+        name: "peer-a".into(),
+    };
+    let request = |kind: &str| {
+        PeerRpcRequest {
+        req_id: kind.into(),
+        body: serde_json::from_value(serde_json::json!({"op":"ui_thread_control", "frame": if kind == "delete_thread" {
+            serde_json::json!({"type": kind, "reqId":"r", "clientRequestId": kind, "threadId": id})
+        } else {
+            serde_json::json!({"type": kind, "reqId":"r", "clientRequestId": kind, "threadId": id, "archived": true})
+        }}))
+        .unwrap(),
+    }
+    };
+    for kind in ["delete_thread", "archive_thread"] {
+        // No access policy at all: refused.
+        let refused = WsHost::handle_peer_rpc(&b.host, &peer_a, request(kind)).await;
+        assert!(!refused.ok, "{refused:?}");
+        assert_eq!(refused.error.unwrap().reason, "not_allowed");
+    }
+    assert!(b.host.store().card(&id).unwrap().archived_at.is_none());
+    // A full peer may.
+    let allowed =
+        WsHost::handle_peer_rpc_with_access(&b.host, &peer_a, request("archive_thread"), &b.access)
+            .await;
+    assert!(allowed.ok, "{allowed:?}");
+    assert!(b.host.store().card(&id).unwrap().archived_at.is_some());
+    b.host.shutdown().await;
+}
+
+/// A machine without remote delete/archive is told to update before anything is sent.
+#[tokio::test]
+async fn remote_delete_to_an_older_peer_is_refused_before_sending() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_THREAD_CONTROL,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_UI_THREAD_CONTROL.into(),
+                            MESH_CAP_UI_MARK_READ.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let machine = serde_json::json!({"nodeId":"peer-b", "name":"Studio"});
+    for frame in [
+        serde_json::json!({"type":"delete_thread", "reqId":"r", "clientRequestId":"old-del", "threadId":"t", "machine": machine}),
+        serde_json::json!({"type":"archive_thread", "reqId":"r", "clientRequestId":"old-arc", "threadId":"t", "archived": true, "machine": machine}),
+    ] {
+        let error = a
+            .host
+            .command(serde_json::from_value(frame).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason, "remote_outdated", "{error:?}");
+        assert!(
+            error.message.contains("Update GOAT 2 on Studio"),
+            "{}",
+            error.message
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent"
+    );
+    a.host.shutdown().await;
+}

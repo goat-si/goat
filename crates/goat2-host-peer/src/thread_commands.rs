@@ -14,6 +14,9 @@ pub enum ThreadCommandKind {
     MarkRead,
     /// Everything else in this list: `ui_thread_control.commands/1`.
     Command,
+    /// delete_thread, archive_thread: `ui_thread_control.delete_archive/1`; the owner also needs
+    /// the sender to have ManageThreads (full peers only).
+    DeleteArchive,
 }
 
 macro_rules! forwarded {
@@ -45,6 +48,10 @@ macro_rules! forwarded {
             | ClientFrame::GetTurnItem { machine: $bind, .. }
             | ClientFrame::RevertCheckpoint { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Command)
+            }
+            ClientFrame::DeleteThread { machine: $bind, .. }
+            | ClientFrame::ArchiveThread { machine: $bind, .. } => {
+                $body(ThreadCommandKind::DeleteArchive)
             }
             _ => $none,
         }
@@ -94,6 +101,14 @@ mod tests {
                 serde_json::json!({"type": "mark_read", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "seq": 3}),
                 ThreadCommandKind::MarkRead,
             ),
+            (
+                serde_json::json!({"type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine}),
+                ThreadCommandKind::DeleteArchive,
+            ),
+            (
+                serde_json::json!({"type": "archive_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "archived": true}),
+                ThreadCommandKind::DeleteArchive,
+            ),
         ] {
             let mut f = frame(json);
             let (m, k) = thread_command_machine(&f).expect("forwarded");
@@ -110,7 +125,7 @@ mod tests {
         );
         assert!(thread_command_machine(&local).is_none());
         let mut other = frame(
-            serde_json::json!({"type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t"}),
+            serde_json::json!({"type": "fork_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t"}),
         );
         assert_eq!(clear_thread_command_machine(&mut other), None);
     }

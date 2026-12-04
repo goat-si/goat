@@ -424,6 +424,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
             client_request_id: "xs-archive".into(),
             thread_id: archived.clone(),
             archived: true,
+            machine: None,
         })
         .await
         .unwrap();

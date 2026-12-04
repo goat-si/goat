@@ -1,0 +1,84 @@
+name: GOAT 2 release Rust cache
+
+# Warms the dependency build cache that goat2-release.yml's hosted desktop jobs restore (Windows x64 spent 44 min in
+# "Build Rust host binaries" cold, run 47281839209). Tag-triggered release runs can read caches saved on the default
+# branch (goat2) but caches they save are scoped to the tag, so the warm-up saves on goat2 with exactly what the
+# release job uses: the same toolchain set, RUST_TARGET, RUSTFLAGS (scripts/release/rust-path-remap.sh), rust-cache
+# shared-key and cargo command. No signing, no upload, read-only token. Self-hosted targets (lidge linux-x64,
+# mac-studio) keep their own warm state and are not cached here.
+on:
+  schedule:
+    # 05:30 UTC (14:30 KST), before the nightly cut.
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - goat2
+    paths:
+      - Cargo.lock
+      - rust-toolchain.toml
+      - scripts/release/rust-path-remap.sh
+      - .github/workflows/goat2-release-cache.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goat2-release-cache
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: Warm ${{ matrix.key }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - key: win-x64
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-2025
+          - key: win-arm64
+            rust_target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+    env:
+      # The only env var with a rust-cache key prefix (CARGO, CC, CFLAGS, CXX, CMAKE, RUST) in the release job.
+      RUST_TARGET: ${{ matrix.rust_target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: goat2-release-${{ matrix.key }}
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+
+      # As in the release job: ort-sys's download cache is not restored, so its build script runs again.
+      - name: Refresh ONNX Runtime download
+        run: cargo clean --release --target "$RUST_TARGET" -p ort-sys
+
+      # Same command as goat2-release.yml "Build Rust host binaries" (GOAT2_BUILD_* only reach workspace crates, which
+      # rust-cache does not keep).
+      - name: Build Rust host binaries
+        run: cargo build --release --locked --target "$RUST_TARGET" -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell

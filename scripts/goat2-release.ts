@@ -24,6 +24,13 @@ export const REQUIRED_CI_JOBS = [
   "Repo Hygiene",
 ] as const;
 
+/**
+ * Push and pull-request runs of ci.yml carry only the fast checks (Repo Hygiene, "Fast TypeScript checks", "Fast Rust
+ * check"); REQUIRED_CI_JOBS exist only in a dispatched lane=full run, so a push run never satisfies gate (b).
+ */
+export const FULL_CI_HINT =
+  "Push runs carry only the fast checks: dispatch the full suite on this exact commit with scripts/ci-full.sh <sha> (ci.yml lane=full; docs/RELEASE.md \"Full CI before a release\") and release once it is green.";
+
 export interface LocalGateSpec {
   readonly id: string;
   readonly command: string;
@@ -398,7 +405,7 @@ export async function validateReleaseGates(
   );
   if (successfulRuns.length === 0) {
     throw new ReleaseGateError(
-      `No green GitHub Actions CI workflow run found for commit ${shortSha}.`,
+      `No green GitHub Actions CI workflow run found for commit ${shortSha}. ${FULL_CI_HINT}`,
     );
   }
 
@@ -423,7 +430,7 @@ export async function validateReleaseGates(
   }
   if (verifiedRunId === null) {
     throw new ReleaseGateError(
-      `CI run for ${shortSha} is missing passing required job(s): ${lastMissingJobs.join(", ")}.`,
+      `CI run for ${shortSha} is missing passing required job(s): ${lastMissingJobs.join(", ")}. ${FULL_CI_HINT}`,
     );
   }
 

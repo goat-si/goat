@@ -126,6 +126,25 @@ extern "C" fn isolate_git_before_main() {
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static ISOLATE_GIT_BEFORE_MAIN: extern "C" fn() = isolate_git_before_main;
 
+extern "C" fn keep_tracing_callsites_before_main() {
+    keep_tracing_callsites_live();
+}
+
+/// Runs [`keep_tracing_callsites_live`] before `main`, so no test thread can register a callsite before the
+/// dispatchers that keep tracing-core on its locked path exist (same initializer table as
+/// [`ISOLATE_GIT_BEFORE_MAIN`]).
+#[used]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+    unsafe(link_section = ".init_array")
+)]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__mod_init_func")
+)]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static KEEP_TRACING_CALLSITES_BEFORE_MAIN: extern "C" fn() = keep_tracing_callsites_before_main;
+
 /// `git` for test code that makes or changes a repository: the test git config (see
 /// [`isolate_git_config`]) on the command itself, so it holds whatever the process environment says.
 /// A test that needs its own global config sets `GIT_CONFIG_GLOBAL` on the returned command.
@@ -135,4 +154,101 @@ pub fn git() -> std::process::Command {
     cmd.env("GIT_CONFIG_GLOBAL", test_git_config())
         .env("GIT_CONFIG_NOSYSTEM", "1");
     cmd
+}
+
+/// Runs before `main` in every binary that links this crate (see [`KEEP_TRACING_CALLSITES_BEFORE_MAIN`]); a test
+/// whose crate links this crate only for it calls it before installing a scoped log-capture subscriber
+/// (`tracing::subscriber::with_default` or `set_default`). Later calls do nothing. Without it a capture can miss its
+/// own thread's events when tests run in parallel (CI 47276337750: `goat2-host-cua` audit_log empty `logs`).
+///
+/// Why: while at most one dispatcher is live, tracing-core 0.1 (`callsite.rs`, `has_just_one`) registers a
+/// callsite without its dispatcher lock and takes its interest from the registering thread's own default alone.
+/// A test with no subscriber that first reaches a log line while another test's capture is live caches
+/// `Interest::never` for that line, racing the capture's registration, and the capture's event is then dropped.
+/// Two dispatchers that stay registered for the whole process keep tracing-core on its locked path, which orders
+/// every callsite registration against every capture's registration. They are never enabled, so they record
+/// nothing; they answer "sometimes" (each event asks its own thread's dispatcher) and hint `OFF` (the max level
+/// stays the captures').
+pub fn keep_tracing_callsites_live() {
+    static KEEP: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
+    KEEP.get_or_init(|| {
+        [
+            tracing::Dispatch::new(InertSubscriber),
+            tracing::Dispatch::new(InertSubscriber),
+        ]
+    });
+}
+
+/// A subscriber that is never enabled; see [`keep_tracing_callsites_live`].
+struct InertSubscriber;
+
+impl tracing::Subscriber for InertSubscriber {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::OFF)
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[cfg(test)]
+mod tracing_keeper_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts the events it is given; enabled for everything.
+    struct Count(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for Count {
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::always()
+        }
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn shared_line() {
+        tracing::warn!("a log line two threads reach");
+    }
+
+    /// No explicit call here: the dispatchers registered before `main` must already be there. Without them the
+    /// other thread, which has no subscriber, registers the line first while this capture is the only live
+    /// dispatcher, tracing-core caches `never` for it, and the capture misses its own event.
+    #[test]
+    fn a_capture_sees_its_line_after_a_thread_without_subscriber_reached_it_first() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        tracing::subscriber::with_default(Count(seen.clone()), || {
+            std::thread::spawn(shared_line).join().unwrap();
+            shared_line();
+        });
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
 }

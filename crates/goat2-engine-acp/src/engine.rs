@@ -551,6 +551,26 @@ struct HeldWake {
     key: String,
     buffer: crate::wake::WakeBuffer,
     offered: bool,
+    last_generic_frame: Option<std::time::Instant>,
+    new_generic_cycle: bool,
+    generic_replacements: u8,
+}
+
+// A slow response can pause for seconds between chunks; require a longer silence before
+// treating subsequent registry output as another wake. Explicit provider wakes have their own ID.
+const GENERIC_WAKE_QUIET: Duration = Duration::from_secs(30);
+const MAX_GENERIC_WAKE_REPLACEMENTS: u8 = 2;
+
+impl HeldWake {
+    fn note_generic_frame(&mut self, now: std::time::Instant, quiet: Duration) {
+        if self
+            .last_generic_frame
+            .is_some_and(|last| now.duration_since(last) >= quiet)
+        {
+            self.new_generic_cycle = true;
+        }
+        self.last_generic_frame = Some(now);
+    }
 }
 
 fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
@@ -1235,6 +1255,11 @@ impl Shared {
             )
         };
         let is_wake = self.flavor.is_wake_notification(params);
+        let generic_wake = idle
+            && self
+                .init
+                .get()
+                .is_some_and(|init| self.flavor.enables_post_settle_continuation(init));
         if !replay
             && is_wake
             && quarantined
@@ -1246,18 +1271,27 @@ impl Shared {
         if !replay
             && !continuation
             && child.is_none()
-            && (is_wake || held && idle)
+            && (is_wake || held && idle || generic_wake)
             && session.as_deref() == self.session_id.get().map(String::as_str)
         {
             if let Some((turn_id, seq, Some(result))) = finish {
                 self.finalize(&turn_id, seq, result);
             }
             let mut state = self.state.lock().expect("state");
+            if state.stopped_wake_quarantine {
+                return false;
+            }
             let background_running = state
                 .turn
                 .as_ref()
                 .is_some_and(|turn| turn.prompt_settled.is_some() && deferred_work(&state, turn));
             if state.turn.is_none() || held && is_wake || background_running {
+                if generic_wake
+                    && !is_wake
+                    && let Some(wake) = state.wake.as_mut()
+                {
+                    wake.note_generic_frame(std::time::Instant::now(), GENERIC_WAKE_QUIET);
+                }
                 let (evidence, result) = crate::wake::evidence(params, self.flavor.as_ref());
                 if !evidence || !crate::wake::should_buffer(params, background_running) {
                     return false;
@@ -1268,20 +1302,34 @@ impl Shared {
                         key,
                         buffer: Default::default(),
                         offered: false,
+                        last_generic_frame: None,
+                        new_generic_cycle: false,
+                        generic_replacements: 0,
                     });
                 }
                 let wake = state.wake.as_mut().expect("wake");
+                if generic_wake && !is_wake && wake.last_generic_frame.is_none() {
+                    wake.note_generic_frame(std::time::Instant::now(), GENERIC_WAKE_QUIET);
+                }
                 // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
                 // offer without notifying us, so a new wake replaces it with a fresh key.
                 let admitted = wake.buffer.append(params.clone(), result);
                 if result
                     && !background_running
-                    && ((!wake.offered && admitted) || (wake.offered && is_wake))
+                    && ((!wake.offered && admitted)
+                        || (wake.offered
+                            && (is_wake
+                                || (wake.new_generic_cycle
+                                    && wake.generic_replacements < MAX_GENERIC_WAKE_REPLACEMENTS))))
                 {
                     if wake.offered {
                         wake.key = format!("wake:{}", uuid::Uuid::new_v4());
+                        if !is_wake {
+                            wake.generic_replacements += 1;
+                        }
                     }
                     wake.offered = true;
+                    wake.new_generic_cycle = false;
                     emit(
                         self,
                         EngineEvent::ContinuationRequested {
@@ -2431,7 +2479,10 @@ impl Shared {
             };
             if finished
                 && !turn.interrupted
-                && self.flavor.defers_finalize_for_background_work()
+                && self
+                    .init
+                    .get()
+                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init))
                 && deferred_work(state, turn)
             {
                 state.turn.as_mut().expect("turn").prompt_settled = Some(result);
@@ -6461,6 +6512,180 @@ mod protocol_v2_tests {
             launch_nonce: "test".into(),
         });
         (shared, rx)
+    }
+
+    fn registry_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
+        let (mut shared, rx) = test_shared();
+        let shared_mut = Arc::get_mut(&mut shared).unwrap();
+        shared_mut.flavor = Arc::new(crate::registry::RegistryAgentFlavor::new(
+            "mock",
+            crate::LaunchCommand::new("mock", Vec::<String>::new()),
+            false,
+        ));
+        shared_mut
+            .init
+            .set(InitializeInfo {
+                agent_name: Some("hermes-agent".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        (shared, rx)
+    }
+
+    #[tokio::test]
+    async fn registry_agents_settle_and_offer_post_settle_output() {
+        for agy in [false, true] {
+            let (mut shared, mut events) = if agy {
+                test_shared()
+            } else {
+                registry_shared()
+            };
+            if agy {
+                Arc::get_mut(&mut shared).unwrap().flavor =
+                    Arc::new(crate::registry::RegistryAgentFlavor::new(
+                        "mock",
+                        crate::LaunchCommand::new("agy", Vec::<String>::new()),
+                        true,
+                    ));
+                shared
+                    .init
+                    .set(InitializeInfo {
+                        agent_name: Some("mock".into()),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+            let mut turn = active_turn(1, "");
+            turn.projector =
+                TurnProjector::new("thread-1".into(), "acpRegistry", "sess-1", "turn-1", 0)
+                    .with_flavor(Arc::clone(&shared.flavor), Vec::new());
+            shared.state.lock().unwrap().turn = Some(turn);
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"bg-1","title":"Terminal","kind":"execute","status":"pending","rawInput":{"command":"build"}}}));
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskStarted","task_id":"call-1-0"}}}));
+            {
+                let state = shared.state.lock().unwrap();
+                assert!(
+                    !deferred_work(&state, state.turn.as_ref().unwrap()),
+                    "registry does not track this background payload"
+                );
+            }
+            while events.try_recv().is_ok() {}
+            assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason":"end_turn"}))));
+            assert!(shared.state.lock().unwrap().turn.is_none());
+            let finished: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                finished
+                    .iter()
+                    .any(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+            );
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"background result"}}}));
+            assert!(matches!(
+                events.try_recv(),
+                Ok(EngineEvent::ContinuationRequested { .. })
+            ));
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" more"}}}));
+            assert!(events.try_recv().is_err(), "one offer for streamed result");
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_quiet_window_ignores_non_wake_for_finalization() {
+        let (shared, mut events) = registry_shared();
+        let mut turn = active_turn(1, "");
+        turn.prompt_settled = Some(Ok(json!({"stopReason":"end_turn"})));
+        shared.state.lock().unwrap().turn = Some(turn);
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"usage_update","used":1,"size":100}}));
+        assert!(
+            shared.state.lock().unwrap().turn.is_some(),
+            "usage must not finalize"
+        );
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
+        let collected: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            collected
+                .iter()
+                .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
+        );
+        assert!(
+            !collected
+                .iter()
+                .any(|e| matches!(e, EngineEvent::ContinuationRequested { .. }))
+        );
+    }
+
+    #[test]
+    fn registry_wake_reoffers_only_after_long_quiet_and_is_capped() {
+        let (shared, mut events) = registry_shared();
+        let frame = |text| json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+        let age = |seconds| {
+            shared
+                .state
+                .lock()
+                .unwrap()
+                .wake
+                .as_mut()
+                .unwrap()
+                .last_generic_frame =
+                Some(std::time::Instant::now() - Duration::from_secs(seconds));
+        };
+        shared.on_session_update(&frame("first"));
+        let EngineEvent::ContinuationRequested { key: mut last, .. } = events.try_recv().unwrap()
+        else {
+            panic!("first offer")
+        };
+        for seconds in [3, 10, 3, 10] {
+            age(seconds);
+            shared.on_session_update(&frame("slow chunk"));
+            assert!(
+                events.try_recv().is_err(),
+                "slow chunk must not replace offer"
+            );
+        }
+        for _ in 0..2 {
+            age(31);
+            shared.on_session_update(&frame("new cycle"));
+            let EngineEvent::ContinuationRequested { key, .. } =
+                events.try_recv().expect("replacement")
+            else {
+                panic!("replacement")
+            };
+            assert_ne!(key, last);
+            last = key;
+        }
+        age(31);
+        shared.on_session_update(&frame("after cap"));
+        assert!(events.try_recv().is_err(), "replacement cap");
+        let frames = shared
+            .state
+            .lock()
+            .unwrap()
+            .wake
+            .take()
+            .unwrap()
+            .buffer
+            .into_frames();
+        assert_eq!(frames.len(), 8, "all admitted results remain buffered");
+    }
+
+    #[test]
+    fn unrelated_flavor_does_not_offer_generic_wake() {
+        let (mut shared, mut events) = test_shared();
+        Arc::get_mut(&mut shared).unwrap().flavor = Arc::new(crate::agents::fx::Fx::default());
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ordinary"}}}));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn copilot_does_not_offer_generic_wake() {
+        let (mut shared, mut events) = registry_shared();
+        Arc::get_mut(&mut shared).unwrap().flavor =
+            Arc::new(crate::registry::RegistryAgentFlavor::new(
+                "github-copilot-cli",
+                crate::LaunchCommand::new("mock", Vec::<String>::new()),
+                false,
+            ));
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ordinary"}}}));
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]

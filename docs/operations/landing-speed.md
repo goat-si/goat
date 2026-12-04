@@ -100,13 +100,17 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate.
-6. **CI once, on the tip.** Since lane `goat2_speed_ci_batch` a later push no longer cancels a running `goat2`
-   push run: one runs, the newest push waits (an older waiting run is replaced). So the push itself starts the run
-   for the train. If that run was replaced before it started, dispatch one:
-   `gh workflow run ci.yml -R goat-si/goat --ref goat2`. Then find the run and record its `headSha`:
+6. **CI once, on the tip.** Since lane `goat2_ci_fast` a push to `goat2` runs only the fast checks (Repo Hygiene,
+   `Fast TypeScript checks`, `Fast Rust check`): the train's local gate is the real gate, the push run a smoke
+   check. The full suite (Rust tests, Pen, Web & Desktop, Web browser, Mobile) runs only when dispatched on an exact
+   commit: `scripts/ci-full.sh <sha>` (`ci.yml lane=full`; `--lane rust|web|mobile|pen` for one area). A release
+   needs a green full run on its exact SHA (docs/RELEASE.md "Full CI before a release"); the desk dispatches one
+   whenever it wants evidence for a tip, and a dispatched run is never cancelled by a later push. A later push
+   no longer cancels a running `goat2` push run either: one runs, the newest push waits (an older waiting run is
+   replaced). Find a dispatched run on its pinned branch (`gh run list -R goat-si/goat --workflow ci.yml --branch
+   ci/full-<sha12> --event workflow_dispatch -L 1`) or a push run and record its `headSha`:
    `gh run list -R goat-si/goat --workflow ci.yml --branch goat2 -L 3 --json databaseId,event,headSha,status,conclusion`.
-   A dispatch takes whatever `goat2` is at that moment, which may already be a later tip, and runs of one kind share
-   one group, so a newer pending run replaces an older pending one. That is fine: a run counts for the train
+   Push runs share one group, so a newer pending push run replaces an older pending one. That is fine: a run counts for the train
    only when `status` is `completed`, `conclusion` is `success` or `failure` (never `cancelled`, `skipped` or
    `timed_out`) and its `headSha` contains the train (`git merge-base --is-ancestor <train tip> <headSha>`). If no
    such run exists yet, dispatch again after the running one ends.

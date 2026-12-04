@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "PullRequestChangeType": {
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
+    },
+    "PullRequestRef": {
+      "additionalProperties": false,
+      "description": "Public identity; the host resolves the working directory from an authorized project.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "changeType": {
+      "$ref": "#/$defs/PullRequestChangeType"
+    },
+    "commit": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "newPath": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "oldPath": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "reference": {
+      "$ref": "#/$defs/PullRequestRef"
+    }
+  },
+  "required": [
+    "reference",
+    "changeType",
+    "oldPath",
+    "newPath"
+  ],
+  "title": "PullRequestDiffFileContentsArgs",
+  "type": "object"
+}

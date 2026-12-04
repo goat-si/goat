@@ -508,6 +508,35 @@ fn runtime_mode(host: &Host, id: &ThreadId) -> Value {
     serde_json::to_value(host.store().card(id).unwrap()).unwrap()["engine"]["runtimeMode"].clone()
 }
 
+/// Delete and archive through the shared classification (thread_commands DeleteArchive): a member the
+/// owner lets only work (a worker, no ControlThreads/ManageThreads) archives and deletes nothing; a full
+/// member archives, and the owner's thread is the one that changes.
+#[tokio::test]
+async fn only_a_full_member_archives_or_deletes_a_thread_on_another_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"archive_thread","reqId":"w-arc","clientRequestId":"w-arc","threadId":id,"machine":remote(),"archived":true})).await;
+    let refused = command_result(&mut ws, "w-arc").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    send(&mut ws, json!({"type":"delete_thread","reqId":"w-del","clientRequestId":"w-del","threadId":id,"machine":remote()})).await;
+    let refused = command_result(&mut ws, "w-del").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    let card = mesh.b.host.store().card(&id).expect("still there");
+    assert!(card.archived_at.is_none());
+
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    send(&mut ws, json!({"type":"archive_thread","reqId":"arc","clientRequestId":"arc","threadId":id,"machine":remote(),"archived":true})).await;
+    let archived = command_result(&mut ws, "arc").await;
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert!(mesh.b.host.store().card(&id).unwrap().archived_at.is_some());
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]

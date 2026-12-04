@@ -12,6 +12,8 @@ mod cut_stream;
 mod invalid_send;
 #[path = "core_behaviour/launch_placement.rs"]
 mod launch_placement;
+#[path = "core_behaviour/provider_wait.rs"]
+mod provider_wait;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
 #[path = "core_behaviour/restart_durability.rs"]

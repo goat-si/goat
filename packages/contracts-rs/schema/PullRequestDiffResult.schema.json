@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "PullRequestDiffRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "headSha": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseSha",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestOmittedFileStat": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "double",
+          "type": "number"
+        },
+        "deletions": {
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "nextCursor": {
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "omittedFileStats": {
+      "items": {
+        "$ref": "#/$defs/PullRequestOmittedFileStat"
+      },
+      "type": "array"
+    },
+    "patch": {
+      "type": "string"
+    },
+    "revision": {
+      "$ref": "#/$defs/PullRequestDiffRevision"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "withheldFilesReadable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "patch",
+    "truncated",
+    "nextCursor"
+  ],
+  "title": "PullRequestDiffResult",
+  "type": "object"
+}

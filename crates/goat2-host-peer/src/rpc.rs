@@ -244,6 +244,8 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
+        Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
         Some("resolve_request") => &[
             "type",
             "reqId",
@@ -595,13 +597,9 @@ mod tests {
                 );
             }
         }
-        // Still closed: delete and archive are not forwarded by this surface.
-        for kind in [
-            "delete_thread",
-            "archive_thread",
-            "fork_thread",
-            "answer_secret_request",
-        ] {
+        // Still closed: fork and a secret answer are not forwarded by this surface (delete and archive
+        // are, under ui_thread_control.delete_archive/1).
+        for kind in ["fork_thread", "answer_secret_request"] {
             let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
             assert!(
                 serde_json::from_value::<PeerRpcRequest>(frame).is_err(),

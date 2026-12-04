@@ -49,9 +49,10 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
-    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD,
-    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
+    Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
@@ -787,6 +788,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
     supports_ui_thread_commands: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
+    supports_ui_delete_archive: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -961,6 +964,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
+        supports_ui_delete_archive: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
         deadline,
     })
 }
@@ -3992,6 +4000,23 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
+            // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
+            // without an access policy too.
+            if matches!(
+                frame,
+                goat2_contracts::ClientFrame::DeleteThread { .. }
+                    | goat2_contracts::ClientFrame::ArchiveThread { .. }
+            ) && !access
+                .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
+            {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to delete or archive threads on this machine",
+                    false,
+                );
+            }
             let reply = WsHost::command(host, frame).await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -4443,6 +4468,18 @@ pub(crate) async fn ui_thread_control(
                 "Update the remote machine to change its threads from here",
             ));
         }
+        Some(ThreadCommandKind::DeleteArchive) if !client.supports_ui_delete_archive => {
+            // GOAT 1 addresses archive and delete to the thread's own environment
+            // (useThreadActionMenu.ts:346); an older owner refuses the frame shape.
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to delete or archive its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(_) => {}
         None => {
             return Err(crate::api::command_error(
@@ -4451,6 +4488,7 @@ pub(crate) async fn ui_thread_control(
             ));
         }
     }
+    let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
     // this stream, and the message names its own uploads (ui_thread_control.attachments/1).
     if let goat2_contracts::ClientFrame::SendInput {
@@ -4510,12 +4548,21 @@ pub(crate) async fn ui_thread_control(
             details: None,
         });
     }
-    serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-        crate::api::command_error(
-            crate::api::Reason::UnknownOutcome,
-            "The remote machine returned an invalid result; retry with the same request key",
-        )
-    })?
+    let reply: crate::api::CommandReply =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine returned an invalid result; retry with the same request key",
+            )
+        })?;
+    // A delete receipt names the owning machine's recovery shelf; this host cannot restore it, so
+    // a client must not offer Undo against it here.
+    reply.map(|mut value| {
+        if is_delete {
+            value.delete_receipt = None;
+        }
+        value
+    })
 }
 
 /// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to
@@ -5674,6 +5721,18 @@ async fn handle_remote_stop(
     .await
     {
         Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
+        // The actor took the stop and ended before it answered (`ask`: "the thread's actor
+        // stopped"): the run may have stopped, so the caller checks before stopping again (an
+        // unfenced repeat can stop a later run).
+        Err(r) if r.code == crate::api::Reason::Internal => SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            format!(
+                "The stop may have run ({}); read the thread's status before stopping again",
+                r.message
+            ),
+            false,
+        ),
         Err(r) => {
             let e = crate::api::command_error(r.code, r.message);
             SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
@@ -6329,6 +6388,9 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
     });
     if let Some(fenced) = &card.fenced {
         out["fenced"] = json!(fenced);
+    }
+    if let Some(wait) = &card.provider_wait {
+        out["providerWait"] = json!(wait);
     }
     out
 }

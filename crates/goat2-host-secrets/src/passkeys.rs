@@ -2314,6 +2314,46 @@ mod tests {
                 .expect("chmod 0600 on socket");
         }
 
+        /// Leave a socket file at `path` with no listener behind it, as a crashed bridge does.
+        /// Bound and closed without `listen(2)`: a stream socket that never listened refuses
+        /// every `connect(2)`. A `UnixListener` bound and dropped is not enough in this test
+        /// binary: a test that spawns a child (the scrub re-exec, `op`, `ps`) between that
+        /// bind and the drop hands the child a copy of the listening socket until it execs, and
+        /// under load a connect in that window succeeds.
+        fn make_stale_socket(path: &Path) {
+            use std::os::unix::ffi::OsStrExt;
+
+            let bytes = path.as_os_str().as_bytes();
+            // SAFETY: `sockaddr_un` is a plain C struct where all-zero is valid.
+            let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            assert!(bytes.len() < addr.sun_path.len(), "socket path too long");
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (dst, &src) in addr.sun_path.iter_mut().zip(bytes) {
+                *dst = src as libc::c_char;
+            }
+            let len = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1;
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+            {
+                addr.sun_len = len as u8;
+            }
+            // SAFETY: creating an AF_UNIX stream socket takes no pointers.
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+            assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+            // SAFETY: `fd` is the socket created above; `addr` holds `len` initialized bytes.
+            let bound = unsafe {
+                libc::bind(
+                    fd,
+                    (&raw const addr).cast::<libc::sockaddr>(),
+                    len as libc::socklen_t,
+                )
+            };
+            let bind_error = std::io::Error::last_os_error();
+            // SAFETY: `fd` is open and owned here; closed exactly once.
+            unsafe { libc::close(fd) };
+            assert_eq!(bound, 0, "bind stale socket: {bind_error}");
+            set_owner_only_permissions(path);
+        }
+
         async fn spawn_bridge_server<F, Fut>(
             socket_path: PathBuf,
             handler: F,
@@ -2635,12 +2675,9 @@ mod tests {
                 PasskeyError::BridgeUnavailable { .. }
             ));
 
-            // Stale socket (listener bound then dropped, file remains on disk)
+            // Stale socket (the file remains on disk, nothing listens behind it)
             let stale_path = dir.path().join("stale.sock");
-            {
-                let _listener = UnixListener::bind(&stale_path).expect("bind stale");
-                set_owner_only_permissions(&stale_path);
-            }
+            make_stale_socket(&stale_path);
             let stale_bridge = UnixSocketMacPasskeyBridge::new(stale_path.clone(), None);
             assert!(!stale_bridge.is_ready());
             assert!(!stale_bridge.is_ready_async().await);
