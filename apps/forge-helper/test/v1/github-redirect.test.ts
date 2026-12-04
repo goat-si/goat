@@ -10,7 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import { SourceControlHost, type SourceControlProcessOutput } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as GitHubHttpClient from "../../v1/packages/source-control-github/src/server/GitHubHttpClient.ts";
 import { makeHttpClient } from "../../src/host/http.ts";
 import { noReplayGitHubHttpLayer } from "../../src/drivers/github-http.ts";
@@ -29,7 +29,7 @@ test("socket mutation transport never replays a redirected write", async () => {
     res.end("ok");
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
-  const host = SourceControlHost.of({ process: { run: () => Effect.succeed({ stdout: socket } as any) } } as any);
+  const host = SourceControlHost.of({ process: { run: () => Effect.succeed({ stdout: socket } as SourceControlProcessOutput) } } as unknown as Parameters<typeof SourceControlHost.of>[0]);
   const scope = Scope.makeUnsafe();
   try {
     const built = Scope.provide(scope)(Layer.build(noReplayGitHubHttpLayer.pipe(Layer.provide(Layer.mergeAll(
