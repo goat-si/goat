@@ -353,6 +353,10 @@ mod posix {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // Kept as a pre_exec hook (allowlisted, scripts/lib/ratchet-source.ts): an interactive login shell in the host's
+        // session would take a controlling terminal the host runs from and stop on SIGTTIN, process_group(0) does not
+        // prevent that, and std's own setsid forks on macOS too. The macOS fork abort needs another thread inside a
+        // libSystem initializer: hydrate runs once in main before the runtime, and only after the account lookup ended.
         // SAFETY: setsid is async-signal-safe and touches no Rust state in the child.
         unsafe {
             command.pre_exec(|| {

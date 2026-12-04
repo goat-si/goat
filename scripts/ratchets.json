@@ -68,6 +68,10 @@
     "crate-layer-violations": {
       "max": 0,
       "description": "Crate dependencies on a higher or unlisted same layer (scripts/check-layers.py)"
+    },
+    "production-pre-exec": {
+      "max": 0,
+      "description": "Command::pre_exec in production Rust outside PRE_EXEC_ALLOWLIST (forces fork on macOS; scripts/lib/ratchet-source.ts)"
     }
   }
 }

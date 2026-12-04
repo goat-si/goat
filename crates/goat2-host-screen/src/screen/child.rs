@@ -919,19 +919,7 @@ impl ScreenChild {
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
             #[cfg(unix)]
-            {
-                command.process_group(0);
-                // SAFETY: setpriority is async-signal-safe and touches only the child process.
-                unsafe {
-                    command.pre_exec(|| {
-                        let current = libc::getpriority(libc::PRIO_PROCESS, 0);
-                        if libc::setpriority(libc::PRIO_PROCESS, 0, (current + 10).min(19)) == -1 {
-                            return Err(io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
-            }
+            command.process_group(0);
             // A freshly installed executable can briefly be held open by another fork. Match the
             // host's Git spawn retry; every error other than ETXTBSY is returned immediately.
             let mut child = tokio::select! {
@@ -944,6 +932,12 @@ impl ScreenChild {
                 } => return Err(ChildError::StartupStopped),
                 result = spawn_retry(|| command.spawn()) => result?,
             };
+            // Lowered from the host after the spawn, never in a pre_exec hook (it would make std fork
+            // on macOS); the window before this call is described at lower_spawned_priority.
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                goat2_engine_api::process::lower_spawned_priority(pid, 10)?;
+            }
             let input = child.stdin.take().ok_or(ChildError::Protocol)?;
             let output = BufReader::new(child.stdout.take().ok_or(ChildError::Protocol)?);
             Self {
@@ -3090,15 +3084,20 @@ read reply
             .unwrap();
         let pid = child.child.id().unwrap() as libc::pid_t;
         // SAFETY: querying the live child does not change process state.
-        let (group, priority) = unsafe {
+        let (group, priority, host) = unsafe {
             (
                 libc::getpgid(pid),
                 libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t),
+                libc::getpriority(libc::PRIO_PROCESS, 0),
             )
         };
         child.kill().await;
         assert_eq!(group, pid);
-        assert!(priority >= 10, "priority was {priority}");
+        assert_eq!(
+            priority,
+            (host + 10).min(19),
+            "the cell runs 10 below the spawning thread"
+        );
     }
 
     /// The engine sees the cell's lowered limits, and a reply larger than the return limit is

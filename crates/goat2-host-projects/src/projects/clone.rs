@@ -617,9 +617,9 @@ impl ClonePermit {
 /// warning is logged; the wait, and the claim, continue until the group is gone.
 const GROUP_EXIT_WARN: Duration = Duration::from_secs(30);
 
-/// The destination folder as opened under the claims lock. git is started inside this very folder (Unix: `fchdir` to
-/// the handle before exec) and clones into `.`, so no rename above it, before or after the spawn, can point git at
-/// another folder than the one whose identity the claim pinned.
+/// The destination folder as opened under the claims lock. git is started inside this very folder (Unix: a
+/// `posix_spawn` fchdir action on the handle) and clones into `.`, so no rename above it, before or after the spawn,
+/// can point git at another folder than the one whose identity the claim pinned.
 pub struct PinnedFolder {
     #[cfg(not(unix))]
     path: PathBuf,
@@ -664,35 +664,179 @@ impl PinnedFolder {
         ))
     }
 
-    /// Make `command` start inside this folder.
-    fn enter(&self, command: &mut std::process::Command) {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            use std::os::unix::process::CommandExt;
-            let fd = self.handle.as_raw_fd();
-            // SAFETY: fchdir is async-signal-safe; the handle outlives the spawn (it is borrowed for this call and
-            // spawn returns only after exec or failure).
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::fchdir(fd) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
+    /// Start git inside this folder with `args`, CLONE_ENV on top of the host's environment, stdin and stdout on
+    /// /dev/null and stderr piped back. Unix: in a new process group, by `posix_spawn` with
+    /// `posix_spawn_file_actions_addfchdir_np` on the handle (macOS 10.15+, glibc 2.29+). std's Command has no fchdir,
+    /// and a pre_exec hook would make it fork instead of posix_spawn: on macOS a fork while another host thread is
+    /// inside a libSystem once-initializer can abort the child before exec (goat2-engine-acp `process.rs`).
+    #[cfg(unix)]
+    fn spawn_git(
+        &self,
+        program: &Path,
+        args: &[&std::ffi::OsStr],
+    ) -> std::io::Result<(GitChild, std::io::PipeReader)> {
+        use std::ffi::{CString, OsStr};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let nul = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(nul);
+        // posix_spawn runs the fchdir action before exec, so the program must not depend on the cwd, and a bare name is
+        // looked up in the host's PATH here, as posix_spawnp would without reading the environment unlocked.
+        let resolved = resolve_git(program, std::env::var_os("PATH"))?;
+        let path = c(resolved.as_os_str())?;
+        let argv: Vec<CString> = std::iter::once(program.as_os_str())
+            .chain(args.iter().copied())
+            .map(c)
+            .collect::<Result<_, _>>()?;
+        let mut env = Vec::new();
+        for (key, value) in std::env::vars_os() {
+            if !CLONE_ENV.iter().any(|(name, _)| OsStr::new(name) == key) {
+                let mut pair = key.into_vec();
+                pair.push(b'=');
+                pair.extend(value.into_vec());
+                env.push(CString::new(pair).map_err(nul)?);
             }
         }
-        #[cfg(not(unix))]
-        command.current_dir(&self.path);
+        for (name, value) in CLONE_ENV {
+            env.push(CString::new(format!("{name}={value}")).map_err(nul)?);
+        }
+        let pointers = |list: &[CString]| -> Vec<*mut libc::c_char> {
+            list.iter()
+                .map(|s| s.as_ptr().cast_mut())
+                .chain([std::ptr::null_mut()])
+                .collect()
+        };
+        let (argv_ptrs, env_ptrs) = (pointers(&argv), pointers(&env));
+        let (reader, writer) = std::io::pipe()?;
+        let mut pid: libc::pid_t = 0;
+        // SAFETY: the actions and attributes are initialized before use and destroyed after; every pointer handed to
+        // posix_spawn (paths, argv, envp and their NUL-terminated arrays) outlives the call; the folder handle and the
+        // pipe's write end are open until it returns. The child gets SIGPIPE back at its default, as std gives it.
+        let rc = unsafe {
+            let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+            let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+            let mut defaults: libc::sigset_t = std::mem::zeroed();
+            let mut rc = libc::posix_spawn_file_actions_init(&mut actions);
+            if rc == 0 {
+                rc = libc::posix_spawnattr_init(&mut attr);
+                if rc == 0 {
+                    libc::sigemptyset(&mut defaults);
+                    libc::sigaddset(&mut defaults, libc::SIGPIPE);
+                    let flags = (libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGDEF) as _;
+                    rc = [
+                        libc::posix_spawn_file_actions_addopen(
+                            &mut actions,
+                            0,
+                            c"/dev/null".as_ptr(),
+                            libc::O_RDONLY,
+                            0,
+                        ),
+                        libc::posix_spawn_file_actions_addopen(
+                            &mut actions,
+                            1,
+                            c"/dev/null".as_ptr(),
+                            libc::O_WRONLY,
+                            0,
+                        ),
+                        libc::posix_spawn_file_actions_adddup2(&mut actions, writer.as_raw_fd(), 2),
+                        libc::posix_spawn_file_actions_addfchdir_np(
+                            &mut actions,
+                            self.handle.as_raw_fd(),
+                        ),
+                        libc::posix_spawnattr_setpgroup(&mut attr, 0),
+                        libc::posix_spawnattr_setsigdefault(&mut attr, &defaults),
+                        libc::posix_spawnattr_setflags(&mut attr, flags),
+                    ]
+                    .into_iter()
+                    .find(|&step| step != 0)
+                    .unwrap_or_else(|| {
+                        libc::posix_spawn(
+                            &mut pid,
+                            path.as_ptr(),
+                            &actions,
+                            &attr,
+                            argv_ptrs.as_ptr(),
+                            env_ptrs.as_ptr(),
+                        )
+                    });
+                    libc::posix_spawnattr_destroy(&mut attr);
+                }
+                libc::posix_spawn_file_actions_destroy(&mut actions);
+            }
+            rc
+        };
+        drop(writer);
+        if rc != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc));
+        }
+        Ok((GitChild(pid as u32), reader))
+    }
+
+    /// Start git inside this folder (see the Unix version; here by path, with no process group).
+    #[cfg(not(unix))]
+    fn spawn_git(
+        &self,
+        program: &Path,
+        args: &[&std::ffi::OsStr],
+    ) -> std::io::Result<(GitChild, std::process::ChildStderr)> {
+        let mut child = std::process::Command::new(program)
+            .args(args)
+            .current_dir(&self.path)
+            .envs(CLONE_ENV)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let stderr = child.stderr.take().expect("stderr is piped");
+        Ok((child, stderr))
     }
 }
 
+/// The absolute path posix_spawn runs for `program`: a path with a slash taken from the host's cwd, a bare name
+/// searched in `path_var` (the host's PATH) as posix_spawnp would, with relative or empty entries taken from the
+/// host's cwd too, since the spawn changes directory before it runs the program.
+#[cfg(unix)]
+fn resolve_git(program: &Path, path_var: Option<std::ffi::OsString>) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if program.components().count() > 1 || program.is_absolute() {
+        return std::path::absolute(program);
+    }
+    // With PATH unset, execvp searches confstr(_CS_PATH): /bin:/usr/bin (glibc), /usr/bin:/bin (macOS).
+    let default = if cfg!(target_os = "macos") {
+        "/usr/bin:/bin"
+    } else {
+        "/bin:/usr/bin"
+    };
+    std::env::split_paths(&path_var.unwrap_or_else(|| default.into()))
+        .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
+        .find(|path| {
+            std::fs::metadata(path)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+}
+
+/// git started by [PinnedFolder::spawn_git]: on Unix only its pid, which is also its group id. Nothing reaps it but
+/// [settle_git].
+#[cfg(unix)]
+struct GitChild(u32);
+
+#[cfg(unix)]
+impl GitChild {
+    fn id(&self) -> u32 {
+        self.0
+    }
+}
+
+#[cfg(not(unix))]
+type GitChild = std::process::Child;
+
 /// The running git and its helpers (one process group on Unix), and the claim on the destination. git is started with
-/// `std::process`, so nothing reaps it behind our back: its pid, which is also the group id, stays pinned until
+/// [PinnedFolder::spawn_git], so nothing reaps it behind our back: its pid, which is also the group id, stays pinned until
 /// [settle_git] has killed the group. Every attempt ends in [settle_git], on success, failure, timeout or (from
 /// `Drop`, on a detached thread) a cancelled clone, and the claim is released only after it.
 struct GitProcess {
-    child: Option<std::process::Child>,
+    child: Option<GitChild>,
     claim: std::sync::Arc<Claim>,
 }
 
@@ -773,7 +917,7 @@ fn wait_exited_unreaped(pid: i32) {
 /// with signal 0 (harmless whoever it reaches) shows when the last helper is gone. It fails closed: the wait (and so
 /// the claim) lasts until the group is gone, with a warning after [GROUP_EXIT_WARN]. Off Unix: kill git when aborting,
 /// then wait for it; its descendants are not tracked yet (Windows job objects come with the Windows checks, later).
-fn settle_git(child: std::process::Child, abort: bool) -> Option<std::process::ExitStatus> {
+fn settle_git(child: GitChild, abort: bool) -> Option<std::process::ExitStatus> {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -811,7 +955,6 @@ fn settle_git(child: std::process::Child, abort: bool) -> Option<std::process::E
             std::thread::sleep(pause);
             pause = (pause * 2).min(Duration::from_millis(200));
         }
-        drop(child);
         reaped.then(|| std::process::ExitStatus::from_raw(raw))
     }
     #[cfg(not(unix))]
@@ -826,10 +969,9 @@ fn settle_git(child: std::process::Child, abort: bool) -> Option<std::process::E
 
 /// Read git's stderr to its end, blocking: the redacted tail and the raw text (bounded) for the SSH check.
 fn read_stderr(
-    mut stderr: std::process::ChildStderr,
+    mut stderr: impl std::io::Read,
     callback: Option<std::sync::Arc<dyn Fn(GitCloneProgressLine) + Send + Sync>>,
 ) -> (Vec<String>, String) {
-    use std::io::Read;
     let mut tail = Vec::new();
     let mut all = String::new();
     let mut pending = Vec::new();
@@ -930,28 +1072,20 @@ async fn run_clone(
     // A previous attempt (the SSH try before the HTTPS retry) is fully stopped first.
     process.settle(true).await;
     let program = options.git.clone().unwrap_or_else(|| PathBuf::from("git"));
-    let mut command = std::process::Command::new(program);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     // git runs inside the pinned folder and clones into it as `.` (an existing empty folder, as v1 allows).
-    folder.enter(&mut command);
-    command
-        .args([
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            "protocol.fd.allow=never",
-        ])
-        .arg("clone")
-        .arg("--progress")
-        .arg("--")
-        .arg(&normalized)
-        .arg(".")
-        .envs(CLONE_ENV)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().map_err(|e| {
+    let args = [
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "protocol.fd.allow=never",
+        "clone",
+        "--progress",
+        "--",
+        &normalized,
+        ".",
+    ]
+    .map(std::ffi::OsStr::new);
+    let (child, stderr) = folder.spawn_git(&program, &args).map_err(|e| {
         let reason = if e.kind() == std::io::ErrorKind::NotFound {
             ProjectCloneFailureReason::GitUnavailable
         } else {
@@ -959,7 +1093,6 @@ async fn run_clone(
         };
         CloneError::new(format!("git could not start: {e}")).with_reason(reason)
     })?;
-    let stderr = child.stderr.take().expect("stderr is piped");
     process.child = Some(child);
     let callback = options.on_progress.clone();
     let reader = tokio::task::spawn_blocking(move || read_stderr(stderr, callback));
@@ -1622,6 +1755,103 @@ mod redaction_tests {
         assert_eq!(
             redact_remote_url("git@github.com:o/r.git"),
             "git@github.com:o/r.git"
+        );
+    }
+}
+#[cfg(all(test, unix))]
+mod spawn_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// git starts in the pinned folder even after its path was renamed and replaced, with the clone environment, its
+    /// own process group, /dev/null on stdin and stdout, and its stderr read back as the failure text (posix_spawn
+    /// with an fchdir action).
+    #[tokio::test]
+    async fn git_starts_in_the_pinned_folder_after_a_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("dest");
+        std::fs::create_dir(&destination).unwrap();
+        let (folder, _) = PinnedFolder::open(&destination).unwrap();
+        std::fs::rename(&destination, dir.path().join("moved")).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        let git = dir.path().join("fake-git");
+        let script = "#!/bin/sh\n[ -c /dev/fd/0 ] && [ -c /dev/fd/1 ] && n=null-stdio\n\
+            { echo \"$GIT_PROGRESS_DELAY $GIT_TERMINAL_PROMPT $LANGUAGE\"\necho $n\n\
+            [ \"$(ps -o pgid= -p $$ | tr -d ' ')\" = $$ ] && echo own-group\necho \"$@\"; } > report\n\
+            echo 'fatal: stub failure' >&2\nexit 1\n";
+        std::fs::write(&git, script).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // No deadline: the fake exits by itself (AGENTS.md rule for fake children and deadlines).
+        let options = CloneOptions {
+            timeout: None,
+            git: Some(git),
+            on_progress: None,
+        };
+        let claim = std::sync::Arc::new(Claim(u64::MAX));
+        let mut process = GitProcess { child: None, claim };
+        let failed = run_clone(
+            &folder,
+            "https://example.com/o/r.git",
+            &options,
+            &mut process,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failed.detail, "fatal: stub failure");
+        assert!(!destination.join("report").exists());
+        let report = std::fs::read_to_string(dir.path().join("moved/report")).unwrap();
+        assert_eq!(
+            report,
+            "0 0 C\nnull-stdio\nown-group\n-c protocol.ext.allow=never -c protocol.fd.allow=never clone \
+             --progress -- https://example.com/o/r.git .\n"
+        );
+        let missing = CloneOptions {
+            git: Some(dir.path().join("no-such-git")),
+            ..options
+        };
+        let error = run_clone(
+            &folder,
+            "https://example.com/o/r.git",
+            &missing,
+            &mut process,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.reason, ProjectCloneFailureReason::GitUnavailable);
+    }
+
+    /// A bare git found through a relative PATH entry is run by its absolute path, never relative to the pinned
+    /// folder posix_spawn changes into first.
+    #[test]
+    fn a_bare_git_on_a_relative_path_entry_resolves_from_the_host_cwd() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
+        let git = dir.path().join("git");
+        std::fs::write(
+            &git,
+            "#!/bin/sh
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = dir
+            .path()
+            .strip_prefix(&cwd)
+            .unwrap()
+            .as_os_str()
+            .to_owned();
+        let mut path_var = std::ffi::OsString::from("/nonexistent-dir:");
+        path_var.push(&relative);
+        assert_eq!(resolve_git(Path::new("git"), Some(path_var)).unwrap(), git);
+        let missing = resolve_git(Path::new("git"), Some("/nonexistent-dir".into()));
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let sh = resolve_git(Path::new("sh"), None).unwrap();
+        assert!(
+            sh == Path::new("/bin/sh") || sh == Path::new("/usr/bin/sh"),
+            "{}",
+            sh.display()
         );
     }
 }

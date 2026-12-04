@@ -48,6 +48,10 @@ const OBSERVED_CHECKS_MAX: usize = 2_000;
 const PARTIAL_LINE_MAX: usize = 4_096;
 #[cfg(unix)]
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
+/// How long a sandboxed script's launcher may take to exec the program (it reads the policy and
+/// applies the sandbox: milliseconds) before the start is reported as failed. It blocks the caller.
+#[cfg(unix)]
+const SANDBOX_LAUNCH_WAIT: Duration = Duration::from_secs(10);
 
 /// v1 `settleProjectScript` (`packages/shared/src/projectScripts.ts:123-125`).
 pub fn settle_project_script(scripts: &[ProjectScript]) -> Option<&ProjectScript> {
@@ -563,24 +567,49 @@ impl ProjectScripts {
 
         let mut plain_cmd;
         let cmd = if let Some(prepared) = sandboxed.as_mut() {
+            // Its stdin and stdout carry the policy and the launcher status; the program gets
+            // /dev/null on both (crate::sandbox::prepare_sandboxed_std_command).
             prepared.command_mut()
         } else {
             plain_cmd = tokio::process::Command::new(shell);
-            plain_cmd.arg("-c").arg(command).current_dir(&wt_path);
+            plain_cmd
+                .arg("-c")
+                .arg(command)
+                .current_dir(&wt_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
             for (k, v) in env_overrides {
                 plain_cmd.env(k, v);
             }
             &mut plain_cmd
         };
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+        cmd.stderr(Stdio::null()).kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
-        let child = cmd.spawn()?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut child = cmd.spawn()?;
+        #[cfg(unix)]
+        if let Some(launch) = sandboxed.take().map(|p| p.into_launch_status())
+            && let Err(reason) = launch.wait(SANDBOX_LAUNCH_WAIT)
+        {
+            if let Some(pid) = child.id() {
+                // SAFETY: signals the process group of our own unreaped child (process_group(0)).
+                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+            }
+            let exit = (0..50).find_map(|_| {
+                let status = child.try_wait().ok().flatten();
+                if status.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                status
+            });
+            tracing::warn!(script = %script_id, exit = ?exit, %reason, "sandboxed project script did not start");
+            return Err(std::io::Error::other(format!(
+                "the sandbox did not start the script: {reason}"
+            )));
+        }
         drop(sandboxed);
         let pid = child.id().ok_or_else(|| {
             std::io::Error::other("spawned script child exited before reporting a PID")
