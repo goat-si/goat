@@ -6,7 +6,6 @@ import type { DesktopSnapShotContext } from "../../../env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../desktop/snapShot.ts";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import { newId } from "../../../host/client.ts";
-import { webT } from "../../../i18n/index.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, retryAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
@@ -15,26 +14,26 @@ import { installTimelineHost } from "./timeline/hostItems";
 
 type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string; snapShotContext?: DesktopSnapShotContext };
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: DesktopSnapShotContext };
-/** unavailableReason: why attaching is off when the person can do nothing about it here (a thread on another machine). */
-export type ComposerUploads = { available: boolean; unavailableReason?: string | null; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
 
 /**
- * A thread on another machine (machine set) takes no attachments yet: uploads go to this host, which does not know the
- * remote thread (create_attachment_upload_url answers thread_not_found) and does not forward upload bytes to the peer
- * with send_input (crates/goat2-host-core/src/mcp/remote_dispatch.rs ui_thread_control). The composer says so up front.
+ * The thread an upload is minted for. A thread on another machine (machine set) is not on this host, so its files are
+ * minted as drafts here (as a new thread's are); when the message is sent, this host carries their bytes to the
+ * thread's machine before the send (crates/goat2-host-core/src/mcp/remote_attachments.rs), and the machine names its own
+ * copies in the message. An owner too old to take them refuses that send with its reason, and the files stay here.
  */
-export const remoteAttachmentsUnavailable = (machine: MachineRef) => webT("composer.attachments.remoteUnavailable", { machine: machine.name || machine.nodeId });
+const uploadTarget = (threadId: string | null, machine: MachineRef | null) =>
+  threadId && !machine ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {};
 
 export function useComposerAttachmentUploads({ threadId, machine = null }: { threadId: string | null; machine?: MachineRef | null | undefined }): ComposerUploads {
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
   const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
   const transport = client.uploadHttpBase !== null;
-  const unavailableReason = machine ? remoteAttachmentsUnavailable(machine) : null;
-  const available = connected && transport && allowed && unavailableReason === null;
+  const available = connected && transport && allowed;
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const entriesRef = useRef(entries);
   const owner = useRef({ client, threadId });
@@ -79,11 +78,11 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       else if (file.size === 0) entry.error = `'${name}' is empty or could not be read.`;
       else if (count >= ATTACHMENTS_PER_INPUT_MAX) entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
       else if (imageLike && imageBytes + file.size > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX) entry.error = "Images can total at most 80 MB per message.";
-      else if (!available) entry.error = unavailableReason ?? "Attachments are unavailable.";
+      else if (!available) entry.error = "Attachments are unavailable.";
       else {
         count++;
         if (imageLike) imageBytes += file.size;
-        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...(threadId ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {}) });
+        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...uploadTarget(threadId, machine) });
       }
       added.push(entry);
     }
@@ -93,7 +92,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
 
   const add = useCallback((files: File[]) => {
     appendFiles(files);
-  }, [threadId, available]);
+  }, [threadId, machine, available]);
 
   const addSnapShot = (result: SnapShotCaptureSuccess) => {
     const file = snapShotResultToFile(result);
@@ -115,7 +114,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
-      ...(threadId ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {}),
+      ...uploadTarget(threadId, machine),
     });
   };
   const clearSent = (sentAttachmentIds?: ReadonlyArray<string>) => {
@@ -153,5 +152,5 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
     seen.add(state.attachmentId);
     return [{ type: attachment.type, id: state.attachmentId, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }];
   });
-  return { available, unavailableReason, add, addSnapShot, remove, retry, clearSent, items, attachments, pending: items.some((item) => item.status === "uploading"), hasFailed: items.some((item) => item.status === "failed") };
+  return { available, add, addSnapShot, remove, retry, clearSent, items, attachments, pending: items.some((item) => item.status === "uploading"), hasFailed: items.some((item) => item.status === "failed") };
 }

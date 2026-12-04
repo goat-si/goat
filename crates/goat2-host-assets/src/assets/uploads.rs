@@ -42,6 +42,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{AssetService, thread_folder, valid_attachment_id};
 
+mod forward;
+pub use forward::{ForwardSource, KeyedUploads};
+
 /// v1 AttachmentUpload.ts:39.
 pub const UPLOAD_ROUTE_PREFIX: &str = "/api/attachments/upload";
 /// Uploads streaming at once on this host; more answer 503 with Retry-After.

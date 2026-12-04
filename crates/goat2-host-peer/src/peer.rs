@@ -39,7 +39,11 @@ pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
-pub const MESH_CAPABILITIES: [&str; 17] = [
+/// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
+/// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
+/// [MESH_CAP_UI_THREAD_CONTROL].
+pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
+pub const MESH_CAPABILITIES: [&str; 18] = [
     "cards",
     "host_status",
     "usage",
@@ -57,6 +61,7 @@ pub const MESH_CAPABILITIES: [&str; 17] = [
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_ATTACHMENTS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

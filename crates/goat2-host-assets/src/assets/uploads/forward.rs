@@ -1,0 +1,143 @@
+//! Attachments that cross to another machine of the mesh (a person's send to a thread there).
+//!
+//! The composer uploads a remote thread's files to this host as drafts (the thread is not here);
+//! [AttachmentUploads::forward_sources] reads them back for the transfer. On the owning machine
+//! the bytes arrive through the same [AttachmentUploads::put] as an HTTP upload, under an upload
+//! of the owner's thread, and [AttachmentUploads::stored_upload] tells a resend that they are
+//! already there.
+
+use std::path::PathBuf;
+
+use goat2_contracts::attachment_upload::AttachmentUploadRequest;
+use goat2_contracts::{ChatAttachment, ThreadId};
+
+use super::{AttachmentUploads, BLOB_DIR, ResolveError, draft_id, valid_blob_file};
+
+/// What a thread holds under one sender's keys ([AttachmentUploads::keyed_uploads]).
+#[derive(Debug, Clone, Default)]
+pub struct KeyedUploads {
+    /// A finished upload with the offered bytes: its id and attachment.
+    pub stored: Option<(String, ChatAttachment)>,
+    /// The key of an unfinished upload whose URL is still good past the asked time.
+    pub open_key: Option<String>,
+    /// Keys under the prefix so far (the next free number when keys are numbered from 0).
+    pub taken: usize,
+}
+
+/// One draft upload's bytes as a send to another machine reads them.
+#[derive(Debug, Clone)]
+pub struct ForwardSource {
+    /// The draft as this host recorded it (this host's id).
+    pub attachment: ChatAttachment,
+    /// What the draft was made for (name, type, MIME type, size).
+    pub request: AttachmentUploadRequest,
+    /// SHA-256 of the bytes, lower-case hex.
+    pub sha256: String,
+    /// The draft's blob file.
+    pub path: PathBuf,
+}
+
+impl AttachmentUploads {
+    /// A person's `send_input` for a thread on another machine: each attachment must be a free
+    /// draft upload of this host, finished, with its bytes, checked as `start_thread` checks
+    /// drafts (per-input limits, duplicate ids, fields as the PUT answered them). Nothing is marked
+    /// or bound: the draft stays this host's until its sweep, so a resend after an uncertain outcome
+    /// reads the same bytes again.
+    pub fn forward_sources(
+        &self,
+        sent: &[ChatAttachment],
+    ) -> Result<Vec<ForwardSource>, ResolveError> {
+        let resolved = self.resolve_for_send(None, sent, false, None)?;
+        let draft = draft_id();
+        let lock = self.thread_lock(&draft);
+        let _guard = lock.lock().expect("upload record");
+        let dir = self.thread_dir(&draft).ok_or(ResolveError::NotUploaded)?;
+        let record = Self::read_record(&dir).map_err(|_| ResolveError::Storage)?;
+        resolved
+            .attachments
+            .into_iter()
+            .map(|attachment| {
+                let upload = record
+                    .uploads
+                    .get(&attachment.id)
+                    .ok_or(ResolveError::NotUploaded)?;
+                // Bound or binding since the check above: another thread's now.
+                if upload.bound_to.is_some() || upload.binding.is_some() {
+                    return Err(ResolveError::OtherThread);
+                }
+                let sha256 = upload.sha256.clone().ok_or(ResolveError::NotUploaded)?;
+                let name = attachment
+                    .blob
+                    .as_ref()
+                    .and_then(|b| b.path.strip_prefix("blobs/"))
+                    .filter(|n| valid_blob_file(n))
+                    .ok_or(ResolveError::NotUploaded)?;
+                Ok(ForwardSource {
+                    path: dir.join(BLOB_DIR).join(name),
+                    request: upload.request.clone(),
+                    sha256,
+                    attachment,
+                })
+            })
+            .collect()
+    }
+
+    /// The finished upload `attachment_id` of `thread_id` (as `send_input` takes it) and the
+    /// SHA-256 of its bytes; None while it has no bytes, or once it was swept or discarded.
+    pub fn stored_upload(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+    ) -> Option<(ChatAttachment, String)> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let dir = self.thread_dir(thread_id)?;
+        let record = Self::read_record(&dir).ok()?;
+        let upload = record.uploads.get(attachment_id)?;
+        Some((upload.attachment(attachment_id)?, upload.sha256.clone()?))
+    }
+
+    /// The uploads of `thread_id` whose key starts with `prefix` (a sender's keys for one file): a
+    /// finished one holding bytes of digest `sha256`, else one still unfinished whose URL is good
+    /// after `open_after` (Unix ms), and how many keys there are.
+    pub fn keyed_uploads(
+        &self,
+        thread_id: &ThreadId,
+        prefix: &str,
+        sha256: &str,
+        open_after: u64,
+    ) -> KeyedUploads {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let mut out = KeyedUploads::default();
+        let Some(record) = self
+            .thread_dir(thread_id)
+            .and_then(|dir| Self::read_record(&dir).ok())
+        else {
+            return out;
+        };
+        for (id, upload) in &record.uploads {
+            if !upload.client_request_id.starts_with(prefix) {
+                continue;
+            }
+            out.taken += 1;
+            if upload.sha256.as_deref() == Some(sha256)
+                && let Some(attachment) = upload.attachment(id)
+            {
+                out.stored.get_or_insert((id.clone(), attachment));
+            } else if upload.blob.is_none()
+                && upload.swept_at.is_none()
+                && upload.discarded_at.is_none()
+                && upload.expires_at > open_after
+            {
+                out.open_key.get_or_insert(upload.client_request_id.clone());
+            }
+        }
+        out
+    }
+
+    /// Now on this service's clock, in Unix milliseconds (upload URLs expire on it).
+    pub fn now_ms(&self) -> u64 {
+        self.now()
+    }
+}

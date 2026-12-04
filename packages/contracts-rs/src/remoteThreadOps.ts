@@ -50,6 +50,9 @@ export const REMOTE_THREAD_OPS = {
   git_checkout_branch: OWNER, git_delete_branch: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
   // composer and run
+  // A frame naming a remote thread stays unsupported (this host does not have the thread). The composer never sends one:
+  // it mints a remote thread's files as drafts of this host (no threadId), and send_input (owner) carries their bytes to
+  // the thread's machine first (crates/goat2-host-core/src/mcp/remote_attachments.rs, ui_thread_control.attachments/1).
   create_attachment_upload_url: no("Attaching files to"), change_thread: no("Changing the model or mode of"),
   edit_queued: no("Editing queued messages of"), cancel_queued: no("Deleting queued messages of"),
   reorder_queued: no("Reordering queued messages of"), promote_to_steer: no("Steering a queued message of"),

@@ -72,6 +72,18 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("sends a message with attachments for a thread on another machine (drafts of this host; the host carries the bytes to the owner)", () => {
+    const { transport, client } = connected();
+    expect(remoteThreadOp("send_input")?.remote).toBe("owner");
+    const attachments = [{ type: "file" as const, id: "att_draft1", name: "Report.pdf", mimeType: "application/pdf", sizeBytes: 15 }];
+    void client.command({ type: "send_input", threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" }, text: "see attached", mode: "followup", attachments });
+    client.sendMessage({ threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } }, "from the composer", "followup", attachments);
+    const sends = transport.sent.filter((f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input");
+    expect(sends).toHaveLength(2);
+    for (const send of sends) expect(send).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, attachments });
+    client.close();
+  });
+
   it("never subscribes to preview frames of a thread on another machine (this host would stream its own desktop)", () => {
     const { transport, client } = connected();
     const stopRemote = client.subscribePreviewFrames({ threadId: "t-remote" }, () => {});

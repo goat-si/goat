@@ -214,16 +214,18 @@ describe("GOAT 2 command methods", () => {
     expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "This action is unavailable on a remote thread." });
   });
 
-  it("refuses a remote send with attachments before sending, saying why", async () => {
-    // The uploads live on the paired host; forwarding their ids would make the thread's machine refuse or drop them.
+  it("sends a remote message with its attachments to the paired host, naming the thread's machine", async () => {
+    // The attachments are draft uploads on the paired host, which carries their bytes to the thread's machine before the
+    // send (crates/goat2-host-core/src/mcp/remote_attachments.rs).
     const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const attachments = [{ type: "image" as const, id: ChatAttachmentId.make("att_img"), name: "shot.png", mimeType: "image/png", sizeBytes: 128 }];
     const result = await run(scoped((host, wire) => Effect.gen(function* () {
-      const attachments = [{ type: "image" as const, id: ChatAttachmentId.make("att_img"), name: "shot.png", mimeType: "image/png", sizeBytes: 128 }];
-      const refused = yield* Effect.flip(dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send-file"), attachments })));
-      return { sent: host.sent, refused };
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send-file"), attachments }));
+      return { sent: host.sent };
     })));
-    expect(result.sent).toEqual([]);
-    expect(result.refused).toMatchObject({ detail: "unsupported", message: "Attachments can't be sent to a thread on another machine yet. Send the message without them." });
+    expect(result.sent).toMatchObject([
+      { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" }, attachments: [{ type: "image", id: "att_img", name: "shot.png", mimeType: "image/png", sizeBytes: 128 }] },
+    ]);
   });
 
   it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {

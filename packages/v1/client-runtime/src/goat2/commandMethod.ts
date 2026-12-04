@@ -834,9 +834,6 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
   return dispatchError(input, error instanceof Goat2WireError ? error.message : String(error), undefined, error);
 }
 
-export const REMOTE_ATTACHMENTS_UNAVAILABLE =
-  "Attachments can't be sent to a thread on another machine yet. Send the message without them.";
-
 export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
@@ -890,11 +887,8 @@ export function dispatchGoat2Command(
     if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
-    // Uploads live on the paired host and send_input forwards only their ids, which the thread's machine does not have
-    // (crates/goat2-host-core/src/mcp/remote_dispatch.rs ui_thread_control): refuse here so the files stay in the draft.
-    if (input.type === "message.dispatch" && input.attachments.length > 0) {
-      return Effect.fail(dispatchError(input, REMOTE_ATTACHMENTS_UNAVAILABLE, "unsupported"));
-    }
+    // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send
+    // (crates/goat2-host-core/src/mcp/remote_attachments.rs). An owner without that refuses with its reason.
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
         // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).

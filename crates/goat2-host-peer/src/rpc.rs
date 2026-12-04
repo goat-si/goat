@@ -69,6 +69,29 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
+    /// the receiver makes (or finds) its own upload for these bytes and answers
+    /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
+    UiAttachmentOffer {
+        thread_id: ThreadId,
+        /// The sender's id for these bytes (its draft upload). The receiver keys its upload by it
+        /// and the Pen-proved peer, so a resend of the same bytes finds the same upload.
+        source_id: String,
+        attachment: UiAttachmentMeta,
+        /// SHA-256 of the bytes (lower-case hex), checked by the receiver once they are stored.
+        sha256: String,
+    },
+    /// The next bytes of an offered attachment, in order, at most [REMOTE_ATTACHMENT_CHUNK_BYTES]
+    /// each. The sender waits for each answer before the next chunk. The answer to the `last`
+    /// chunk is [UiAttachmentStored].
+    UiAttachmentChunk {
+        thread_id: ThreadId,
+        attachment_id: String,
+        offset: u64,
+        /// Base64 (standard alphabet, padded).
+        data: String,
+        last: bool,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -223,6 +246,43 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
 
 fn default_true() -> bool {
     true
+}
+
+/// Raw bytes in one [PeerRpcBody::UiAttachmentChunk] (1 MiB; about 1.4 MB as base64, well under
+/// the 8 MiB frame cap).
+pub const REMOTE_ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// What an offered attachment is, as the sender's upload recorded it. Checked by the receiver
+/// against its own limits (a size or type it does not take is refused before any bytes move).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachmentMeta {
+    /// `image` or `file`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+/// The answer to [PeerRpcBody::UiAttachmentOffer]: the receiver's attachment id, and the
+/// attachment itself when the receiver already has these bytes (nothing more to send).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachmentOffered {
+    pub attachment_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<goat2_contracts::ChatAttachment>,
+}
+
+/// The answer to a [PeerRpcBody::UiAttachmentChunk]: bytes received so far and, after the last
+/// chunk, the stored attachment as the receiver's `send_input` takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachmentStored {
+    pub received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<goat2_contracts::ChatAttachment>,
 }
 
 /// Structured error returned inside a `PeerRpcResponse`.
@@ -390,5 +450,32 @@ mod tests {
             invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
             assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn attachment_offer_and_chunk_wire_is_closed() {
+        let offer = json!({"reqId":"r", "body":{"op":"ui_attachment_offer", "threadId":"t", "sourceId":"att_1",
+            "attachment":{"type":"file", "name":"Report.pdf", "mimeType":"application/pdf", "sizeBytes": 3},
+            "sha256":"ab"}});
+        let parsed = serde_json::from_value::<PeerRpcRequest>(offer.clone()).unwrap();
+        assert!(matches!(
+            &parsed.body,
+            PeerRpcBody::UiAttachmentOffer { attachment, .. } if attachment.size_bytes == 3 && attachment.kind == "file"
+        ));
+        // What the sender writes is what the owner reads.
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), offer);
+        let mut extra = offer.clone();
+        extra["body"]["attachment"]["path"] = json!("/etc/passwd");
+        assert!(serde_json::from_value::<PeerRpcRequest>(extra).is_err());
+        let mut extra = offer;
+        extra["body"]["machine"] = json!({"nodeId":"x", "name":"x"});
+        assert!(serde_json::from_value::<PeerRpcRequest>(extra).is_err());
+        let chunk = json!({"reqId":"r", "body":{"op":"ui_attachment_chunk", "threadId":"t", "attachmentId":"att_2",
+            "offset": 0, "data":"YWJj", "last": true}});
+        let parsed = serde_json::from_value::<PeerRpcRequest>(chunk.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), chunk);
+        let mut missing = chunk;
+        missing["body"].as_object_mut().unwrap().remove("last");
+        assert!(serde_json::from_value::<PeerRpcRequest>(missing).is_err());
     }
 }

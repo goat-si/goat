@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // What a person sees in the composer of a thread that runs on another machine (owner report 2026-12-04): the model chip
 // shows that machine's model and tier (never this machine's catalog) and is read-only with the reason; the attach button
-// says why it cannot attach instead of failing an upload this host cannot take.
+// uploads to this machine as a draft, and the send carries it to the thread's machine (the host forwards the bytes).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -69,6 +69,7 @@ afterEach(() => {
 
 class ScriptedTransport implements Transport {
   state: ConnectionState = "open";
+  uploadHttpBase: string | null = null;
   sent: ClientFrame[] = [];
   private frameCbs = new Set<(f: HostFrame) => void>();
   send(frame: ClientFrame) { this.sent.push(frame); }
@@ -87,8 +88,9 @@ function remoteCard(): ThreadCard {
   } as ThreadCard;
 }
 
-async function mountRemoteThread() {
+async function mountRemoteThread(setup: { uploadHttpBase?: string } = {}) {
   const transport = new ScriptedTransport();
+  if (setup.uploadHttpBase) transport.uploadHttpBase = setup.uploadHttpBase;
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const port = hostProviderPort(client);
   const host = document.createElement("div");
@@ -128,15 +130,63 @@ it("a remote thread's model chip shows its own machine's model and effort, no Fa
   expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
 });
 
-it("a remote thread's attach button says why it cannot attach and uploads nothing", async () => {
-  const { host, transport } = await mountRemoteThread();
-  const attach = host.querySelector<HTMLElement>("[data-attach-unavailable]");
-  expect(attach?.title).toBe("Attachments can't be sent to a thread on jun's MacBook Pro yet.");
-  act(() => attach?.querySelector("button")?.click());
-  expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ type: "error", title: "Attachments can't be sent to a thread on jun's MacBook Pro yet." }));
-  expect(transport.sent.some((f) => f.type === "create_attachment_upload_url")).toBe(false);
-});
+/** The upload POST of the attachment queue (XMLHttpRequest): every body is taken (200). */
+class AcceptingXhr {
+  static posted: string[] = [];
+  status = 0;
+  timeout = 0;
+  upload = { addEventListener: () => {} };
+  private listeners = new Map<string, () => void>();
+  private url = "";
+  open(_method: string, url: string) { this.url = url; }
+  setRequestHeader() {}
+  addEventListener(type: string, cb: () => void) { this.listeners.set(type, cb); }
+  send() { AcceptingXhr.posted.push(this.url); this.status = 200; queueMicrotask(() => this.listeners.get("load")?.()); }
+  abort() { this.listeners.get("abort")?.(); }
+}
 
+it("a remote thread's attach button uploads the file to this machine as a draft and the send names it for the thread's machine", async () => {
+  vi.stubGlobal("XMLHttpRequest", AcceptingXhr);
+  try {
+    const { host, transport } = await mountRemoteThread({ uploadHttpBase: "http://paired.test" });
+    // The outbox sends once this host's cards are caught up.
+    const cards = transport.sent.find((f) => f.type === "subscribe_cards") as (ClientFrame & { subId: string }) | undefined;
+    act(() => transport.emit({ type: "cards_caught_up", subId: cards!.subId, cursor: { epoch: "e1", cardSeq: 2 } } as unknown as HostFrame));
+    expect(host.querySelector("[data-attach-unavailable]")).toBeNull();
+    const fileInput = host.querySelector<HTMLInputElement>('[data-composer-attach="true"] input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    expect(fileInput?.closest("[inert]")).toBeNull();
+    const file = new File(["%PDF-1.7 remote"], "Report.pdf", { type: "application/pdf" });
+    Object.defineProperty(fileInput!, "files", { value: [file], configurable: true });
+    await act(async () => { fileInput!.dispatchEvent(new Event("change", { bubbles: true })); await Promise.resolve(); });
+    // The thread is not on this machine: the upload is a draft of this host (no threadId), never refused up front.
+    const create = await vi.waitFor(() => {
+      const frame = transport.sent.find((f) => f.type === "create_attachment_upload_url") as (ClientFrame & { reqId: string; threadId?: string }) | undefined;
+      if (!frame) throw new Error("no upload yet");
+      return frame;
+    });
+    expect(create.threadId).toBeUndefined();
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: create.reqId, ok: true, value: { attachmentUpload: { attachmentId: "att_draft1", relativeUrl: "/api/attachments/upload/.draft.att_draft1.tok", expiresAt: Date.now() + 600_000 } } } as unknown as HostFrame);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => { if (!AcceptingXhr.posted.includes("http://paired.test/api/attachments/upload/.draft.att_draft1.tok")) throw new Error("not posted"); });
+    const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const send = await vi.waitFor(async () => {
+      await act(async () => { textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      const frame = transport.sent.find((f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input");
+      if (!frame) throw new Error("not sent yet");
+      return frame;
+    });
+    expect(send.threadId).toBe("t-remote");
+    expect(send.machine).toEqual(MACHINE);
+    expect(send.attachments).toEqual([{ type: "file", id: "att_draft1", name: "Report.pdf", mimeType: "application/pdf", sizeBytes: file.size }]);
+    expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+  } finally {
+    vi.unstubAllGlobals();
+    AcceptingXhr.posted = [];
+  }
+});
 
 it("a remote thread's runtime mode shows its mode and cannot be changed from here (change_thread is not forwarded)", async () => {
   const { host, transport } = await mountRemoteThread();

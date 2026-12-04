@@ -49,9 +49,9 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
-    Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
+    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
@@ -357,6 +357,8 @@ pub struct RemoteDispatchService {
     dialer: Mutex<Option<Arc<dyn PeerDialer>>>,
     rpc_timeout: Mutex<Duration>,
     state: Mutex<DispatchState>,
+    /// A person's attachments arriving from another machine for this host's threads.
+    attachments: crate::mcp::remote_attachments::Receiver,
 }
 
 impl RemoteDispatchService {
@@ -476,7 +478,18 @@ impl RemoteDispatchService {
                 local_run_wait_delivered: HashMap::new(),
                 local_run_wait_resolvers: HashMap::new(),
             }),
+            attachments: Default::default(),
         })
+    }
+
+    /// The receiving side of a person's attachments sent from another machine.
+    pub fn attachment_receiver(&self) -> &crate::mcp::remote_attachments::Receiver {
+        &self.attachments
+    }
+
+    /// The peer RPC round-trip timeout.
+    pub(crate) fn rpc_timeout(&self) -> Duration {
+        self.timeout()
     }
 
     /// Replace the peer dialer (used by tests to inject an in-process/loopback WS dialer).
@@ -756,7 +769,7 @@ impl Drop for RemoteDispatchService {
 // ------------------------------------------------------------------ Peer RPC client transport
 
 /// An authenticated, handshaked `/mesh/rpc` client socket bound to a single overall deadline.
-struct PeerRpcClient {
+pub(crate) struct PeerRpcClient {
     socket: WebSocketStream<PeerIo>,
     peer_node_id: String,
     peer_device_id: String,
@@ -770,6 +783,7 @@ struct PeerRpcClient {
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
     supports_ui_mark_read: bool,
+    supports_ui_attachments: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -908,6 +922,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_MARK_READ);
+    let supports_ui_attachments = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_ATTACHMENTS);
 
     Ok(PeerRpcClient {
         socket,
@@ -927,16 +946,19 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_thread_control,
         supports_ui_remote_panels,
         supports_ui_mark_read,
+        supports_ui_attachments,
         deadline,
     })
 }
 
-/// Phase 2 (send + wait): send one `PeerRpcBody` on an already-handshaked `PeerRpcClient` under its
-/// single overall deadline. Post-send failures return `host_unavailable` (uncertain outcome).
-async fn send_peer_rpc(
-    mut client: PeerRpcClient,
+/// One request and its answer on an open `PeerRpcClient` by `deadline` (the stream stays open, so
+/// a caller can send several in a row). Post-send failures return `host_unavailable` (uncertain
+/// outcome).
+pub(crate) async fn rpc_round_trip(
+    client: &mut PeerRpcClient,
     body: PeerRpcBody,
-) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
+    deadline: tokio::time::Instant,
+) -> Result<PeerRpcResponse, SurfaceResult> {
     let req_id = new_id("rpc");
     let frame = PeerRpcRequest {
         req_id: req_id.clone(),
@@ -958,9 +980,7 @@ async fn send_peer_rpc(
             false,
         ));
     }
-    let peer_name = client.peer_name;
-    let peer_node_id = client.peer_node_id;
-    let deadline = client.deadline;
+    let peer_name = client.peer_name.clone();
 
     tokio::time::timeout_at(deadline, client.socket.send(Message::Text(text.into())))
         .await
@@ -1041,10 +1061,22 @@ async fn send_peer_rpc(
             }
         }
     };
+    Ok(response)
+}
+
+/// Phase 2 (send + wait): send one `PeerRpcBody` on an already-handshaked `PeerRpcClient` under its
+/// single overall deadline, then close the stream. Post-send failures return `host_unavailable`
+/// (uncertain outcome).
+async fn send_peer_rpc(
+    mut client: PeerRpcClient,
+    body: PeerRpcBody,
+) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
+    let deadline = client.deadline;
+    let response = rpc_round_trip(&mut client, body, deadline).await?;
     // Bounded close so a stalled peer can never hang post-response teardown.
     let close_at = (tokio::time::Instant::now() + Duration::from_millis(500)).min(deadline);
     let _ = tokio::time::timeout_at(close_at, client.socket.close(None)).await;
-    Ok((response, peer_node_id, peer_name))
+    Ok((response, client.peer_node_id, client.peer_name))
 }
 
 async fn call_peer_rpc(
@@ -3774,6 +3806,53 @@ pub async fn handle_peer_rpc_with_access(
             }
         }
         PeerRpcBody::UiStartThread { request } => handle_ui_start(host, peer, request).await,
+        PeerRpcBody::UiAttachmentOffer {
+            thread_id,
+            source_id,
+            attachment,
+            sha256,
+        } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to control threads on this machine",
+                    false,
+                );
+            }
+            crate::mcp::remote_attachments::offer(
+                host, peer, thread_id, source_id, attachment, sha256,
+            )
+            .await
+        }
+        PeerRpcBody::UiAttachmentChunk {
+            thread_id,
+            attachment_id,
+            offset,
+            data,
+            last,
+        } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to control threads on this machine",
+                    false,
+                );
+            }
+            crate::mcp::remote_attachments::chunk(
+                host,
+                peer,
+                thread_id,
+                attachment_id,
+                offset,
+                data,
+                last,
+            )
+            .await
+        }
         PeerRpcBody::UiThreadControl { frame } => {
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
@@ -4168,7 +4247,7 @@ pub(crate) async fn ui_thread_control(
         },
         _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
     };
-    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
         .await
         .map_err(|result| {
             let mut error = surface_error(result);
@@ -4193,8 +4272,46 @@ pub(crate) async fn ui_thread_control(
         });
     }
     match &mut frame {
-        goat2_contracts::ClientFrame::SendInput { machine, .. }
-        | goat2_contracts::ClientFrame::StopThread { machine, .. }
+        goat2_contracts::ClientFrame::SendInput {
+            machine: target,
+            thread_id,
+            attachments,
+            ..
+        } => {
+            *target = None;
+            // The person's files are this host's draft uploads: the thread's machine gets the
+            // bytes first, on this stream, and the message names its own uploads.
+            if let Some(list) = attachments.as_mut().filter(|l| !l.is_empty()) {
+                if !client.supports_ui_attachments {
+                    return Err(goat2_contracts::CommandError {
+                        code: ErrorCode::FailedPrecondition,
+                        reason: "remote_outdated".into(),
+                        message: format!(
+                            "Update {} to send attachments to its threads. Send the message without them, or update that machine first.",
+                            if machine.name.trim().is_empty() {
+                                &machine.node_id
+                            } else {
+                                &machine.name
+                            }
+                        ),
+                        retryable: false,
+                        details: None,
+                    });
+                }
+                *list = Box::pin(crate::mcp::remote_attachments::forward(
+                    host,
+                    &mut client,
+                    machine,
+                    thread_id,
+                    std::mem::take(list),
+                ))
+                .await?;
+                // The transfer had its own deadlines; the message gets a full one of its own.
+                client.deadline =
+                    tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
+            }
+        }
+        goat2_contracts::ClientFrame::StopThread { machine, .. }
         | goat2_contracts::ClientFrame::ResolveRequest { machine, .. } => *machine = None,
         goat2_contracts::ClientFrame::MarkRead { machine, .. } => {
             // An older peer would refuse the frame shape; say so instead of an opaque refusal.
