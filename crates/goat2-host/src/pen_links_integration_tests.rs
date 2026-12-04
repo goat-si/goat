@@ -2180,7 +2180,29 @@ async fn concurrent_open_machine_and_set_machine_interest_over_real_transport_ne
         r4.unwrap().unwrap();
 
         assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
-        assert!(fx.remote_links.is_connected(REMOTE_DEVICE_ID));
+        // open_machine observes the peer connection before the card-link task records its own
+        // connected state. Wait for that separate milestone without allowing the link to vanish.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let links = fx.remote_links.stats();
+            let matching: Vec<_> = links
+                .iter()
+                .filter(|(machine, _)| machine.node_id == REMOTE_DEVICE_ID)
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "round {round}: expected exactly one card link"
+            );
+            if matching[0].1.connected {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "round {round}: card link did not connect"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     fx.pen_links.stop();
