@@ -142,6 +142,12 @@ pub struct WorkEntry {
     /// to it ([super::watchdog]).
     #[serde(default)]
     pub run: Option<RunWatch>,
+    /// The newest card version of the worker seen (only a newer one is progress).
+    #[serde(default)]
+    pub last_card_seq: u64,
+    /// Launcher log lines up to this seq were already searched for this run's report.
+    #[serde(default)]
+    pub report_checked_seq: u64,
 }
 
 /// The run a worker's report must belong to.
@@ -267,7 +273,20 @@ pub struct WorkLedger {
     /// never queued twice.
     #[serde(default)]
     pub sent: Vec<String>,
+    /// Every card up to this `cardSeq` was seen by the supervisor (None: never ran).
+    #[serde(default)]
+    pub card_cursor: Option<u64>,
+    /// When `card_cursor` last moved.
+    #[serde(default)]
+    pub card_cursor_at_ms: Option<i64>,
+    /// Run ends already handled (`<thread>:<runId>`, at most [RUN_ENDS_MAX]), so a run end is
+    /// never handled twice when the supervisor catches up after a lag or a restart.
+    #[serde(default)]
+    pub ended_runs: Vec<String>,
 }
+
+/// Run ends remembered ([WorkLedger::ended_runs]).
+pub const RUN_ENDS_MAX: usize = 500;
 
 /// The ledger's key for a piece of work: trimmed, lower case, inner whitespace collapsed, at
 /// most [WORK_KEY_MAX_CHARS] characters.
@@ -453,6 +472,8 @@ impl WorkLedger {
             silent_alerted: false,
             asks: BTreeMap::new(),
             run: None,
+            last_card_seq: 0,
+            report_checked_seq: 0,
         });
         if start {
             Admission::Start { work_key: key }
@@ -581,6 +602,8 @@ impl WorkLedger {
             silent_alerted: false,
             asks: BTreeMap::new(),
             run: None,
+            last_card_seq: 0,
+            report_checked_seq: 0,
         });
         match stopped {
             Some(until_ms) => Observed::StoppedAgain { until_ms },
@@ -605,6 +628,93 @@ impl WorkLedger {
         }
         e.run = Some(run);
         true
+    }
+
+    /// A card version of a tracked worker: true when it is newer than the last one seen.
+    pub fn note_card(&mut self, thread: &ThreadId, card_seq: u64) -> bool {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.thread_id.as_ref() == Some(thread))
+        else {
+            return false;
+        };
+        if card_seq <= e.last_card_seq {
+            return false;
+        }
+        e.last_card_seq = card_seq;
+        true
+    }
+
+    /// The supervisor saw every card up to `card_seq` at `now_ms`.
+    pub fn advance_cursor(&mut self, card_seq: u64, now_ms: i64) -> bool {
+        if self.card_cursor.is_some_and(|c| c >= card_seq) {
+            return false;
+        }
+        self.card_cursor = Some(card_seq);
+        self.card_cursor_at_ms = Some(now_ms);
+        true
+    }
+
+    pub fn run_end_seen(&self, thread: &ThreadId, run_id: &str) -> bool {
+        let key = format!("{thread}:{run_id}");
+        self.ended_runs.iter().any(|k| k == &key)
+    }
+
+    pub fn remember_run_end(&mut self, thread: &ThreadId, run_id: &str) {
+        if self.run_end_seen(thread, run_id) {
+            return;
+        }
+        self.ended_runs.push(format!("{thread}:{run_id}"));
+        let over = self.ended_runs.len().saturating_sub(RUN_ENDS_MAX);
+        self.ended_runs.drain(..over);
+    }
+
+    /// A worker run that started and ended while the supervisor was not looking (stream lag)
+    /// and whose report is missing: tracked as ended, so the silent-death grace applies.
+    pub fn record_ended(
+        &mut self,
+        bot: &BotId,
+        work_key: &str,
+        thread: &ThreadId,
+        run: RunWatch,
+        ended_at_ms: i64,
+    ) {
+        if self.entry_for_thread(thread).is_some() {
+            return;
+        }
+        let seq = self.next_seq();
+        self.entries.push(WorkEntry {
+            seq,
+            work_key: normalize_work_key(work_key),
+            bot_id: bot.clone(),
+            thread_id: Some(thread.clone()),
+            target_machine: None,
+            origin: WorkOrigin::Bot,
+            task: String::new(),
+            notes: Vec::new(),
+            state: WorkState::Ended,
+            requested_at_ms: ended_at_ms,
+            started_at_ms: run.started_at_ms,
+            last_progress_at_ms: ended_at_ms,
+            ended_at_ms: Some(ended_at_ms),
+            stall_alerted: false,
+            silent_alerted: false,
+            asks: BTreeMap::new(),
+            run: Some(run),
+            last_card_seq: 0,
+            report_checked_seq: 0,
+        });
+    }
+
+    pub fn set_report_checked(&mut self, thread: &ThreadId, seq: u64) {
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.thread_id.as_ref() == Some(thread))
+        {
+            e.report_checked_seq = e.report_checked_seq.max(seq);
+        }
     }
 
     /// The worker made progress: resets its stall clock and its stall alert.
@@ -771,7 +881,7 @@ pub fn path(host: &Host) -> PathBuf {
 
 /// Run `f` on the host's ledger (loaded on first use). A ledger file that cannot be read is
 /// kept aside as `bot-work-ledger.json.bad` and the ledger starts empty.
-pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
+fn book(host: &Host) -> std::sync::MutexGuard<'_, Book> {
     let mut book = host.inner.bot.work.lock().expect("work ledger");
     if !book.loaded {
         book.loaded = true;
@@ -784,7 +894,11 @@ pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
             }
         }
     }
-    f(&mut book.ledger)
+    book
+}
+
+pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
+    f(&mut book(host).ledger)
 }
 
 /// Write the host's ledger now.
@@ -799,10 +913,16 @@ pub fn save(host: &Host) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Change the ledger and write it at once (decisions must survive a restart).
+/// Change the ledger and write it at once (decisions must survive a restart). All or nothing:
+/// the change is made on a copy, and the copy replaces the ledger only once it is on disk, so a
+/// failed write leaves no decision behind (no lane reserved for a request that got an error).
 pub fn change<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> std::io::Result<T> {
-    let out = with(host, f);
-    save(host)?;
+    let mut book = book(host);
+    let mut next = book.ledger.clone();
+    let out = f(&mut next);
+    next.save(&path(host))?;
+    book.ledger = next;
+    book.dirty = false;
     Ok(out)
 }
 
