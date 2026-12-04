@@ -1206,6 +1206,8 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".cache/goat2/scratch/pc");
         std::fs::create_dir_all(&root).unwrap();
+        // The child reports getcwd(), which resolves symlinks (~/.cache/goat2 may link to another volume).
+        let root = std::fs::canonicalize(root).unwrap();
         let scratch = Scratch(root.join(format!("claude-workspace-{}", util::uuid())));
         std::fs::create_dir(&scratch.0).unwrap();
         let fake = scratch.0.join("fake-claude");
