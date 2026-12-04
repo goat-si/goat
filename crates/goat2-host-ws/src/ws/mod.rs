@@ -709,6 +709,80 @@ impl Tx {
 /// patches at once); more are refused with busy.
 const VCS_READS_IN_FLIGHT: usize = 4;
 
+/// Maximum lifecycle `git_action_progress` frames emitted per `git_run_action`.
+pub(crate) const MAX_GIT_ACTION_LIFECYCLE_EVENTS: usize = 256;
+/// Maximum `hook_output` frames emitted per `git_run_action`.
+pub(crate) const MAX_GIT_ACTION_OUTPUT_FRAMES: usize = 4_096;
+
+/// Sends a serialized `git_action_progress` frame only when the connection queue stays under cap:
+/// high-rate `hook_output` lines yield at half `tx.cap` (leaving headroom for lifecycle frames and
+/// `command_result`), while lifecycle frames yield at `tx.cap`. Never grows `tx` unboundedly on a
+/// noisy hook or stalled client.
+pub(in crate::ws) fn try_send_bounded_git_progress_text(
+    tx: &Tx,
+    text: String,
+    is_hook_output: bool,
+) -> bool {
+    if tx.inner.is_closed() || text.len() > limits::HOST_FRAME_MAX_BYTES {
+        return false;
+    }
+    let limit = if is_hook_output { tx.cap / 2 } else { tx.cap };
+    let queued = tx.queued.load(Ordering::SeqCst);
+    if queued.saturating_add(text.len()) > limit {
+        return false;
+    }
+    enqueue(tx, Outgoing::text(text));
+    true
+}
+
+/// Builds a bounded [`crate::forge::git_actions::progress::GitActionProgressSink`] for one
+/// `git_run_action` call on either the local UI WS or a peer `/mesh/panel_stream` connection.
+pub(in crate::ws) fn make_bounded_git_progress_sink(
+    tx: Tx,
+    req_id: String,
+    cwd: String,
+    action: goat2_contracts::GitStackedAction,
+    machine: Option<goat2_contracts::MachineRef>,
+) -> crate::forge::git_actions::progress::GitActionProgressSink {
+    let lifecycle_count = Arc::new(AtomicUsize::new(0));
+    let output_count = Arc::new(AtomicUsize::new(0));
+    Arc::new(move |event| {
+        if tx.inner.is_closed() {
+            return;
+        }
+        let is_hook_output = matches!(
+            event,
+            goat2_contracts::GitActionProgressEvent::HookOutput { .. }
+        );
+        let counter = if is_hook_output {
+            &output_count
+        } else {
+            &lifecycle_count
+        };
+        let max_count = if is_hook_output {
+            MAX_GIT_ACTION_OUTPUT_FRAMES
+        } else {
+            MAX_GIT_ACTION_LIFECYCLE_EVENTS
+        };
+        if counter.load(Ordering::Relaxed) >= max_count {
+            return;
+        }
+        let frame = HostFrame::GitActionProgress {
+            machine: machine.clone(),
+            req_id: req_id.clone(),
+            cwd: cwd.clone(),
+            action,
+            event,
+        };
+        let Ok(text) = serde_json::to_string(&frame) else {
+            return;
+        };
+        if try_send_bounded_git_progress_text(&tx, text, is_hook_output) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    })
+}
+
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
         // Never the frame content (it can hold sign-in links): only that it was dropped.
@@ -1231,24 +1305,15 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
                             let git_progress: Option<crate::forge::git_actions::progress::GitActionProgressSink> =
                                 match &frame {
-                                    ClientFrame::GitRunAction { cwd, action, .. } => {
-                                        let tx = tx.clone();
-                                        let req_id = req_id.clone();
-                                        let cwd = cwd.as_str().to_owned();
-                                        let action = *action;
-                                        Some(Arc::new(move |event| {
-                                            send(
-                                                &tx,
-                                                HostFrame::GitActionProgress {
-                                                    machine: None,
-                                                    req_id: req_id.clone(),
-                                                    cwd: cwd.clone(),
-                                                    action,
-                                                    event,
-                                                },
-                                            );
-                                        }))
-                                    }
+                                    ClientFrame::GitRunAction { cwd, action, .. } => Some(
+                                        make_bounded_git_progress_sink(
+                                            tx.clone(),
+                                            req_id.clone(),
+                                            cwd.as_str().to_owned(),
+                                            *action,
+                                            None,
+                                        ),
+                                    ),
                                     _ => None,
                                 };
                             let conn_alive = conn_alive.clone();
@@ -12794,6 +12859,66 @@ mod tests {
             goat2_contracts::PreviewFrameEvent::Unavailable {
                 reason: goat2_contracts::PreviewFrameNoPicture::Private,
             }
+        );
+    }
+
+    #[test]
+    fn bounded_git_progress_sink_caps_memory_for_noisy_hook_on_stalled_client() {
+        let cap = 4_096usize;
+        let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let tx = Tx::new(raw_tx, cap);
+        let sink = make_bounded_git_progress_sink(
+            tx.clone(),
+            "req-noisy".to_owned(),
+            "/repo".to_owned(),
+            goat2_contracts::GitStackedAction::Commit,
+            None,
+        );
+
+        // Simulate a noisy hook emitting 5,000 output lines to a completely stalled client.
+        sink(goat2_contracts::GitActionProgressEvent::HookStarted {
+            hook_name: "pre-commit".to_owned(),
+        });
+        for i in 0..5_000 {
+            sink(goat2_contracts::GitActionProgressEvent::HookOutput {
+                hook_name: Some("pre-commit".to_owned()),
+                stream: goat2_contracts::GitActionProgressStream::Stderr,
+                text: format!("noisy line {i:05} {}", "x".repeat(120)),
+            });
+        }
+        // HookOutput must never grow the queue past half the cap.
+        let queued_after_flood = tx.queued.load(Ordering::SeqCst);
+        assert!(
+            queued_after_flood <= cap / 2,
+            "HookOutput exceeded half queue cap: {queued_after_flood} > {}",
+            cap / 2
+        );
+
+        // Lifecycle frames still fit in the reserved upper half of `tx.cap`.
+        sink(goat2_contracts::GitActionProgressEvent::HookFinished {
+            hook_name: "pre-commit".to_owned(),
+            exit_code: Some(0),
+            duration_ms: Some(12),
+        });
+        assert!(tx.queued.load(Ordering::SeqCst) <= cap);
+
+        let mut saw_started = false;
+        let mut saw_finished = false;
+        let mut output_frames = 0usize;
+        while let Ok(frame) = rx.try_recv() {
+            let v: serde_json::Value = serde_json::from_str(&frame.into_text()).unwrap();
+            match v["event"]["kind"].as_str() {
+                Some("hook_started") => saw_started = true,
+                Some("hook_finished") => saw_finished = true,
+                Some("hook_output") => output_frames += 1,
+                _ => {}
+            }
+        }
+        assert!(saw_started, "hook_started must be delivered");
+        assert!(saw_finished, "hook_finished must survive hook_output flood");
+        assert!(
+            output_frames > 0 && output_frames < 50,
+            "got {output_frames}"
         );
     }
 }

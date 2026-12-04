@@ -1,6 +1,9 @@
 //! Git `GIT_TRACE2_EVENT` monitor for live hook start/finish detection during commit & push.
 //!
 //! Ported from GOAT 1 `apps/server/src/vcs/gitTrace2Monitor.ts:45-212` @ `9a305e95e5b`.
+//! All trace2 reads and event deliveries are serialized under one `Mutex<Trace2State>` (matching
+//! v1's `deltaMutex` semaphore) with an explicit `finished` flag so background polling,
+//! synchronous stream flushes, and finalization can never reorder events or emit after completion.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -29,6 +32,7 @@ struct Trace2State {
     remainder: Vec<u8>,
     active_hooks: HashMap<String, ActiveHook>,
     hook_stack: Vec<String>,
+    finished: bool,
 }
 
 /// Watches a scoped `GIT_TRACE2_EVENT` JSONL file and emits `hook_started` / `hook_finished`.
@@ -56,6 +60,7 @@ impl Trace2HookMonitor {
             remainder: Vec::new(),
             active_hooks: HashMap::new(),
             hook_stack: Vec::new(),
+            finished: false,
         }));
 
         let poll_path = path_buf.clone();
@@ -66,7 +71,13 @@ impl Trace2HookMonitor {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                read_delta(&poll_path, &poll_state, &poll_sink);
+                let Ok(mut guard) = poll_state.lock() else {
+                    break;
+                };
+                if guard.finished {
+                    break;
+                }
+                read_delta_locked(&poll_path, &mut guard, &poll_sink);
             }
         });
 
@@ -86,54 +97,67 @@ impl Trace2HookMonitor {
         )
     }
 
-    /// Synchronously drains newly appended trace2 lines and returns the active hook name, so
-    /// `hook_started` is emitted before any `hook_output` line from a fast hook.
-    pub(super) fn flush_and_current_hook(&self) -> Option<String> {
-        read_delta(&self.path_buf, &self.state, &self.sink);
-        self.state
-            .lock()
-            .ok()
-            .and_then(|s| s.hook_stack.last().cloned())
+    /// Atomically drains newly appended trace2 lines and emits one `HookOutput` line under the
+    /// same serialized state lock, so `hook_started` always precedes output and never races
+    /// background polling or `finish()`.
+    pub(super) fn emit_output_line(&self, stream: GitActionProgressStream, text: String) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if guard.finished {
+            return;
+        }
+        read_delta_locked(&self.path_buf, &mut guard, &self.sink);
+        let hook_name = guard.hook_stack.last().cloned();
+        (self.sink)(GitActionProgressEvent::HookOutput {
+            hook_name,
+            stream,
+            text,
+        });
     }
 
-    /// Stops polling, flushes remaining lines (including any trailing line without `\n`), and
-    /// closes any hooks that exited without a `child_exit` record (v1 `GitManager.ts:1921-1929`).
+    /// Stops polling, flushes remaining lines (including any trailing line without `\n`), closes
+    /// any hooks that exited without a `child_exit` record (v1 `GitManager.ts:1921-1929`), and
+    /// marks the monitor finished so no further event can ever be emitted.
     pub(super) fn finish(self, command_succeeded: bool) {
         self.poll_task.abort();
-        read_delta(&self.path_buf, &self.state, &self.sink);
-        let remaining_events = {
-            let mut guard = match self.state.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            let mut events = Vec::new();
-            let trailing = std::mem::take(&mut guard.remainder);
-            let trailing_str = String::from_utf8_lossy(&trailing);
-            let trimmed = trailing_str.trim();
-            if !trimmed.is_empty() {
-                handle_trace_line(trimmed, &mut guard, &mut events);
-            }
-            let remaining: Vec<ActiveHook> = guard.active_hooks.drain().map(|(_, v)| v).collect();
-            guard.hook_stack.clear();
-            for hook in remaining {
-                let duration_ms = u32::try_from(hook.started_at.elapsed().as_millis()).ok();
-                events.push(GitActionProgressEvent::HookFinished {
-                    hook_name: hook.hook_name,
-                    exit_code: if command_succeeded { Some(0) } else { None },
-                    duration_ms,
-                });
-            }
-            events
+        let Ok(mut guard) = self.state.lock() else {
+            return;
         };
-        for event in remaining_events {
-            (self.sink)(event);
+        if guard.finished {
+            return;
         }
+        read_delta_locked(&self.path_buf, &mut guard, &self.sink);
+        let trailing = std::mem::take(&mut guard.remainder);
+        let trailing_str = String::from_utf8_lossy(&trailing);
+        let trimmed = trailing_str.trim();
+        if !trimmed.is_empty() {
+            let mut events = Vec::new();
+            handle_trace_line(trimmed, &mut guard, &mut events);
+            for event in events {
+                (self.sink)(event);
+            }
+        }
+        let remaining: Vec<ActiveHook> = guard.active_hooks.drain().map(|(_, v)| v).collect();
+        guard.hook_stack.clear();
+        for hook in remaining {
+            let duration_ms = u32::try_from(hook.started_at.elapsed().as_millis()).ok();
+            (self.sink)(GitActionProgressEvent::HookFinished {
+                hook_name: hook.hook_name,
+                exit_code: if command_succeeded { Some(0) } else { None },
+                duration_ms,
+            });
+        }
+        guard.finished = true;
     }
 }
 
 impl Drop for Trace2HookMonitor {
     fn drop(&mut self) {
         self.poll_task.abort();
+        if let Ok(mut guard) = self.state.lock() {
+            guard.finished = true;
+        }
     }
 }
 
@@ -165,16 +189,20 @@ pub(super) async fn run_git_with_hook_progress<S: AsRef<str>>(
         let Some(text) = progress::sanitize_progress_text(raw_line) else {
             return;
         };
-        let hook_name = monitor_ref.and_then(Trace2HookMonitor::flush_and_current_hook);
-        sink(GitActionProgressEvent::HookOutput {
-            hook_name,
-            stream: if is_stderr {
-                GitActionProgressStream::Stderr
-            } else {
-                GitActionProgressStream::Stdout
-            },
-            text,
-        });
+        let stream = if is_stderr {
+            GitActionProgressStream::Stderr
+        } else {
+            GitActionProgressStream::Stdout
+        };
+        if let Some(m) = monitor_ref {
+            m.emit_output_line(stream, text);
+        } else {
+            sink(GitActionProgressEvent::HookOutput {
+                hook_name: None,
+                stream,
+                text,
+            });
+        }
     };
     if stream_output {
         opts.on_stream_line = Some(&stream_sink);
@@ -188,40 +216,36 @@ pub(super) async fn run_git_with_hook_progress<S: AsRef<str>>(
     result
 }
 
-fn read_delta(path: &Path, state: &Mutex<Trace2State>, sink: &GitActionProgressSink) {
+fn read_delta_locked(path: &Path, guard: &mut Trace2State, sink: &GitActionProgressSink) {
+    if guard.finished {
+        return;
+    }
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return,
     };
-    let events = {
-        let mut guard = match state.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        if file.seek(SeekFrom::Start(guard.offset)).is_err() {
-            return;
+    if file.seek(SeekFrom::Start(guard.offset)).is_err() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+        return;
+    }
+    guard.offset = guard.offset.saturating_add(bytes.len() as u64);
+    let mut combined = std::mem::take(&mut guard.remainder);
+    combined.extend_from_slice(&bytes);
+    let mut events = Vec::new();
+    let mut start = 0usize;
+    while let Some(rel_nl) = combined[start..].iter().position(|&b| b == b'\n') {
+        let end = start + rel_nl;
+        let decoded = String::from_utf8_lossy(&combined[start..end]);
+        let line = decoded.trim_end_matches('\r').trim();
+        if !line.is_empty() {
+            handle_trace_line(line, guard, &mut events);
         }
-        let mut bytes = Vec::new();
-        if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
-            return;
-        }
-        guard.offset = guard.offset.saturating_add(bytes.len() as u64);
-        let mut combined = std::mem::take(&mut guard.remainder);
-        combined.extend_from_slice(&bytes);
-        let mut events = Vec::new();
-        let mut start = 0usize;
-        while let Some(rel_nl) = combined[start..].iter().position(|&b| b == b'\n') {
-            let end = start + rel_nl;
-            let decoded = String::from_utf8_lossy(&combined[start..end]);
-            let line = decoded.trim_end_matches('\r').trim();
-            if !line.is_empty() {
-                handle_trace_line(line, &mut guard, &mut events);
-            }
-            start = end + 1;
-        }
-        guard.remainder = combined[start..].to_vec();
-        events
-    };
+        start = end + 1;
+    }
+    guard.remainder = combined[start..].to_vec();
     for event in events {
         sink(event);
     }
@@ -320,6 +344,7 @@ mod tests {
             remainder: Vec::new(),
             active_hooks: HashMap::new(),
             hook_stack: Vec::new(),
+            finished: false,
         };
         let mut events = Vec::new();
         // Non-hook child is ignored.
@@ -364,5 +389,27 @@ mod tests {
             &events[3],
             GitActionProgressEvent::HookFinished { hook_name, exit_code: Some(1), .. } if hook_name == "pre-commit"
         ));
+    }
+
+    #[tokio::test]
+    async fn finished_monitor_ignores_late_writes_and_output() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&events);
+        let sink: GitActionProgressSink = Arc::new(move |ev| {
+            captured.lock().expect("lock").push(ev);
+        });
+        let monitor = Trace2HookMonitor::start(Arc::clone(&sink)).expect("start monitor");
+        let path = monitor.path_buf.clone();
+        let state = Arc::clone(&monitor.state);
+        monitor.finish(true);
+        // Any late trace2 write or late poll sees `finished == true` and emits nothing.
+        let _ = std::fs::write(
+            &path,
+            "{\"event\":\"child_start\",\"sid\":\"s1\",\"child_id\":1,\"child_class\":\"hook\",\"hook_name\":\"late\"}\n",
+        );
+        if let Ok(mut guard) = state.lock() {
+            read_delta_locked(&path, &mut guard, &sink);
+        }
+        assert!(events.lock().expect("lock").is_empty());
     }
 }

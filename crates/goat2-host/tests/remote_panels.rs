@@ -2237,3 +2237,117 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
 
     mesh.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_git_run_action_streams_live_hook_progress_before_command_result() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    // Install a gate-synchronized pre-commit hook on Host B (AGENTS.md fake-child rule).
+    let gate_dir = tempfile::tempdir().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = remote_repo
+        .path()
+        .join(".git")
+        .join("hooks")
+        .join("pre-commit");
+    let hook_script = format!(
+        "#!/bin/sh\nprintf 'remote-hook-line-1\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'remote-hook-done\\n' >&2\nexit 0\n",
+        release_file.display()
+    );
+    std::fs::write(&hook_path, hook_script).unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+    std::fs::write(
+        remote_repo.path().join("remote_hooked.txt"),
+        "hello remote hook\n",
+    )
+    .unwrap();
+
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "g-remote-hook",
+            "clientRequestId": "gc-remote-hook",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "Remote hooked commit",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+
+    // Live progress frames with machine = device-b must arrive BEFORE the hook is released.
+    let mut saw_phase = false;
+    let mut saw_hook_started = false;
+    let mut saw_line1 = false;
+    while !(saw_phase && saw_hook_started && saw_line1) {
+        let frame = read_until(&mut ws, |v| v["reqId"] == "g-remote-hook").await;
+        assert_eq!(
+            frame["type"], "git_action_progress",
+            "expected live remote git_action_progress while hook is blocked, got {frame}"
+        );
+        assert_eq!(frame["machine"]["nodeId"], "device-b", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("phase_started") if frame["event"]["label"] == "Committing..." => saw_phase = true,
+            Some("hook_started") if frame["event"]["hookName"] == "pre-commit" => {
+                saw_hook_started = true
+            }
+            Some("hook_output") if frame["event"]["text"] == "remote-hook-line-1" => {
+                saw_line1 = true
+            }
+            _ => {}
+        }
+    }
+
+    // Release Host B's hook -> verify hook_finished precedes command_result.
+    std::fs::write(&release_file, "go").unwrap();
+    let mut saw_done = false;
+    let mut saw_hook_finished = false;
+    let result = loop {
+        let frame = read_until(&mut ws, |v| v["reqId"] == "g-remote-hook").await;
+        if frame["type"] == "command_result" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        assert_eq!(frame["machine"]["nodeId"], "device-b", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("hook_output") if frame["event"]["text"] == "remote-hook-done" => saw_done = true,
+            Some("hook_finished")
+                if frame["event"]["hookName"] == "pre-commit"
+                    && frame["event"]["exitCode"] == 0 =>
+            {
+                saw_hook_finished = true
+            }
+            _ => {}
+        }
+    };
+    assert!(saw_done, "missed remote-hook-done before command_result");
+    assert!(
+        saw_hook_finished,
+        "missed remote hook_finished before command_result"
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["commit"]["status"], "created");
+
+    mesh.close().await;
+}

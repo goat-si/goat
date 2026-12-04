@@ -728,6 +728,8 @@ async fn panel_stream_connection(
         let _ = sink.close().await;
         return;
     };
+    let this_machine = machine.clone();
+    let git_action_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<super::Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     send(
@@ -961,6 +963,121 @@ async fn panel_stream_connection(
                                 &mut spawn_sub,
                             );
                             subs.remove(&sub_id);
+                        }
+                        Ok(mut frame @ ClientFrame::GitRunAction { thread_id: Some(_), machine: None, .. }) => {
+                            let (req_id, tid, cwd_str, action) = match &frame {
+                                ClientFrame::GitRunAction {
+                                    req_id,
+                                    thread_id: Some(tid),
+                                    cwd,
+                                    action,
+                                    ..
+                                } => (req_id.clone(), tid.clone(), cwd.as_str().to_owned(), *action),
+                                _ => unreachable!(),
+                            };
+                            if git_action_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                send(
+                                    &tx,
+                                    HostFrame::command_err(
+                                        req_id,
+                                        goat2_contracts::CommandError {
+                                            code: goat2_contracts::AgentSurfaceErrorCode::Conflict,
+                                            reason: "busy".into(),
+                                            message:
+                                                "a git action is already running on this stream"
+                                                    .into(),
+                                            retryable: true,
+                                            details: None,
+                                        },
+                                    ),
+                                );
+                                continue;
+                            }
+                            struct BusyReset(Arc<std::sync::atomic::AtomicBool>);
+                            impl Drop for BusyReset {
+                                fn drop(&mut self) {
+                                    self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                            let busy_guard = BusyReset(Arc::clone(&git_action_busy));
+                            let ws = match super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &tid,
+                                Some(cwd_str.as_str()),
+                                super::remote_panel::WorkspaceAccess::Write,
+                            )
+                            .await
+                            {
+                                Ok(Some(ws)) => ws,
+                                Ok(None) => {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            crate::api::command_error(
+                                                crate::api::Reason::NotAvailable,
+                                                "Thread has no workspace folder.",
+                                            ),
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                Err(err) => {
+                                    send(&tx, HostFrame::command_err(req_id, err));
+                                    continue;
+                                }
+                            };
+                            if let Err(err) =
+                                super::remote_panel::validate_peer_git_repo_boundary(&ws).await
+                            {
+                                send(&tx, HostFrame::command_err(req_id, err));
+                                continue;
+                            }
+                            let canonical = match goat2_contracts::ProjectText::parse(
+                                &ws.canonical_cwd,
+                            ) {
+                                Ok(c) => c,
+                                Err(_) => {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            crate::api::command_error(
+                                                crate::api::Reason::NotAllowed,
+                                                "resolved workspace path is invalid",
+                                            ),
+                                        ),
+                                    );
+                                    continue;
+                                }
+                            };
+                            if let ClientFrame::GitRunAction { cwd, .. } = &mut frame {
+                                *cwd = canonical;
+                            }
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                break;
+                            }
+                            let host = app.host.clone();
+                            let action_tx = tx.clone();
+                            let action_machine = this_machine.clone();
+                            let canonical_cwd = ws.canonical_cwd;
+                            tokio::spawn(async move {
+                                let _busy = busy_guard;
+                                let sink = super::make_bounded_git_progress_sink(
+                                    action_tx.clone(),
+                                    req_id.clone(),
+                                    canonical_cwd,
+                                    action,
+                                    Some(action_machine),
+                                );
+                                let reply = crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
+                                    .scope(sink, WsHost::command(&*host, frame))
+                                    .await;
+                                match reply {
+                                    Ok(value) => send(&action_tx, HostFrame::command_ok(req_id, value)),
+                                    Err(err) => send(&action_tx, HostFrame::command_err(req_id, err)),
+                                }
+                            });
                         }
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),

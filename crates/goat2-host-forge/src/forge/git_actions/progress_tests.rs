@@ -46,10 +46,17 @@ fn write_executable_hook(repo_dir: &Path, name: &str, body: &str) {
 async fn commit_and_push_stream_hook_lifecycle_without_leaking_push_remote_text() {
     let (_dir, _bare, work) = repo();
     run(&work, &["checkout", "-b", "feat/hooks"]);
+    let gate_dir = tempfile::TempDir::new().expect("gate tempdir");
+    let release_file = gate_dir.path().join("release_pre_commit");
+    // Keep pre-commit alive until the sink receives its stderr lines so `child_exit` cannot race
+    // async stderr pipe draining under parallel test CPU load.
     write_executable_hook(
         &work,
         "pre-commit",
-        "#!/bin/sh\nprintf '\\033[32mlint stdout ok\\033[0m\\n'\nprintf 'hook stderr note\\n' >&2\nexit 0\n",
+        &format!(
+            "#!/bin/sh\nprintf '\\033[32mlint stdout ok\\033[0m\\n'\nprintf 'hook stderr note\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.01; done\nexit 0\n",
+            release_file.display()
+        ),
     );
     write_executable_hook(
         &work,
@@ -60,7 +67,14 @@ async fn commit_and_push_stream_hook_lifecycle_without_leaking_push_remote_text(
 
     let events = Arc::new(Mutex::new(Vec::<GitActionProgressEvent>::new()));
     let captured = Arc::clone(&events);
+    let release_path = release_file.clone();
     let sink: GitActionProgressSink = Arc::new(move |ev| {
+        if matches!(
+            &ev,
+            GitActionProgressEvent::HookOutput { text, .. } if text == "hook stderr note"
+        ) {
+            let _ = std::fs::write(&release_path, "go");
+        }
         captured.lock().expect("lock").push(ev);
     });
 

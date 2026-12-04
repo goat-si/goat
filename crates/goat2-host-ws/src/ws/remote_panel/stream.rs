@@ -44,7 +44,7 @@ impl RemotePanelConn {
     }
 }
 
-fn machine_label(machine: &MachineRef) -> &str {
+pub(super) fn machine_label(machine: &MachineRef) -> &str {
     let name = machine.name.trim();
     if name.is_empty() {
         &machine.node_id
@@ -358,6 +358,15 @@ pub(in crate::ws) fn handle_ui_frame(
             );
             None
         }
+        frame @ ClientFrame::GitRunAction { .. } => {
+            let (host, tx) = (host.clone(), tx.clone());
+            let boxed = Box::new(frame);
+            tokio::spawn(async move {
+                super::git_action_stream::forward_git_run_action_stream(host, tx, machine, boxed)
+                    .await;
+            });
+            None
+        }
         other => {
             let (host, tx) = (host.clone(), tx.clone());
             let boxed = Box::new(other);
@@ -378,7 +387,7 @@ fn clear_reused_local_sub(conn: &mut RemotePanelConn, frame: &ClientFrame) {
     }
 }
 
-async fn forward_unary(
+pub(super) async fn forward_unary(
     host: Arc<dyn WsHost>,
     tx: Tx,
     machine: MachineRef,
@@ -522,25 +531,36 @@ pub(super) enum StreamKind {
     PullRequest,
 }
 
-async fn open_panel_stream(
+pub(super) enum OpenPanelError {
+    Forbidden,
+    Transport,
+}
+
+pub(super) async fn open_panel_stream_detailed(
     dialer: &dyn PeerDialer,
     machine: &MachineRef,
     path: &str,
-) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), ()> {
+) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), OpenPanelError> {
     let opened = dialer
         .open_rpc_stream(&machine.node_id)
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| OpenPanelError::Transport)?;
     if opened.expect_device.as_deref() != Some(machine.node_id.as_str()) {
-        return Err(());
+        return Err(OpenPanelError::Transport);
     }
-    let (mut socket, _) = tokio_tungstenite::client_async_with_config(
+    let (mut socket, _) = match tokio_tungstenite::client_async_with_config(
         format!("ws://goat2{path}"),
         opened.stream,
         Some(ws_config()),
     )
     .await
-    .map_err(|_| ())?;
+    {
+        Ok(pair) => pair,
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) if resp.status().as_u16() == 403 => {
+            return Err(OpenPanelError::Forbidden);
+        }
+        Err(_) => return Err(OpenPanelError::Transport),
+    };
     let hello = read_hello(
         &mut socket,
         &HelloCheck {
@@ -548,18 +568,28 @@ async fn open_panel_stream(
         },
     )
     .await
-    .map_err(|_| ())?;
+    .map_err(|_| OpenPanelError::Transport)?;
     Ok((socket, hello))
 }
 
-async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
+async fn open_panel_stream(
+    dialer: &dyn PeerDialer,
+    machine: &MachineRef,
+    path: &str,
+) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), ()> {
+    open_panel_stream_detailed(dialer, machine, path)
+        .await
+        .map_err(|_| ())
+}
+
+pub(super) async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
     matches!(
         tokio::time::timeout(Duration::from_secs(10), socket.send(msg)).await,
         Ok(Ok(()))
     )
 }
 
-async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
+pub(super) async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
     write_message(socket, Message::Text(text.into())).await
 }
 
