@@ -507,6 +507,20 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
                 .as_deref(),
             Some("feature")
         );
+        let all = host.store().read_after(&id, 0).unwrap();
+        let goat2_contracts::LogEvent::ThreadCreated(created) = &all[0].event else {
+            panic!("missing creation")
+        };
+        let epoch = host.store().card(&id).unwrap().epoch;
+        let (mut replayed, mut fold) =
+            goat2_thread_store::fold::initial(&id, created, &epoch, all[0].seq, &all[0].at);
+        for line in &all[1..] {
+            goat2_thread_store::fold::apply(&mut replayed, &mut fold, line);
+        }
+        assert_eq!(
+            replayed.workspace.unwrap().branch.as_deref(),
+            Some("feature")
+        );
     }
     send_json(&mut ws, json!({"type":"git_create_branch", "reqId":"create-no-checkout", "clientRequestId":"create-no-checkout", "cwd":cwd, "threadId":thread, "branch":"unselected", "checkout":false})).await;
     assert_eq!(

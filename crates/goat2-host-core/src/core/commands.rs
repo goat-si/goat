@@ -635,29 +635,22 @@ fn record_git_branch(
     let Some(id) = thread_id else {
         return Ok(());
     };
-    let Some(card) = host.inner.store.card(id) else {
-        return Ok(());
-    };
-    let Some(mut workspace) = card.workspace.clone() else {
-        return Ok(());
-    };
     let Ok(cwd) = cwd.canonicalize() else {
         return Ok(());
     };
-    let matches = [card.resolved_cwd(), workspace.root.as_str()]
-        .iter()
-        .any(|path| {
-            std::path::Path::new(path)
-                .canonicalize()
-                .is_ok_and(|candidate| candidate == cwd)
-        });
-    if matches && workspace.branch.as_deref() != Some(branch) {
+    host.append_decided(id, |card| {
+        let Some(mut workspace) = card.workspace.clone() else {
+            return Vec::new();
+        };
+        let matches = std::path::Path::new(card.resolved_cwd())
+            .canonicalize()
+            .is_ok_and(|candidate| candidate == cwd);
+        if !matches || workspace.branch.as_deref() == Some(branch) {
+            return Vec::new();
+        }
         workspace.branch = Some(branch.to_owned());
-        host.append(
-            id,
-            vec![crate::worktree::wiring::workspace_changed(workspace)],
-        )?;
-    }
+        vec![crate::worktree::wiring::workspace_changed(workspace)]
+    })?;
     Ok(())
 }
 
