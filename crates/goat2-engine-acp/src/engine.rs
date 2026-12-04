@@ -553,6 +553,24 @@ struct HeldWake {
     offered: bool,
     last_generic_frame: Option<std::time::Instant>,
     new_generic_cycle: bool,
+    generic_replacements: u8,
+}
+
+// A slow response can pause for seconds between chunks; require a longer silence before
+// treating subsequent registry output as another wake. Explicit provider wakes have their own ID.
+const GENERIC_WAKE_QUIET: Duration = Duration::from_secs(30);
+const MAX_GENERIC_WAKE_REPLACEMENTS: u8 = 2;
+
+impl HeldWake {
+    fn note_generic_frame(&mut self, now: std::time::Instant, quiet: Duration) {
+        if self
+            .last_generic_frame
+            .is_some_and(|last| now.duration_since(last) >= quiet)
+        {
+            self.new_generic_cycle = true;
+        }
+        self.last_generic_frame = Some(now);
+    }
 }
 
 fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
@@ -1268,6 +1286,12 @@ impl Shared {
                 .as_ref()
                 .is_some_and(|turn| turn.prompt_settled.is_some() && deferred_work(&state, turn));
             if state.turn.is_none() || held && is_wake || background_running {
+                if generic_wake
+                    && !is_wake
+                    && let Some(wake) = state.wake.as_mut()
+                {
+                    wake.note_generic_frame(std::time::Instant::now(), GENERIC_WAKE_QUIET);
+                }
                 let (evidence, result) = crate::wake::evidence(params, self.flavor.as_ref());
                 if !evidence || !crate::wake::should_buffer(params, background_running) {
                     return false;
@@ -1280,18 +1304,12 @@ impl Shared {
                         offered: false,
                         last_generic_frame: None,
                         new_generic_cycle: false,
+                        generic_replacements: 0,
                     });
                 }
                 let wake = state.wake.as_mut().expect("wake");
-                if generic_wake && !is_wake {
-                    let now = std::time::Instant::now();
-                    if wake
-                        .last_generic_frame
-                        .is_some_and(|last| now.duration_since(last) >= self.deferred_finalize)
-                    {
-                        wake.new_generic_cycle = true;
-                    }
-                    wake.last_generic_frame = Some(now);
+                if generic_wake && !is_wake && wake.last_generic_frame.is_none() {
+                    wake.note_generic_frame(std::time::Instant::now(), GENERIC_WAKE_QUIET);
                 }
                 // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
                 // offer without notifying us, so a new wake replaces it with a fresh key.
@@ -1299,10 +1317,16 @@ impl Shared {
                 if result
                     && !background_running
                     && ((!wake.offered && admitted)
-                        || (wake.offered && (is_wake || wake.new_generic_cycle)))
+                        || (wake.offered
+                            && (is_wake
+                                || (wake.new_generic_cycle
+                                    && wake.generic_replacements < MAX_GENERIC_WAKE_REPLACEMENTS))))
                 {
                     if wake.offered {
                         wake.key = format!("wake:{}", uuid::Uuid::new_v4());
+                        if !is_wake {
+                            wake.generic_replacements += 1;
+                        }
                     }
                     wake.offered = true;
                     wake.new_generic_cycle = false;
@@ -6578,30 +6602,58 @@ mod protocol_v2_tests {
         );
     }
 
-    #[tokio::test]
-    async fn registry_wake_reoffers_only_after_quiet_cycle() {
-        let (mut shared, mut events) = registry_shared();
-        Arc::get_mut(&mut shared).unwrap().deferred_finalize = Duration::from_millis(40);
+    #[test]
+    fn registry_wake_reoffers_only_after_long_quiet_and_is_capped() {
+        let (shared, mut events) = registry_shared();
         let frame = |text| json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+        let age = |seconds| {
+            shared
+                .state
+                .lock()
+                .unwrap()
+                .wake
+                .as_mut()
+                .unwrap()
+                .last_generic_frame =
+                Some(std::time::Instant::now() - Duration::from_secs(seconds));
+        };
         shared.on_session_update(&frame("first"));
-        let EngineEvent::ContinuationRequested { key: first, .. } = events.try_recv().unwrap()
+        let EngineEvent::ContinuationRequested { key: mut last, .. } = events.try_recv().unwrap()
         else {
             panic!("first offer")
         };
-        for text in [" two", " three"] {
-            shared.on_session_update(&frame(text));
+        for seconds in [3, 10, 3, 10] {
+            age(seconds);
+            shared.on_session_update(&frame("slow chunk"));
+            assert!(
+                events.try_recv().is_err(),
+                "slow chunk must not replace offer"
+            );
         }
-        assert!(events.try_recv().is_err());
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        shared.on_session_update(&frame("new cycle"));
-        let EngineEvent::ContinuationRequested { key: second, .. } =
-            events.try_recv().expect("replacement offer")
-        else {
-            panic!("replacement offer")
-        };
-        assert_ne!(first, second);
-        shared.on_session_update(&frame(" more"));
-        assert!(events.try_recv().is_err());
+        for _ in 0..2 {
+            age(31);
+            shared.on_session_update(&frame("new cycle"));
+            let EngineEvent::ContinuationRequested { key, .. } =
+                events.try_recv().expect("replacement")
+            else {
+                panic!("replacement")
+            };
+            assert_ne!(key, last);
+            last = key;
+        }
+        age(31);
+        shared.on_session_update(&frame("after cap"));
+        assert!(events.try_recv().is_err(), "replacement cap");
+        let frames = shared
+            .state
+            .lock()
+            .unwrap()
+            .wake
+            .take()
+            .unwrap()
+            .buffer
+            .into_frames();
+        assert_eq!(frames.len(), 8, "all admitted results remain buffered");
     }
 
     #[test]
