@@ -13,6 +13,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
 import { setupSkipCommand } from "./setupRetry.ts";
+import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
@@ -935,6 +936,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const viewId = card ? threadKey(card.id, card.machine) : null;
   const thread = useThread(viewId);
   const view = useThreadView(viewId);
+  const settled = useSettledLines(view);
   const agents = useAgents(client, viewId);
   const agentPanel = useThreadRightPanel(viewId);
   const hostCards = useHostSelector((s) => s.state.cards, (a, b) => a === b);
@@ -1127,7 +1129,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         intentionallyClosed: snap.intentionallyClosed,
         demo: snap.demo,
         fenced,
-        providerUsage: !card && newTarget.machine ? null : usage,
+        // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
+        providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
         lines: view?.lines,
         cardStatus: card?.status ?? null,
         locale,
@@ -1406,12 +1409,38 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     setError(remoteQueueReason);
     return { type: "command_result", reqId: "", ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: remoteQueueReason, retryable: false } };
   };
-  const banner = queued.length > 0 ? (
-    <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} machine={card.machine} running={running} run={queueRun}
+  const queuedBanner =
+    queued.length > 0 && card ? (
+      <QueuedMessages
+        key={card.id}
+        queued={queued}
+        threadId={card.id}
+        machine={card.machine}
+        running={running}
+        run={queueRun}
+        editingInputId={editing}
+        onCancelEdit={() => {
+          setEditing(null);
+          setEditingBlocks("");
+          setEditingDraft("");
+        }}
+        expanded={queueOpen}
+        onExpandedChange={setQueueOpen}
+        remoteLockedReason={remoteQueueReason}
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
-        edit={(q) => { if (remoteQueueReason !== null) { setError(remoteQueueReason); return; } const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
-  ) : null;
+        edit={(q) => {
+          if (remoteQueueReason !== null) {
+            setError(remoteQueueReason);
+            return;
+          }
+          const reviewParts = lineComments.split(q.text);
+          const annParts = previewAnnotations.split(reviewParts.text);
+          setEditing(q.inputId);
+          setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n"));
+          setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text));
+        }}
+      />
+    ) : null;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting && (card !== null || !startPending);
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
@@ -1672,11 +1701,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
       {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>Retry</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
-        && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty : card && view ? (
+        && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty
+        : card && view && settled.replaying && settled.lines.length === 0 && outbox.length === 0 && thread.starting.length === 0 ? <TimelineReplaySkeleton />
+        : card && view ? (
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={(text) => {
@@ -1717,6 +1748,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         </div>}
         <V1ThreadComposer
           variant="thread"
+          providerUsage={card?.machine ? null : undefined}
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip
@@ -1736,7 +1768,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
               />
             ) : undefined
           }
-          banner={banner}
           bannerDock={
             card && view ? (
               <V1ThreadComposerBannerStack
@@ -1762,9 +1793,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 onStopBackgroundWork={handleStopBackgroundWork}
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={handleRestoreBranch}
+                attachedAbove={queuedBanner}
                 {...(card.machine ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
-            ) : null
+            ) : queuedBanner
           } drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}

@@ -6,6 +6,12 @@ import { expect, it, vi } from "vite-plus/test";
 import { a11y, bot, list, render, screenSession, typeInto } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
+const motion = vi.hoisted(() => ({ reduced: false }));
+vi.mock("../../lib/appState", () => ({
+  useAppActive: () => true,
+  useReduceMotionEnabled: () => motion.reduced,
+}));
+
 it("marks what the bot said since the last read, and points up to it until the person catches up", async () => {
   const reply = (id: string, createdAt: string): GoatBotRow => ({
     ...bot,
@@ -151,3 +157,46 @@ it("marks what a member bot said since the person last read its chat", async () 
 });
 
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+
+it("jumps to the New line without animating the scroll under Reduce Motion", async () => {
+  const reply = (id: string, createdAt: string): GoatBotRow => ({
+    ...bot,
+    id,
+    createdAt,
+    tone: "reply",
+    options: [],
+  });
+  screenSession.rows = [
+    reply("read", "2026-11-11T10:00:00Z"),
+    reply("new-1", "2026-11-11T10:05:00Z"),
+    reply("new-2", "2026-11-11T10:06:00Z"),
+  ];
+  const snapshot = {
+    key: "env:bot:2",
+    readUpTo: "2026-11-11T10:01:00Z",
+    newestAtOpen: "2026-11-11T10:06:00Z",
+  };
+  const pill = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>(
+      '[aria-label="2 new messages, scrolls to the first"]',
+    );
+  for (const reduced of [false, true]) {
+    motion.reduced = reduced;
+    list.scrollToIndex.mockClear();
+    const view = await render(<GoatBotScreen visible readSnapshot={snapshot} />);
+    try {
+      const viewable = list.props?.onViewableItemsChanged as (info: {
+        viewableItems: { index: number }[];
+      }) => void;
+      await act(async () => viewable({ viewableItems: [{ index: 3 }] }));
+      await act(async () => pill(view.container)?.click());
+      expect(list.scrollToIndex).toHaveBeenCalledWith(
+        expect.objectContaining({ index: 1, animated: !reduced }),
+      );
+    } finally {
+      await view.unmount();
+    }
+  }
+  motion.reduced = false;
+  screenSession.rows = [];
+});

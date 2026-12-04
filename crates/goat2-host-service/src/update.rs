@@ -214,6 +214,26 @@ fn safe_name(name: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
+fn tar_program_for(windows: bool, system_root: Option<&str>) -> String {
+    if !windows {
+        return "tar".to_owned();
+    }
+    let root = system_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(r"C:\Windows")
+        .trim_end_matches(['\\', '/']);
+    format!(r"{root}\System32\tar.exe")
+}
+
+fn tar_program() -> String {
+    let system_root = std::env::var("SystemRoot")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("SYSTEMROOT").ok());
+    tar_program_for(cfg!(windows), system_root.as_deref())
+}
+
 fn run_tool(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
     use crate::service::systemd::{ManagerRunner, ProcessRunner};
     ProcessRunner
@@ -290,8 +310,9 @@ fn stage_archive_verified(
     };
     let path = copied.to_str().ok_or("non-UTF-8 archive path")?;
     let timeout = std::time::Duration::from_secs(120);
-    let names = run_tool("tar", &[list, path], timeout)?;
-    let types = run_tool("tar", &[verbose, path], timeout)?;
+    let tar = tar_program();
+    let names = run_tool(&tar, &[list, path], timeout)?;
+    let types = run_tool(&tar, &[verbose, path], timeout)?;
     let entries: Vec<_> = names.lines().collect();
     let kinds: Vec<_> = types.lines().collect();
     if entries.is_empty()
@@ -306,7 +327,7 @@ fn stage_archive_verified(
     let unpack = stage.root.join("files");
     fs::create_dir(&unpack).map_err(|e| e.to_string())?;
     run_tool(
-        "tar",
+        &tar,
         &[
             extract,
             path,
@@ -2786,6 +2807,25 @@ mod tests {
         assert_eq!(
             windows_launcher_target("goat2-host", false),
             "goat2-host.exe"
+        );
+    }
+
+    #[test]
+    fn tar_program_resolves_system32_on_windows_and_bare_tar_on_unix() {
+        assert_eq!(tar_program_for(false, None), "tar");
+        assert_eq!(tar_program_for(false, Some(r"D:\Windows")), "tar");
+        assert_eq!(tar_program_for(true, None), r"C:\Windows\System32\tar.exe");
+        assert_eq!(
+            tar_program_for(true, Some("")),
+            r"C:\Windows\System32\tar.exe"
+        );
+        assert_eq!(
+            tar_program_for(true, Some(r"D:\WinDir")),
+            r"D:\WinDir\System32\tar.exe"
+        );
+        assert_eq!(
+            tar_program_for(true, Some(r"D:\WinDir\")),
+            r"D:\WinDir\System32\tar.exe"
         );
     }
 }

@@ -14,6 +14,152 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 /// v1 status.ts:77 `PI_RPC_DISCOVERY_TIMEOUT_MS`.
 const PI_RPC_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
+const MAX_VERSION_LEN: usize = 64;
+
+fn trim_non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Strip ANSI CSI escape sequences before scanning CLI output for a version token.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extract a bounded semver token matching GOAT v1 `parseGenericCliVersion`
+/// (`packages/v1/provider-core/src/server/snapshotProbe.ts:222-228`). Never relays arbitrary
+/// diagnostics, ANSI sequences, or secrets as a provider version.
+pub(crate) fn parse_cli_version(text: &str) -> Option<String> {
+    let bounded = match text
+        .char_indices()
+        .take_while(|(i, _)| *i < MAX_VERSION_SCAN_BYTES)
+        .last()
+    {
+        Some((i, c)) => &text[..i + c.len_utf8()],
+        None => return None,
+    };
+    let clean = strip_ansi(bounded);
+    let bytes = clean.as_bytes();
+    let is_before_edge =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-');
+    let is_after_edge = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-');
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+
+    let mut i = 0;
+    while i < bytes.len() {
+        if i > 0 && is_before_edge(bytes[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i;
+        if matches!(bytes.get(cursor), Some(b'v' | b'V')) {
+            cursor += 1;
+        }
+        let ver_start = cursor;
+        let mut ok = true;
+        for part in 0..3 {
+            let start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == start {
+                ok = false;
+                break;
+            }
+            if part < 2 {
+                if bytes.get(cursor) != Some(&b'.') {
+                    ok = false;
+                    break;
+                }
+                cursor += 1;
+            }
+        }
+        if !ok {
+            i += 1;
+            continue;
+        }
+        if bytes.get(cursor) == Some(&b'-') {
+            let mut sub = cursor + 1;
+            let valid = loop {
+                let seg_start = sub;
+                while sub < bytes.len() && is_ident(bytes[sub]) {
+                    sub += 1;
+                }
+                if sub == seg_start {
+                    break false;
+                }
+                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
+                {
+                    sub += 1;
+                } else {
+                    break true;
+                }
+            };
+            if valid {
+                cursor = sub;
+            }
+        }
+        if bytes.get(cursor) == Some(&b'+') {
+            let mut sub = cursor + 1;
+            let valid = loop {
+                let seg_start = sub;
+                while sub < bytes.len() && is_ident(bytes[sub]) {
+                    sub += 1;
+                }
+                if sub == seg_start {
+                    break false;
+                }
+                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
+                {
+                    sub += 1;
+                } else {
+                    break true;
+                }
+            };
+            if valid {
+                cursor = sub;
+            }
+        }
+        let after_blocked = bytes.get(cursor).is_some_and(|&b| is_after_edge(b));
+        let dotted_word = bytes.get(cursor) == Some(&b'.')
+            && bytes
+                .get(cursor + 1)
+                .is_some_and(|&b| b.is_ascii_alphanumeric());
+        if !after_blocked && !dotted_word {
+            let candidate = &clean[ver_start..cursor];
+            if !candidate.is_empty() && candidate.len() <= MAX_VERSION_LEN {
+                return Some(candidate.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extract a bounded version token from stdout, falling back to stderr; return `None` if absent.
+pub(crate) fn version_from_streams(stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    let out = String::from_utf8_lossy(&stdout[..stdout.len().min(MAX_VERSION_SCAN_BYTES)]);
+    if let Some(version) = parse_cli_version(&out) {
+        return Some(version);
+    }
+    let err = String::from_utf8_lossy(&stderr[..stderr.len().min(MAX_VERSION_SCAN_BYTES)]);
+    parse_cli_version(&err)
+}
 
 /// The machine probe. Its lists come from `get_commands`; a failed command read lists only
 /// /compact (status.ts:211-213,296,312-313), a missing CLI reports none.
@@ -63,7 +209,7 @@ pub(super) async fn probe(
                 version: None,
                 installed_version: None,
                 cli: Some(ServerProviderCli::Missing),
-                binary_path: Some(binary.display().to_string()),
+                binary_path: trim_non_empty(&binary.display().to_string()),
                 status: ServerProviderState::Error,
                 auth: auth_unknown(),
                 models: vec![default_model(profile)],
@@ -81,7 +227,7 @@ pub(super) async fn probe(
             output.status
         )));
     }
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let version = version_from_streams(&output.stdout, &output.stderr);
     let (mut child, client, _inbound) = spawn(&discovery_launch(binary, profile, env))?;
     let inventory = async {
         let state = client.call(json!({"type":"get_state"})).await?;
@@ -107,10 +253,10 @@ pub(super) async fn probe(
         slash_commands: None,
         skills: None,
         installed: true,
-        version: Some(version),
+        version,
         installed_version: None,
         cli: Some(ServerProviderCli::Present),
-        binary_path: Some(binary.display().to_string()),
+        binary_path: trim_non_empty(&binary.display().to_string()),
         status: if authenticated {
             ServerProviderState::Ready
         } else {
@@ -303,12 +449,14 @@ fn parse_models(inventory: &Value, state: &Value) -> Result<Vec<ServerProviderMo
         let provider = model
             .get("provider")
             .and_then(Value::as_str)
-            .filter(|v| !v.trim().is_empty())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
             .ok_or_else(|| EngineError::Transport("invalid Pi model provider".into()))?;
         let id = model
             .get("id")
             .and_then(Value::as_str)
-            .filter(|v| !v.trim().is_empty())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
             .ok_or_else(|| EngineError::Transport("invalid Pi model id".into()))?;
         let slug = format!("{provider}/{id}");
         if seen.insert(slug.clone()) {
@@ -316,6 +464,8 @@ fn parse_models(inventory: &Value, state: &Value) -> Result<Vec<ServerProviderMo
                 name: model
                     .get("name")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
                     .unwrap_or(&slug)
                     .into(),
                 slug,
@@ -440,7 +590,8 @@ fn model_capabilities(model: &Value, default_level: Option<&str>) -> ModelCapabi
             let Some(id) = tier
                 .get("id")
                 .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
             else {
                 continue;
             };
@@ -450,12 +601,14 @@ fn model_capabilities(model: &Value, default_level: Option<&str>) -> ModelCapabi
             let label = tier
                 .get("name")
                 .and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
                 .unwrap_or(id);
             let description = tier
                 .get("description")
                 .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty());
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
             options.push(choice(id, label, description, false));
         }
         if options.len() > 1 {
@@ -475,6 +628,41 @@ fn model_capabilities(model: &Value, default_level: Option<&str>) -> ModelCapabi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_from_streams_prefers_stdout_falls_back_to_stderr_and_drops_blank() {
+        assert_eq!(
+            version_from_streams(b" 0.73.1 \n", b"0.72.0\n").as_deref(),
+            Some("0.73.1")
+        );
+        assert_eq!(
+            version_from_streams(b"", b"  0.73.1\n").as_deref(),
+            Some("0.73.1")
+        );
+        assert_eq!(
+            version_from_streams(b"  \t\n", b"pi v0.73.1-beta.2+build.1\n").as_deref(),
+            Some("0.73.1-beta.2+build.1")
+        );
+        // Diagnostics, ANSI colors, timestamps, and secrets on stderr must never be relayed raw.
+        assert_eq!(
+            version_from_streams(
+                b"",
+                b"2026-12-04T12:00:00Z WARN token=sk-secret-123\n\x1b[32m0.73.1\x1b[0m\n"
+            )
+            .as_deref(),
+            Some("0.73.1")
+        );
+        assert_eq!(
+            version_from_streams(b"", b"Error: Bearer sk-secret-12345\n"),
+            None
+        );
+        assert_eq!(version_from_streams(b"", b"1.2.3.4"), None);
+        assert_eq!(version_from_streams(b"", b"node_1.2.3"), None);
+        let overlong = format!("0.73.1-{}", "a".repeat(70));
+        assert_eq!(version_from_streams(b"", overlong.as_bytes()), None);
+        assert_eq!(version_from_streams(b"", b""), None);
+        assert_eq!(version_from_streams(b" \n\t ", b"  "), None);
+    }
 
     #[test]
     fn default_model_is_present_for_both_profiles() {

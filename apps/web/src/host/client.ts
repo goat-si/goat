@@ -16,6 +16,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
+import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
@@ -181,7 +182,7 @@ export const CARD_PUBLISH_MS = 16;
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;
 /** Frames of one thread's stream: they change only that thread's view, never the cards. */
-const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage", "agent_cursor"]);
+const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "thread_event_batch", "text_append", "thread_usage", "agent_cursor"]);
 interface CardWatcher {
   readonly cb: (changes: CardChanges) => void;
   readonly intervalMs: number;
@@ -405,6 +406,7 @@ export class HostClient {
     "git_create_branch",
     "git_checkout_branch",
     "git_delete_branch",
+    "git_init",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
@@ -429,6 +431,10 @@ export class HostClient {
   private softDeleteReceiptsValue: boolean | null = null;
   /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
   private remoteSecretAnswersSupported: boolean | null = null;
+  /** The host serves images and files of another machine's thread (host_status remoteAssets). */
+  private remoteAssetsSupported: boolean | null = null;
+  /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
+  private remoteSkillsSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -536,7 +542,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -556,6 +562,8 @@ export class HostClient {
       this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
+      this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
+      this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1024,8 +1032,8 @@ export class HostClient {
     // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
     // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
     // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
-    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
-    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "text_append")) {
+    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "thread_event_batch" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
+    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "thread_event_batch" || frame.type === "text_append")) {
       this.cardDraft!.clearEnded.delete(frame.threadId);
       this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
@@ -1101,7 +1109,10 @@ export class HostClient {
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
       const message = frame.message || frame.code;
       this.publishProviderFeed({ status: "refused", refusal: message, providerHandoff: false });
-      for (const cb of [...this.providerRefusalWatchers]) cb(message);
+      for (const cb of [...this.providerRefusalWatchers]) {
+        if (!this.providerRefusalWatchers.has(cb)) continue;
+        try { cb(message); } catch (error) { console.warn("[goat2] providers refusal watcher failed", error); }
+      }
       return;
     }
     // A host that does not serve settings yet refuses the feed (error {subId, code: not_available}): watchers get null and
@@ -1126,9 +1137,13 @@ export class HostClient {
     }
     if (frame.type === "providers") {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
-      this.lastProviders = frame.providers;
-      this.publishProviderFeed({ status: "live", providers: frame.providers, refusal: null, providerHandoff: frame.providerHandoff === true });
-      for (const cb of [...this.providerWatchers]) cb(frame.providers);
+      const providers = sanitizeProviderEntries(frame.providers);
+      this.lastProviders = providers;
+      this.publishProviderFeed({ status: "live", providers, refusal: null, providerHandoff: frame.providerHandoff === true });
+      for (const cb of [...this.providerWatchers]) {
+        if (!this.providerWatchers.has(cb)) continue;
+        try { cb(providers); } catch (error) { console.warn("[goat2] providers watcher failed", error); }
+      }
       return;
     }
     // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
@@ -1320,6 +1335,10 @@ export class HostClient {
     if (frame.type === "thread_event" && frame.line.type === "input.accepted") {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
     }
+    if (frame.type === "thread_event_batch") {
+      const accepted = frame.lines.flatMap((line) => line.type === "input.accepted" ? [(line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId] : []);
+      if (accepted.length > 0) this.outbox.onAccepted(new Set(accepted));
+    }
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       this.replayKnownUnfenced.clear();
@@ -1448,7 +1467,8 @@ export class HostClient {
     const parts = threadKeyParts(next.threadId);
     const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
     if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
-    this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, ...(machine ? { machine } : {}) });
+    // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line.
+    this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, ...(machine ? { machine } : {}) });
     return next;
   }
 
@@ -1964,6 +1984,11 @@ export class HostClient {
     return this.remoteThreadCommandsSupported;
   }
 
+  /** Whether this host reads a remote thread's skills from its machine (host_status remoteSkills); null before a status. */
+  remoteSkills(): boolean | null {
+    return this.remoteSkillsSupported;
+  }
+
   /**
    * The connected host's `host_status.softDeleteReceipts`: false when its delete is permanent (the delete dialog says
    * so), true for the 7-day Recently deleted list, null while no status has arrived or from a host before the field.
@@ -1998,7 +2023,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -2326,7 +2351,9 @@ export class HostClient {
   watchProviders(cb: (providers: ServerProviderEntry[]) => void): () => void {
     this.providerWatchers.add(cb);
     if (this.providerSubscribers() === 1) this.startProviders();
-    else if (this.lastProviders) cb(this.lastProviders);
+    else if (this.lastProviders) {
+      try { cb(this.lastProviders); } catch (error) { console.warn("[goat2] providers watcher failed", error); }
+    }
     return () => { if (this.providerWatchers.delete(cb)) this.releaseProviders(); };
   }
 
@@ -2339,7 +2366,9 @@ export class HostClient {
     this.providerFeedWatchers.add(cb);
     // The first subscriber's start publishes its first state; any later watcher is given the current one.
     if (this.providerSubscribers() === 1) this.startProviders();
-    else cb(this.providerFeed);
+    else {
+      try { cb(this.providerFeed); } catch (error) { console.warn("[goat2] provider feed watcher failed", error); }
+    }
     return () => { if (this.providerFeedWatchers.delete(cb)) this.releaseProviders(); };
   }
 
@@ -2366,7 +2395,10 @@ export class HostClient {
     const queue = this.providerFeedQueue = [this.providerFeed];
     try {
       for (let state = queue.shift(); state; state = queue.shift()) {
-        for (const cb of [...this.providerFeedWatchers]) if (this.providerFeedWatchers.has(cb)) cb(state);
+        for (const cb of [...this.providerFeedWatchers]) {
+          if (!this.providerFeedWatchers.has(cb)) continue;
+          try { cb(state); } catch (error) { console.warn("[goat2] provider feed watcher failed", error); }
+        }
       }
     } finally { this.providerFeedQueue = null; }
   }
@@ -3109,16 +3141,22 @@ export class HostClient {
    * Gracefully reports `{ ok: false, unsupported: true }` when connected to an older host.
    */
   async listComposerSkills(
-    input: { readonly threadId?: string | null; readonly cwd?: string | null } = {},
+    input: { readonly threadId?: string | null; readonly cwd?: string | null; readonly machine?: MachineRef | null } = {},
     clientRequestId = newId(),
   ): Promise<ComposerSkillCatalogAnswer> {
+    // A thread on another machine: that machine's skills for the thread (its own workspace; no cwd from here), only
+    // through a host that reads them there (REMOTE_THREAD_OPS rescan_global_skills since remoteSkills).
+    const target = input.threadId ? this.resolveThreadTarget(input.threadId, input.machine ?? undefined) : null;
+    if (target?.machine && this.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
     const result = await this.forwardReadCommand(
-      {
-        type: "rescan_global_skills",
-        ...(input.threadId ? { threadId: input.threadId } : {}),
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-        includeBuiltIn: true,
-      },
+      target?.machine
+        ? { type: "rescan_global_skills", threadId: target.threadId, machine: target.machine, includeBuiltIn: true }
+        : {
+            type: "rescan_global_skills",
+            ...(input.threadId ? { threadId: input.threadId } : {}),
+            ...(input.cwd ? { cwd: input.cwd } : {}),
+            includeBuiltIn: true,
+          },
       clientRequestId,
     );
     if (!result.ok) {
@@ -3128,7 +3166,7 @@ export class HostClient {
         ...(result.error ? { error: result.error } : {}),
       };
     }
-    const parsed = parseComposerSkillCatalog(result.value, input.cwd);
+    const parsed = parseComposerSkillCatalog(result.value, target?.machine ? undefined : input.cwd);
     if (!parsed) {
       return { ok: false, unsupported: true };
     }
@@ -3504,6 +3542,12 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_checkout_branch", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  /** Initialize a Git repository in the workspace. */
+  gitInit(input: Omit<CommandBody<"git_init">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_init", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Delete a local Git branch (safe delete by default, force when requested). */

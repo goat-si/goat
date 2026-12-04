@@ -1,4 +1,5 @@
-import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@goat/contracts";
+import { useState } from "react";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
@@ -10,6 +11,7 @@ import {
   CloudUploadIcon,
   FileDiffIcon,
   GitCommitIcon,
+  GitBranchPlusIcon,
   GitPullRequestArrowIcon,
 } from "../../../components/solar";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
@@ -290,4 +292,21 @@ export function GitBranchPrRow({
       </span>
     </ThreadDetailsControl>
   );
+}
+
+/** v1 GitActionsControl.tsx:759-778,928-941 @ 916b5ccc1b2. */
+export function InitializeGitRow({ run, disabled }: { readonly run: () => Promise<void>; readonly disabled: boolean }) {
+  const canWrite = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
+  const [pending, setPending] = useState(false);
+  const initialize = async () => {
+    if (pending || disabled || !canWrite) return;
+    setPending(true);
+    try { await run(); }
+    catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: "Git initialization failed", description: error instanceof Error ? error.message : "An error occurred." })); }
+    finally { setPending(false); }
+  };
+  return <ThreadDetailsControl size="xs" variant="ghost" part="row" panel disabled={disabled || !canWrite || pending} onClick={() => { void initialize(); }}>
+    <GitBranchPlusIcon className="size-3.5" aria-hidden />
+    <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{pending ? "Initializing..." : "Initialize Git"}</span>
+  </ThreadDetailsControl>;
 }

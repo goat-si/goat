@@ -1324,6 +1324,17 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        /// The thread's machine when it runs on another one: this host asks that machine for the
+        /// thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
+        /// `remoteSkills`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         /// Optional absolute workspace directory whose local skill roots are included ahead of
         /// global skill roots when `threadId` is omitted or has no cwd. Absent-only.
         #[serde(
@@ -1603,6 +1614,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host asks that machine for the URL
+        /// and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         attachment_id: String,
     },
     /// Ask for a URL to upload one attachment's bytes to (C5-36; v1 `attachment.createUploadUrl`,
@@ -2425,6 +2446,34 @@ pub enum ClientFrame {
         cwd: crate::ProjectText,
         #[schemars(length(min = 1, max = 256))]
         branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Initialize Git in a workspace folder.
+    #[serde(deserialize_with = "closed_git_init")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitInit {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
@@ -3550,10 +3599,12 @@ pub enum ClientFrame {
     ///   same hold `stop_thread` sets and released the same way: queued follow-ups stay queued
     ///   (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold
     ///   (a person's input to the child, or the parent's `thread.send` to it). A stop never
-    ///   releases it. No cascade: if the interrupted child run was waiting on its own
-    ///   children, those waits end with the run, but the grandchildren keep running and are not
-    ///   reported as stopped; stop them with their own targets. A thread target that is not a
-    ///   child of `threadId` answers `failed` and stops nothing.
+    ///   releases it. Cascades to active descendants: when `expectedRunId` matches the child's
+    ///   active run, wait-mode children and active app-owned descendant threads under that child
+    ///   also receive a stop (`hold: true`), while the response still reports only the requested
+    ///   target thread; when `expectedRunId` does not match (`not_running`), neither the child nor
+    ///   any descendant is touched. A thread target that is not a child of `threadId` answers
+    ///   `failed` and stops nothing.
     /// - `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,
     ///   for a native target the subagent item's terminal status. The host waits at most 10 s per
     ///   command, for all targets in parallel; a target not terminal by then answers `stopping`,
@@ -5562,6 +5613,9 @@ impl ClientFrame {
             | Self::GitCheckoutBranch {
                 client_request_id, ..
             }
+            | Self::GitInit {
+                client_request_id, ..
+            }
             | Self::GitDeleteBranch {
                 client_request_id, ..
             }
@@ -6003,6 +6057,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitCheckoutBranchResult")]
     pub git_checkout_branch: Option<crate::GitCheckoutBranchResult>,
+    /// Result of `git_init`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitInitResult")]
+    pub git_init: Option<crate::GitInitResult>,
     /// Result of `git_delete_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -6682,6 +6745,19 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_secret_answers: bool,
+        /// This host serves images, files and pages of a thread on another machine
+        /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
+        /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
+        /// when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_assets: bool,
+        /// This host reads the skills of a thread on another machine from that machine
+        /// (`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.
+        /// Clients send `machine` on it only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_skills: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -8436,9 +8512,11 @@ closed_frame!(closed_unsnooze_thread, (String, String, ThreadId, Option<crate::M
 closed_frame!(closed_set_auto_settle, (String, String, ThreadId, Option<crate::MachineRef>, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.enabled));
-closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, attachment_id: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));
+closed_frame!(closed_create_asset_url, (String, String, ThreadId, Option<crate::MachineRef>, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    attachment_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.attachment_id));
 closed_frame!(closed_create_attachment_upload_url, (String, String, Option<ThreadId>, crate::AttachmentUploadRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
@@ -8833,6 +8911,42 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.cwd,
         branch,
+        r.thread_id,
+        r.cwd_only_intent,
+        r.machine,
+    ))
+}
+
+type GitInitFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
+);
+fn closed_git_init<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitInitFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
         r.thread_id,
         r.cwd_only_intent,
         r.machine,

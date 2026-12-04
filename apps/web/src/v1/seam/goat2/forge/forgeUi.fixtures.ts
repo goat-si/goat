@@ -68,6 +68,7 @@ export function createTestForgePort(options: {
     getVersion: () => 1,
     subscribe: () => () => {},
     getGitStatus: async () => gitStatus,
+    initGit: async (input) => ({ cwd: input.cwd }),
     runGitAction: async (input) => {
       options.onGitAction?.(input);
       const createsPr = input.action === "create_pr" || input.action === "commit_push_pr";

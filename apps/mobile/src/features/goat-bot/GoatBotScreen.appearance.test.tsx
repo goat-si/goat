@@ -140,6 +140,25 @@ it("keeps answer chips and the send button off the retired blue message palette"
   await screenView.unmount();
 });
 
+it("quotes the message a reply answers inside a full neutral outline, never a one-sided bar (FE-SIDE-ACCENT-01)", async () => {
+  const view = await render(
+    <GoatBotTimelineRow
+      {...props}
+      row={{ ...bot, tone: "reply", options: [], replyTo: "Check the disks" }}
+    />,
+  );
+  try {
+    const quote = view.container.querySelector('[aria-label="In reply to: Check the disks"]');
+    const classes = (quote?.getAttribute("data-class") ?? "").split(/\s+/);
+    expect(classes).toContain("border");
+    expect(classes).toContain("border-border");
+    expect(classes.filter((name) => /^border-[lrtbse](-|$)/.test(name))).toEqual([]);
+    expect(quote?.textContent).toContain("Check the disks");
+  } finally {
+    await view.unmount();
+  }
+});
+
 it("shows Send only once there is something to send", async () => {
   const view = await render(<GoatBotScreen visible />);
   const send = () => view.container.querySelector('[aria-label="Send message"]');
@@ -477,7 +496,7 @@ it("renders legacy task cards without task navigation when the capability is abs
   screenSession.rows = [];
 });
 
-it("shows in the main chat the work cards the shared rows keep there", async () => {
+it("keeps the main chat a conversation: a work card leaves it for Home's list, which still has it (D3)", async () => {
   screenSession.supportsTaskThreads = true;
   const reply = (id: string, groupPosition: "first" | "last"): GoatBotRow => ({
     ...bot,
@@ -512,12 +531,12 @@ it("shows in the main chat the work cards the shared rows keep there", async () 
   ];
   const view = await render(<GoatBotScreen visible />);
   try {
-    // A card the rows keep is work the home cannot open, or whose ending the chat never told.
-    expect(view.container.textContent).toContain("Check disks");
-    expect(((list.props?.data ?? []) as GoatBotRow[]).map((row) => row.id)).toEqual([
-      "ack",
-      "card",
-    ]);
+    // The chat holds messages and decisions, as on the web; the work it started is on Home.
+    expect(view.container.textContent).not.toContain("Check disks");
+    const rows = (list.props?.data ?? []) as GoatBotRow[];
+    expect(rows.map((row) => row.id)).toEqual(["ack"]);
+    // The reply left alone closes its own group, so no gap waits for a card that is not there.
+    expect(rows[0]?.kind === "bot" ? rows[0].groupPosition : null).toBe("single");
     expect(screenSession.chatTasks.map((card) => card.key)).toEqual(["task-1"]);
   } finally {
     await view.unmount();
@@ -606,7 +625,7 @@ it("keeps Send in the composer row beside the real model pill with a long name, 
   }
 });
 
-it("draws the person's messages and Send in a member bot's color, with text that reads on it", async () => {
+it("keeps the person's messages, Send and a picked answer neutral in a member's chat; its color stays on its avatar (FE-COLOR-RESTRAINT-01)", async () => {
   const you: GoatBotRow = {
     kind: "user",
     id: "you",
@@ -619,6 +638,26 @@ it("draws the person's messages and Send in a member bot's color, with text that
     delivery: { state: "sent" },
     showReceipt: false,
   } as GoatBotRow;
+  const update: GoatBotRow = {
+    ...bot,
+    id: "update",
+    text: "Disks look fine",
+    createdAt: "2026-11-11T09:00:00Z",
+    tone: "reply",
+    options: [],
+    proactive: true,
+  };
+  const asked: GoatBotRow = {
+    ...bot,
+    id: "asked",
+    text: "Which project?",
+    createdAt: "2026-11-11T09:30:00Z",
+    tone: "question",
+    options: [],
+    choices: ["server", "web"],
+    answer: "web",
+    answerIndex: 1,
+  };
   const member = (color: string | undefined) =>
     ({
       botId: "scout",
@@ -630,45 +669,44 @@ it("draws the person's messages and Send in a member bot's color, with text that
       avatar: null,
       ...(color === undefined ? {} : { color }),
     }) as unknown as import("@goat/contracts").BotProfile;
-  const colors = async (bot: import("@goat/contracts").BotProfile | undefined) => {
-    screenSession.rows = [you];
-    const view = await render(<GoatBotScreen visible member={bot} />);
-    await typeInto(view.container, "More");
-    const text = [...view.container.querySelectorAll("span")].find(
-      (node) => node.textContent === "Check the disks",
-    );
-    const pill = [...view.container.querySelectorAll("div[data-style]")].find(
-      (node) =>
-        JSON.parse(node.getAttribute("data-style") ?? "null")?.borderRadius === 20 &&
-        node.contains(text ?? null),
-    );
-    const send = view.container.querySelector('[aria-label="Send message"]');
-    const result = {
-      pill: JSON.parse(pill?.getAttribute("data-style") ?? "null")?.backgroundColor,
-      text: JSON.parse(text?.getAttribute("data-style") ?? "null")?.color,
-      send: JSON.parse(send?.querySelector("div")?.getAttribute("data-style") ?? "null")
-        ?.backgroundColor,
-    };
-    await view.unmount();
-    screenSession.rows = [];
-    return result;
-  };
-  expect(await colors(member("#1d3a8a"))).toEqual({
-    pill: "#1D3A8A",
-    text: "#FFFFFF",
-    send: "#1D3A8A",
-  });
-  expect((await colors(member("#D9A21B"))).text).toBe("#000000");
-  // The main bot and a member without a color keep the theme's neutral.
-  expect(await colors(undefined)).toEqual({ pill: undefined, text: undefined, send: undefined });
-  expect(await colors(member(undefined))).toEqual({
-    pill: undefined,
-    text: undefined,
-    send: undefined,
-  });
+  const style = (node: Element | null | undefined) =>
+    JSON.parse(node?.getAttribute("data-style") ?? "null") as Record<string, unknown> | null;
+  for (const color of ["#1d3a8a", "#D9A21B", undefined]) {
+    screenSession.rows = [update, asked, you];
+    const profile = color === undefined ? undefined : member(color);
+    const view = await render(<GoatBotScreen visible member={profile} />);
+    try {
+      await typeInto(view.container, "More");
+      const spans = [...view.container.querySelectorAll("span")];
+      const text = spans.find((node) => node.textContent === "Check the disks");
+      const pill = [...view.container.querySelectorAll("div[data-style]")].find(
+        (node) => style(node)?.borderRadius === 20 && node.contains(text ?? null),
+      );
+      expect(pill?.getAttribute("data-class"), color).toContain("bg-goat-person-message");
+      expect(style(pill)?.backgroundColor, color).toBeUndefined();
+      expect(style(text)?.color, color).toBeUndefined();
+      const sendFill = view.container.querySelector('[aria-label="Send message"] div');
+      expect(sendFill?.getAttribute("data-class"), color).toContain("bg-composer-send");
+      expect(style(sendFill)?.backgroundColor, color).toBeUndefined();
+      const letter = spans.find((node) => node.textContent === "B");
+      expect(letter?.parentElement?.getAttribute("data-class"), color).toContain(
+        "bg-goat-person-message",
+      );
+      expect(style(letter?.parentElement)?.backgroundColor, color).toBeUndefined();
+      expect(style(letter)?.color, color).toBeUndefined();
+      // The member's color is who is speaking: it stays on the avatar beside its update.
+      const avatarFills = [...view.container.querySelectorAll("div[data-style]")]
+        .map((node) => style(node)?.backgroundColor)
+        .filter((fill) => fill !== undefined);
+      expect(avatarFills, color).toEqual(color === undefined ? [] : [color.toUpperCase()]);
+    } finally {
+      await view.unmount();
+      screenSession.rows = [];
+    }
+  }
 });
 
-it("redraws messages already shown when the member's color changes, and keeps attachment labels fully opaque on it", async () => {
+it("redraws messages already shown when the member's color changes", async () => {
   const you = {
     kind: "user",
     id: "you",
@@ -703,52 +741,55 @@ it("redraws messages already shown when the member's color changes, and keeps at
     expect(list.props?.extraData).toBe(first);
     await view.rerender(<GoatBotScreen visible member={member("#D9A21B")} />);
     expect(list.props?.extraData).not.toBe(first);
-    const label = [...view.container.querySelectorAll("span")].find((node) =>
-      node.textContent?.includes("notes.txt"),
-    );
-    expect(JSON.parse(label?.getAttribute("data-style") ?? "{}").opacity ?? 1).toBe(1);
   } finally {
     await view.unmount();
     screenSession.rows = [];
   }
 });
 
-it("fills a picked answer's badge with a member bot's color, with a letter that reads on it", async () => {
-  const answered: GoatBotRow = {
-    ...bot,
-    id: "asked",
-    text: "Which project?",
-    tone: "question",
-    options: [],
-    choices: ["server", "web"],
-    answer: "web",
-    answerIndex: 1,
-  };
-  const scout = {
-    botId: "scout",
-    name: "Scout",
-    role: "member",
-    environmentId: "env",
-    sessionThreadId: "scout-thread",
-    state: "active",
-    avatar: null,
-    color: "#1d3a8a",
-  } as unknown as import("@goat/contracts").BotProfile;
-  screenSession.rows = [answered];
-  const view = await render(<GoatBotScreen visible member={scout} />);
-  try {
-    const letter = [...view.container.querySelectorAll("span")].find(
-      (node) => node.textContent === "B",
-    );
-    const badge = letter?.parentElement;
-    expect(JSON.parse(badge?.getAttribute("data-style") ?? "null")).toMatchObject({
-      backgroundColor: "#1D3A8A",
-    });
-    expect(JSON.parse(letter?.getAttribute("data-style") ?? "null")).toMatchObject({
-      color: "#FFFFFF",
-    });
-  } finally {
+it("tells loading, offline, a failure and an empty chat apart, inviting a message only when one can be read and sent (UX-STATE-01)", async () => {
+  const emptyChat = async (state: Partial<typeof screenSession>) => {
+    Object.assign(screenSession, { rows: [], ...state });
+    const view = await render(<GoatBotScreen visible />);
+    const found = {
+      text: view.container.textContent ?? "",
+      loading: view.container.querySelector('[aria-label="Loading messages"]') !== null,
+    };
     await view.unmount();
-    screenSession.rows = [];
+    return found;
+  };
+  const invite = "Ask GOAT Bot for anything";
+  try {
+    for (const state of [
+      { availability: "connecting" },
+      { availability: "ready", historyLoading: true },
+    ]) {
+      const shown = await emptyChat(state);
+      expect(shown.loading, state.availability).toBe(true);
+      expect(shown.text, state.availability).toContain("Loading messages…");
+      expect(shown.text, state.availability).not.toContain(invite);
+    }
+    for (const availability of ["offline", "home_offline"]) {
+      const shown = await emptyChat({ availability, historyLoading: false, homeConnected: false });
+      expect(shown.loading, availability).toBe(false);
+      expect(shown.text, availability).toContain(
+        "Messages show here once GOAT Bot's computer is back online.",
+      );
+      expect(shown.text, availability).not.toContain(invite);
+    }
+    const failed = await emptyChat({ availability: "error", homeConnected: true });
+    expect(failed.text).toContain("Couldn't load messages from GOAT Bot.");
+    expect(failed.text).not.toContain(invite);
+    expect(failed.loading).toBe(false);
+    const ready = await emptyChat({ availability: "ready" });
+    expect(ready.text).toContain(invite);
+    expect(ready.loading).toBe(false);
+  } finally {
+    Object.assign(screenSession, {
+      availability: "ready",
+      historyLoading: false,
+      homeConnected: true,
+      rows: [],
+    });
   }
 });
