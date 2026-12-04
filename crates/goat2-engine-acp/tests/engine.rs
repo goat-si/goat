@@ -1994,11 +1994,12 @@ async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
 
 #[tokio::test]
 async fn grok_held_wake_is_withdrawn_when_agent_exits() {
-    let (dir, mut handle, key) = held_grok_wake().await;
+    let (dir, mut handle, mut key) = held_grok_wake().await;
     std::fs::write(dir.path().join("release-live"), "go").unwrap();
     std::fs::write(dir.path().join("release-exit"), "go").unwrap();
     loop {
         match next(&mut handle).await {
+            EngineEvent::ContinuationRequested { key: next, .. } => key = next,
             EngineEvent::ContinuationWithdrawn { key: withdrawn } => {
                 assert_eq!(withdrawn, key);
                 break;
@@ -2054,32 +2055,41 @@ async fn grok_user_turn_preserves_a_queued_wake() {
     handle.session.shutdown().await;
 }
 
-/// v1 adapter.ts:3071-3081,3103-3127: a pending offer retains its generation until dispatch;
-/// a newer wake joins its buffer, and must not enqueue a replacement.
+/// A new result replaces an unconsumed offer so the host can re-queue a cancelled wake.
 #[tokio::test]
-async fn grok_new_wake_keeps_the_existing_offer_current() {
-    let (dir, mut handle, key) = held_grok_wake().await;
+async fn grok_new_result_reoffers_a_held_wake() {
+    let (dir, mut handle, old_key) = held_grok_wake().await;
     std::fs::write(dir.path().join("release-live"), "go").unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !dir.path().join("live-sent").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    let new_key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let EngineEvent::ContinuationRequested { key, .. } = next(&mut handle).await {
+                break key;
+            }
         }
     })
     .await
-    .expect("agent sent second wake");
+    .expect("second continuation offer");
+    assert_ne!(old_key, new_key);
     assert!(matches!(
         handle
             .session
-            .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+            .start_continuation(&old_key, input("stale"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Declined { .. }
+    ));
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(
+                &new_key,
+                input("continue"),
+                &settings(RuntimeMode::FullAccess)
+            )
             .await,
         TurnStartResult::Accepted { .. }
     ));
     let (events, outcome) = until_finished(&mut handle).await;
     assert_eq!(outcome, TurnOutcome::Done);
-    assert!(!events.iter().any(|event| matches!(
-        event,
-        EngineEvent::ContinuationRequested { .. } | EngineEvent::ContinuationWithdrawn { .. }
-    )));
     let text: String = events
         .iter()
         .filter_map(|event| match event {
@@ -2088,13 +2098,6 @@ async fn grok_new_wake_keeps_the_existing_offer_current() {
         })
         .collect();
     assert_eq!(text, "wake answer live");
-    assert!(matches!(
-        handle
-            .session
-            .start_continuation(&key, input("stale"), &settings(RuntimeMode::FullAccess))
-            .await,
-        TurnStartResult::Declined { .. }
-    ));
     handle.session.shutdown().await;
 }
 

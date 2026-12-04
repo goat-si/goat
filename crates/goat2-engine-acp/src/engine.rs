@@ -1266,13 +1266,12 @@ impl Shared {
                     });
                 }
                 let wake = state.wake.as_mut().expect("wake");
-                // v1 adapter.ts:3071-3081,3103-3127: keep the current offer until dispatch;
-                // its unique key is the generation guard against a stale continuation start.
-                if wake.buffer.append(params.clone(), result)
-                    && result
-                    && !background_running
-                    && !wake.offered
-                {
+                // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
+                // offer without notifying us, so a new result replaces it with a fresh key.
+                if wake.buffer.append(params.clone(), result) && result && !background_running {
+                    if wake.offered {
+                        wake.key = format!("wake:{}", uuid::Uuid::new_v4());
+                    }
                     wake.offered = true;
                     emit(
                         self,
