@@ -5466,6 +5466,20 @@ impl McpHost for Host {
         caller: &Caller,
         args: &crate::api::ThreadInterruptArgs,
     ) -> Result<(), SurfaceError> {
+        // A thread on another machine is authorized there, against its launch binding.
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "invalid host",
+                    false,
+                ));
+            }
+        }
         let card = self
             .own_child_or_launch(caller, &args.thread_id)
             .map_err(refusal)?;
@@ -5494,6 +5508,16 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::ThreadInterruptArgs,
     ) -> SurfaceResult {
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(peer_host)) => {
+                return crate::mcp::remote_dispatch::thread_interrupt_remote(
+                    self, caller, &peer_host, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         if let Err(error) = self.authorize_thread_interrupt(caller, &args).await {
             return error.into();
         }
@@ -5558,6 +5582,19 @@ impl McpHost for Host {
     }
 
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult {
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(peer_host)) => {
+                return crate::mcp::remote_dispatch::thread_stop_remote(
+                    self,
+                    caller,
+                    &peer_host,
+                    args.thread_id,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let card = match self.own_child_or_launch(caller, &args.thread_id) {
             Ok(c) => c,
             Err(e) => return *e,

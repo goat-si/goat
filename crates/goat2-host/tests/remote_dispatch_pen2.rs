@@ -2889,6 +2889,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 &other_caller,
                 ThreadInterruptArgs {
                     thread_id: launched_1.clone(),
+                    host: None,
                     run_id: launched_1_caller.run_id.clone(),
                     reason: None,
                     stop_cascade: false,
@@ -2902,6 +2903,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 &other_caller,
                 ThreadStopArgs {
                     thread_id: launched_1.clone(),
+                    host: None,
                 },
             )
             .await,
@@ -2958,6 +2960,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 &coord_caller,
                 ThreadInterruptArgs {
                     thread_id: launched_2.clone(),
+                    host: None,
                     run_id: launched_2_caller.run_id.clone(),
                     reason: Some("cancel launched run".into()),
                     stop_cascade: false,
@@ -2978,6 +2981,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 &coord_caller,
                 ThreadStopArgs {
                     thread_id: launched_3.clone(),
+                    host: None,
                 },
             )
             .await,
@@ -4281,4 +4285,376 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
     let expected = std::path::Path::new(&home).join("Developer/goat2_review");
     let card = peer_b.host.store().card(&id).unwrap();
     assert_eq!(card.engine.cwd, expected.to_str().unwrap());
+}
+
+/// Launches a remote worker on peer-b from a coordinator on peer-a and waits for its run.
+async fn remote_launch_running(
+    a: &PeerNodeHarness,
+    b: &PeerNodeHarness,
+    coord: &Caller,
+    key: &str,
+) -> (ThreadId, RunId) {
+    let launched = unwrap_ok(
+        a.host
+            .thread_launch(
+                coord,
+                ThreadLaunchArgs {
+                    title: format!("Remote {key}"),
+                    host: Some("peer-b".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some("Work until stopped".into()),
+                    notify_on_completion: Some(false),
+                    report_delivery: None,
+                    client_request_id: Some(key.into()),
+                },
+            )
+            .await,
+    );
+    let tid = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
+    let run = wait_for_active_caller(&b.host, &b.fake, &tid).await.run_id;
+    (tid, run)
+}
+
+/// Waits until the remote thread's log records the end of `run`, and returns its outcome.
+async fn wait_run_finished(
+    host: &Host,
+    tid: &ThreadId,
+    run: &RunId,
+) -> goat2_contracts::RunOutcome {
+    let start = Instant::now();
+    loop {
+        let finished = host
+            .store()
+            .read_after(tid, 0)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|line| match line.event {
+                LogEvent::RunFinished(f) if &f.run_id == run => Some(f.outcome),
+                _ => None,
+            });
+        if let Some(outcome) = finished {
+            return outcome;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "run {run} never finished on {tid}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+fn accepted_inputs(host: &Host, tid: &ThreadId) -> usize {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|line| matches!(line.event, LogEvent::InputAccepted(_)))
+        .count()
+}
+
+fn surface_error(res: SurfaceResult) -> goat2_host::api::SurfaceError {
+    match res {
+        SurfaceResult::Error { error } => error,
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+/// P0 "Agents cannot stop a remote thread without starting another turn": thread.stop and
+/// thread.interrupt with `host` end the run on the owning machine and queue nothing there.
+#[tokio::test]
+async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
+    use goat2_host::api::{ThreadInterruptArgs, ThreadStopArgs};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "stop-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, other) =
+        create_active_thread(&a.host, &a.fake, "stop-other", "Other", RuntimeMode::Auto).await;
+
+    // thread.stop with host: the run ends there and no input is queued.
+    let (tid, run) = remote_launch_running(&a, &b, &coord, "remote-stop-1").await;
+    let inputs = accepted_inputs(&b.host, &tid);
+    let stop: ThreadStopArgs =
+        serde_json::from_value(serde_json::json!({"threadId": tid, "host": "peer-b"})).unwrap();
+    // A thread the caller did not launch is refused on the owning machine.
+    let refused = surface_error(a.host.thread_stop(&other, stop.clone()).await);
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert_eq!(
+        b.host.store().card(&tid).unwrap().active_run_id.as_ref(),
+        Some(&run)
+    );
+    let stopped = unwrap_ok(a.host.thread_stop(&coord, stop).await);
+    assert_eq!(stopped["threadId"], tid.as_str(), "{stopped}");
+    assert_eq!(stopped["stoppedRunId"], run.as_str(), "{stopped}");
+    assert_eq!(stopped["host"], "peer-b", "{stopped}");
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    assert_eq!(
+        accepted_inputs(&b.host, &tid),
+        inputs,
+        "stop queued no input"
+    );
+    assert!(b.host.store().fold(&tid).unwrap().queued_inputs.is_empty());
+
+    // thread.interrupt with host and the run id: same, and a retry interrupts nothing new.
+    let (tid, run) = remote_launch_running(&a, &b, &coord, "remote-stop-2").await;
+    let inputs = accepted_inputs(&b.host, &tid);
+    let interrupt: ThreadInterruptArgs = serde_json::from_value(serde_json::json!({
+        "threadId": tid, "host": "peer-b", "runId": run, "reason": "wrong model",
+        "clientRequestId": "remote-int-1"
+    }))
+    .unwrap();
+    let refused = surface_error(a.host.thread_interrupt(&other, interrupt.clone()).await);
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    let interrupted = unwrap_ok(a.host.thread_interrupt(&coord, interrupt.clone()).await);
+    assert_eq!(interrupted["status"], "interrupted", "{interrupted}");
+    assert_eq!(interrupted["host"], "peer-b", "{interrupted}");
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    let again = unwrap_ok(a.host.thread_interrupt(&coord, interrupt).await);
+    assert_ne!(again["status"], "interrupted", "{again}");
+    assert_eq!(
+        accepted_inputs(&b.host, &tid),
+        inputs,
+        "interrupt queued no input"
+    );
+    assert!(b.host.store().fold(&tid).unwrap().queued_inputs.is_empty());
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// An older peer (no remote stop capability) is told to update before anything is sent.
+#[tokio::test]
+async fn remote_stop_to_an_older_peer_is_refused_before_sending() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::api::{ThreadInterruptArgs, ThreadStopArgs};
+    use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_UI_THREAD_CONTROL.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "old-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let stop: ThreadStopArgs =
+        serde_json::from_value(serde_json::json!({"threadId": "t", "host": "peer-b"})).unwrap();
+    let interrupt: ThreadInterruptArgs = serde_json::from_value(serde_json::json!({
+        "threadId": "t", "host": "peer-b", "runId": "r", "clientRequestId": "old-int"
+    }))
+    .unwrap();
+    for error in [
+        surface_error(a.host.thread_stop(&coord, stop).await),
+        surface_error(a.host.thread_interrupt(&coord, interrupt).await),
+    ] {
+        assert_eq!(error.reason, "remote_outdated", "{error:?}");
+        assert!(error.message.contains("Update GOAT"), "{}", error.message);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent"
+    );
+    a.host.shutdown().await;
+}
+
+/// Review P1: an outside client's ceiling travels with a remote interrupt, and the owning machine
+/// refuses when the thread's current mode is above it.
+#[tokio::test]
+async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (coord_id, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "ceil-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, run) = remote_launch_running(&a, &b, &coord, "remote-ceil-1").await;
+    assert_eq!(
+        b.host.store().card(&tid).unwrap().engine.runtime_mode,
+        RuntimeMode::Auto
+    );
+    let peer_a = Peer {
+        node_id: "peer-a".into(),
+        name: "peer-a".into(),
+    };
+    let interrupt = |key: &str, ceiling: Option<RuntimeMode>| PeerRpcRequest {
+        req_id: key.into(),
+        body: PeerRpcBody::InterruptThread {
+            caller_thread_id: coord_id.clone(),
+            thread_id: tid.clone(),
+            run_id: run.clone(),
+            reason: None,
+            ceiling,
+        },
+    };
+    let refused = WsHost::handle_peer_rpc_with_access(
+        &b.host,
+        &peer_a,
+        interrupt("ceil-low", Some(RuntimeMode::ApprovalRequired)),
+        &b.access,
+    )
+    .await;
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(refused.error.unwrap().code, ErrorCode::PermissionDenied);
+    assert_eq!(
+        b.host.store().card(&tid).unwrap().active_run_id.as_ref(),
+        Some(&run)
+    );
+    let allowed = WsHost::handle_peer_rpc_with_access(
+        &b.host,
+        &peer_a,
+        interrupt("ceil-ok", Some(RuntimeMode::Auto)),
+        &b.access,
+    )
+    .await;
+    assert!(allowed.ok, "{allowed:?}");
+    assert_eq!(allowed.value.unwrap()["status"], "interrupted");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// Review P1: thread.stop has no run fence, so a lost answer is an unknown outcome to check, not
+/// a retry that could stop a later run.
+#[tokio::test]
+async fn lost_reply_to_a_remote_stop_is_an_unknown_outcome_not_a_retry() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::api::ThreadStopArgs;
+    use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP};
+    use tokio_tungstenite::tungstenite::Message;
+    struct DropReply;
+    #[async_trait]
+    impl PeerDialer for DropReply {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_STOP.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+                // The peer may have stopped the run, but its answer never arrives.
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(DropReply));
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "lost-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let stop: ThreadStopArgs =
+        serde_json::from_value(serde_json::json!({"threadId": "t", "host": "peer-b"})).unwrap();
+    let error = surface_error(a.host.thread_stop(&coord, stop).await);
+    assert_eq!(error.code, ErrorCode::UnknownOutcome, "{error:?}");
+    assert!(!error.retryable, "{error:?}");
+    assert!(
+        error.message.contains("goat_thread_status"),
+        "{}",
+        error.message
+    );
+    a.host.shutdown().await;
 }

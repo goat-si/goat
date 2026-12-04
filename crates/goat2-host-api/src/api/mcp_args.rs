@@ -390,6 +390,10 @@ pub struct InterruptOutcome {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadInterruptArgs {
     pub thread_id: ThreadId,
+    /// The machine that owns the thread (a peer's node id or name), for a thread launched there;
+    /// omit (or name this machine) for a local thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     pub run_id: RunId,
     pub reason: Option<String>,
     #[serde(default)]
@@ -397,11 +401,15 @@ pub struct ThreadInterruptArgs {
     pub client_request_id: String,
 }
 
-/// `thread.stop`.
+/// `thread.stop`: stop the thread's current run without sending it anything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadStopArgs {
     pub thread_id: ThreadId,
+    /// The machine that owns the thread (a peer's node id or name), for a thread launched there;
+    /// omit (or name this machine) for a local thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `thread.report_result` (worker threads; becomes the parent's `child.reported`).

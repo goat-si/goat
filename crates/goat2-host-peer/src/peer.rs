@@ -21,6 +21,9 @@ pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 /// Peer accepts the sender runtime mode on remote thread sends.
 pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
+/// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
+/// thread it launched there without sending it another input.
+pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
 pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
@@ -43,13 +46,14 @@ pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 18] = [
+pub const MESH_CAPABILITIES: [&str; 19] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_REMOTE_SEND_MODE,
+    MESH_CAP_REMOTE_STOP,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
     MESH_CAP_UI_LIST_REFS,

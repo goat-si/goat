@@ -9889,6 +9889,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
             &me,
             goat2_host::api::ThreadStopArgs {
                 thread_id: child.clone(),
+                host: None,
             },
         )
         .await;
@@ -10105,6 +10106,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
             &me,
             goat2_host::api::ThreadStopArgs {
                 thread_id: child.clone(),
+                host: None,
             },
         )
         .await;

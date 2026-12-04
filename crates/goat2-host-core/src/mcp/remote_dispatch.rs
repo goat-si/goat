@@ -49,7 +49,7 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
     MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
@@ -777,6 +777,7 @@ pub(crate) struct PeerRpcClient {
     peer_name: String,
     supports_lineage: bool,
     supports_send_mode: bool,
+    supports_remote_stop: bool,
     supports_ui_start: bool,
     supports_ui_new_thread_options: bool,
     supports_ui_list_refs: bool,
@@ -940,6 +941,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_SEND_MODE),
+        supports_remote_stop: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_STOP),
         supports_ui_start,
         supports_ui_new_thread_options,
         supports_ui_list_refs,
@@ -2691,6 +2697,121 @@ pub async fn thread_send_remote(
     }
 }
 
+/// Remote `thread.stop` routed over Pen 2 (`MESH_CAP_REMOTE_STOP`): stops the current run of a
+/// thread the caller launched on that machine and sends the thread nothing, unlike an
+/// interrupt-mode `thread.send`, which also starts a turn with its text. GOAT 1 stops remote work
+/// the same way, with the remote host's `goat_thread_interrupt` (ChannelRemoteWorkers.ts:2674
+/// @ 916b5ccc1b2).
+pub async fn thread_stop_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    thread_id: ThreadId,
+) -> SurfaceResult {
+    let body = PeerRpcBody::StopThread {
+        caller_thread_id: caller.thread_id.clone(),
+        thread_id,
+    };
+    stop_remote(host, caller, peer_host, body).await
+}
+
+/// Remote `thread.interrupt` routed over Pen 2 (`MESH_CAP_REMOTE_STOP`): interrupts `runId` of a
+/// thread the caller launched on that machine; a run that already ended is left alone.
+pub async fn thread_interrupt_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    args: crate::api::ThreadInterruptArgs,
+) -> SurfaceResult {
+    if args.stop_cascade {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "stopCascade is not available yet",
+            false,
+        );
+    }
+    // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
+    // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
+    let ceiling = match crate::core::mcp_ops::outside_client_for_caller(caller) {
+        None => None,
+        Some(client) => match client.runtime_mode_ceiling() {
+            Some(ceiling) => Some(ceiling),
+            None => {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "This tool changes the environment, and this MCP client was approved for read-only access.",
+                    false,
+                );
+            }
+        },
+    };
+    let body = PeerRpcBody::InterruptThread {
+        caller_thread_id: caller.thread_id.clone(),
+        thread_id: args.thread_id,
+        run_id: args.run_id,
+        reason: args.reason,
+        ceiling,
+    };
+    stop_remote(host, caller, peer_host, body).await
+}
+
+async fn stop_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    body: PeerRpcBody,
+) -> SurfaceResult {
+    // Check caller run liveness and drop fence_lock BEFORE network I/O (as thread_send_remote).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
+    if !client.supports_remote_stop {
+        // An older peer would refuse the operation as a bad frame; nothing was sent.
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {} to stop its threads from another machine",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    // thread.stop has no run fence: a repeat after a lost answer could stop a later run, so a
+    // failure after sending is an unknown outcome to check, never a plain retry. An interrupt
+    // names its run, so its retry is safe.
+    let fenced = matches!(body, PeerRpcBody::InterruptThread { .. });
+    match send_peer_rpc(client, body).await {
+        Ok((resp, _, peer_name)) => {
+            if resp.ok {
+                let mut value = resp.value.unwrap_or_else(|| json!({}));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("host".to_owned(), json!(peer_name));
+                }
+                SurfaceResult::ok(value)
+            } else {
+                resp.into_surface()
+            }
+        }
+        Err(SurfaceResult::Error { error }) if !fenced && error.retryable => SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            format!(
+                "The stop may have reached {peer_host} ({}); read the thread with goat_thread_status and host before stopping again, a repeat can stop a later run",
+                error.message
+            ),
+            false,
+        ),
+        Err(err) => err,
+    }
+}
+
 /// Remote `thread.read` routed over Pen 2.
 pub async fn thread_read_remote(
     host: &Host,
@@ -4005,6 +4126,28 @@ pub async fn handle_peer_rpc_with_access(
             caller_thread_id,
             thread_id,
         } => handle_remote_status(host, peer, caller_thread_id, thread_id),
+        PeerRpcBody::StopThread {
+            caller_thread_id,
+            thread_id,
+        } => handle_remote_stop(host, peer, caller_thread_id, thread_id).await,
+        PeerRpcBody::InterruptThread {
+            caller_thread_id,
+            thread_id,
+            run_id,
+            reason,
+            ceiling,
+        } => {
+            handle_remote_interrupt(
+                host,
+                peer,
+                caller_thread_id,
+                thread_id,
+                run_id,
+                reason,
+                ceiling,
+            )
+            .await
+        }
         PeerRpcBody::DeliverOriginReport {
             correlation_id,
             remote_thread_id,
@@ -5500,6 +5643,93 @@ fn handle_remote_status(
         Err(e) => return *e,
     };
     SurfaceResult::ok(status_json(host, card))
+}
+
+/// Peer side of `thread_stop_remote`: only the thread's launcher (the bound origin thread on
+/// the calling peer, as for status and launcher sends) may stop it; the stop is the local
+/// `thread.stop` (queue not held, no input sent).
+async fn handle_remote_stop(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    thread_id: ThreadId,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    match ask(host, &card.id, |tx| Msg::Stop {
+        hold: false,
+        reply: Some(tx),
+    })
+    .await
+    {
+        Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
+        Err(r) => {
+            let e = crate::api::command_error(r.code, r.message);
+            SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+        }
+    }
+}
+
+/// Peer side of `thread_interrupt_remote`: the launcher interrupts one run (the local
+/// `thread.interrupt`; a run that already ended answers `already_finished`).
+async fn handle_remote_interrupt(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    thread_id: ThreadId,
+    run_id: RunId,
+    reason: Option<String>,
+    ceiling: Option<RuntimeMode>,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    if !valid_id_token(run_id.as_str()) || reason.as_ref().is_some_and(|r| r.chars().count() > 2000)
+    {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "invalid runId or a reason over 2000 characters",
+            false,
+        );
+    }
+    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    let args = crate::api::InterruptArgs {
+        thread_id: card.id.clone(),
+        run_id: Some(run_id),
+        reason,
+        stopped_by: None,
+        stop_cascade: false,
+        client_request_id: None,
+    };
+    let interrupted = match ceiling {
+        Some(ceiling) => {
+            host.interrupt_thread_with_ceiling(args, false, ceiling)
+                .await
+        }
+        None => host.interrupt_thread(args, false).await,
+    };
+    match interrupted {
+        Ok(outcome) => SurfaceResult::ok(json!({
+            "threadId": card.id,
+            "runId": outcome.run_id,
+            "status": outcome.status,
+            "stopCascade": outcome.stop_cascade,
+            "childrenStopped": outcome.children_stopped,
+        })),
+        Err(r) => {
+            let e = crate::api::command_error(r.code, r.message);
+            SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

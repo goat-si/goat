@@ -962,6 +962,7 @@ impl McpHost for Fake {
             caller,
             &api::ThreadInterruptArgs {
                 thread_id: "child".into(),
+                host: None,
                 run_id: "run".into(),
                 reason: None,
                 stop_cascade: false,
@@ -2200,8 +2201,11 @@ fn registry_schema_fields_match_structs() {
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
-            "thread.stop" => fields::<api::ThreadStopArgs>(e),
-            "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
+            // The second example names a host, so every optional field is set.
+            "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),
+            "thread.interrupt" => {
+                fields_of::<api::ThreadInterruptArgs>(e, e["examples"][1]["args"].clone())
+            }
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
             "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),

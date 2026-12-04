@@ -156,6 +156,25 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
     },
+    /// Agent-origin `thread.stop` of a thread the caller launched on this peer
+    /// (`MESH_CAP_REMOTE_STOP`): stops its current run and sends it nothing.
+    StopThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+    },
+    /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
+    /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
+    InterruptThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// An outside MCP client's runtime-mode ceiling: the peer refuses (atomically, in the
+        /// thread's actor) when the thread's current mode is above it, as the local interrupt does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ceiling: Option<RuntimeMode>,
+    },
     DeliverOriginReport {
         correlation_id: String,
         remote_thread_id: ThreadId,
