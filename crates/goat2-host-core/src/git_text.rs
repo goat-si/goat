@@ -64,11 +64,32 @@ pub(crate) async fn thread_context(
     thread_id: &goat2_contracts::ThreadId,
 ) -> Option<String> {
     let card = host.store().card(thread_id)?;
-    let title = card.title.to_string();
-    let end = card.applied_seq + 1;
     let store = host.store().clone();
     let thread = thread_id.clone();
+    let values = host.inner.approval_values.clone();
     tokio::task::spawn_blocking(move || {
+        thread_context_from_store(store.as_ref(), &thread, &card, values.as_ref())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The bounded, redacted thread history for PR text (must run on a blocking thread). Every piece
+/// of thread text (title, delivered inputs, items) passes the same redaction as provider handoff
+/// (core/handoff.rs: live P3-V approval values, then the shared credential/token/private-home
+/// rules) before selection, and the rendered context passes it once more, so neither a live
+/// secret nor a credential-shaped value reaches the text generation provider.
+pub(crate) fn thread_context_from_store(
+    store: &dyn crate::store::ThreadStore,
+    thread: &goat2_contracts::ThreadId,
+    card: &goat2_contracts::ThreadCard,
+    values: &crate::secrets::approval_values::ApprovalValues,
+) -> Option<String> {
+    let redact = |text: &str| crate::core::handoff::redact_handoff_text(values, text);
+    let title = redact(&card.title.to_string());
+    let end = card.applied_seq + 1;
+    {
         use crate::git_text_history::Message;
         use goat2_contracts::{DeliveryOutcome, InputId, InputSource, LogEvent};
         use std::collections::HashMap;
@@ -78,7 +99,7 @@ pub(crate) async fn thread_context(
         let mut text_bytes = 0usize;
         let mut before = end;
         'pages: for _ in 0..400 {
-            let (lines, more) = store.read_page(&thread, before, 512).ok()?;
+            let (lines, more) = store.read_page(thread, before, 512).ok()?;
             let Some(first) = lines.first() else {
                 break;
             };
@@ -108,7 +129,9 @@ pub(crate) async fn thread_context(
                                 ..Default::default()
                             };
                             let text =
-                                crate::core::instructions::with_message_sender_note(&sender, &text);
+                                redact(&crate::core::instructions::with_message_sender_note(
+                                    &sender, &text,
+                                ));
                             text_bytes = text_bytes.saturating_add(text.len());
                             found.push((
                                 seq,
@@ -135,16 +158,17 @@ pub(crate) async fn thread_context(
                         let blob = if uses_blob {
                             match &done.blob {
                                 Some(blob) => Some(
-                                    String::from_utf8(store.read_blob(&thread, blob).ok()?).ok()?,
+                                    String::from_utf8(store.read_blob(thread, blob).ok()?).ok()?,
                                 ),
                                 None => None,
                             }
                         } else {
                             None
                         };
-                        if let Some(message) =
+                        if let Some(mut message) =
                             crate::git_text_history::from_item(&done.item, blob.as_deref())
                         {
+                            message.text = redact(&message.text);
                             text_bytes = text_bytes.saturating_add(message.text.len());
                             found.push((line.seq, message));
                         }
@@ -166,11 +190,8 @@ pub(crate) async fn thread_context(
             &messages,
             16_000usize.saturating_sub(prefix.len()),
         )?;
-        Some(format!("{prefix}{history}"))
-    })
-    .await
-    .ok()
-    .flatten()
+        Some(redact(&format!("{prefix}{history}")))
+    }
 }
 
 #[async_trait]
@@ -417,6 +438,128 @@ mod tests {
                 .git_text_generation
         );
     }
+
+    /// Review R1 P1 (wiring): the PR thread context passes handoff's redaction (live approval
+    /// values, then the shared credential rules) before anything reaches the generator.
+    #[test]
+    fn thread_context_redacts_live_secrets_and_credentials() {
+        use crate::store::ThreadStore;
+        use goat2_contracts::{
+            DeliveredAs, DeliveryOutcome, EngineConfig, FollowUpMode, InputAccepted,
+            InputDelivered, InputId, InputMode, InputSource, ItemCompleted, ItemId, LogEvent,
+            ModelSelection, ProviderInstanceId, RunId, RunStarted, RuntimeMode, ThreadCreated,
+            ThreadId, ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let id = ThreadId::new("thr-git-text");
+        store
+            .create(
+                &id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "Ship with SUPER_LIVE_SECRET_9999".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: EngineConfig {
+                        interaction_mode: None,
+                        provider_instance_id: ProviderInstanceId::new("codex"),
+                        model_selection: ModelSelection {
+                            instance_id: ProviderInstanceId::new("codex"),
+                            model: "gpt-6.1-terra".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::ApprovalRequired,
+                        cwd: "/tmp".into(),
+                    },
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let run = RunId::new("run-1");
+        store
+            .append(
+                &id,
+                vec![
+                    LogEvent::InputAccepted(InputAccepted {
+                        context_records: Vec::new(),
+                        input_id: InputId::new("in-1"),
+                        from: InputSource::User,
+                        mode: InputMode::Followup,
+                        text: "Fix login, key SUPER_LIVE_SECRET_9999 and Authorization: Bearer sk-abcdef1234567890".into(),
+                        attachments: Vec::new(),
+                        client_request_id: "req-in-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: false,
+                        created_by: None,
+                        creation_source: None,
+                        sender_thread_id: None,
+                    }),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: run.clone(),
+                        input_ids: vec![InputId::new("in-1")],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::InputDelivered(InputDelivered {
+                        input_id: InputId::new("in-1"),
+                        run_id: run.clone(),
+                        delivered_as: DeliveredAs::Turn,
+                        outcome: DeliveryOutcome::Accepted,
+                    }),
+                    LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                        run_id: run.clone(),
+                        item: TurnItem {
+                            id: ItemId::new("cmd-1"),
+                            thread_id: id.clone(),
+                            run_id: Some(run.clone()),
+                            provider_thread_id: None,
+                            provider_turn_id: None,
+                            native_item_ref: None,
+                            parent_item_id: None,
+                            ordinal: 1,
+                            status: TurnItemStatus::Completed,
+                            title: None,
+                            started_at: None,
+                            completed_at: Some("2026-12-04T00:00:00Z".into()),
+                            updated_at: "2026-12-04T00:00:00Z".into(),
+                            body: TurnItemBody::CommandExecution {
+                                input: "deploy --token SUPER_LIVE_SECRET_9999".into(),
+                                command_actions: None,
+                                output: Some("curl -H 'Authorization: Bearer sk-abcdef1234567890' ok".into()),
+                                output_omitted: None,
+                                output_indicates_failure: None,
+                                exit_code: Some(0),
+                            },
+                        },
+                        blob: None,
+                        engine_locator: None,
+                    })),
+                ],
+            )
+            .unwrap();
+        let card = store.card(&id).unwrap();
+        let values = crate::secrets::approval_values::ApprovalValues::default();
+        let values = std::sync::Arc::new(values);
+        let _guard = values.register("SUPER_LIVE_SECRET_9999");
+        let context =
+            thread_context_from_store(&store, &id, &card, values.as_ref()).expect("thread context");
+        assert!(context.contains("Fix login"), "{context}");
+        assert!(context.contains("deploy --token"), "{context}");
+        assert!(!context.contains("SUPER_LIVE_SECRET_9999"), "{context}");
+        assert!(!context.contains("sk-abcdef1234567890"), "{context}");
+    }
+
     #[test]
     fn schema_rejects_invalid_generated_values() {
         use serde_json::json;
