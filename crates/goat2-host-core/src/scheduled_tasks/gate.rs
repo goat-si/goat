@@ -338,19 +338,24 @@ fn standing_or_open(
     path: &str,
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> Result<Standing, ()> {
-    let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
-    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
     let cell_scope = active_code_cell.map(crate::control::gate::CodeCellGateScope::from_active);
-    let standing = standing_in(&events, thread, run, cell_scope.as_ref());
+    let (standing, person_run) = host
+        .inner
+        .gate_logs
+        .with_events(host.inner.store.as_ref(), thread, |events| {
+            (
+                standing_in(events, thread, run, cell_scope.as_ref()),
+                person_runs(events.iter().copied()).contains(run),
+            )
+        })
+        .map_err(|_| ())?;
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
     let code_cell_approval =
         active_code_cell.map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
     // Inside a goat_run code cell, approval is strictly 1-call only (never AcceptForSession).
-    let offer_session = active_code_cell.is_none()
-        && code_cell_approval.is_none()
-        && person_runs(events.iter().copied()).contains(run);
+    let offer_session = active_code_cell.is_none() && code_cell_approval.is_none() && person_run;
     let summary = "Allow this agent to manage scheduled tasks?".to_owned();
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."

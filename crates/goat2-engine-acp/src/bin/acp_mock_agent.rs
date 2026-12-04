@@ -201,12 +201,11 @@ fn stdio_goat_tools() -> String {
             var["value"].as_str().unwrap_or_default(),
         );
     }
-    let Ok(mut child) = command
+    command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
         return String::new();
     };
     let mut stdin = child.stdin.take().unwrap();
@@ -1316,11 +1315,11 @@ fn main() {
     if flag("GOAT_ACP_STDERR_HOLDER")
         && let Ok(exe) = std::env::current_exe()
     {
-        let _ = std::process::Command::new(exe)
-            .env("GOAT_ACP_PARK", "1")
+        let mut park = std::process::Command::new(exe);
+        park.env("GOAT_ACP_PARK", "1")
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .spawn();
+            .stdout(std::process::Stdio::null());
+        let _ = goat2_engine_api::spawn_guard::spawn_locked(|| park.spawn());
     }
     if let Some(bytes) = env("GOAT_ACP_FLOOD_STDERR").and_then(|v| v.parse::<usize>().ok()) {
         let mut err = std::io::stderr().lock();

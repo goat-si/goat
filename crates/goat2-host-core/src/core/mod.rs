@@ -658,6 +658,9 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
+    /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
+    /// lines written since the previous one.
+    pub gate_logs: crate::gate_log::GateLogs,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
     pub title_jobs: Arc<tokio::sync::Semaphore>,
@@ -1331,6 +1334,7 @@ impl Host {
                 machine: OnceLock::new(),
                 opts,
                 store,
+                gate_logs: Default::default(),
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
