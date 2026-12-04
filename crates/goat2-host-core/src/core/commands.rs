@@ -1067,11 +1067,20 @@ pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
     "botWorkKind is only for work a bot's thread starts; leave it out";
 
 /// Whether `card` is a bot's thread for [bot_work_kind_for] (S1b), from provenance the host
-/// itself recorded: a registered bot's own session thread, or a thread the host stamped with a
-/// `botWorkKind` when a bot's thread started it (here or on a peer that checked its caller). A
-/// card's `botId` alone does not count: a person's `start_thread` may set it on a user thread.
+/// itself recorded: a registered bot's own session thread; one of that bot's channel
+/// conversations (a `kind: bot` thread whose parent is the same bot's session thread, as the
+/// Slack runtime creates them; a person's `start_thread` gives a `bot` thread no parent); or a
+/// thread the host stamped with a `botWorkKind` when a bot's thread started it (here or on a
+/// peer that checked its caller). A card's `botId` alone does not count: a person's
+/// `start_thread` may set it on a user thread.
 pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
-    card.bot_work_kind.is_some() || crate::bot::registry::is_bot_thread(host, &card.id)
+    card.bot_work_kind.is_some()
+        || crate::bot::registry::is_bot_thread(host, &card.id)
+        || (card.kind == ThreadKind::Bot
+            && card.parent.as_ref().is_some_and(|parent| {
+                crate::bot::registry::bot_of_thread(host, &parent.thread_id)
+                    .is_some_and(|bot| card.bot_id.as_ref() == Some(&bot.bot_id))
+            }))
 }
 
 /// The `botWorkKind` a new thread records (S1b, owner decision D5); `bot_caller` is

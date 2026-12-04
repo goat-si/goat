@@ -502,3 +502,70 @@ async fn a_peers_launch_records_the_kind_its_origin_sent_and_a_key_binds_it() {
         );
     }
 }
+
+/// A bot's channel conversation (as the Slack runtime makes it: a `kind: bot` thread whose parent
+/// is the same bot's session thread) launches bot work; the same shape naming another bot's
+/// session as parent does not.
+#[tokio::test]
+async fn a_bots_channel_conversation_launches_bot_work_and_a_mismatched_one_does_not() {
+    use goat2_contracts::{ItemId, ParentRef};
+    let (host, dir) = make_host().await;
+    let bot = bot_caller(&host, "channel").await;
+    let bot_id = host
+        .inner
+        .store
+        .card(&bot.thread_id)
+        .unwrap()
+        .bot_id
+        .unwrap();
+    let conversation = |id: &str, bot_id: BotId| {
+        create_thread(
+            &host,
+            Some(ThreadId::new(id)),
+            NewThread {
+                kind: ThreadKind::Bot,
+                title: "Slack: hi".into(),
+                bot_id: Some(bot_id),
+                parent: Some(ParentRef {
+                    thread_id: bot.thread_id.clone(),
+                    by_item_id: ItemId::new(format!("slack-{id}")),
+                }),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: engine_config(
+                    &selection(),
+                    RuntimeMode::FullAccess,
+                    dir.path().display().to_string(),
+                ),
+                project_id: None,
+            },
+        )
+        .unwrap()
+    };
+    let slack = conversation("thr_slack_a", bot_id);
+    assert!(is_bot_work_caller(&host, &slack));
+    let caller = active(&host, &slack.id, ThreadKind::Bot);
+    let coding = host
+        .thread_launch(
+            &caller,
+            launch("Fix from Slack", dir.path(), Some(BotWorkKindKnown::Coding)),
+        )
+        .await;
+    assert_eq!(
+        started_card(&host, &coding).bot_work_kind,
+        Some(BotWorkKind::Coding)
+    );
+
+    let forged = conversation("thr_slack_b", BotId::new("another-bot"));
+    assert!(!is_bot_work_caller(&host, &forged));
+    let caller = active(&host, &forged.id, ThreadKind::Bot);
+    refused_invalid(
+        &host
+            .thread_launch(
+                &caller,
+                launch("Sneaky", dir.path(), Some(BotWorkKindKnown::Coding)),
+            )
+            .await,
+    );
+}
