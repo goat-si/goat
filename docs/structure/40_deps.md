@@ -4,7 +4,7 @@
 flowchart BT
   contracts["goat2-contracts"]
   store["goat2-thread-store"] --> contracts
-  api["goat2-engine-api (trait + types)"] --> contracts
+  api["goat2-engine-api (trait + types, shared process utilities)"] --> contracts
   codex["goat2-engine-codex"] --> api
   host["goat2-host"] --> store
   host --> api
@@ -18,7 +18,7 @@ flowchart BT
 
 - Planned (PART_HOT, 2026-12-03): `goat2-host` splits into layered `goat2-host-*` crates; target graph and layer rules in [41_host_crates.md](41_host_crates.md). This file keeps describing the real graph until each crate lands.
 - Only `goat2-host` combines crates. Store and drivers never depend on each other or on the host.
-- Engines plug in through `goat2-engine-api` (`EngineFactory` / `EngineSession` / `EngineEvent`, owned by lane E); every driver (Codex now, Claude/ACP in Part 2) implements it.
+- Engines plug in through `goat2-engine-api` (`EngineFactory` / `EngineSession` / `EngineEvent`, owned by lane E); every driver (Codex now, Claude/ACP in Part 2) implements it. It also holds the process utilities host crates share (`process.rs`, and `spawn_guard.rs`: the process-wide lock for child spawns and pipe/socketpair creation, goat2_spawn_cloexec).
 - `apps/web` reaches the host only through `packages/contracts-rs` types over WebSocket; no Node
   server, no Electron IPC for thread data.
 - `apps/desktop` knows the host only as a binary path + env (data dir, port, token), or (target) the `host.json` of a running host.
@@ -37,7 +37,7 @@ flowchart BT
 - `packages/secret-redaction` (P3-V, owner 2026-11-29): the single secret-redaction ruleset as data (`rules.json`: sensitive form fields per v1 PreviewPrivateMode, secret names per v1 inPageFetch SECRET_NAME, token patterns Bearer/Basic, Authorization/Cookie headers, JWT, sk-/ghp_/xox* keys, Luhn-checked card numbers) + a thin TS engine; one shared fixture file both engines must pass. `apps/browser-helper`, `apps/desktop`, `apps/web` -> `packages/secret-redaction`; `crates/goat2-host` (`secrets::redact`) -> `packages/secret-redaction/rules.json` (data only, include_str). No other ruleset; `goat2-engine-codex` scrub moves onto it.
 - `crates/goat2-host` -> `rusqlite` (same bundled SQLite as `goat2-thread-store`), `unicode-normalization`, `unicode-general-category` for the v1 search matcher (P5-S, 2026-11-29).
 - `crates/goat2-host` -> `ignore` 0.4 (gitignore matching), `notify` 8 (folder watching) (P3-F, PRD part3/files.md decision 2).
-- `crates/goat2-fleet` -> `goat2-contracts`, `libc` (cfg unix only); `crates/goat2-host` -> `goat2-fleet` (R-E, PART4 plan.md:64,72).
+- `crates/goat2-fleet` -> `goat2-contracts`, `goat2-engine-api`, `libc` (cfg unix only); `crates/goat2-host` -> `goat2-fleet` (R-E, PART4 plan.md:64,72).
 - `crates/goat2-mesh` -> `goat2-contracts` only; Pen 2 (`pen/`, Go) is reached over its control socket, no Go/Rust link (R-D).
 - `crates/goat2-control` -> `goat2-contracts` only (none yet), `openraft` =0.10.1 (serde feature; PRD home.md stack), `serde`/`serde_json`/`thiserror`/`tokio`, `zstd` 0.13 (snapshot files, PRD home.md raft/snapshots/*.bin); dev: `turmoil` 0.7 (PRD part4/plan.md 4.5 tests), `tempfile` 3; `goat2-host` -> `goat2-control` (wires mesh as transport) (R-I).
 - `crates/goat2-host` -> `apps/forge-helper` over a JSON line protocol (process boundary, no Rust/Node link); `apps/forge-helper` -> v1 `packages/source-control-*` lifted (P3-G).

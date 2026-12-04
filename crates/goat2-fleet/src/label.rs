@@ -37,13 +37,14 @@ pub fn machine_info_value(raw: &str, key: &str) -> Option<String> {
 /// v1 runFriendlyLabelCommand (:109-153): a probe that fails, exits non-zero or takes longer than
 /// 5 s gives no label (hostnamectl can block on D-Bus when hostnamed is down).
 fn run_label_command(command: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(command)
-        .args(args)
+    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdout pipe is made
+    // there, so no guarded spawn on another thread inherits it. The bounded wait runs outside the lock.
+    let mut cmd = Command::new(command);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
