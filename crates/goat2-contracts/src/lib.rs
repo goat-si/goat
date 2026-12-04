@@ -59,6 +59,7 @@ pub mod secret;
 pub mod secret_tool;
 pub mod serde_util;
 pub use serde_util::is_ecmascript_whitespace;
+pub mod forge_pr;
 pub mod settings;
 pub mod sidecar;
 pub mod skills_mcp;
@@ -111,6 +112,7 @@ pub use desktop_apps::{
 pub use dev_import::*;
 pub use fleet_update::*;
 pub use forge::*;
+pub use forge_pr::*;
 pub use gateway::*;
 pub use handoff_request::*;
 pub use host_status::*;

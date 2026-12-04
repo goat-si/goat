@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "change",
+    "rename-pure",
+    "rename-changed",
+    "new",
+    "deleted"
+  ],
+  "title": "PullRequestChangeType",
+  "type": "string"
+}

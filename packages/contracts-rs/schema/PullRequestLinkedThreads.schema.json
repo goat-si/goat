@@ -1,0 +1,23 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "threads": {
+      "items": {
+        "$ref": "#/$defs/ThreadId"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "threads"
+  ],
+  "title": "PullRequestLinkedThreads",
+  "type": "object"
+}
