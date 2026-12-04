@@ -46,6 +46,16 @@ type proxyRoute struct {
 	elem      *list.Element
 }
 
+// proxyRouteTarget is a copy of a route's upstream fields, taken under MediaProxy.mu. A request
+// works only from this copy because RegisterRoute may refresh the route's identity and node while
+// the request is dialing or streaming.
+type proxyRouteTarget struct {
+	id        *mobile.Identity
+	node      *mobile.Node
+	service   string
+	parsedURL url.URL
+}
+
 // MediaProxy is a loopback-only HTTP/1.1 Range proxy that streams Pen asset routes
 // (`GET`/`HEAD` + `Range`) directly to native video players (`AVPlayer` / `ExoPlayer`) so
 // playback starts as soon as the first bytes arrive instead of waiting for a full download.
@@ -276,23 +286,28 @@ func (p *MediaProxy) Close() error {
 	return p.closeErr
 }
 
-func (p *MediaProxy) lookupRoute(urlPath string) (*proxyRoute, bool) {
+func (p *MediaProxy) lookupRoute(urlPath string) (proxyRouteTarget, bool) {
 	parts := strings.Split(strings.TrimPrefix(urlPath, "/"), "/")
 	if len(parts) != 4 || parts[0] != "m" {
-		return nil, false
+		return proxyRouteTarget{}, false
 	}
 	if subtle.ConstantTimeCompare([]byte(parts[1]), []byte(p.token)) != 1 {
-		return nil, false
+		return proxyRouteTarget{}, false
 	}
 	routeID := parts[2]
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r, ok := p.byID[routeID]
 	if !ok {
-		return nil, false
+		return proxyRouteTarget{}, false
 	}
 	p.lru.MoveToFront(r.elem)
-	return r, true
+	return proxyRouteTarget{
+		id:        r.id,
+		node:      r.node,
+		service:   r.service,
+		parsedURL: *r.parsedURL,
+	}, true
 }
 
 var allowedProxyResponseHeaders = []string{
@@ -353,7 +368,7 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	upReq := &http.Request{
 		Method:     r.Method,
-		URL:        route.parsedURL,
+		URL:        &route.parsedURL,
 		Proto:      "HTTP/1.1",
 		ProtoMajor: 1,
 		ProtoMinor: 1,

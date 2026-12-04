@@ -13,6 +13,7 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+same_layer_deps = ["goat2-host-skills"]
 [features]
 # Test hooks the goat2-host facade tests reach (providers::settings::save_hook).
 test-support = []
@@ -25,7 +26,11 @@ goat2-engine-claude.workspace = true
 goat2-engine-codex.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-host-kit.workspace = true
+goat2-host-skills.workspace = true
+goat2-host-store.workspace = true
+goat2-secret-redaction.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

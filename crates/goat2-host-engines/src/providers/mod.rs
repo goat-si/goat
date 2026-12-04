@@ -21,7 +21,7 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
-use crate::core::Host;
+use crate::ProvidersHost;
 use crate::engine::{EngineError, EngineFactory, ProbeOptions, ProbeUsageUpdate, ProviderTarget};
 
 /// The latest list, `None` until every enabled instance was probed once.
@@ -31,17 +31,17 @@ const FILE: &str = "provider-instances.json";
 /// Folder under the data dir that holds each non-default instance's private home.
 const HOMES: &str = "provider-homes";
 /// Upper bound on one driver's probe; a slower probe is reported as timed out.
-pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(44);
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(44);
 /// How long an agent or CLI read waits for the first provider list on a host no UI has
 /// subscribed to yet (headless servers): most probes answer within seconds.
-pub(crate) const FIRST_LIST_WAIT: Duration = Duration::from_secs(30);
+pub const FIRST_LIST_WAIT: Duration = Duration::from_secs(30);
 /// How long before a refresh's deadline it stops waiting for probes (at most a tenth of the time
 /// left), for the marking, publishing and the connection's flush that follow.
 const ANSWER_MARGIN: Duration = Duration::from_millis(500);
 /// The message of a row whose probe is still running.
 const CHECKING: &str = "Checking status…";
 /// The message of a row whose check was still running when refresh_providers had to answer.
-pub(crate) const CHECK_TIMED_OUT: &str = "The status check timed out.";
+pub const CHECK_TIMED_OUT: &str = "The status check timed out.";
 /// How long refresh_providers waits for the probes before it answers with what it has: under
 /// the web client's 15 s command bound.
 pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
@@ -54,7 +54,7 @@ const SECRETS_FILE: &str = "provider-secrets.json";
 /// needles would corrupt ordinary text (a 3-letter PIN inside model names). Saves refuse
 /// shorter secrets, and provider.list masks a value already stored shorter than this by exact
 /// whole-field equality (core/mcp_ops.rs provider_list).
-pub(crate) const MIN_SECRET_CHARS: usize = 6;
+pub const MIN_SECRET_CHARS: usize = 6;
 
 /// The refusal for a non-empty secret shorter than [MIN_SECRET_CHARS]. Names only, never values.
 fn short_secret(name: &str, value: &str) -> Option<String> {
@@ -64,14 +64,16 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
     })
 }
 
-pub(crate) use goat2_host_engines::providers::settings;
-pub use goat2_host_engines::providers::usage_ledger;
-use goat2_host_engines::providers::workspace::{WorkspaceInventory, merge_workspace};
+pub mod settings;
+pub mod usage_ledger;
+pub mod workspace;
+use workspace::{WorkspaceInventory, merge_workspace};
 
-use crate::skills::provider::{list_for_provider, merge_provider_skills};
+use crate::skills::provider::merge_provider_skills;
 
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
-const ACP_REGISTRY: &str = "acpRegistry";
+#[doc(hidden)]
+pub const ACP_REGISTRY: &str = "acpRegistry";
 
 /// Where `acpRegistry` instances get their factory, one per agent id (built in `engine::acp`).
 pub trait RegistryAgents: Send + Sync {
@@ -171,9 +173,12 @@ pub enum ProviderRefusal {
     Internal(String),
 }
 
-struct State {
-    instances: Vec<ProviderInstance>,
-    probes: HashMap<String, ProviderProbeResult>,
+#[doc(hidden)]
+pub struct State {
+    #[doc(hidden)]
+    pub instances: Vec<ProviderInstance>,
+    #[doc(hidden)]
+    pub probes: HashMap<String, ProviderProbeResult>,
     workspaces: HashMap<String, Vec<WorkspaceInventory>>,
     workspace_generations: HashMap<(String, String), u64>,
     workspace_epochs: HashMap<String, u64>,
@@ -202,7 +207,8 @@ struct State {
     usage_epochs: HashMap<String, u64>,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
-    gens: HashMap<String, u64>,
+    #[doc(hidden)]
+    pub gens: HashMap<String, u64>,
     /// The generation that wrote each instance's row (a probe result or a settings row); a
     /// refresh's timed-out marker is no result and leaves it as it was.
     row_gens: HashMap<String, u64>,
@@ -228,7 +234,8 @@ pub struct Providers {
     factories: BTreeMap<String, Arc<dyn EngineFactory>>,
     /// Factories of `acpRegistry` instances, by agent id (none: the driver is not in this build).
     registry: OnceLock<Arc<dyn RegistryAgents>>,
-    state: Mutex<State>,
+    #[doc(hidden)]
+    pub state: Mutex<State>,
     /// Serializes the settings writers (instances and secrets files). The only lock held across
     /// their saves (fsync): the state mutex is held only to read and to apply, so probes,
     /// publishing and refreshes never wait for the disk.
@@ -370,7 +377,7 @@ impl Providers {
     /// shows the names only.
     pub fn store_sign_in_environment(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         values: BTreeMap<String, String>,
     ) -> Result<(), String> {
@@ -431,7 +438,7 @@ impl Providers {
     /// saved as [Self::store_sign_in_environment] saves. Returns the names removed.
     pub fn forget_sign_in_environment(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
     ) -> Result<Vec<String>, String> {
         let removed = {
@@ -503,7 +510,7 @@ impl Providers {
     }
 
     /// Driver kinds this host can add, including the ACP registry when installed.
-    pub(crate) fn addable_drivers(&self) -> Vec<String> {
+    pub fn addable_drivers(&self) -> Vec<String> {
         let mut drivers: Vec<_> = self.factories.keys().cloned().collect();
         if self.registry.get().is_some() {
             drivers.push(ACP_REGISTRY.to_owned());
@@ -520,7 +527,7 @@ impl Providers {
     /// memory and must never be logged or returned to clients. Values of at least
     /// [MIN_SECRET_CHARS] are redacted as substrings; shorter ones (stored before saves refused
     /// them) only by exact whole-field equality, since short needles corrupt normal text.
-    pub(crate) fn redaction_values(&self) -> Vec<String> {
+    pub fn redaction_values(&self) -> Vec<String> {
         let state = self.state.lock().expect("providers");
         state
             .secrets
@@ -648,7 +655,11 @@ impl Providers {
     /// Probe one instance (or every listed one) again, publishing each result as it comes.
     /// Slow: callers that answer a command run it unlocked (it must never hold the command lock).
     /// A background refresh: the probes get the default [ProbeOptions] (no catalog reload).
-    pub async fn refresh(&self, host: &Host, only: Option<&str>) -> Result<(), ProviderRefusal> {
+    pub async fn refresh(
+        &self,
+        host: &dyn ProvidersHost,
+        only: Option<&str>,
+    ) -> Result<(), ProviderRefusal> {
         let targets = self.begin_refresh(only)?;
         self.probe_targets(host, targets, None, ProbeOptions::default())
             .await;
@@ -658,7 +669,7 @@ impl Providers {
     /// Refresh one cwd without holding the command lock across the driver probe.
     pub async fn refresh_workspace_for_command(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         cwd: String,
         deadline: tokio::time::Instant,
@@ -713,7 +724,7 @@ impl Providers {
                 return Err(ProviderRefusal::Internal(error));
             }
         };
-        let host_for_task = host.clone();
+        let host_for_task = host.clone_host();
         let (reply, mut answer) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let result = async move {
@@ -721,8 +732,8 @@ impl Providers {
                 let result =
                     tokio::time::timeout(PROBE_DEADLINE, factory.probe_workspace(&target, &cwd))
                         .await;
-                let cwd_skills = host_skills(&host, &instance.driver, Some(&cwd)).await;
-                let providers = &host.inner.providers;
+                let cwd_skills = host.host_skills(&instance.driver, Some(&cwd)).await;
+                let providers = host.providers();
                 let mut state = providers.state.lock().expect("providers");
                 let key = (instance.instance_id.clone(), cwd.clone());
                 if state
@@ -767,7 +778,7 @@ impl Providers {
                 if inventories.len() > 16 {
                     inventories.remove(0);
                 }
-                providers.publish_locked(&host, &state);
+                providers.publish_locked(&*host, &state);
                 Ok(())
             }
             .await;
@@ -833,7 +844,7 @@ impl Providers {
     /// result is in. Every probe gets `options`.
     pub async fn probe_targets(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         targets: Vec<(ProviderInstance, u64)>,
         pending: Option<Arc<Mutex<std::collections::HashSet<String>>>>,
         options: ProbeOptions,
@@ -872,7 +883,7 @@ impl Providers {
                     }
                 };
                 let machine_skills = match target {
-                    Some(_) => host_skills(host, &i.driver, None).await,
+                    Some(_) => host.host_skills(&i.driver, None).await,
                     None => Vec::new(),
                 };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
@@ -974,7 +985,7 @@ impl Providers {
     /// Each probe of this refresh gets `options` (`refreshModels` asks for a catalog reload).
     pub async fn refresh_for_command(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         only: Option<&str>,
         options: ProbeOptions,
         deadline: tokio::time::Instant,
@@ -1004,13 +1015,12 @@ impl Providers {
                 .map(|(id, _)| id.clone())
                 .collect::<std::collections::HashSet<_>>(),
         ));
-        let probing = host.clone();
+        let probing = host.clone_host();
         let still = pending.clone();
         let task = tokio::spawn(async move {
             probing
-                .inner
-                .providers
-                .probe_targets(&probing, targets, Some(still), options)
+                .providers()
+                .probe_targets(&*probing, targets, Some(still), options)
                 .await;
         });
         host.track(&task);
@@ -1107,7 +1117,8 @@ impl Providers {
     }
 
     /// The state if nobody holds it right now.
-    fn try_state(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+    #[doc(hidden)]
+    pub fn try_state(&self) -> Option<std::sync::MutexGuard<'_, State>> {
         match self.state.try_lock() {
             Ok(state) => Some(state),
             Err(std::sync::TryLockError::WouldBlock) => None,
@@ -1118,7 +1129,7 @@ impl Providers {
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
     pub async fn auth_start(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         method_id: Option<String>,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
@@ -1152,7 +1163,7 @@ impl Providers {
         if state.phase == ProviderAuthPhase::Succeeded {
             self.reprobe_after_sign_in(host, instance_id);
         }
-        let watching = host.clone();
+        let watching = host.clone_host();
         let id = instance_id.to_owned();
         let flow = state.flow_id.clone();
         let task = tokio::spawn(async move { watch_auth(watching, id, flow, rx).await });
@@ -1162,7 +1173,7 @@ impl Providers {
 
     pub async fn auth_cancel(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         flow_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
@@ -1186,7 +1197,7 @@ impl Providers {
     /// logged or stored. An answer for an older flow never replaces the running one's state.
     pub async fn auth_respond(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         flow_id: &str,
         interaction_id: &str,
@@ -1240,18 +1251,18 @@ impl Providers {
 
     /// Re-probe one instance in a task after a sign-in succeeded (a command must not wait on
     /// a probe).
-    fn reprobe_after_sign_in(&self, host: &Host, instance_id: &str) {
-        let probing = host.clone();
+    fn reprobe_after_sign_in(&self, host: &dyn ProvidersHost, instance_id: &str) {
+        let probing = host.clone_host();
         let id = instance_id.to_owned();
         let task = tokio::spawn(async move {
-            let _ = probing.inner.providers.refresh(&probing, Some(&id)).await;
+            let _ = probing.providers().refresh(&*probing, Some(&id)).await;
         });
         host.track(&task);
     }
 
     pub async fn auth_logout(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
@@ -1265,10 +1276,10 @@ impl Providers {
         let result = bounded(factory.auth_logout(&target)).await;
         // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
         // forgotten the sign-in anyway): this answers a command and must not wait on a probe.
-        let probing = host.clone();
+        let probing = host.clone_host();
         let id = instance_id.to_owned();
         let task = tokio::spawn(async move {
-            let _ = probing.inner.providers.refresh(&probing, Some(&id)).await;
+            let _ = probing.providers().refresh(&*probing, Some(&id)).await;
         });
         host.track(&task);
         let state = clean_auth(instance_id, result?);
@@ -1279,7 +1290,7 @@ impl Providers {
     /// `provider_install_start` (per driver): a running install of the driver is returned.
     pub async fn install_start(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
@@ -1297,7 +1308,7 @@ impl Providers {
         let (tx, rx) = mpsc::unbounded_channel();
         let state = bounded(factory.install_start(None, tx)).await?;
         self.record_install(host, &instance.driver, state.clone())?;
-        let watching = host.clone();
+        let watching = host.clone_host();
         let driver = instance.driver.clone();
         let operation = state.operation_id.clone();
         let task =
@@ -1308,7 +1319,7 @@ impl Providers {
 
     pub async fn install_cancel(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         operation_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
@@ -1339,9 +1350,10 @@ impl Providers {
 
     /// Store a sign-in state the driver answered for this instance; one for another instance is
     /// refused, never fixed up.
-    fn record_auth(
+    #[doc(hidden)]
+    pub fn record_auth(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         state: ProviderAuthState,
     ) -> Result<(), ProviderRefusal> {
@@ -1354,7 +1366,7 @@ impl Providers {
     /// dropped from the state (the phase stays): it would not serialize and would stop the list.
     fn record_auth_if(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         instance_id: &str,
         mut state: ProviderAuthState,
         keep: impl FnOnce(Option<&ProviderAuthState>) -> bool,
@@ -1383,7 +1395,7 @@ impl Providers {
 
     fn record_install(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         driver: &str,
         state: ProviderInstallState,
     ) -> Result<(), ProviderRefusal> {
@@ -1394,7 +1406,7 @@ impl Providers {
     /// [Self::record_install] when `keep` accepts the current state, under one lock.
     fn record_install_if(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         driver: &str,
         state: ProviderInstallState,
         keep: impl FnOnce(Option<&ProviderInstallState>) -> bool,
@@ -1420,7 +1432,7 @@ impl Providers {
     /// ProviderUpdateInput): omitted keys and variables stay as they are.
     pub fn set_instance(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         mut next: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
@@ -1659,7 +1671,7 @@ impl Providers {
     /// `provider-instances.json` already existed.
     pub fn import_if_absent(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         imported: Vec<ProviderInstance>,
     ) -> Result<Option<u32>, ProviderRefusal> {
         let _writer = self.writer.lock().expect("provider settings writer");
@@ -1730,12 +1742,11 @@ impl Providers {
         if let Some(targets) = refresh_targets
             && !targets.is_empty()
         {
-            let host_clone = host.clone();
+            let host_clone = host.clone_host();
             tokio::spawn(async move {
                 host_clone
-                    .inner
-                    .providers
-                    .probe_targets(&host_clone, targets, None, ProbeOptions::default())
+                    .providers()
+                    .probe_targets(&*host_clone, targets, None, ProbeOptions::default())
                     .await;
             });
         }
@@ -1746,7 +1757,11 @@ impl Providers {
     /// environment secrets, and its GOAT-owned per-instance credential/home files. Refuses
     /// deleting built-in default instances (where `driver != "acpRegistry"` and
     /// `instance_id == driver`).
-    pub fn delete_instance(&self, host: &Host, instance_id: &str) -> Result<(), ProviderRefusal> {
+    pub fn delete_instance(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+    ) -> Result<(), ProviderRefusal> {
         if !valid_instance_id(instance_id) {
             return Err(ProviderRefusal::Invalid(
                 "instanceId must start with a letter and use only letters, digits, '_' or '-' (at most 64)".into(),
@@ -1850,13 +1865,14 @@ impl Providers {
     /// Rebuild the list and push it when it changed. Built and sent under the state lock, so
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.
-    pub fn publish(&self, host: &Host) {
+    pub fn publish(&self, host: &dyn ProvidersHost) {
         let state = self.state.lock().expect("providers");
         self.publish_locked(host, &state);
     }
 
     /// [Providers::publish] with the state the caller already holds.
-    fn publish_locked(&self, host: &Host, state: &State) {
+    #[doc(hidden)]
+    pub fn publish_locked(&self, host: &dyn ProvidersHost, state: &State) {
         // Order: providers state, then sign-in links, then store reads (no path takes them the
         // other way round), so the links match the state the list is built from.
         if !state.ready {
@@ -1879,7 +1895,7 @@ impl Providers {
     /// instance than the session's is dropped (a driver can only speak for its own account).
     pub fn record_usage(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
         session_epoch: u64,
         producer: UsageProducer,
@@ -1934,7 +1950,7 @@ impl Providers {
     ///   same epoch never overwrites the fresher snapshot.
     pub fn record_probe_usage(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         epoch: u64,
         mut usage: goat2_contracts::ProviderUsageSnapshot,
     ) {
@@ -2019,7 +2035,7 @@ impl Providers {
 
     /// Clear usage recorded for `instance_id` (for example when a MiniMax Code probe reports
     /// `QuotaReading::SignedOut`), honoring the pre-probe `epoch` and active instance check.
-    pub fn clear_probe_usage(&self, host: &Host, instance_id: &str, epoch: u64) {
+    pub fn clear_probe_usage(&self, host: &dyn ProvidersHost, instance_id: &str, epoch: u64) {
         let removed = {
             let mut state = self.state.lock().expect("providers");
             let active = state
@@ -2042,7 +2058,7 @@ impl Providers {
     /// The session that reported rate limits ended ([Self::record_usage]'s producer): what it
     /// reported last, and nobody reported after it, is shown as stale (C5-17). A newer report
     /// from another session replaces it; a settings or auth change drops it.
-    pub fn usage_session_ended(&self, host: &Host, producer: &UsageProducer) {
+    pub fn usage_session_ended(&self, host: &dyn ProvidersHost, producer: &UsageProducer) {
         let changed = {
             let mut state = self.state.lock().expect("providers");
             let mut changed = false;
@@ -2086,9 +2102,9 @@ impl Providers {
     /// is left out (no placeholder row).
     fn entries(
         &self,
-        host: &Host,
+        host: &dyn ProvidersHost,
         state: &State,
-        links: &[crate::core::SigninLink],
+        links: &[crate::SigninLink],
     ) -> Vec<ServerProviderEntry> {
         let mut out = Vec::new();
         for instance in &state.instances {
@@ -2219,9 +2235,7 @@ impl Providers {
                         ) {
                             Some("Native Code Mode active".to_owned())
                         } else {
-                            host.inner
-                                .sandbox_probe
-                                .gate_reason()
+                            host.sandbox_gate_reason()
                                 .map(|reason| format!("Auto (currently Off: {reason})"))
                         }
                     } else {
@@ -2291,7 +2305,8 @@ async fn probe(
 /// A row with only a state and a reason: nothing about install, sign-in or models is known.
 /// `installed` stays true because v1's UI reads `installed:false` as "not found", which such a
 /// row does not know (v1 shows these as "needs attention").
-fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResult {
+#[doc(hidden)]
+pub fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResult {
     ProviderProbeResult {
         slash_commands: None,
         skills: None,
@@ -2311,32 +2326,6 @@ fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResul
 fn unknown_auth() -> ServerProviderAuth {
     serde_json::from_value(serde_json::json!({ "status": ServerProviderAuthStatus::Unknown }))
         .expect("an auth with only a status decodes")
-}
-
-/// The skills a thread on `driver` can name with `$` in `cwd` (goat2-host-skills provider.rs).
-async fn host_skills(
-    host: &Host,
-    driver: &str,
-    cwd: Option<&str>,
-) -> Vec<goat2_contracts::ServerProviderSkill> {
-    let (skills, settings) = (host.inner.skills.clone(), host.inner.settings.get());
-    let home = host.inner.opts.skills_home_dir.clone();
-    let (driver, cwd) = (driver.to_owned(), cwd.map(PathBuf::from));
-    tokio::task::spawn_blocking(move || {
-        list_for_provider(
-            &skills,
-            &settings.disabled_global_skills,
-            &settings.disabled_built_in_skills,
-            home.as_deref(),
-            cwd.as_deref(),
-            &driver,
-        )
-    })
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!(%error, "provider skill listing stopped");
-        Vec::new()
-    })
 }
 
 /// The instances file, readable by this user only (it can hold paths).
@@ -2363,7 +2352,8 @@ impl Providers {
 /// After a settings write: the instance's row now stands for the new settings, so no probe
 /// started before it (from the old settings, also while the save ran) may replace the row, not
 /// even over a timed-out marker (item 3 review r5 P2; settings writer review P2).
-fn invalidate_probes(state: &mut State, instance_id: &str) {
+#[doc(hidden)]
+pub fn invalidate_probes(state: &mut State, instance_id: &str) {
     *state
         .workspace_epochs
         .entry(instance_id.to_owned())
@@ -2380,338 +2370,6 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
     state.row_gens.insert(instance_id.to_owned(), generation);
     // The rate limits were the old settings' account (another home, environment or sign-in).
     forget_usage(state, instance_id);
-}
-
-#[cfg(test)]
-mod workspace_inventory_tests {
-    use super::*;
-    use goat2_contracts::{ServerProviderSkill, ServerProviderSlashCommand};
-    use goat2_engine_api::WorkspaceProbeResult;
-
-    fn command(name: &str) -> ServerProviderSlashCommand {
-        ServerProviderSlashCommand {
-            name: name.into(),
-            description: None,
-            input: None,
-        }
-    }
-    fn skill(name: &str) -> ServerProviderSkill {
-        ServerProviderSkill {
-            name: name.into(),
-            description: None,
-            path: format!("/{name}"),
-            scope: None,
-            enabled: true,
-            display_name: None,
-            short_description: None,
-            user_invocation_only: None,
-            user_invocable: None,
-        }
-    }
-    fn result(
-        commands: Option<Vec<ServerProviderSlashCommand>>,
-        pending: bool,
-        skills: Option<Vec<ServerProviderSkill>>,
-    ) -> WorkspaceProbeResult {
-        WorkspaceProbeResult {
-            slash_commands: commands,
-            slash_commands_pending: pending,
-            skills,
-            checked_at: "2026-12-02T00:00:00Z".into(),
-        }
-    }
-
-    struct WorkspaceFactory {
-        calls: std::sync::atomic::AtomicUsize,
-        fail: std::sync::atomic::AtomicBool,
-        machine: Mutex<(Vec<ServerProviderSlashCommand>, Vec<ServerProviderSkill>)>,
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-    }
-
-    #[async_trait::async_trait]
-    impl EngineFactory for WorkspaceFactory {
-        async fn start(
-            &self,
-            _: crate::engine::SessionSpec,
-        ) -> Result<crate::engine::EngineHandle, EngineError> {
-            Err(EngineError::Unavailable("test".into()))
-        }
-        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
-            crate::engine::codex::codex_capabilities()
-        }
-        async fn probe_instance(
-            &self,
-            _: &ProviderTarget,
-        ) -> Result<ProviderProbeResult, EngineError> {
-            let mut machine = status_only(ServerProviderState::Ready, "");
-            let values = self.machine.lock().unwrap();
-            machine.slash_commands = Some(values.0.clone());
-            machine.skills = Some(values.1.clone());
-            Ok(machine)
-        }
-        async fn probe_workspace(
-            &self,
-            _: &ProviderTarget,
-            cwd: &str,
-        ) -> Result<WorkspaceProbeResult, EngineError> {
-            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(EngineError::Unavailable("discovery failed".into()));
-            }
-            if cwd == "/skills" {
-                return Ok(result(None, false, Some(vec![skill("workspace")])));
-            }
-            let name = if cwd == "/race" {
-                if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                    self.entered.notify_one();
-                    self.release.notified().await;
-                    "old"
-                } else {
-                    "new"
-                }
-            } else {
-                cwd
-            };
-            Ok(result(Some(vec![command(name)]), false, None))
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn workspace_late_result_cannot_replace_newer_and_snapshots_are_bounded() {
-        use crate::api::WsHost;
-        use std::sync::atomic::AtomicUsize;
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let mut opts = crate::core::HostOptions::new(path.clone(), 1, "test".into(), "/tmp".into());
-        opts.skills_home_dir = Some(path.join("no-home")); // only the driver's own skills
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let factory = Arc::new(WorkspaceFactory {
-            calls: AtomicUsize::new(0),
-            fail: std::sync::atomic::AtomicBool::new(false),
-            machine: Mutex::new((vec![command("machine")], vec![skill("machine")])),
-            entered: tokio::sync::Notify::new(),
-            release: tokio::sync::Notify::new(),
-        });
-        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        host.providers_ready(Duration::from_secs(10))
-            .await
-            .expect("initial provider list");
-        let earlier_host = host.clone();
-        let earlier = tokio::spawn(async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            earlier_host
-                .inner
-                .providers
-                .refresh_workspace_for_command(
-                    &earlier_host,
-                    "codex",
-                    "/race".into(),
-                    deadline,
-                    deadline,
-                )
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
-            .await
-            .expect("first probe entered");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        host.inner
-            .providers
-            .refresh_workspace_for_command(&host, "codex", "/race".into(), deadline, deadline)
-            .await
-            .unwrap();
-        factory.release.notify_one();
-        earlier.await.unwrap().unwrap();
-        let entry = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.instance_id.as_str() == "codex")
-            .unwrap();
-        let initial_digest = entry.catalog_digest.clone();
-        assert_eq!(
-            entry.workspace_snapshots.unwrap()[0].slash_commands,
-            vec![command("new")]
-        );
-        for cwd in ["/skills", "/commands"] {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            host.inner
-                .providers
-                .refresh_workspace_for_command(&host, "codex", cwd.into(), deadline, deadline)
-                .await
-                .unwrap();
-        }
-        {
-            let providers = &host.inner.providers;
-            let mut state = providers.state.lock().unwrap();
-            let mut second = state
-                .instances
-                .iter()
-                .find(|i| i.instance_id == "codex")
-                .unwrap()
-                .clone();
-            second.instance_id = "codex-2".into();
-            let machine = state.probes.get("codex").unwrap().clone();
-            state.instances.push(second);
-            state.probes.insert("codex-2".into(), machine);
-            providers.publish_locked(&host, &state);
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        host.inner
-            .providers
-            .refresh_workspace_for_command(&host, "codex-2", "/skills".into(), deadline, deadline)
-            .await
-            .unwrap();
-        let second = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.instance_id.as_str() == "codex-2")
-            .unwrap();
-        assert_eq!(second.workspace_snapshots.unwrap()[0].cwd, "/skills");
-        factory
-            .fail
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        assert!(
-            host.inner
-                .providers
-                .refresh_workspace_for_command(
-                    &host,
-                    "codex",
-                    "/commands".into(),
-                    deadline,
-                    deadline
-                )
-                .await
-                .is_err()
-        );
-        factory
-            .fail
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        *factory.machine.lock().unwrap() =
-            (vec![command("new-machine")], vec![skill("new-machine")]);
-        host.inner
-            .providers
-            .refresh(&host, Some("codex"))
-            .await
-            .unwrap();
-        let entry = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.instance_id.as_str() == "codex")
-            .unwrap();
-        assert_ne!(entry.catalog_digest, initial_digest);
-        let snapshots = entry.workspace_snapshots.unwrap();
-        let skills = snapshots.iter().find(|s| s.cwd == "/skills").unwrap();
-        assert_eq!(skills.slash_commands, vec![command("new-machine")]);
-        assert_eq!(skills.skills, vec![skill("workspace")]);
-        let commands = snapshots.iter().find(|s| s.cwd == "/commands").unwrap();
-        assert_eq!(commands.slash_commands, vec![command("/commands")]);
-        assert_eq!(commands.skills, vec![skill("new-machine")]);
-        *factory.machine.lock().unwrap() = (vec![], vec![]);
-        host.inner
-            .providers
-            .refresh(&host, Some("codex"))
-            .await
-            .unwrap();
-        let entry = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.instance_id.as_str() == "codex")
-            .unwrap();
-        let snapshots = entry.workspace_snapshots.unwrap();
-        assert!(
-            snapshots
-                .iter()
-                .find(|s| s.cwd == "/skills")
-                .unwrap()
-                .slash_commands
-                .is_empty()
-        );
-        assert!(
-            snapshots
-                .iter()
-                .find(|s| s.cwd == "/commands")
-                .unwrap()
-                .skills
-                .is_empty()
-        );
-        for n in 0..17 {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            host.inner
-                .providers
-                .refresh_workspace_for_command(
-                    &host,
-                    "codex",
-                    format!("/dir{n}"),
-                    deadline,
-                    deadline,
-                )
-                .await
-                .unwrap();
-        }
-        let entry = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.instance_id.as_str() == "codex")
-            .unwrap();
-        let snapshots = entry.workspace_snapshots.unwrap();
-        assert_eq!(snapshots.len(), 16);
-        assert_eq!(snapshots.first().unwrap().cwd, "/dir1");
-        assert_eq!(snapshots.last().unwrap().cwd, "/dir16");
-
-        factory.calls.store(0, std::sync::atomic::Ordering::SeqCst);
-        let old_host = host.clone();
-        let old_probe = tokio::spawn(async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            old_host
-                .inner
-                .providers
-                .refresh_workspace_for_command(
-                    &old_host,
-                    "codex",
-                    "/race".into(),
-                    deadline,
-                    deadline,
-                )
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
-            .await
-            .expect("old-settings probe entered");
-        {
-            let providers = &host.inner.providers;
-            let mut state = providers.state.lock().unwrap();
-            invalidate_probes(&mut state, "codex");
-            providers.publish_locked(&host, &state);
-        }
-        factory.release.notify_one();
-        old_probe.await.unwrap().unwrap();
-        let entries = host.current_providers().unwrap();
-        assert!(
-            entries
-                .iter()
-                .find(|p| p.instance_id.as_str() == "codex")
-                .unwrap()
-                .workspace_snapshots
-                .is_none()
-        );
-        assert!(
-            entries
-                .iter()
-                .find(|p| p.instance_id.as_str() == "codex-2")
-                .unwrap()
-                .workspace_snapshots
-                .is_some()
-        );
-    }
 }
 
 /// The engine session that reported rate limits: its thread and engine process generation.
@@ -2769,13 +2427,13 @@ fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {
 
 /// Later phases of one sign-in flow; an update of an older flow or another instance is dropped.
 async fn watch_auth(
-    host: Host,
+    host: Arc<dyn ProvidersHost>,
     instance_id: String,
     flow_id: Option<String>,
     mut rx: mpsc::UnboundedReceiver<ProviderAuthState>,
 ) {
     while let Some(state) = rx.recv().await {
-        let providers = &host.inner.providers;
+        let providers = host.providers();
         if state.instance_id.as_str() != instance_id {
             tracing::warn!(instance = %instance_id, "sign-in update for another instance dropped");
             continue;
@@ -2786,7 +2444,7 @@ async fn watch_auth(
         // the driver queued before it never brings the flow back.
         let running = auth_running(&state.phase);
         let stored = providers
-            .record_auth_if(&host, &instance_id, state, |c| {
+            .record_auth_if(&*host, &instance_id, state, |c| {
                 c.is_some_and(|a| a.flow_id == flow_id && !(running && auth_terminal(&a.phase)))
             })
             .unwrap_or(false);
@@ -2794,25 +2452,25 @@ async fn watch_auth(
         // other end because the flow may have stopped a probe that waited for consent, whose
         // row would otherwise stay on "Checking" (final review of c36434a8a6, finding 3).
         if stored && terminal {
-            let _ = providers.refresh(&host, Some(&instance_id)).await;
+            let _ = providers.refresh(&*host, Some(&instance_id)).await;
         }
     }
 }
 
 /// Later phases of one install; an update of an older operation is dropped.
 async fn watch_install(
-    host: Host,
+    host: Arc<dyn ProvidersHost>,
     driver: String,
     operation_id: Option<String>,
     mut rx: mpsc::UnboundedReceiver<ProviderInstallState>,
 ) {
     while let Some(state) = rx.recv().await {
-        let providers = &host.inner.providers;
+        let providers = host.providers();
         let succeeded = state.phase == ProviderInstallPhase::Succeeded;
         // Same rule as sign-in: a terminal install state is never replaced by a running phase
         // queued before it.
         let running = install_running(&state.phase);
-        let stored = match providers.record_install_if(&host, &driver, state, |c| {
+        let stored = match providers.record_install_if(&*host, &driver, state, |c| {
             c.is_some_and(|i| {
                 i.operation_id == operation_id && !(running && install_terminal(&i.phase))
             })
@@ -2824,7 +2482,7 @@ async fn watch_install(
             }
         };
         if stored && succeeded {
-            let _ = providers.refresh(&host, None).await;
+            let _ = providers.refresh(&*host, None).await;
         }
     }
 }
@@ -2887,7 +2545,8 @@ impl Providers {
     /// uses the driver's shared home. A home is never deleted here: credentials stay until the
     /// person signs out. Err when the home cannot be prepared (the message names no path):
     /// the caller reports it and never falls back to the shared home.
-    fn target_of(&self, instance: &ProviderInstance) -> Result<ProviderTarget, String> {
+    #[doc(hidden)]
+    pub fn target_of(&self, instance: &ProviderInstance) -> Result<ProviderTarget, String> {
         if !valid_instance_id(&instance.instance_id) {
             return Err(format!(
                 "provider {} is not a valid instance id",
@@ -2995,10 +2654,7 @@ impl Providers {
     /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
     /// permission mode (matching Claude's `--permission-mode` / `--dangerously-skip-permissions`
     /// launch-arg folding).
-    pub(crate) fn instance_launch_args_is_plan_mode(
-        &self,
-        instance_id: &ProviderInstanceId,
-    ) -> bool {
+    pub fn instance_launch_args_is_plan_mode(&self, instance_id: &ProviderInstanceId) -> bool {
         let raw = {
             let state = self.state.lock().expect("providers");
             state
@@ -3014,7 +2670,7 @@ impl Providers {
         launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
     }
 
-    pub(crate) fn instance_supports_plan_mode(&self, id: &ProviderInstanceId) -> bool {
+    pub fn instance_supports_plan_mode(&self, id: &ProviderInstanceId) -> bool {
         let state = self.state.lock().expect("providers");
         let Some(instance) = state
             .instances
@@ -3030,7 +2686,7 @@ impl Providers {
             .is_some_and(|factory| factory.supports_plan_mode(probe))
     }
 
-    pub(crate) fn instance_is_pi(&self, id: &ProviderInstanceId) -> bool {
+    pub fn instance_is_pi(&self, id: &ProviderInstanceId) -> bool {
         self.state
             .lock()
             .expect("providers")
@@ -3040,7 +2696,7 @@ impl Providers {
     }
 }
 
-pub(crate) fn launch_args_is_plan_mode(args: &[String]) -> bool {
+pub fn launch_args_is_plan_mode(args: &[String]) -> bool {
     let mut is_plan = false;
     let mut index = 0;
     while index < args.len() {
@@ -3063,7 +2719,7 @@ pub(crate) fn launch_args_is_plan_mode(args: &[String]) -> bool {
         };
         match name {
             "permission-mode" => {
-                is_plan = value.is_some_and(crate::core::mcp_ops::is_plan_mode_key);
+                is_plan = value.is_some_and(is_plan_mode_key);
             }
             "dangerously-skip-permissions" if value.is_none() || value == Some("true") => {
                 is_plan = false;
@@ -3072,6 +2728,19 @@ pub(crate) fn launch_args_is_plan_mode(args: &[String]) -> bool {
         }
     }
     is_plan
+}
+
+/// Whether a mode string represents read-only Plan mode (e.g. `"plan"`, `"plan_mode"`,
+/// `"plan-mode"`, `"architect/plan"`, `"readonly_plan"`), avoiding false positives such as
+/// `"explanation"`.
+pub fn is_plan_mode_key(text: &str) -> bool {
+    let tail = text.trim().rsplit(['#', '/']).next().unwrap_or("").trim();
+    let key: String = tail
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
 }
 
 pub(crate) fn secret_config_storage_key(key: &str) -> String {
@@ -3233,354 +2902,6 @@ fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> ProviderAuthSt
 }
 
 #[cfg(test)]
-mod settings_writer_tests {
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-
-    use super::{ProviderInstance, ServerProviderState, settings};
-
-    /// The save hook is process-wide: the tests that set it run one at a time.
-    static HOOKED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    /// A settings save parked in fsync (lane E follow-up of item 3): the providers state stays
-    /// free, so a refresh answers on time with a list; the command answers only after the apply;
-    /// and a probe started from the old settings during the save lands as stale after the apply.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_parked_settings_save_holds_up_nothing_else() {
-        let _hooked = HOOKED.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            refresh_answer_within: Duration::from_millis(300),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
-            "installed": true, "version": "1.0.0", "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt" },
-            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()));
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let codex = |host: &Host| {
-            host.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "codex")
-                .unwrap()
-        };
-
-        // Park saves under this data dir until released.
-        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
-        let ours = path.clone();
-        settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
-            if saving.starts_with(&ours) {
-                entered_tx.lock().unwrap().send(()).unwrap();
-                released.lock().unwrap().recv().unwrap();
-            }
-        })));
-        let writing = host.clone();
-        let writer = std::thread::spawn(move || {
-            let done = writing.inner.providers.set_instance(
-                &writing,
-                ProviderInstance {
-                    instance_id: "codex".into(),
-                    driver: "codex".into(),
-                    enabled: false,
-                    ..Default::default()
-                },
-                &Default::default(),
-                &[],
-            );
-            (done, Instant::now())
-        });
-        entered.recv().unwrap();
-        settings::save_hook::set(None);
-
-        // While the save is parked: the state is free and a refresh answers on time with a list.
-        assert!(
-            host.inner.providers.try_state().is_some(),
-            "state held across the save"
-        );
-        fake.set_probe_delay(Duration::from_millis(800));
-        let refreshing = Instant::now();
-        host.command(goat2_contracts::ClientFrame::RefreshProviders {
-            cwd: None,
-            req_id: "r".into(),
-            client_request_id: "during-save".into(),
-            instance_id: None,
-            refresh_models: None,
-        })
-        .await
-        .expect("answered");
-        assert!(
-            refreshing.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            refreshing.elapsed()
-        );
-        assert!(
-            codex(&host).enabled,
-            "readers see the old settings until the apply"
-        );
-
-        // Release: the command answers only after the apply.
-        release.send(()).unwrap();
-        let (done, answered_at) = writer.join().unwrap();
-        done.expect("saved");
-        assert!(
-            !codex(&host).enabled,
-            "applied before the answer: {answered_at:?}"
-        );
-        assert_eq!(codex(&host).probe.status, ServerProviderState::Disabled);
-        // The refresh's probe (old, enabled settings) ends after the apply: stale, not applied.
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-        assert_eq!(
-            codex(&host).probe.status,
-            ServerProviderState::Disabled,
-            "{:?}",
-            codex(&host).probe
-        );
-    }
-
-    fn ready(version: &str) -> goat2_contracts::ProviderProbeResult {
-        serde_json::from_value(serde_json::json!({
-            "installed": true, "version": version, "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt" },
-            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()
-    }
-
-    /// Settings writer review P2: a sign-in or sign-out environment write also makes a probe
-    /// started with the old environment (here during its parked save) land as stale.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn sign_in_environment_writes_make_older_probes_stale() {
-        let _hooked = HOOKED.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            refresh_answer_within: Duration::from_millis(300),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        fake.set_probe(Ok(ready("1.0.0")));
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let version = |host: &Host| {
-            host.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "codex")
-                .unwrap()
-                .probe
-                .version
-        };
-        for (round, write) in ["store", "forget"].into_iter().enumerate() {
-            let late = format!("2.0.{round}");
-            fake.set_probe(Ok(ready(&late)));
-            // The refresh's probe stays in flight until the write has applied (a fixed probe
-            // delay raced a slow save under load: P3-W's gate on 284f33a7f2d).
-            let hold = fake.hold_probes();
-            let probes_before = fake.probes();
-            let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
-            let (release, released) = std::sync::mpsc::channel::<()>();
-            let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
-            let ours = path.clone();
-            settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
-                if saving.starts_with(&ours) {
-                    let _ = entered_tx.lock().unwrap().send(());
-                    let _ = released.lock().unwrap().recv();
-                }
-            })));
-            let writing = host.clone();
-            let writer = std::thread::spawn(move || {
-                let providers = &writing.inner.providers;
-                match write {
-                    "store" => providers.store_sign_in_environment(
-                        &writing,
-                        "codex",
-                        [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
-                    ),
-                    _ => providers
-                        .forget_sign_in_environment(&writing, "codex")
-                        .map(|_| ()),
-                }
-            });
-            entered.recv().unwrap();
-            let tasks_before = host.tracked_tasks();
-            // The refresh's probe starts with the old environment while the save is parked.
-            host.command(goat2_contracts::ClientFrame::RefreshProviders {
-                cwd: None,
-                req_id: "r".into(),
-                client_request_id: format!("during-{write}"),
-                instance_id: None,
-                refresh_models: None,
-            })
-            .await
-            .expect("answered");
-            let start = Instant::now();
-            while fake.probes() == probes_before {
-                assert!(
-                    start.elapsed() < Duration::from_secs(5),
-                    "{write}: probe never started"
-                );
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            // Each write saves two files (values, then instances): release both, then unhook.
-            release.send(()).unwrap();
-            entered
-                .recv_timeout(Duration::from_secs(5))
-                .expect("second save");
-            release.send(()).unwrap();
-            writer.join().unwrap().expect("saved");
-            settings::save_hook::set(None);
-            // Now the old-environment probe finishes; the refresh's task ends once its result
-            // was judged (and published if it had been current).
-            hold.release();
-            let start = Instant::now();
-            while !host.tracked_finished_since(tasks_before) {
-                assert!(
-                    start.elapsed() < Duration::from_secs(5),
-                    "{write}: probe never ended"
-                );
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            assert_ne!(
-                version(&host).as_deref(),
-                Some(late.as_str()),
-                "{write}: stale probe applied"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod busy_state_tests {
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-
-    async fn host(answer_within: Duration, busy_within: Duration) -> (Host, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            refresh_answer_within: answer_within,
-            refresh_busy_within: busy_within,
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
-            "installed": true, "version": "1.0.0", "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt" },
-            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()));
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        (host, dir)
-    }
-
-    fn refresh(key: &str) -> goat2_contracts::ClientFrame {
-        goat2_contracts::ClientFrame::RefreshProviders {
-            cwd: None,
-            req_id: "r".into(),
-            client_request_id: key.into(),
-            instance_id: None,
-            refresh_models: None,
-        }
-    }
-
-    /// Holds the providers state (as a settings save stalled across fsync would) for `hold`.
-    fn hold_state(host: &Host, hold: Duration) -> std::thread::JoinHandle<()> {
-        let held = host.clone();
-        let (locked, is_locked) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let _state = held.inner.providers.state.lock().unwrap();
-            locked.send(()).unwrap();
-            std::thread::sleep(hold);
-        });
-        is_locked.recv().unwrap();
-        thread
-    }
-
-    /// Item 3 review r8 P1 (lane E): no list published yet and the state held past the answer
-    /// bound but released before the busy bound: the refresh waits and answers with a list.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_first_refresh_waits_for_busy_state_and_answers_with_a_list() {
-        let (host, _dir) = host(Duration::from_millis(200), Duration::from_secs(3)).await;
-        assert!(host.current_providers().is_none());
-        let holder = hold_state(&host, Duration::from_millis(700));
-        let start = Instant::now();
-        host.command(refresh("busy-1")).await.expect("answered");
-        assert!(
-            start.elapsed() >= Duration::from_millis(500),
-            "{:?}",
-            start.elapsed()
-        );
-        assert!(
-            host.current_providers().is_some(),
-            "a list before the answer"
-        );
-        holder.join().unwrap();
-    }
-
-    /// The state still held at the busy bound: an error, never a success without a list.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_first_refresh_refuses_when_the_state_stays_busy() {
-        let (host, _dir) = host(Duration::from_millis(200), Duration::from_millis(600)).await;
-        let holder = hold_state(&host, Duration::from_millis(1500));
-        let start = Instant::now();
-        let refused = host.command(refresh("busy-2")).await.unwrap_err();
-        assert!(
-            start.elapsed() < Duration::from_millis(1400),
-            "{:?}",
-            start.elapsed()
-        );
-        assert_eq!(refused.reason, "not_available");
-        assert_eq!(
-            refused.message,
-            "Provider settings are being saved. Try again in a moment."
-        );
-        assert!(host.current_providers().is_none());
-        holder.join().unwrap();
-    }
-}
-
-#[cfg(test)]
 mod model_elsewhere_tests {
     use super::*;
 
@@ -3686,1553 +3007,5 @@ mod deadline_tests {
         for (step, host) in ends_first {
             assert!(step < host, "{step:?} must end before {host:?}");
         }
-    }
-}
-
-#[cfg(test)]
-mod usage_tests {
-    use std::sync::Arc;
-
-    use crate::api::WsHost;
-    use std::time::{Duration, Instant};
-
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use goat2_contracts::ids::ProviderInstanceId;
-    use goat2_contracts::{ProviderAuthPhase, ProviderAuthState, ProviderUsageSnapshot};
-
-    fn snapshot(at: &str) -> ProviderUsageSnapshot {
-        serde_json::from_value(serde_json::json!({
-            "providerInstanceId": "codex",
-            "accountId": "acct-secret",
-            "checkedAt": at,
-            "windows": [],
-        }))
-        .unwrap()
-    }
-
-    /// C5-17: only the producing session's end marks usage stale, the wire carries the status,
-    /// and a driver-sent stale reaches the wire as absent.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn usage_is_stale_only_after_its_own_session_ended() {
-        use goat2_contracts::ProviderUsageStatus;
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-        let codex = ProviderInstanceId::new("codex".to_owned());
-        let wire_status = |host: &Host| {
-            let list = serde_json::to_value(host.current_providers().unwrap()).unwrap();
-            list.as_array()
-                .unwrap()
-                .iter()
-                .find(|e| e["instanceId"] == "codex")
-                .unwrap()["usage"]
-                .get("status")
-                .cloned()
-        };
-        let one = super::UsageProducer::new("thread_a".into(), 1);
-        let mut driver_stale = snapshot("2026-11-30T00:00:01Z");
-        driver_stale.status = Some(ProviderUsageStatus::Stale);
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            one.clone(),
-            driver_stale,
-        );
-        assert_eq!(
-            wire_status(&host),
-            None,
-            "a driver-sent stale is absent on the wire"
-        );
-        // Another session (or this thread's next process) ending changes nothing.
-        providers.usage_session_ended(&host, &super::UsageProducer::new("thread_a".into(), 2));
-        providers.usage_session_ended(&host, &super::UsageProducer::new("thread_b".into(), 1));
-        assert_eq!(wire_status(&host), None);
-        providers.usage_session_ended(&host, &one);
-        assert_eq!(wire_status(&host), Some(serde_json::json!("stale")));
-        // A newer report from another session replaces it.
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_b".into(), 1),
-            snapshot("2026-11-30T00:00:02Z"),
-        );
-        assert_eq!(wire_status(&host), None);
-        let wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
-        assert!(!wire.contains("acct-secret"), "no account id on the wire");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn usage_status_detail_propagates_redacts_truncates_and_clears_on_stale() {
-        use goat2_contracts::{MAX_USAGE_STATUS_DETAIL_CHARS, ProviderUsageStatus};
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-        let codex = ProviderInstanceId::new("codex".to_owned());
-        let wire_usage = |host: &Host| {
-            host.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "codex")
-                .unwrap()
-                .usage
-                .unwrap()
-        };
-
-        // 1. status_detail propagates to ServerProviderEntry.usage.status_detail.
-        let producer = super::UsageProducer::new("thread_detail".into(), 1);
-        let mut unavailable = snapshot("2026-11-30T00:00:01Z");
-        unavailable.status = Some(ProviderUsageStatus::Unavailable);
-        unavailable.status_detail = Some("agy 1.5.19 < 1.5.20 — run agy update".into());
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            producer.clone(),
-            unavailable,
-        );
-        let u1 = wire_usage(&host);
-        assert_eq!(u1.status, Some(ProviderUsageStatus::Unavailable));
-        assert_eq!(
-            u1.status_detail.as_deref(),
-            Some("agy 1.5.19 < 1.5.20 — run agy update")
-        );
-
-        // 2. usage_session_ended clears status_detail when transitioning to Stale.
-        providers.usage_session_ended(&host, &producer);
-        let u2 = wire_usage(&host);
-        assert_eq!(u2.status, Some(ProviderUsageStatus::Stale));
-        assert_eq!(u2.status_detail, None);
-
-        // 3. Secrets are redacted and >256-char details are truncated via record_probe_usage.
-        //    Clear the stale snapshot first: an unavailable probe never replaces an existing
-        //    non-unavailable snapshot (transient-unavailable guard).
-        providers.clear_probe_usage(&host, "codex", providers.usage_epoch("codex"));
-        let mut leaky = snapshot("2026-11-30T00:00:02Z");
-        leaky.status = Some(ProviderUsageStatus::Unavailable);
-        leaky.status_detail = Some(format!(
-            "auth failed\nwith Bearer sk-secret-token-12345678901234567890 and {}",
-            "x".repeat(300)
-        ));
-        providers.record_probe_usage(&host, providers.usage_epoch("codex"), leaky);
-        let u3 = wire_usage(&host);
-        let detail = u3
-            .status_detail
-            .as_deref()
-            .expect("redacted status_detail present");
-        assert!(
-            !detail.contains("sk-secret-token-12345678901234567890"),
-            "secret must be redacted: {detail}"
-        );
-        assert!(
-            detail.chars().count() <= MAX_USAGE_STATUS_DETAIL_CHARS,
-            "detail must be bounded to <= 256 chars, got {}",
-            detail.chars().count()
-        );
-        assert!(detail.ends_with('…'));
-        assert!(!detail.contains('\n'));
-
-        // 4. Driver-sent Stale strips status_detail too.
-        let mut driver_stale = snapshot("2026-11-30T00:00:03Z");
-        driver_stale.status = Some(ProviderUsageStatus::Stale);
-        driver_stale.status_detail = Some("stale detail should be dropped".into());
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_detail".into(), 2),
-            driver_stale,
-        );
-        let u4 = wire_usage(&host);
-        assert_eq!(u4.status, None);
-        assert_eq!(u4.status_detail, None);
-    }
-
-    /// The providers list carries the instance's latest rate limits without the account id, and
-    /// drops them when the account may have changed: a sign-in environment write or removal, a
-    /// finished sign-in, a sign-out (lane E read of 9514279a23d, P2).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn usage_shows_on_the_list_and_goes_when_the_account_may_change() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-        let codex = ProviderInstanceId::new("codex".to_owned());
-        let shown = |host: &Host| {
-            host.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "codex")
-                .unwrap()
-                .usage
-        };
-        assert_eq!(shown(&host), None, "absent until an engine reports");
-
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_t".into(), 1),
-            snapshot("2026-11-30T00:00:01Z"),
-        );
-        let usage = shown(&host).expect("on the list");
-        assert_eq!(usage.checked_at, "2026-11-30T00:00:01Z");
-        let wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
-        assert!(!wire.contains("acct-secret"), "no account id on the wire");
-
-        providers
-            .store_sign_in_environment(
-                &host,
-                "codex",
-                [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
-            )
-            .unwrap();
-        assert_eq!(shown(&host), None, "a sign-in environment write");
-
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_t".into(), 1),
-            snapshot("2026-11-30T00:00:02Z"),
-        );
-        assert!(shown(&host).is_some());
-        providers
-            .forget_sign_in_environment(&host, "codex")
-            .unwrap();
-        assert_eq!(shown(&host), None, "a sign-in environment removal");
-
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_t".into(), 1),
-            snapshot("2026-11-30T00:00:03Z"),
-        );
-        assert!(shown(&host).is_some());
-        let signed_in: ProviderAuthState = serde_json::from_value(serde_json::json!({
-            "instanceId": "codex",
-            "phase": "succeeded",
-            "flowId": null,
-            "authorizationUrl": null,
-            "expiresAt": null,
-            "message": null,
-        }))
-        .unwrap();
-        assert_eq!(signed_in.phase, ProviderAuthPhase::Succeeded);
-        providers.record_auth(&host, "codex", signed_in).unwrap();
-        assert_eq!(shown(&host), None, "a finished sign-in");
-
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_t".into(), 1),
-            snapshot("2026-11-30T00:00:04Z"),
-        );
-        assert!(shown(&host).is_some());
-        // Sign-out: the row is cleared and published before the agent answers, and stays
-        // cleared when the agent's own sign-out fails.
-        let hold = fake.hold_logout();
-        let logging_out = {
-            let host = host.clone();
-            tokio::spawn(async move { host.inner.providers.auth_logout(&host, "codex").await })
-        };
-        let start = Instant::now();
-        while fake.logouts() == 0 {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "logout never reached the agent"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(shown(&host), None, "cleared before the agent answers");
-        hold.release();
-        assert!(
-            logging_out.await.unwrap().is_err(),
-            "the agent's failure is the answer"
-        );
-        assert_eq!(shown(&host), None, "still cleared after a failed sign-out");
-    }
-
-    /// A session started before the account could change keeps reporting the old account's
-    /// limits: those are dropped; a session started after is taken (review r1 P2).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_session_older_than_the_account_change_is_ignored() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-        let codex = ProviderInstanceId::new("codex".to_owned());
-        let shown = |host: &Host| {
-            host.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "codex")
-                .unwrap()
-                .usage
-        };
-        for change in [
-            "environment",
-            "sign-in",
-            "sign-out",
-            "sign-in environment removed",
-            "home",
-        ] {
-            // A session started just before this change (each change judged on its own).
-            let old_session = providers.usage_epoch("codex");
-            match change {
-                "environment" => providers
-                    .store_sign_in_environment(
-                        &host,
-                        "codex",
-                        [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
-                    )
-                    .unwrap(),
-                "sign-in" => {
-                    let done: ProviderAuthState = serde_json::from_value(serde_json::json!({
-                        "instanceId": "codex", "phase": "succeeded", "flowId": null,
-                        "authorizationUrl": null, "expiresAt": null, "message": null,
-                    }))
-                    .unwrap();
-                    providers.record_auth(&host, "codex", done).unwrap();
-                }
-                "sign-out" => {
-                    let _ = providers.auth_logout(&host, "codex").await;
-                }
-                "sign-in environment removed" => {
-                    providers
-                        .forget_sign_in_environment(&host, "codex")
-                        .unwrap();
-                }
-                _ => {
-                    // A home folder change through the settings writer (set_instance).
-                    let home = path.join("another-codex-home");
-                    std::fs::create_dir_all(&home).unwrap();
-                    let current = providers
-                        .state
-                        .lock()
-                        .unwrap()
-                        .instances
-                        .iter()
-                        .find(|i| i.instance_id == "codex")
-                        .cloned()
-                        .unwrap();
-                    let patch = goat2_contracts::ProviderConfigPatch(
-                        [(
-                            super::settings::HOME_PATH.to_owned(),
-                            Some(home.to_string_lossy().into_owned()),
-                        )]
-                        .into(),
-                    );
-                    providers.set_instance(&host, current, &patch, &[]).unwrap();
-                }
-            }
-            providers.record_usage(
-                &host,
-                Some(&codex),
-                old_session,
-                super::UsageProducer::new("thread_t".into(), 1),
-                snapshot("2026-11-30T00:00:09Z"),
-            );
-            assert_eq!(
-                shown(&host),
-                None,
-                "{change}: a session from before it is ignored"
-            );
-        }
-        let new_session = providers.usage_epoch("codex");
-        providers.record_usage(
-            &host,
-            Some(&codex),
-            new_session,
-            super::UsageProducer::new("thread_t".into(), 1),
-            snapshot("2026-11-30T00:00:10Z"),
-        );
-        assert_eq!(
-            shown(&host).map(|u| u.checked_at),
-            Some("2026-11-30T00:00:10Z".to_owned()),
-            "a session started after it is taken"
-        );
-    }
-}
-
-#[cfg(test)]
-mod acp_local_and_antigravity_settings_tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use goat2_contracts::ProviderConfigPatch;
-
-    use super::{ACP_REGISTRY, ProviderInstance, ProviderRefusal, settings};
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::acp::{ANTIGRAVITY, RegistrySource};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn set_instance_wires_local_acp_presets_custom_local_and_antigravity_auth_modes() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        factories.insert(
-            "codex".into(),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-        );
-        factories.insert(
-            ANTIGRAVITY.into(),
-            Arc::new(crate::engine::acp::antigravity_factory(
-                &path,
-                Some(std::path::Path::new("/goat2-no/agy")),
-            )),
-        );
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-        host.set_acp_registry(RegistrySource::new(&path).unwrap());
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-
-        // 1. Registry source without acpAgentId is still rejected.
-        let err = providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "reg-missing".into(),
-                    driver: ACP_REGISTRY.into(),
-                    acp_agent_id: None,
-                    enabled: true,
-                    ..Default::default()
-                },
-                &ProviderConfigPatch::default(),
-                &[],
-            )
-            .unwrap_err();
-        assert!(matches!(err, ProviderRefusal::Invalid(_)), "{err:?}");
-
-        // 2. Custom local ACP command without acpAgentId succeeds.
-        let local_patch = ProviderConfigPatch(
-            [
-                (settings::SOURCE.to_owned(), Some("local".to_owned())),
-                (
-                    settings::COMMAND_PATH.to_owned(),
-                    Some("/goat2-no/custom-acp".to_owned()),
-                ),
-                (
-                    settings::COMMAND_ARGS.to_owned(),
-                    Some(r#"["acp","--stdio"]"#.to_owned()),
-                ),
-            ]
-            .into(),
-        );
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "my-local-acp".into(),
-                    driver: ACP_REGISTRY.into(),
-                    acp_agent_id: None,
-                    enabled: true,
-                    ..Default::default()
-                },
-                &local_patch,
-                &[],
-            )
-            .unwrap();
-        assert!(providers.instance("my-local-acp").is_some());
-
-        // 3. Built-in local preset ("omp" / "minimax-code") succeeds without needing source patch.
-        for (id, preset) in [("omp-inst", "omp"), ("mcode-inst", "minimax-code")] {
-            providers
-                .set_instance(
-                    &host,
-                    ProviderInstance {
-                        instance_id: id.into(),
-                        driver: ACP_REGISTRY.into(),
-                        acp_agent_id: Some(preset.into()),
-                        enabled: true,
-                        ..Default::default()
-                    },
-                    &ProviderConfigPatch::default(),
-                    &[],
-                )
-                .unwrap();
-        }
-
-        // 4. Antigravity auth settings update without exposing secret apiKey values on the wire.
-        let agy_patch = ProviderConfigPatch(
-            [
-                (
-                    settings::AUTH_METHOD.to_owned(),
-                    Some("gemini-api-key".to_owned()),
-                ),
-                (
-                    settings::API_KEY.to_owned(),
-                    Some("AIza-never-on-wire-999".to_owned()),
-                ),
-            ]
-            .into(),
-        );
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: ANTIGRAVITY.into(),
-                    driver: ANTIGRAVITY.into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &agy_patch,
-                &[],
-            )
-            .unwrap();
-        let entry = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|e| e.instance_id.as_str() == ANTIGRAVITY)
-            .unwrap();
-        assert!(entry.config.contains(&settings::AUTH_METHOD.to_owned()));
-        assert!(entry.config.contains(&settings::API_KEY.to_owned()));
-        let wire_json = serde_json::to_string(&entry).unwrap();
-        assert!(
-            !wire_json.contains("AIza-never-on-wire-999"),
-            "apiKey leaked onto providers wire: {wire_json}"
-        );
-    }
-
-    #[tokio::test]
-    async fn delete_instance_removes_extra_and_refuses_default_or_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        factories.insert(
-            "codex".into(),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-        );
-        factories.insert(
-            "grok".into(),
-            Arc::new(crate::engine::acp::grok_factory(
-                &path,
-                Some(std::path::Path::new("/goat2-no/grok")),
-            )),
-        );
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-
-        // 1. Refuses deleting built-in default instances.
-        let err = providers.delete_instance(&host, "codex").unwrap_err();
-        assert!(matches!(err, ProviderRefusal::Invalid(_)), "{err:?}");
-
-        // 2. Refuses deleting unknown instances.
-        let err = providers.delete_instance(&host, "codex-99").unwrap_err();
-        assert!(matches!(err, ProviderRefusal::NotFound(_)), "{err:?}");
-
-        // 3. Adds an extra Codex account with an env secret and private home, then deletes it cleanly.
-        let env_patch = vec![goat2_contracts::ProviderEnvironmentPatch {
-            name: "OPENAI_ORG_ID".into(),
-            value: Some("org-secret-123".into()),
-            sensitive: Some(true),
-        }];
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "codex-2".into(),
-                    driver: "codex".into(),
-                    display_name: Some("Work".into()),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &ProviderConfigPatch::default(),
-                &env_patch,
-            )
-            .unwrap();
-        let home_dir = dir.path().join("provider-homes").join("codex-2");
-        std::fs::create_dir_all(&home_dir).unwrap();
-        std::fs::write(home_dir.join("auth.json"), "{}").unwrap();
-
-        providers.delete_instance(&host, "codex-2").unwrap();
-        assert!(providers.instance("codex-2").is_none());
-        assert!(!home_dir.exists(), "private home dir should be removed");
-        assert!(
-            !host
-                .current_providers()
-                .unwrap_or_default()
-                .iter()
-                .any(|e| e.instance_id.as_str() == "codex-2")
-        );
-
-        // 4. Deleting an extra Grok instance also cleans up its per-instance stored API key file.
-        let grok_auth =
-            goat2_engine_acp::agents::grok_auth::GrokAuth::new(dir.path().join("providers/grok"));
-        grok_auth.save_key("grok-2", "xai-extra-key").unwrap();
-        assert!(grok_auth.has_key("grok-2"));
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "grok-2".into(),
-                    driver: "grok".into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &ProviderConfigPatch::default(),
-                &[],
-            )
-            .unwrap();
-        providers.delete_instance(&host, "grok-2").unwrap();
-        assert!(!grok_auth.has_key("grok-2"));
-        assert!(providers.instance("grok-2").is_none());
-
-        // 5. P1-5: Probe generation stays monotonic across delete + re-add.
-        let gen_after_delete = providers
-            .state
-            .lock()
-            .unwrap()
-            .gens
-            .get("codex-2")
-            .copied()
-            .unwrap_or(0);
-        assert!(
-            gen_after_delete > 0,
-            "gens must stay monotonic after delete, got {gen_after_delete}"
-        );
-    }
-
-    #[tokio::test]
-    async fn delete_antigravity_clears_in_memory_account_cache_and_runtime_temp() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let agy_factory = crate::engine::acp::antigravity_factory(
-            &path,
-            Some(std::path::Path::new("/goat2-no/agy")),
-        );
-        let accounts = agy_factory
-            .flavor()
-            .antigravity_accounts()
-            .expect("antigravity accounts");
-        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        factories.insert(ANTIGRAVITY.into(), Arc::new(agy_factory));
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "antigravity-2".into(),
-                    driver: ANTIGRAVITY.into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &ProviderConfigPatch::default(),
-                &[],
-            )
-            .unwrap();
-        let home_dir = path.join("provider-homes").join("antigravity-2");
-        let dirs = goat2_engine_acp::agents::antigravity_auth::instance_directories(
-            &path,
-            "antigravity-2",
-        );
-        std::fs::create_dir_all(&dirs.runtime_temp).unwrap();
-        accounts.session_started_with_logout(
-            &home_dir,
-            &goat2_engine_acp::wire::SessionSetup::default(),
-            false,
-            Some("1.6.0"),
-            true,
-        );
-        assert!(accounts.observed(&home_dir).is_some());
-
-        providers.delete_instance(&host, "antigravity-2").unwrap();
-        assert_eq!(
-            accounts.observed(&home_dir),
-            None,
-            "in-memory AntigravityAccounts cache must be cleared on delete"
-        );
-        assert!(
-            !dirs.runtime_temp.exists(),
-            "runtime_temp dir must be removed on delete"
-        );
-    }
-
-    #[tokio::test]
-    async fn record_probe_usage_enforces_epoch_and_active_instance_and_minimax_flag_visibility() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        factories.insert(
-            "codex".into(),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-        );
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-        host.set_acp_registry(RegistrySource::new(&path).unwrap());
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-
-        // Add MiniMax preset with explicit readMiniMaxCodeQuota="true".
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "mcode-1".into(),
-                    driver: ACP_REGISTRY.into(),
-                    acp_agent_id: Some("minimax-code".into()),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &ProviderConfigPatch(
-                    [
-                        (settings::SOURCE.to_owned(), Some("local".to_owned())),
-                        (
-                            settings::READ_MINIMAX_CODE_QUOTA.to_owned(),
-                            Some("true".to_owned()),
-                        ),
-                    ]
-                    .into(),
-                ),
-                &[],
-            )
-            .unwrap();
-        let has_flag = |h: &Host| {
-            h.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "mcode-1")
-                .map(|e| {
-                    e.config
-                        .contains(&settings::READ_MINIMAX_CODE_QUOTA.to_owned())
-                })
-                .unwrap_or(false)
-        };
-        assert!(has_flag(&host), "true should expose readMiniMaxCodeQuota");
-
-        // P1-4: Stale epoch is rejected; current epoch succeeds.
-        let snap = |at: &str| goat2_contracts::ProviderUsageSnapshot {
-            provider_instance_id: "mcode-1".into(),
-            account_id: None,
-            checked_at: at.into(),
-            windows: vec![],
-            status: None,
-            status_detail: None,
-        };
-        let ep = providers.usage_epoch("mcode-1");
-        providers.record_probe_usage(&host, ep.wrapping_add(99), snap("2026-11-30T00:00:01Z"));
-        assert!(providers.latest_usage("mcode-1").is_none());
-        providers.record_probe_usage(&host, ep, snap("2026-11-30T00:00:02Z"));
-        assert_eq!(
-            providers.latest_usage("mcode-1").unwrap().checked_at,
-            "2026-11-30T00:00:02Z"
-        );
-
-        // P1-3: Setting readMiniMaxCodeQuota="false" hides the flag on the wire and bumps epoch.
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "mcode-1".into(),
-                    driver: ACP_REGISTRY.into(),
-                    acp_agent_id: Some("minimax-code".into()),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &ProviderConfigPatch(
-                    [(
-                        settings::READ_MINIMAX_CODE_QUOTA.to_owned(),
-                        Some("false".to_owned()),
-                    )]
-                    .into(),
-                ),
-                &[],
-            )
-            .unwrap();
-        assert!(
-            !has_flag(&host),
-            "false must NOT expose readMiniMaxCodeQuota on the wire"
-        );
-        // Old epoch captured before settings update is rejected.
-        providers.record_probe_usage(&host, ep, snap("2026-11-30T00:00:03Z"));
-        assert!(providers.latest_usage("mcode-1").is_none());
-
-        // Deleted instance rejects probe usage even if an epoch matches.
-        let ep_before_delete = providers.usage_epoch("mcode-1");
-        providers.delete_instance(&host, "mcode-1").unwrap();
-        providers.record_probe_usage(&host, ep_before_delete, snap("2026-11-30T00:00:04Z"));
-        assert!(providers.latest_usage("mcode-1").is_none());
-    }
-}
-
-#[cfg(test)]
-mod probe_full_usage_tests {
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-
-    use async_trait::async_trait;
-    use goat2_contracts::{
-        ProviderCapabilities, ProviderInstanceId, ProviderProbeResult, ProviderUsageSnapshot,
-        ProviderUsageWindow, UsageWindowKind,
-    };
-    use tokio::sync::Notify;
-
-    use super::*;
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::{EngineHandle, ProbeOutcome, ProbeUsageUpdate, SessionSpec};
-
-    struct ScriptedUsageFactory {
-        next_usage: Mutex<ProbeUsageUpdate>,
-        hold: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
-    }
-
-    impl ScriptedUsageFactory {
-        fn new(initial: ProbeUsageUpdate) -> Self {
-            Self {
-                next_usage: Mutex::new(initial),
-                hold: Mutex::new(None),
-            }
-        }
-
-        fn set_usage(&self, update: ProbeUsageUpdate) {
-            *self.next_usage.lock().unwrap() = update;
-        }
-
-        fn arm_hold(&self) -> (Arc<Notify>, Arc<Notify>) {
-            let entered = Arc::new(Notify::new());
-            let release = Arc::new(Notify::new());
-            *self.hold.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
-            (entered, release)
-        }
-    }
-
-    #[async_trait]
-    impl EngineFactory for ScriptedUsageFactory {
-        async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-            Err(EngineError::Unavailable("test".into()))
-        }
-
-        fn capabilities(&self) -> ProviderCapabilities {
-            crate::engine::codex::codex_capabilities()
-        }
-
-        async fn probe_instance_full(
-            &self,
-            _target: &ProviderTarget,
-            _options: &ProbeOptions,
-        ) -> Result<ProbeOutcome, EngineError> {
-            let gate = self.hold.lock().unwrap().take();
-            if let Some((entered, release)) = gate {
-                entered.notify_one();
-                release.notified().await;
-            }
-            let usage = self.next_usage.lock().unwrap().clone();
-            let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
-                "installed": true,
-                "version": "1.0.0",
-                "status": "ready",
-                "auth": { "status": "authenticated" },
-                "models": [],
-                "checkedAt": "2026-11-30T00:00:00Z"
-            }))
-            .unwrap();
-            Ok(ProbeOutcome { probe, usage })
-        }
-    }
-
-    fn usage_snap(at: &str, percent: f64) -> ProviderUsageSnapshot {
-        ProviderUsageSnapshot {
-            // Intentionally wrong id to prove probe_targets normalizes it to instance_id.
-            provider_instance_id: ProviderInstanceId::new("wrong-id"),
-            account_id: Some("secret-account-id".into()),
-            checked_at: at.into(),
-            windows: vec![ProviderUsageWindow {
-                id: "five_hour".into(),
-                kind: UsageWindowKind::Session,
-                label: "Session".into(),
-                model_ids: None,
-                used_percent: percent,
-                resets_at: None,
-                window_duration_mins: Some(300),
-                exhausted: None,
-                observed_at: None,
-            }],
-            status: None,
-            status_detail: None,
-        }
-    }
-
-    /// A headless host (no UI ever subscribes) still answers agent and CLI provider reads:
-    /// providers_ready starts the initial probes itself and waits for the first list. Before
-    /// this, provider.list answered "Provider catalog is not available yet" forever there.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn providers_ready_starts_initial_probes_on_a_headless_host() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
-        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            host.current_providers().is_none(),
-            "nothing subscribed, so no probe ran yet"
-        );
-        let list = host
-            .providers_ready(Duration::from_secs(10))
-            .await
-            .expect("first list within the wait");
-        assert!(list.iter().any(|e| e.instance_id.as_str() == "codex"));
-        // A second caller gets the published list at once.
-        assert!(host.providers_ready(Duration::ZERO).await.is_some());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn probe_instance_full_applies_snapshot_unchanged_clear_and_epoch_guard() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Snapshot(
-            usage_snap("2026-11-30T01:00:00Z", 42.0),
-        )));
-        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let providers = &host.inner.providers;
-        let wire_usage = |host: &Host| {
-            host.current_providers()
-                .unwrap()
-                .into_iter()
-                .find(|e| e.instance_id.as_str() == "codex")
-                .unwrap()
-                .usage
-        };
-
-        // 1. Snapshot records usage, normalizes provider_instance_id, and strips account_id on wire.
-        let u1 = wire_usage(&host).expect("initial probe usage recorded");
-        assert_eq!(u1.provider_instance_id.as_str(), "codex");
-        assert_eq!(u1.checked_at, "2026-11-30T01:00:00Z");
-        assert_eq!(u1.windows[0].used_percent, 42.0);
-        let raw_wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
-        assert!(!raw_wire.contains("secret-account-id"));
-
-        // 2. Unchanged preserves existing usage.
-        factory.set_usage(ProbeUsageUpdate::Unchanged);
-        providers.refresh(&host, Some("codex")).await.unwrap();
-        let u2 = wire_usage(&host).expect("unchanged preserves usage");
-        assert_eq!(u2.checked_at, "2026-11-30T01:00:00Z");
-
-        // 2b. Transient Unavailable probe does NOT wipe previously good usage (P1-1).
-        factory.set_usage(ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
-            provider_instance_id: ProviderInstanceId::new("codex"),
-            account_id: None,
-            checked_at: "2026-11-30T01:05:00Z".into(),
-            windows: Vec::new(),
-            status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
-            status_detail: None,
-        }));
-        providers.refresh(&host, Some("codex")).await.unwrap();
-        let u2b = wire_usage(&host).expect("unavailable probe must keep existing good usage");
-        assert_eq!(u2b.checked_at, "2026-11-30T01:00:00Z");
-        assert_eq!(u2b.status, None);
-        assert_eq!(u2b.windows[0].used_percent, 42.0);
-
-        // 2c. Older probe checked_at does NOT overwrite fresher live usage, while newer does (P1-1).
-        let codex_id = ProviderInstanceId::new("codex");
-        providers.record_usage(
-            &host,
-            Some(&codex_id),
-            providers.usage_epoch("codex"),
-            super::UsageProducer::new("thread_live".into(), 1),
-            ProviderUsageSnapshot {
-                provider_instance_id: codex_id.clone(),
-                account_id: None,
-                checked_at: "2026-11-30T01:30:00Z".into(),
-                windows: usage_snap("2026-11-30T01:30:00Z", 67.0).windows,
-                status: None,
-                status_detail: None,
-            },
-        );
-        factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
-            "2026-11-30T01:20:00Z",
-            11.0,
-        )));
-        providers.refresh(&host, Some("codex")).await.unwrap();
-        let u2c = wire_usage(&host).expect("older probe must keep fresher live usage");
-        assert_eq!(u2c.checked_at, "2026-11-30T01:30:00Z");
-        assert_eq!(u2c.windows[0].used_percent, 67.0);
-
-        factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
-            "2026-11-30T01:45:00Z",
-            71.0,
-        )));
-        providers.refresh(&host, Some("codex")).await.unwrap();
-        let u2d = wire_usage(&host).expect("newer probe replaces older usage");
-        assert_eq!(u2d.checked_at, "2026-11-30T01:45:00Z");
-        assert_eq!(u2d.windows[0].used_percent, 71.0);
-
-        // 3. Clear removes existing usage.
-        factory.set_usage(ProbeUsageUpdate::Clear);
-        providers.refresh(&host, Some("codex")).await.unwrap();
-        assert!(wire_usage(&host).is_none(), "clear drops recorded usage");
-
-        // 4. Stale probe started before a settings/auth change has its Snapshot rejected by epoch.
-        factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
-            "2026-11-30T02:00:00Z",
-            99.0,
-        )));
-        let (entered, release) = factory.arm_hold();
-        let stale_host = host.clone();
-        let stale_task = tokio::spawn(async move {
-            stale_host
-                .inner
-                .providers
-                .refresh(&stale_host, Some("codex"))
-                .await
-                .unwrap();
-        });
-        entered.notified().await;
-        // Mutate instance sign-in env while probe is in flight (bumps usage_epoch + gens).
-        providers
-            .store_sign_in_environment(
-                &host,
-                "codex",
-                [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
-            )
-            .unwrap();
-        release.notify_one();
-        stale_task.await.unwrap();
-        assert!(
-            wire_usage(&host).is_none(),
-            "stale probe snapshot after settings change must be rejected"
-        );
-    }
-
-    #[test]
-    fn target_of_injects_claude_auto_compact_window_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let providers = Providers::open(dir.path(), BTreeMap::new());
-        let instance = ProviderInstance {
-            instance_id: "claudeAgent".into(),
-            driver: "claudeAgent".into(),
-            enabled: true,
-            config: BTreeMap::from([(settings::AUTO_COMPACT_WINDOW.into(), "350000".into())]),
-            ..Default::default()
-        };
-        let target = providers.target_of(&instance).unwrap();
-        let launch = target
-            .launch
-            .expect("launch spec created for autoCompactWindow");
-        assert_eq!(
-            launch
-                .env
-                .get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-                .map(String::as_str),
-            Some("350000")
-        );
-
-        // Non-claudeAgent driver does not receive CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-        let codex = ProviderInstance {
-            instance_id: "codex".into(),
-            driver: "codex".into(),
-            enabled: true,
-            config: BTreeMap::from([(settings::AUTO_COMPACT_WINDOW.into(), "350000".into())]),
-            ..Default::default()
-        };
-        let codex_target = providers.target_of(&codex).unwrap();
-        assert!(
-            codex_target
-                .launch
-                .as_ref()
-                .and_then(|l| l.env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
-                .is_none()
-        );
-    }
-
-    /// Owner decision 2026-12-01: provider.list redacts stored secrets as substrings only from
-    /// MIN_SECRET_CHARS on, so a save refuses a shorter secret before anything is written.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn short_provider_secrets_are_refused_before_anything_is_written() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        ));
-        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        factories.insert("codex".into(), fake.clone());
-        factories.insert("opencode".into(), fake.clone());
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let providers = &host.inner.providers;
-        let secrets_path = path.join("provider-secrets.json");
-        let opencode = || ProviderInstance {
-            instance_id: "oc-short".into(),
-            driver: "opencode".into(),
-            enabled: true,
-            ..Default::default()
-        };
-        let password = |value: &str| {
-            goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
-                settings::SERVER_PASSWORD.to_owned(),
-                Some(value.to_owned()),
-            )]))
-        };
-        let variable = |value: &str, sensitive: bool| goat2_contracts::ProviderEnvironmentPatch {
-            name: "OPENCODE_KEY".to_owned(),
-            value: Some(value.to_owned()),
-            sensitive: Some(sensitive),
-        };
-        let refused = |err: ProviderRefusal| match err {
-            ProviderRefusal::Invalid(m) => {
-                assert!(
-                    m.contains("shorter than 6 characters can't be saved"),
-                    "{m}"
-                );
-                assert!(
-                    !m.contains("12345") && !m.contains("abcde"),
-                    "value in message: {m}"
-                );
-            }
-            other => panic!("expected invalid: {other:?}"),
-        };
-
-        // A 5-character password (6 before the store's trim), a 5-character sensitive variable,
-        // and a 5-character variable omitting `sensitive` (defaults to secret) are all refused;
-        // nothing is saved.
-        refused(
-            providers
-                .set_instance(&host, opencode(), &password(" 12345 "), &[])
-                .unwrap_err(),
-        );
-        refused(
-            providers
-                .set_instance(
-                    &host,
-                    opencode(),
-                    &Default::default(),
-                    &[variable("abcde", true)],
-                )
-                .unwrap_err(),
-        );
-        refused(
-            providers
-                .set_instance(
-                    &host,
-                    opencode(),
-                    &Default::default(),
-                    &[goat2_contracts::ProviderEnvironmentPatch {
-                        name: "OPENCODE_KEY".to_owned(),
-                        value: Some("abcde".to_owned()),
-                        sensitive: None,
-                    }],
-                )
-                .unwrap_err(),
-        );
-        assert!(providers.instance("oc-short").is_none());
-        assert!(!secrets_path.exists(), "a refused save wrote secrets");
-
-        // Six characters save, and a short non-sensitive variable is not a secret.
-        providers
-            .set_instance(
-                &host,
-                opencode(),
-                &password("123456"),
-                &[variable("abcdef", true)],
-            )
-            .unwrap();
-        providers
-            .set_instance(
-                &host,
-                opencode(),
-                &Default::default(),
-                &[variable("1", false)],
-            )
-            .unwrap();
-        let saved = std::fs::read_to_string(&secrets_path).unwrap();
-        assert!(saved.contains("123456"), "6-character password not saved");
-
-        // A sign-in value is refused the same way and leaves the stored values as they were.
-        let err = providers
-            .store_sign_in_environment(
-                &host,
-                "oc-short",
-                BTreeMap::from([("SIGN_IN_KEY".into(), "abcde".into())]),
-            )
-            .unwrap_err();
-        assert!(
-            err.contains("shorter than 6 characters can't be saved"),
-            "{err}"
-        );
-        assert_eq!(std::fs::read_to_string(&secrets_path).unwrap(), saved);
-        providers
-            .store_sign_in_environment(
-                &host,
-                "oc-short",
-                BTreeMap::from([("SIGN_IN_KEY".into(), "abcdef".into())]),
-            )
-            .unwrap();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn opencode_server_password_stored_in_0600_secrets_and_never_in_instances_or_env() {
-        let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
-        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        ));
-        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
-            "installed": true, "version": "2.1.0", "status": "ready",
-            "auth": { "status": "authenticated" },
-            "models": [], "checkedAt": "2026-11-30T00:00:00Z"
-        }))
-        .unwrap()));
-        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        factories.insert("codex".into(), fake.clone());
-        factories.insert("opencode".into(), fake.clone());
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
-        const PW: &str = "opencode-secret-pw-987654321";
-        let providers = &host.inner.providers;
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "opencode".into(),
-                    driver: "opencode".into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([
-                    (
-                        settings::SERVER_URL.to_owned(),
-                        Some("https://opencode.internal:4096".to_owned()),
-                    ),
-                    (settings::SERVER_PASSWORD.to_owned(), Some(PW.to_owned())),
-                ])),
-                &[goat2_contracts::ProviderEnvironmentPatch {
-                    name: "CUSTOM_VAR".to_owned(),
-                    value: Some("custom-val".to_owned()),
-                    sensitive: Some(true),
-                }],
-            )
-            .unwrap();
-
-        // 1. Plaintext password MUST NOT appear in provider-instances.json or wire frames.
-        let instances_raw = std::fs::read_to_string(path.join("provider-instances.json")).unwrap();
-        assert!(
-            !instances_raw.contains(PW),
-            "serverPassword leaked to provider-instances.json: {instances_raw}"
-        );
-        let secrets_path = path.join("provider-secrets.json");
-        let secrets_raw = std::fs::read_to_string(&secrets_path).unwrap();
-        assert!(
-            secrets_raw.contains(PW),
-            "serverPassword missing from secrets"
-        );
-        assert!(secrets_raw.contains("__config__:serverPassword"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&secrets_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600, "provider-secrets.json must be 0600");
-        }
-
-        let wire = host.current_providers().unwrap();
-        let wire_json = serde_json::to_string(&wire).unwrap();
-        assert!(
-            !wire_json.contains(PW),
-            "serverPassword leaked onto providers wire: {wire_json}"
-        );
-        assert!(
-            !wire_json.contains("__config__:"),
-            "internal secret prefix leaked onto providers wire: {wire_json}"
-        );
-        let entry = wire
-            .iter()
-            .find(|e| e.instance_id.as_str() == "opencode")
-            .unwrap();
-        assert!(entry.config.contains(&settings::SERVER_URL.to_owned()));
-        assert!(entry.config.contains(&settings::SERVER_PASSWORD.to_owned()));
-        assert_eq!(entry.environment, vec!["CUSTOM_VAR".to_owned()]);
-
-        // 2. target_of populates server_url & server_password and excludes __config__: from env.
-        let inst = providers.instance("opencode").unwrap();
-        let target = providers.target_of(&inst).unwrap();
-        assert_eq!(
-            target.server_url.as_deref(),
-            Some("https://opencode.internal:4096")
-        );
-        assert_eq!(target.server_password.as_deref(), Some(PW));
-        let launch_env = &target.launch.as_ref().unwrap().env;
-        assert_eq!(
-            launch_env.get("CUSTOM_VAR").map(String::as_str),
-            Some("custom-val")
-        );
-        assert!(
-            launch_env
-                .keys()
-                .all(|k| !k.starts_with(settings::SECRET_CONFIG_PREFIX) && k != "serverPassword"),
-            "secret config leaked into child env: {launch_env:?}"
-        );
-
-        // 3. Updating serverUrl alone preserves stored serverPassword.
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "opencode".into(),
-                    driver: "opencode".into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
-                    settings::SERVER_URL.to_owned(),
-                    Some("http://127.0.0.1:4097".to_owned()),
-                )])),
-                &[],
-            )
-            .unwrap();
-        let inst2 = providers.instance("opencode").unwrap();
-        let target2 = providers.target_of(&inst2).unwrap();
-        assert_eq!(target2.server_url.as_deref(), Some("http://127.0.0.1:4097"));
-        assert_eq!(target2.server_password.as_deref(), Some(PW));
-
-        // 4. Reload from disk restores both server_url and server_password.
-        let mut reload_factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            BTreeMap::new();
-        reload_factories.insert("opencode".into(), fake.clone());
-        let reloaded = Providers::open(&path, reload_factories);
-        let reloaded_inst = reloaded.instance("opencode").unwrap();
-        let reloaded_target = reloaded.target_of(&reloaded_inst).unwrap();
-        assert_eq!(
-            reloaded_target.server_url.as_deref(),
-            Some("http://127.0.0.1:4097")
-        );
-        assert_eq!(reloaded_target.server_password.as_deref(), Some(PW));
-
-        // 5. Clearing serverPassword removes it from secrets, wire config, and target_of.
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "opencode".into(),
-                    driver: "opencode".into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
-                    settings::SERVER_PASSWORD.to_owned(),
-                    None,
-                )])),
-                &[],
-            )
-            .unwrap();
-        let secrets_after_clear = std::fs::read_to_string(&secrets_path).unwrap();
-        assert!(!secrets_after_clear.contains(PW));
-        assert!(!secrets_after_clear.contains("__config__:serverPassword"));
-        let target3 = providers
-            .target_of(&providers.instance("opencode").unwrap())
-            .unwrap();
-        assert_eq!(target3.server_password, None);
-        assert_eq!(target3.server_url.as_deref(), Some("http://127.0.0.1:4097"));
-        let entry_after = host
-            .current_providers()
-            .unwrap()
-            .into_iter()
-            .find(|e| e.instance_id.as_str() == "opencode")
-            .unwrap();
-        assert!(
-            !entry_after
-                .config
-                .contains(&settings::SERVER_PASSWORD.to_owned())
-        );
-
-        // 6. User-added OpenCode instance: delete_instance cleans up its stored serverPassword.
-        const PW2: &str = "opencode-extra-secret-pw-55555";
-        providers
-            .set_instance(
-                &host,
-                ProviderInstance {
-                    instance_id: "opencode-2".into(),
-                    driver: "opencode".into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([
-                    (
-                        settings::SERVER_URL.to_owned(),
-                        Some("http://127.0.0.1:4098".to_owned()),
-                    ),
-                    (settings::SERVER_PASSWORD.to_owned(), Some(PW2.to_owned())),
-                ])),
-                &[],
-            )
-            .unwrap();
-        assert!(
-            std::fs::read_to_string(&secrets_path)
-                .unwrap()
-                .contains(PW2)
-        );
-        providers.delete_instance(&host, "opencode-2").unwrap();
-        assert!(
-            !std::fs::read_to_string(&secrets_path)
-                .unwrap()
-                .contains(PW2)
-        );
     }
 }

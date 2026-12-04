@@ -1,19 +1,16 @@
-//! GOAT 2 host: engines and provider settings, moved out of goat2-host (PART_HOT Wave 1b,
+//! GOAT 2 host: engines and providers, moved out of goat2-host (PART_HOT Wave 1b, and
+//! `engine/acp.rs` with `providers/mod.rs` in PART_HOT_W2 W2-engines;
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path
-//! (`crate::engine::...`, `crate::providers::{settings, usage_ledger}`).
-//!
-//! `engine/acp.rs` and `providers/mod.rs` stay in the facade: `Providers` takes the whole
-//! `Host`, and the ACP wiring uses `ProviderInstance` and `RegistryAgents` from it.
+//! (`crate::engine::...`, `crate::providers::...`). `Providers` reaches the running host
+//! through [ProvidersHost], which the facade's `Host` implements.
 
 pub mod engine;
+pub mod providers;
+mod providers_host;
 
-/// The parts of the host's `providers` module that need no `Host`: instance settings, the
-/// usage ledger and the per-cwd workspace inventories.
-pub mod providers {
-    pub mod settings;
-    pub mod usage_ledger;
-    pub mod workspace;
-}
+pub use providers_host::{ProvidersHost, SigninLink};
 
 // Moved out of goat2-host: the old in-crate path `crate::util::...` keeps resolving.
 pub(crate) use goat2_host_kit::util;
+// The facade's `crate::skills` (goat2-host-skills), for `providers/mod.rs`.
+pub(crate) use goat2_host_skills as skills;
