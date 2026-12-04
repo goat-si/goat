@@ -566,3 +566,21 @@ async fn a_lost_journal_never_writes_a_new_main_over_the_archived_one() {
     assert!(main_of(&host).is_none());
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_name_the_person_gives_after_the_import_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let ops = create_member(&host, "Ops").await;
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Ops (studio)");
+    registry::update_bot(&host, &ops.bot_id, |b| b.name = "Deploys".into()).unwrap();
+    reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(host.bot(&ops.bot_id).unwrap().name, "Deploys");
+    host.shutdown().await;
+}
