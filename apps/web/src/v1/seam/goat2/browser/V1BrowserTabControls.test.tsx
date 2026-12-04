@@ -91,6 +91,7 @@ const {
 } = await import("../../previewStateStore");
 const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel");
 const { goat2RuntimeTabId } = await import("./Goat2BrowserHost");
+const { useAgentBrowserSessions } = await import("../preview-sessions/agentBrowserSessions");
 const { V1BrowserTab } = await import("./V1BrowserTab");
 
 const THREAD = "stream4-browser-controls";
@@ -290,6 +291,36 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
       await Promise.resolve();
     });
     expect(readGoat2ThreadBrowser(ref).viewportByTabId["tab-1"]?._tag).toBe("fill");
+  });
+
+  it("hides the device toolbar toggle in PreviewMoreMenu for agent-opened tabs", () => {
+    seedLoadedTab("tab-1");
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    act(() => {
+      useAgentBrowserSessions.getState().open({
+        environmentId: ref.environmentId,
+        threadId: THREAD,
+        tabId: "tab-1",
+        runtimeTabId,
+        url: "https://example.com/",
+      });
+    });
+    try {
+      const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+      const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Preview menu"]');
+      expect(trigger).not.toBeNull();
+      act(() => {
+        trigger!.click();
+      });
+      const labels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim());
+      expect(labels).toContain("Hard reload");
+      expect(labels).toContain("Open DevTools");
+      expect(labels.some((label) => label?.includes("device toolbar"))).toBe(false);
+    } finally {
+      act(() => {
+        useAgentBrowserSessions.getState().close(runtimeTabId);
+      });
+    }
   });
 
   it("hides the webview surface and renders PreviewUnreachable recovery on LoadFailed", () => {

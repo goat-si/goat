@@ -34,7 +34,7 @@ interface PreviewMoreMenuProps {
   readonly zoomFactor: number;
   readonly audioMuted: boolean;
   readonly deviceToolbarVisible: boolean;
-  readonly onToggleDeviceToolbar: () => void;
+  readonly onToggleDeviceToolbar: (() => void) | undefined;
 }
 
 function MenuTriggerButton() {
@@ -74,9 +74,11 @@ export function PreviewMoreMenu({
         <MenuItem onClick={actions.openDevTools} disabled={disabled}>
           Open DevTools
         </MenuItem>
-        <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
-          {deviceToolbarVisible ? "Hide device toolbar" : "Show device toolbar"}
-        </MenuItem>
+        {onToggleDeviceToolbar ? (
+          <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
+            {deviceToolbarVisible ? "Hide device toolbar" : "Show device toolbar"}
+          </MenuItem>
+        ) : null}
         <MenuItem onClick={actions.toggleAudioMuted} disabled={disabled}>
           {audioMuted ? "Unmute tab" : "Mute tab"}
         </MenuItem>

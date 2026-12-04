@@ -14,11 +14,29 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { openGoat2BrowserTab } from "../../previewStateStore.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
 afterEach(() => { unmount?.(); unmount = undefined; vi.restoreAllMocks(); });
+
+it("shows an agent-opened browser card without opening the panel, and removes it on close", async () => {
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Task", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const snapshot = { state, connection: "open" };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => { act(() => root.unmount()); container.remove(); useRightPanelStore.getState().removeThread(ref); };
+  await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack threadId="t" onOpenThread={() => {}} /></HostProvider>));
+  await act(async () => useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "one", runtimeTabId: "runtime-one", url: "https://fixture.test/" }));
+  expect(container.querySelector('article[aria-label="fixture.test: Working"]')).not.toBeNull();
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(false);
+  await act(async () => useAgentBrowserSessions.getState().close("runtime-one"));
+  expect(container.querySelector("article")).toBeNull();
+});
 
 it("renders host sessions, routes each Stop to its own thread, and takes over or resumes host-wide", async () => {
   const now = new Date().toISOString();
@@ -295,4 +313,60 @@ it("does not intercept Escape from an expanded browser card while hidden behind 
     expect(visibleEscape.defaultPrevented).toBe(true);
     expect(container.querySelector("article")?.getAttribute("data-expanded")).toBe("false");
   } finally { await act(async () => { useRightPanelStore.getState().close(ref); root.unmount(); }); container.remove(); }
+});
+
+it("ignores remote agent browser sessions whose bare threadId collides with an active local thread", async () => {
+  const state = emptyState();
+  state.cards["t-shared"] = { ...thread_card__example, id: "t-shared", title: "Local Task", activeRunId: "run-local", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }) };
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useAgentBrowserSessions.getState().close("runtime-remote-colliding");
+  };
+  await act(async () => root.render(
+    <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+      <PreviewSessionStack threadId="t-shared" onOpenThread={() => {}} />
+    </HostProvider>,
+  ));
+  await act(async () => useAgentBrowserSessions.getState().open({
+    environmentId: "peer-remote",
+    threadId: "t-shared",
+    tabId: "remote-tab",
+    runtimeTabId: "runtime-remote-colliding",
+    url: "https://remote.test/",
+  }));
+  expect(container.querySelector("article")).toBeNull();
+  expect(client.command).not.toHaveBeenCalled();
+});
+
+it("keeps multiple agent tabs on the same host separate instead of matching by hostname alone", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Task", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const call = item("t", "run", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.test" }] } } });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, now, { type: "item.completed", runId: "run", engineLocator: null, item: call })], running: { call } };
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useAgentBrowserSessions.getState().close("runtime-tab-a");
+    useAgentBrowserSessions.getState().close("runtime-tab-b");
+  };
+  await act(async () => root.render(
+    <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+      <PreviewSessionStack threadId="t" onOpenThread={() => {}} />
+    </HostProvider>,
+  ));
+  await act(async () => {
+    useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "tab-a", runtimeTabId: "runtime-tab-a", url: "https://example.test/a" });
+    useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "tab-b", runtimeTabId: "runtime-tab-b", url: "https://example.test/b" });
+  });
+  expect(container.querySelectorAll('article[aria-label="example.test: Working"]')).toHaveLength(3);
 });

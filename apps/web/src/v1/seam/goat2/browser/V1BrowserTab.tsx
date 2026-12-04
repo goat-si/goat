@@ -56,6 +56,7 @@ import { PreviewUnreachable } from "./PreviewUnreachable";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { handlePreviewCapture } from "./previewCapture";
 import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
+import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
 
 /** The page Ask hands to the thread's composer. */
@@ -122,6 +123,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   );
   const tab = tabId ? (browser.tabs[tabId] ?? null) : null;
   const runtimeTabId = resolveGoat2RuntimeTabId(threadRef, tab, goat2RuntimeTabId, tabId);
+  const agentTab = useAgentBrowserSessions((state) => runtimeTabId !== null && Boolean(state.sessions[runtimeTabId]));
   const activeRecordingTabIds = useActiveBrowserRecordingTabIds();
   const recordingRuntimeTabId =
     tabId && runtimeTabId
@@ -427,7 +429,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       zoomFactor={desktopOverlay?.zoomFactor ?? 1}
       audioMuted={desktopOverlay?.audioMuted ?? false}
       deviceToolbarVisible={viewport._tag !== "fill"}
-      onToggleDeviceToolbar={handleToggleDeviceToolbar}
+      onToggleDeviceToolbar={agentTab ? undefined : handleToggleDeviceToolbar}
     />
   ) : null;
   const onAsk = props.onAsk;
