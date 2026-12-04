@@ -16,6 +16,7 @@ import {
   selectExitedCodexCommandItemIds,
   takeUnknownOutcomeCommandItem,
   terminateCodexBackgroundTerminal,
+  makeCodexStopTerminalLookup,
 } from "./CodexExitedCommandItems.ts";
 import { sendCodexSteerContext } from "./CodexSteerAppContext.ts";
 import { providerSession } from "./CodexSessionProjection.ts";
@@ -7675,6 +7676,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
               const containedTerminalKeys = new Set<string>();
               const attemptedTerminalKeys = new Set<string>();
+              const terminalIds = makeCodexStopTerminalLookup((method, params) =>
+                client.raw.request(method, params),
+              );
               const collectTrackedTerminals = Effect.fn("CodexAdapterV2.collectTrackedTerminals")(
                 function* (targets: typeof interruptTargets) {
                   const trackedTerminals = new Map<
@@ -7685,13 +7689,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   for (const target of targets) {
                     const nativeThreadId = yield* getNativeThreadId(target.context.providerThread);
                     const items = runningItems.get(target.context.nativeTurnId);
-                    for (const item of items?.values() ?? []) {
-                      if (item.processId !== undefined) {
-                        trackedTerminals.set(`${nativeThreadId}:${item.processId}`, {
-                          nativeThreadId,
-                          processId: item.processId,
-                        });
-                      }
+                    const ids = yield* terminalIds(nativeThreadId, items?.values() ?? []);
+                    for (const processId of ids) {
+                      trackedTerminals.set(`${nativeThreadId}:${processId}`, {
+                        nativeThreadId,
+                        processId,
+                      });
                     }
                   }
                   return trackedTerminals;
@@ -7800,6 +7803,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
 
               const unconfirmed = yield* Effect.gen(function* () {
+                yield* collectTrackedTerminals(interruptTargets);
                 yield* interruptStopTargets({
                   targets: interruptTargets.map(({ context }) => context),
                   activeTurns: Ref.get(activeTurns),
