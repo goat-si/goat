@@ -90,8 +90,7 @@ const REMOTE_DATA_NOTICE: &str =
 // ------------------------------------------------------------------ Peer RPC wire protocol and dialer abstraction
 
 // The /mesh/rpc wire types and the PeerDialer transport abstraction live in goat2-host-peer
-// (PART_HOT Wave 0b); this path keeps resolving them.
-pub use goat2_host_peer::rpc::*;
+// (PART_HOT Wave 0b); the goat2-host-ports glob above re-exports them at this path (McpHost names them).
 
 /// Production Pen 2 dialer backed by the host's live [`PenLinks`] mesh snapshot.
 pub struct PenPeerDialer {

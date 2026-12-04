@@ -2,6 +2,8 @@
 //! use, queues, SSH, remote update), moved from goat2-host `mcp/extra_dispatch.rs` (PART_HOT Wave 2
 //! W2-ports). The router validates with them; the host handlers decode with them.
 
+use std::path::PathBuf;
+
 use goat2_contracts::{InputId, ThreadId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -277,6 +279,45 @@ impl std::fmt::Debug for SshHostPrepareArgs {
             .field("client_request_id", &self.client_request_id)
             .finish()
     }
+}
+
+/// `remote_update.status` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateStatusArgs {
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// `remote_update.pre_stage` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdatePreStageArgs {
+    pub target: String,
+    pub version: String,
+    pub transfer_mode: crate::remote_update::TransferMode,
+    pub staged_path: PathBuf,
+    pub checksum_sha256: String,
+    pub client_request_id: String,
+}
+
+/// `remote_update.apply_staged_restart` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateApplyStagedRestartArgs {
+    pub target: String,
+    pub expected_version: String,
+    pub client_request_id: String,
+}
+
+/// `remote_update.rollback` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateRollbackArgs {
+    pub target: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub client_request_id: String,
 }
 
 // ------------------------------------------------------------------ Router Entrypoints

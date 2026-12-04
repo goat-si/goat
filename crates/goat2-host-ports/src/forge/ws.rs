@@ -145,7 +145,7 @@ pub fn known_workspaces(host: &dyn WsHost) -> Vec<PathBuf> {
 /// Resolve the thread's primary workspace path (preferring worktree, then workspace root, then
 /// user thread engine cwd). Returns `None` when a worktree thread's directory is missing or
 /// unreadable on disk.
-pub(crate) fn thread_cwd_for_card(card: &goat2_contracts::ThreadCard) -> Option<PathBuf> {
+pub fn thread_cwd_for_card(card: &goat2_contracts::ThreadCard) -> Option<PathBuf> {
     let has_workspace = card.workspace.as_ref().is_some_and(|w| {
         w.worktree_path
             .as_deref()
@@ -278,11 +278,11 @@ pub struct TakenRead {
 }
 
 impl TakenRead {
-    pub(crate) fn key(&self) -> &str {
+    pub fn key(&self) -> &str {
         &self.key
     }
 
-    pub(crate) fn args(&self) -> Value {
+    pub fn args(&self) -> Value {
         self.args.clone()
     }
 }

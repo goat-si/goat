@@ -49,46 +49,6 @@ const REVIEW_ROLE_PROMPT_PREFIX: &str = "Act as the review sub-agent for this ta
 // with them. This path keeps resolving them.
 pub use goat2_host_ports::mcp::extra_dispatch::*;
 
-// TEMP(W2-ports, until rebased on W2-mesh): the remote_update argument types name the mesh crate.
-/// `remote_update.status` arguments.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RemoteUpdateStatusArgs {
-    #[serde(default)]
-    pub target: Option<String>,
-}
-
-/// `remote_update.pre_stage` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RemoteUpdatePreStageArgs {
-    pub target: String,
-    pub version: String,
-    pub transfer_mode: crate::remote_update::TransferMode,
-    pub staged_path: PathBuf,
-    pub checksum_sha256: String,
-    pub client_request_id: String,
-}
-
-/// `remote_update.apply_staged_restart` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RemoteUpdateApplyStagedRestartArgs {
-    pub target: String,
-    pub expected_version: String,
-    pub client_request_id: String,
-}
-
-/// `remote_update.rollback` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RemoteUpdateRollbackArgs {
-    pub target: String,
-    #[serde(default)]
-    pub reason: Option<String>,
-    pub client_request_id: String,
-}
-
 /// Validate arguments for all extra paths (Subagent A's 5 core paths + Subagent B's 20 paths).
 /// Returns `None` if `path` is not handled by `extra_dispatch`.
 pub(super) fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error>> {

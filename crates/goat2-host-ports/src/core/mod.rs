@@ -2,6 +2,7 @@
 //! host (PART_HOT Wave 2 W2-ports). goat2-host re-exports each at its old `crate::core::...` path.
 
 pub mod command_receipts;
+pub mod commands;
 pub mod fork;
 pub mod inbox_feed;
 pub mod mcp_ops;

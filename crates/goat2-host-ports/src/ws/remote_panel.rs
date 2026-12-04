@@ -3,6 +3,10 @@
 
 use goat2_contracts::ClientFrame;
 
+pub use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
+
+pub mod validate;
+
 pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
     match frame {
         ClientFrame::WorkspaceListEntries { machine, .. }
