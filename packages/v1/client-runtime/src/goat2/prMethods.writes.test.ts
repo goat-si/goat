@@ -123,3 +123,17 @@ describe("GOAT 2 pull request write mapping", () => {
     expect((host.sent[0] as unknown as { expectedAccountId: string }).expectedAccountId).toBe("42");
   });
 });
+
+it("does not retry a host unknown-outcome response", async () => {
+  const host = makeHostDouble({ command: () => ({ type: "command_result", ok: false, error: {
+    code: "unknown_outcome", reason: "unknown_outcome", message: "Check the pull request before trying again.", retryable: false,
+  } }) });
+  const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    recordGoat2ProjectRoot(wire, "p", "/repo");
+    return yield* Effect.flip(commentOnGoat2PullRequest(wire, { projectId: "p", repository: "org/repo", number: 7, body: "hello" } as never));
+  })));
+  expect(error).toMatchObject({ retryable: false });
+  expect(error.detail).toContain("Check the pull request");
+  expect(host.sent).toHaveLength(1);
+});

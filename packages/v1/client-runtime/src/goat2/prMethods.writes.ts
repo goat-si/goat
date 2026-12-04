@@ -37,7 +37,11 @@ function failure(operation: string, error: unknown): PullRequestOperationError {
   const detail = error instanceof Goat2ResultUnknownError || error instanceof Goat2WireClosedError
     ? "The pull request write may have been applied; refresh before trying again."
     : error instanceof Goat2CommandError || error instanceof Error ? error.message : `Pull request ${operation} failed`;
-  return new PullRequestOperationError({ operation, detail, cause: error });
+  const result = new PullRequestOperationError({ operation, detail, cause: error });
+  if (error instanceof Goat2ResultUnknownError || error instanceof Goat2WireClosedError || (error instanceof Goat2CommandError && error.reason === "unknown_outcome")) {
+    Object.defineProperty(result, "retryable", { value: false, enumerable: true });
+  }
+  return result;
 }
 
 function execute(wire: Goat2Wire, type: PullRequestWriteCommandName, input: Input): Effect.Effect<Response, PullRequestOperationError> {
@@ -111,11 +115,11 @@ export function applyGoat2PullRequestPermissions(detail: PullRequestDetail, raw:
     viewerPermissions: Schema.decodeUnknownSync(PullRequestViewerPermissions)(raw.viewerPermissions) };
 }
 
-export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullRequestRef, detail: PullRequestDetail) {
+export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullRequestRef & { readonly threadId?: string }, detail: PullRequestDetail) {
   return Effect.suspend(() => {
     const cwd = getGoat2ProjectRoot(wire, input.projectId);
     if (cwd === undefined) return Effect.fail(failure("capabilities", new Error("Workspace root is unknown.")));
-    const command = { type: "pull_request_capabilities", cwd, pullRequest: { host: input.host ?? "github.com", repository: input.repository, number: input.number },
+    const command = { type: "pull_request_capabilities", cwd, ...(input.threadId ? { threadId: input.threadId } : {}), pullRequest: { host: input.host ?? "github.com", repository: input.repository, number: input.number },
       ...(input.expectedAccountId === undefined ? {} : { expectedAccountId: input.expectedAccountId }) };
     return wire.command(command as unknown as Parameters<Goat2Wire["command"]>[0]).pipe(
       Effect.flatMap((value) => Effect.try({ try: () => applyGoat2PullRequestPermissions(detail, (value as unknown as Response)?.pullRequestCapabilities), catch: (error) => failure("capabilities", error) })),
@@ -123,3 +127,19 @@ export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullReque
     );
   });
 }
+
+// GOAT 1 packages/contracts/src/pullRequestMethods.ts:21-36; session gates each command by host status.
+export const registerGoat2PrWriteMethods = () => ({
+  "pullRequests.runAction": (wire: Goat2Wire, input: unknown) => runGoat2PullRequestAction(wire, input as PullRequestActionInput),
+  "pullRequests.update": (wire: Goat2Wire, input: unknown) => updateGoat2PullRequest(wire, input as PullRequestUpdateInput),
+  "pullRequests.comment": (wire: Goat2Wire, input: unknown) => commentOnGoat2PullRequest(wire, input as PullRequestCommentInput),
+  "pullRequests.updateComment": (wire: Goat2Wire, input: unknown) => updateGoat2PullRequestComment(wire, input as PullRequestCommentUpdateInput),
+  "pullRequests.submitReview": (wire: Goat2Wire, input: unknown) => submitGoat2PullRequestReview(wire, input as PullRequestSubmitReviewInput),
+  "pullRequests.replyToThread": (wire: Goat2Wire, input: unknown) => replyToGoat2PullRequestThread(wire, input as PullRequestThreadReplyInput),
+  "pullRequests.setThreadResolution": (wire: Goat2Wire, input: unknown) => setGoat2PullRequestThreadResolution(wire, input as PullRequestThreadResolutionInput),
+  "pullRequests.setReaction": (wire: Goat2Wire, input: unknown) => setGoat2PullRequestReaction(wire, input as PullRequestReactionInput),
+  "pullRequests.requestReviewers": (wire: Goat2Wire, input: unknown) => requestGoat2PullRequestReviewers(wire, input as PullRequestReviewerRequestInput),
+  "pullRequests.setLabels": (wire: Goat2Wire, input: unknown) => setGoat2PullRequestLabels(wire, input as PullRequestLabelChangeInput),
+  "pullRequests.reviewerCandidates": (wire: Goat2Wire, input: unknown) => getGoat2PullRequestReviewerCandidates(wire, input as PullRequestReviewerCandidatesInput),
+  "pullRequests.labelCandidates": (wire: Goat2Wire, input: unknown) => getGoat2PullRequestLabelCandidates(wire, input as PullRequestRef),
+});
