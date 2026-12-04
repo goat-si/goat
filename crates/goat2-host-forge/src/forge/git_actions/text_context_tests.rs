@@ -37,6 +37,96 @@ fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, cwd)
 }
 
+#[tokio::test]
+async fn failed_clean_filter_does_not_leak_stderr_or_cwd() {
+    let (_dir, cwd) = repo();
+    git(
+        &cwd,
+        &[
+            "config",
+            "filter.private.clean",
+            "sh -c 'printf secret-filter-sentinel >&2; pwd >&2; exit 1'",
+        ],
+    );
+    git(&cwd, &["config", "filter.private.required", "true"]);
+    std::fs::write(cwd.join(".gitattributes"), "*.txt filter=private\n").unwrap();
+    std::fs::write(cwd.join("file.txt"), "test\n").unwrap();
+    let error = match prepare_commit_context(&Git::default(), &cwd, None).await {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("filter failure unexpectedly succeeded"),
+    };
+    assert!(!error.contains("secret-filter-sentinel"));
+    assert!(!error.contains(cwd.to_str().unwrap()));
+    assert_eq!(error, "Could not read the changes to describe.");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn outside_agents_symlink_is_not_read() {
+    let (dir, cwd) = repo();
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, "outside-sentinel").unwrap();
+    std::os::unix::fs::symlink(outside, cwd.join("AGENTS.md")).unwrap();
+    assert!(
+        !read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("outside-sentinel")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agents_final_symlink_is_not_followed_even_inside_repo() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("other.md"), "inside-sentinel").unwrap();
+    std::os::unix::fs::symlink("other.md", cwd.join("AGENTS.md")).unwrap();
+    assert!(
+        !read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("inside-sentinel")
+    );
+}
+
+#[tokio::test]
+async fn oversized_agents_file_is_not_read() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("AGENTS.md"), "x".repeat(20_001)).unwrap();
+    assert!(
+        !read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("Local AGENTS.md:")
+    );
+}
+
+#[tokio::test]
+async fn regular_agents_file_is_included() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("AGENTS.md"), "normal-guidance").unwrap();
+    assert!(
+        read_style_examples(&Git::default(), &cwd)
+            .await
+            .contains("normal-guidance")
+    );
+}
+
+#[test]
+fn agents_read_stops_after_limit_even_if_file_grows() {
+    use std::io::Read;
+    struct Growing {
+        bytes_read: usize,
+    }
+    impl Read for Growing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.bytes_read += buf.len();
+            buf.fill(b'x');
+            Ok(buf.len())
+        }
+    }
+    let mut growing = Growing { bytes_read: 0 };
+    assert!(read_bounded_agents(&mut growing).is_none());
+    assert_eq!(growing.bytes_read, 20_001);
+}
+
 #[test]
 fn temporary_index_preserves_source_timestamp() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
 //! Read generation context without changing the real Git index or object database.
-use super::{GitActionError, map_git_error, non_interactive_env};
-use crate::worktree::git::{Git, GitOptions};
+use super::{GitActionError, non_interactive_env};
+use crate::worktree::git::{Git, GitCommandError, GitOptions};
+use std::io::Read;
 use std::path::Path;
 
 pub(super) struct CommitContext {
@@ -11,6 +12,12 @@ pub(super) struct RangeContext {
     pub commits: String,
     pub stat: String,
     pub patch: String,
+}
+
+fn context_git_error(error: GitCommandError) -> GitActionError {
+    // Git::run has already redacted stderr; do not return its command or stderr to callers.
+    tracing::debug!(detail = %error.detail, "git generation context failed");
+    GitActionError::GitFailed("Could not read the changes to describe.".into())
 }
 
 async fn run(
@@ -44,7 +51,7 @@ async fn run_limited(
             },
         )
         .await
-        .map_err(map_git_error)?;
+        .map_err(context_git_error)?;
     if out.stdout_unfinished || (out.stdout_truncated && !truncate) {
         return Err(GitActionError::GitFailed(
             "Git context output was incomplete.".into(),
@@ -172,7 +179,7 @@ pub(super) async fn prepare_commit_context(
                 },
             )
             .await
-            .map_err(map_git_error)?;
+            .map_err(context_git_error)?;
         run(
             git,
             cwd,
@@ -363,6 +370,7 @@ pub(super) async fn read_pr_template(git: &Git, cwd: &Path, base: &str) -> Optio
             },
         )
         .await
+        .map_err(context_git_error)
         .ok();
     let extra: Vec<String> = found
         .as_ref()
@@ -477,19 +485,51 @@ pub(super) async fn read_style_examples(git: &Git, cwd: &Path) -> String {
             subjects.join("\n")
         ));
     }
-    if let Ok(root) = std::fs::canonicalize(cwd)
-        && let Ok(path) = std::fs::canonicalize(root.join("AGENTS.md"))
-        && path != root
-        && path.starts_with(&root)
-        && let Ok(metadata) = std::fs::metadata(&path)
-        && metadata.is_file()
-        && metadata.len() <= 20_000
-        && let Ok(content) = std::fs::read_to_string(path)
+    if let Some(content) = read_agents_file(cwd)
         && !content.trim().is_empty()
     {
         parts.push(format!("Local AGENTS.md:\n{}", content.trim()));
     }
     parts.join("\n\n")
+}
+
+pub(super) fn read_bounded_agents(reader: &mut impl Read) -> Option<String> {
+    let mut bytes = Vec::new();
+    reader.take(20_001).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 20_000 {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn read_agents_file(cwd: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(cwd).ok()?;
+    let candidate = root.join("AGENTS.md");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&candidate).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() > 20_000 {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    if canonical == root || !canonical.starts_with(&root) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let target = std::fs::metadata(canonical).ok()?;
+        if opened.dev() != target.dev() || opened.ino() != target.ino() {
+            return None;
+        }
+    }
+    read_bounded_agents(&mut file)
 }
 
 // v1 apps/server/src/vcs/commitConflictMarkers.ts:17-117 @ 064e2b2814d. A lone
@@ -542,7 +582,7 @@ async fn check_conflict_markers(
             },
         )
         .await
-        .map_err(map_git_error)?;
+        .map_err(context_git_error)?;
     if check.stdout_truncated || check.stdout_unfinished || !matches!(check.exit_code, Some(0 | 2))
     {
         return Err(GitActionError::GitFailed(
@@ -579,7 +619,7 @@ async fn check_conflict_markers(
                         },
                     )
                     .await
-                    .map_err(map_git_error)?;
+                    .map_err(context_git_error)?;
                 empty_tree.insert(output.stdout.trim().to_owned())
             }
         };
