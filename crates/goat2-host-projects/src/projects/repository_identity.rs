@@ -14,8 +14,8 @@
 //! - GOAT 1 #3236: `git remote -v` prints URLs after `url.<base>.insteadOf` rewrites, which can put a credential
 //!   (`https://x-access-token:<token>@host/`) into the identity every client receives. GOAT 2 builds the identity from
 //!   the configured `remote.<name>.url`; the printed URL is used only for an insteadOf shorthand (`github:o/r`) the
-//!   rewrite turns into a known host, or a remote with no configured URL. Every URL kept loses its password, query and
-//!   fragment (an SSH login name stays, as in v1's keys).
+//!   rewrite turns into a known host, or a remote with no configured URL. Every URL kept loses its userinfo (an SSH
+//!   login name too: it cannot be told apart from a token), query and fragment, in every remote syntax.
 //! - Not ported yet: `ssh -G` host alias keys (v1 `sshResolvedRemoteUrl`) and bare repositories; both only change
 //!   which key a repository gets, never what it exposes.
 
@@ -204,7 +204,8 @@ fn canonical_repository_path(path: &str) -> String {
 }
 
 fn strip_git_suffix(path: &str) -> &str {
-    if path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".git") {
+    let at = path.len().saturating_sub(4);
+    if path.len() >= 4 && path.is_char_boundary(at) && path[at..].eq_ignore_ascii_case(".git") {
         &path[..path.len() - 4]
     } else {
         path
@@ -408,26 +409,23 @@ fn is_insteadof_shorthand(url: &str) -> bool {
     !SCHEME.is_match(url) && parse_git_remote_host(url).is_some_and(|r| !r.hostname.contains('.'))
 }
 
-/// A remote URL with no credential: password, query and fragment go; an SSH login name stays (#3236, P0-01.4).
+/// A remote URL with no credential (#3236, P0-01.4): userinfo, query and fragment go, in URL and scp syntax.
 pub fn strip_remote_credentials(url: &str) -> String {
     static WITH_SCHEME: LazyLock<Regex> =
-        LazyLock::new(|| re(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://(?:([^/?#]*)@)?([^/?#]*)([^?#]*)"));
+        LazyLock::new(|| re(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://(?:[^/?#]*@)?([^/?#]*)([^?#]*)"));
     let trimmed = url.trim();
     if let Some(caps) = WITH_SCHEME.captures(trimmed) {
-        let scheme = &caps[1];
-        let user = caps
-            .get(2)
-            .map(|m| m.as_str())
-            .and_then(|userinfo| userinfo.rsplit_once('@').map_or(Some(userinfo), |_| None))
-            .map(|userinfo| userinfo.split(':').next().unwrap_or_default())
-            .filter(|user| !user.is_empty() && scheme.to_ascii_lowercase().contains("ssh"));
-        let login = user.map(|u| format!("{u}@")).unwrap_or_default();
-        return format!("{scheme}://{login}{}{}", &caps[3], &caps[4]);
+        return format!("{}://{}{}", &caps[1], &caps[2], &caps[3]);
     }
-    // scp form: `user@host:path`. A `:` before the `@` is a password.
-    match trimmed.find('@') {
-        Some(at) if trimmed[..at].contains(':') => trimmed[at + 1..].to_owned(),
-        _ => trimmed.to_owned(),
+    // scp form '[user[:password]@]host:path': a query or fragment goes, then everything up to the last '@'
+    // before the first '/'.
+    let kept = trimmed
+        .find(['?', '#'])
+        .map_or(trimmed, |at| &trimmed[..at]);
+    let path_start = kept.find('/').unwrap_or(kept.len());
+    match kept[..path_start].rfind('@') {
+        Some(at) => kept[at + 1..].to_owned(),
+        None => kept.to_owned(),
     }
 }
 
@@ -711,22 +709,35 @@ pub async fn sync_repository_identities(
             .collect();
         let mut pending = pending.into_iter();
         let mut reads = tokio::task::JoinSet::new();
+        let mut reading = HashMap::new();
         loop {
             while reads.len() < CONCURRENCY {
                 let Some((id, root)) = pending.next() else {
                     break;
                 };
                 let git = git.clone();
-                reads.spawn(async move {
+                let key = (id.clone(), root.clone());
+                let task = reads.spawn(async move {
                     let read = resolve_repository_identity(&git, Path::new(&root)).await;
                     (id, root, read)
                 });
+                reading.insert(task.id(), key);
             }
-            let Some(joined) = reads.join_next().await else {
+            let Some(joined) = reads.join_next_with_id().await else {
                 break;
             };
-            let Ok((id, root, read)) = joined else {
-                continue;
+            let (id, root, read) = match joined {
+                Ok((task, read)) => {
+                    reading.remove(&task);
+                    read
+                }
+                // A read that panicked is retried like a failed one, never at once.
+                Err(error) => {
+                    if let Some(key) = reading.remove(&error.id()) {
+                        due.insert(key, Instant::now() + NEGATIVE_TTL);
+                    }
+                    continue;
+                }
             };
             let next = match read {
                 Ok(identity) => {

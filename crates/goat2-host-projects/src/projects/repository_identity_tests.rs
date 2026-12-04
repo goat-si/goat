@@ -111,11 +111,11 @@ fn configured_urls_lose_their_credentials() {
 
     assert_eq!(
         strip_remote_credentials("ssh://git:pw@github.com/o/r.git"),
-        "ssh://git@github.com/o/r.git"
+        "ssh://github.com/o/r.git"
     );
     assert_eq!(
         strip_remote_credentials("git@github.com:o/r.git"),
-        "git@github.com:o/r.git"
+        "github.com:o/r.git"
     );
     assert_eq!(
         strip_remote_credentials("user:pw@host:o/r.git"),
@@ -148,7 +148,7 @@ fn remote_choice_and_keys_follow_v1() {
     assert_eq!(origin.canonical_key.as_str(), "github.com/me/repo");
     assert_eq!(
         origin.remote_url.unwrap().as_str(),
-        "git@github.com:me/Repo.git"
+        "github.com:me/Repo.git"
     );
 
     // gh repo set-default marks one remote: it wins (v1 pickMarkedRemote).
@@ -303,4 +303,66 @@ async fn the_sync_fills_identities_from_real_repositories() {
         .await
         .expect("sync ends")
         .unwrap();
+}
+/// Review R1 P1: no syntax keeps userinfo, a query or a fragment (scp form included).
+#[test]
+fn every_remote_syntax_loses_userinfo_query_and_fragment() {
+    for (raw, stripped) in [
+        (
+            "git@github.com:owner/repo.git?token=SEKRET#frag",
+            "github.com:owner/repo.git",
+        ),
+        (
+            "ssh://SEKRET@github.com/owner/repo",
+            "ssh://github.com/owner/repo",
+        ),
+        (
+            "ssh://git:SEKRET@github.com/owner/repo.git",
+            "ssh://github.com/owner/repo.git",
+        ),
+        (
+            "SEKRET@github.com:owner/repo.git",
+            "github.com:owner/repo.git",
+        ),
+        (
+            "github.com:owner/repo.git#SEKRET",
+            "github.com:owner/repo.git",
+        ),
+    ] {
+        assert_eq!(strip_remote_credentials(raw), stripped, "{raw}");
+    }
+    let url = "git@github.com:Owner/Repo.git?token=SEKRET#frag";
+    let id = identity(
+        &remotes(&[
+            ("origin", url),
+            ("upstream", "ssh://SEKRET@github.com/Up/Repo.git"),
+        ]),
+        &config(&[
+            ("remote.origin.url", url),
+            ("remote.upstream.url", "ssh://SEKRET@github.com/Up/Repo.git"),
+        ]),
+    )
+    .expect("identity");
+    assert!(
+        !json(&id).contains("SEKRET") && !json(&id).contains("frag"),
+        "{}",
+        json(&id)
+    );
+    assert!(id.origin.is_some(), "the fork origin is checked too");
+}
+
+/// Review R1 P1: a remote with multi-byte characters never panics.
+#[test]
+fn unicode_remotes_never_panic() {
+    for url in [
+        "example.com:abc\u{1f600}x",
+        "https://example.com/o/\u{1f600}",
+        "\u{e9}\u{e9}\u{e9}",
+    ] {
+        let _ = identity(
+            &remotes(&[("origin", url)]),
+            &config(&[("remote.origin.url", url)]),
+        );
+        let _ = strip_remote_credentials(url);
+    }
 }

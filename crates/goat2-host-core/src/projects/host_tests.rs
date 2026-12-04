@@ -1281,10 +1281,7 @@ async fn host_fills_repository_identity_from_the_configured_remote_without_crede
 
     let sh = identity("p-ssh").expect("ssh identity filled");
     assert_eq!(sh.canonical_key.as_str(), "github.com/owner/other");
-    assert_eq!(
-        sh.locator.remote_url.as_str(),
-        "git@github.com:Owner/Other.git"
-    );
+    assert_eq!(sh.locator.remote_url.as_str(), "github.com:Owner/Other.git");
 
     assert!(identity("p-plain").is_none());
     assert!(identity("p-local").is_none());
