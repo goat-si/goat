@@ -1401,20 +1401,130 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     mesh.close().await;
 }
 
+async fn start_remote_child(host: &Host, parent: &ThreadId) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        attachments: None,
+        context_records: None,
+        interaction_mode: None,
+        machine: None,
+        req_id: "child-start".into(),
+        client_request_id: "child-start".into(),
+        kind: ThreadKind::Worker,
+        title: Some("Child".into()),
+        bot_id: None,
+        parent: Some(parent.clone()),
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "test-model".into(),
+            options: None,
+        }),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: Some("do the child task".into()),
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+async fn locate(ws: &mut UiSocket, req: &str, key: &str, id: &ThreadId) -> Value {
+    send(
+        ws,
+        json!({"type":"locate_thread","reqId":req,"clientRequestId":key,"threadId":id}),
+    )
+    .await;
+    command_result(ws, req).await
+}
+
 #[tokio::test]
 async fn locate_remote_thread_without_a_card() {
+    use std::sync::atomic::Ordering;
     let mesh = Mesh::new_with_fleet(true).await;
-    let id = start_thread(&mesh.b.host).await;
+    let lane = start_thread(&mesh.b.host).await;
+    let child = start_remote_child(&mesh.b.host, &lane).await;
+    assert_eq!(
+        mesh.b
+            .host
+            .store()
+            .card(&child)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        lane
+    );
+    assert!(mesh.a.host.store().card(&child).is_none());
     let mut ws = mesh.connect().await;
-    send(&mut ws, json!({"type":"locate_thread","reqId":"locate","clientRequestId":"locate-key","threadId":id})).await;
-    let result = command_result(&mut ws, "locate").await;
+    let result = locate(&mut ws, "locate", "locate-key", &child).await;
     assert_eq!(
         result["value"]["threadLocation"]["outcome"], "remote",
         "{result}"
     );
+    let machine = result["value"]["threadLocation"]["machine"].clone();
+    assert_eq!(machine["nodeId"], "device-b");
+    let dials = mesh.dialer.dials.load(Ordering::SeqCst);
+    let cached = locate(&mut ws, "repeat", "locate-key", &child).await;
     assert_eq!(
-        result["value"]["threadLocation"]["machine"]["nodeId"],
+        cached["value"]["threadLocation"],
+        result["value"]["threadLocation"]
+    );
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), dials);
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"child","threadId":child,"machine":machine}),
+    )
+    .await;
+    caught_up(&mut ws, "child").await;
+    send(&mut ws, json!({"type":"unsubscribe","subId":"child"})).await;
+
+    let missing: ThreadId = serde_json::from_value(json!("not-held")).unwrap();
+    let result = locate(&mut ws, "missing", "missing-key", &missing).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "not_found",
+        "{result}"
+    );
+    assert!(
+        result["value"]["threadLocation"]
+            .get("unreachable")
+            .is_none()
+    );
+
+    let local = start_thread(&mesh.a.host).await;
+    let before = mesh.dialer.dials.load(Ordering::SeqCst);
+    let result = locate(&mut ws, "local", "local-key", &local).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "local",
+        "{result}"
+    );
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), before);
+
+    mesh.access.set_member_role("node-a", PeerRole::Voter);
+    let result = locate(&mut ws, "denied", "denied-key", &lane).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "not_found",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
         "device-b"
     );
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.dialer.online.store(false, Ordering::SeqCst);
+    let offline: ThreadId = serde_json::from_value(json!("offline-missing")).unwrap();
+    let result = locate(&mut ws, "offline", "offline-key", &offline).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "not_found",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
+        "device-b"
+    );
+    drop(ws);
     mesh.close().await;
 }

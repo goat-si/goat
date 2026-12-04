@@ -9,7 +9,6 @@ use goat2_contracts::{
     ClientFrame, CommandValue, HostFrame, MachineRef, ThreadId, ThreadLocation,
     ThreadLocationOutcome,
 };
-use goat2_mesh::cards::CardChange;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
@@ -131,13 +130,9 @@ async fn locate(host: &dyn WsHost, cache: &Cache, id: ThreadId) -> ThreadLocatio
     }
     let mut owners = Vec::new();
     if let Some(cards) = host.remote_cards() {
-        for entry in cards.answer(None).machines {
-            let machine = (*entry.machine).clone();
-            if entry
-                .changes
-                .iter()
-                .any(|change| matches!(change, CardChange::Changed(card) if card.id == id))
-            {
+        for (machine, held) in cards.thread_machines(&id) {
+            let machine = (*machine).clone();
+            if held {
                 owners.push(machine.clone());
             }
             candidates.insert(machine.node_id.clone(), machine);
