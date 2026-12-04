@@ -71,6 +71,35 @@ impl AutoUpdateHost for HostAdapter {
         )
     }
 
+    fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>> {
+        let host = self.host()?;
+        let hold = host.inner.sched.hold_new_runs();
+        // Under the hold no new run starts; anything admitted or queued before it still counts.
+        let idle = host.busy_threads() == 0 && host.inner.sched.running() == 0;
+        idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
+    }
+
+    fn machine_busy(&self, target_id: &str) -> Option<u32> {
+        let host = self.host()?;
+        let links = host
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        let status = links.cached_host_status(target_id)?;
+        let threads = status
+            .threads
+            .running
+            .saturating_add(status.threads.subagents_running);
+        let admitted = status
+            .admission
+            .as_ref()
+            .map(|a| a.running)
+            .or_else(|| status.work.as_ref().map(|w| w.running))?;
+        Some(threads.max(admitted))
+    }
+
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

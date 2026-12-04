@@ -2227,6 +2227,8 @@
   "fleetUpdates.auto.servers": "GOAT 2 server",
   "fleetUpdates.auto.runtimesAria": "Update provider CLIs and OpenCodex automatically",
   "fleetUpdates.auto.serversAria": "Update this machine's GOAT 2 server automatically",
+  "fleetUpdates.auto.appAndServer": "GOAT 2 app & server",
+  "fleetUpdates.auto.appAndServerAria": "Update this GOAT 2 app and its server automatically",
   "fleetUpdates.auto.help": "Updates run only while no thread is working. An OpenCodex Home updates before its Children, and Children follow these switches.",
   "fleetUpdates.auto.followsHome": "This machine follows {home}, its OpenCodex Home. Change these switches there.",
   "fleetUpdates.auto.off": "Automatic updates are off",

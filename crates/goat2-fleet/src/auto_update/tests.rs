@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// [super::plan_round] for a machine whose Children (if it is a Home) are idle.
+fn plan_round(
+    switches: Switches,
+    busy_threads: Option<u32>,
+    role: Option<Role>,
+    home: Option<&HomeView>,
+    candidates: &[Candidate],
+    memory: &Memory,
+    now_ms: u64,
+) -> Plan {
+    let context = Context {
+        busy_threads,
+        role,
+        home,
+        children_busy: Some(0),
+    };
+    super::plan_round(switches, &context, candidates, memory, now_ms)
+}
+
 fn candidate(id: &str, kind: ItemKind, from: &str, to: &str) -> Candidate {
     Candidate {
         id: id.to_owned(),
@@ -130,7 +149,8 @@ fn each_switch_holds_only_its_own_updates_and_a_child_follows_its_home() {
     );
 
     assert_eq!(effective_switches(ON, Some(Role::Child), Some(off)), off);
-    assert_eq!(effective_switches(ON, Some(Role::Child), None), ON);
+    // A Child that cannot read its Home's switches updates nothing.
+    assert_eq!(effective_switches(ON, Some(Role::Child), None), off);
     assert_eq!(effective_switches(ON, Some(Role::Home), Some(off)), ON);
     assert_eq!(effective_switches(ON, None, Some(off)), ON);
 }
@@ -203,4 +223,47 @@ fn failures_back_off_then_stop_at_that_version_until_a_newer_release() {
     assert_eq!(ids(&plan), ["local:codex"]);
     record_round(&mut memory, &[(newer, true)], now);
     assert_eq!(memory, Memory::default());
+}
+
+#[test]
+fn opencodex_with_an_unreadable_role_is_never_updated_on_a_guess() {
+    let rows = [
+        candidate(
+            "local:opencodex",
+            ItemKind::OpenCodex,
+            "2.100.12",
+            "2.100.14",
+        ),
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+    ];
+    let plan = plan_round(ON, Some(0), None, None, &rows, &Memory::default(), 0);
+    assert_eq!(ids(&plan), ["local:codex"]);
+    assert_eq!(plan.held[0].1, Held::RoleUnknown);
+}
+
+#[test]
+fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
+    let rows = [
+        candidate(
+            "local:opencodex",
+            ItemKind::OpenCodex,
+            "2.100.12",
+            "2.100.14",
+        ),
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+    ];
+    let memory = Memory::default();
+    let home = |children_busy| Context {
+        busy_threads: Some(0),
+        role: Some(Role::Home),
+        home: None,
+        children_busy,
+    };
+    for children_busy in [Some(2), None] {
+        let plan = super::plan_round(ON, &home(children_busy), &rows, &memory, 0);
+        assert_eq!(ids(&plan), ["local:codex"], "{children_busy:?}");
+        assert_eq!(plan.held[0].1, Held::WaitingForChildren);
+    }
+    let idle = super::plan_round(ON, &home(Some(0)), &rows, &memory, 0);
+    assert_eq!(ids(&idle), ["local:opencodex", "local:codex"]);
 }

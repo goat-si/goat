@@ -2726,7 +2726,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetRuntimeUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
-        let Some(update_cmd) = runtime_update_shell_command(&entry.runtime) else {
+        let Some(default_cmd) = runtime_update_shell_command(&entry.runtime) else {
             return Err(format!("unsupported runtime for update: {}", entry.runtime));
         };
         if entry.available_version.is_none() {
@@ -2743,10 +2743,28 @@ impl FleetBackend for LiveFleetBackend {
             });
         }
 
+        // OpenCodex goes to exactly the version the check offered (ocx's orchestrated apply,
+        // `ocx update --yes --json --version`): a release published after the check must not
+        // move a Child past its Home.
+        let pinned_ocx = entry
+            .available_version
+            .as_deref()
+            .filter(|v| entry.runtime == OPENCODEX_RUNTIME && is_valid_version_string(v));
+        let update_cmd = match pinned_ocx {
+            Some(version) => format!("ocx update --yes --json --version {version}"),
+            None => default_cmd.to_owned(),
+        };
+        let update_cmd = update_cmd.as_str();
         let apply_timeout = Duration::from_secs(120);
         if target.is_local {
+            // Windows has no `sh`; the update commands are plain program invocations cmd runs.
+            let (shell, flag) = if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            };
             let (ok, _stdout, stderr) = self
-                .run_local_command("sh", &["-c", update_cmd], apply_timeout)
+                .run_local_command(shell, &[flag, update_cmd], apply_timeout)
                 .await?;
             if !ok {
                 return Err(format!(
@@ -2782,6 +2800,12 @@ impl FleetBackend for LiveFleetBackend {
             None
         }
         .or_else(|| entry.available_version.clone());
+
+        if let (Some(pinned), Some(actual)) = (pinned_ocx, to_version.as_deref())
+            && actual.trim().trim_start_matches('v') != pinned.trim().trim_start_matches('v')
+        {
+            return Err(format!("OpenCodex came up on {actual} instead of {pinned}"));
+        }
 
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,

@@ -1,4 +1,5 @@
 // Automatic updates in the Update dialog: this machine's two switches, and each machine's last result.
+import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type { FleetAutoUpdateState } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { Switch } from "../../../components/ui/switch";
@@ -53,8 +54,17 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
   const host = useHostGeneralSettings();
   const follows = local?.followsHome;
   const live = host.status === "live";
+  // On the desktop app the same switch also governs the app's own updater: off pauses its
+  // installs, on lets it restart into an update once work is idle (its "restart when idle").
+  const desktop = useDesktopUpdates();
+  const app = desktop.state !== null && desktop.state.enabled ? desktop.state : null;
   const runtimes = follows ? local?.runtimes ?? true : host.settings.automaticRuntimeUpdates ?? true;
-  const servers = follows ? local?.servers ?? true : host.settings.automaticServerUpdates ?? true;
+  const hostServers = follows ? local?.servers ?? true : host.settings.automaticServerUpdates ?? true;
+  const servers = hostServers && (app === null || app.installPolicy !== "paused");
+  const setServers = (checked: boolean) => {
+    void host.save("automaticServerUpdates", { automaticServerUpdates: checked });
+    if (app !== null) void desktop.setInstallPolicy(checked ? "restart-when-idle" : "paused");
+  };
   const error = host.errors.automaticRuntimeUpdates ?? host.errors.automaticServerUpdates;
   return (
     <div
@@ -80,13 +90,12 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
             <Switch
               size="sm"
               data-fleet-auto-servers=""
-              aria-label={t("fleetUpdates.auto.serversAria")}
+              aria-label={t(app !== null ? "fleetUpdates.auto.appAndServerAria" : "fleetUpdates.auto.serversAria")}
               checked={servers}
               disabled={Boolean(follows) || !live || host.saving.automaticServerUpdates}
-              onCheckedChange={(checked) =>
-                void host.save("automaticServerUpdates", { automaticServerUpdates: Boolean(checked) })}
+              onCheckedChange={(checked) => setServers(Boolean(checked))}
             />
-            <span>{t("fleetUpdates.auto.servers")}</span>
+            <span>{t(app !== null ? "fleetUpdates.auto.appAndServer" : "fleetUpdates.auto.servers")}</span>
           </label>
         </div>
       </div>

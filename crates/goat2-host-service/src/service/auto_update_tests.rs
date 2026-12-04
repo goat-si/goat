@@ -81,6 +81,8 @@ struct FakeFleet {
     started: tokio::sync::Notify,
     /// Runtime probes run (each reads the release feeds).
     probes: AtomicU64,
+    /// Probes of this machine take this long (the check's soft budget is 15 s).
+    slow_probe: Mutex<Option<Duration>>,
 }
 
 impl FakeFleet {
@@ -167,6 +169,11 @@ struct FakeHost {
     replaces_server: bool,
     replacements: Mutex<Vec<String>>,
     now: AtomicU64,
+    /// A run slips in between the plan and the admission hold.
+    run_slips_in: Mutex<bool>,
+    /// Threads working on other machines, by target id.
+    remote_busy: Mutex<HashMap<String, u32>>,
+    holds: AtomicU64,
 }
 
 impl FakeHost {
@@ -181,6 +188,9 @@ impl FakeHost {
             replaces_server,
             replacements: Mutex::new(Vec::new()),
             now: AtomicU64::new(1_000_000),
+            run_slips_in: Mutex::new(false),
+            remote_busy: Mutex::new(HashMap::new()),
+            holds: AtomicU64::new(0),
         }
     }
     fn later(&self, ms: u64) {
@@ -211,6 +221,16 @@ impl AutoUpdateHost for FakeHost {
     }
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
+    }
+    fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>> {
+        if *self.run_slips_in.lock().unwrap() || self.busy_threads() != Some(0) {
+            return None;
+        }
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(()))
+    }
+    fn machine_busy(&self, target_id: &str) -> Option<u32> {
+        self.remote_busy.lock().unwrap().get(target_id).copied()
     }
 }
 
@@ -338,7 +358,18 @@ async fn a_child_updates_opencodex_only_after_its_home_and_follows_its_home_swit
         runtimes: false,
         servers: true,
     });
-    fleet.set_runtimes("local", vec![runtime("codex", None, "0.172.0", "0.174.0")]);
+    fleet.set_runtimes(
+        "local",
+        vec![
+            runtime(
+                "opencodex",
+                Some(OpenCodexRole::Child),
+                "2.100.14",
+                "2.100.14",
+            ),
+            runtime("codex", None, "0.172.0", "0.174.0"),
+        ],
+    );
     next_round(&host).await;
     let off = runner.run_round().await;
     assert_eq!(off.outcome, FleetAutoUpdateOutcome::Off);
@@ -554,4 +585,153 @@ async fn an_up_to_date_machine_reads_the_feeds_again_only_hourly_or_when_a_switc
     host.later(policy::CHECK_INTERVAL_MS);
     runner.run_round().await;
     assert!(fleet.probes.load(Ordering::SeqCst) > probes, "hourly read");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_starts_after_the_plan_keeps_every_update_for_the_next_round() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.172.0", "0.174.0")]);
+    let host = Arc::new(FakeHost::new(false));
+    *host.run_slips_in.lock().unwrap() = true;
+    let runner = runner(&fleet, &host, None);
+
+    let waiting = runner.run_round().await;
+    assert_eq!(waiting.outcome, FleetAutoUpdateOutcome::Waiting);
+    assert!(
+        fleet.applied().is_empty(),
+        "admission closed only after the run started: nothing replaced"
+    );
+
+    *host.run_slips_in.lock().unwrap() = false;
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Updated
+    );
+    assert_eq!(fleet.applied(), ["local:codex"]);
+    assert_eq!(
+        host.holds.load(Ordering::SeqCst),
+        1,
+        "the update ran under an admission hold"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_home_restarts_opencodex_only_once_its_children_are_idle() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true), target("cc01", false)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Home),
+            "2.100.12",
+            "2.100.14",
+        )],
+    );
+    fleet.set_runtimes(
+        "cc01",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Child),
+            "2.100.12",
+            "2.100.14",
+        )],
+    );
+    let host = Arc::new(FakeHost::new(false));
+    host.remote_busy.lock().unwrap().insert("cc01".into(), 2);
+    let runner = runner(&fleet, &host, None);
+
+    let waiting = runner.run_round().await;
+    assert_eq!(waiting.outcome, FleetAutoUpdateOutcome::Waiting);
+    assert!(waiting.detail.unwrap().contains("Children to be idle"));
+    assert!(fleet.applied().is_empty());
+
+    host.remote_busy.lock().unwrap().clear();
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Waiting,
+        "unknown activity waits"
+    );
+
+    host.remote_busy.lock().unwrap().insert("cc01".into(), 0);
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Updated
+    );
+    assert_eq!(fleet.applied(), ["local:opencodex"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_child_that_cannot_read_its_home_settings_updates_nothing() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true), target("studio", false)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![
+            runtime(
+                "opencodex",
+                Some(OpenCodexRole::Child),
+                "2.100.14",
+                "2.100.14",
+            ),
+            runtime("codex", None, "0.172.0", "0.174.0"),
+        ],
+    );
+    fleet.set_runtimes(
+        "studio",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Home),
+            "2.100.14",
+            "2.100.14",
+        )],
+    );
+    let host = Arc::new(FakeHost::new(false));
+    let runner = runner(&fleet, &host, None);
+
+    let state = runner.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting);
+    assert_eq!(
+        state.detail.as_deref(),
+        Some("Waiting to read studio's automatic-update settings")
+    );
+    assert!(fleet.applied().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_that_cannot_finish_is_never_read_as_up_to_date() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.172.0", "0.174.0")]);
+    *fleet.slow_probe.lock().unwrap() = Some(Duration::from_secs(600));
+    let host = Arc::new(FakeHost::new(false));
+    let runner = runner(&fleet, &host, None);
+
+    let state = runner.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting);
+    assert!(
+        state.detail.unwrap().starts_with("Could not"),
+        "says it could not check"
+    );
+    assert!(fleet.applied().is_empty());
+
+    // Not quiet for an hour: the next round reads again and updates.
+    *fleet.slow_probe.lock().unwrap() = None;
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Updated
+    );
 }

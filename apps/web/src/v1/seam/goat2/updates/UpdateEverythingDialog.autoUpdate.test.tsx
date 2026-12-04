@@ -160,4 +160,24 @@ describe("Automatic updates in the Update dialog", () => {
     expect(runtimesSwitch().hasAttribute("data-disabled")).toBe(true);
     expect(header("local")).toContain("Automatic runtime updates are off (following mac-studio)");
   });
+
+  it("on the desktop app, turning the app & server switch off also pauses the app's own installs", async () => {
+    const setInstallPolicy = vi.fn(async (policy: string) => ({ ...desktopState, installPolicy: policy }));
+    const desktopState = { enabled: true, status: "idle", channel: "nightly", installPolicy: "restart-when-idle" };
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { getUpdateState: async () => desktopState, setInstallPolicy },
+    });
+    cleanups.push(() => { Reflect.deleteProperty(window, "goat2Desktop"); });
+    const transport = await openWith(check([updatedHere]));
+    await act(async () => { await Promise.resolve(); });
+
+    const serverSwitch = document.querySelector<HTMLElement>("[data-fleet-auto-servers]");
+    expect(document.querySelector("[data-fleet-auto-update-settings]")?.textContent).toContain("GOAT 2 app & server");
+    expect(serverSwitch?.getAttribute("aria-checked")).toBe("true");
+    act(() => { serverSwitch?.click(); });
+
+    expect(transport.last("update_settings")?.["automaticServerUpdates"]).toBe(false);
+    expect(setInstallPolicy).toHaveBeenCalledWith("paused");
+  });
 });

@@ -93,6 +93,12 @@ pub enum Held {
     GaveUp { attempts: u32 },
     /// A Child waits until its Home runs this version.
     WaitingForHome,
+    /// A Home waits to restart OpenCodex until none of its Children is working (GOAT 1 moves a
+    /// Home only in a window where every Child is idle, opencodexUpdatePlan.ts:90-99).
+    WaitingForChildren,
+    /// OpenCodex is installed but its Home/Child role could not be read: it is never updated on
+    /// a guess (it could be a Child running ahead of its Home).
+    RoleUnknown,
 }
 
 /// Why nothing runs this round.
@@ -118,26 +124,48 @@ pub struct Plan {
     pub wait: Option<Wait>,
 }
 
-/// The switches a machine follows: a Child takes its Home's, when it could read them.
+/// The switches a machine follows: a Child takes its Home's; a Child that cannot read them
+/// updates nothing (fail closed: its Home may have turned updates off).
 #[must_use]
 pub fn effective_switches(own: Switches, role: Option<Role>, home: Option<Switches>) -> Switches {
     match (role, home) {
         (Some(Role::Child), Some(home)) => home,
+        (Some(Role::Child), None) => Switches {
+            runtimes: false,
+            servers: false,
+        },
         _ => own,
     }
+}
+
+/// What this machine's round knows: its activity, its OpenCodex role, its Home (for a Child) and
+/// its Children's activity (for a Home).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Context<'a> {
+    /// Threads working here; None = unknown, which counts as busy.
+    pub busy_threads: Option<u32>,
+    pub role: Option<Role>,
+    pub home: Option<&'a HomeView>,
+    /// For a Home: threads working on all its Children together; None when any Child's activity
+    /// is unknown.
+    pub children_busy: Option<u32>,
 }
 
 /// Decides one round for this machine.
 #[must_use]
 pub fn plan_round(
     switches: Switches,
-    busy_threads: Option<u32>,
-    role: Option<Role>,
-    home: Option<&HomeView>,
+    context: &Context<'_>,
     candidates: &[Candidate],
     memory: &Memory,
     now_ms: u64,
 ) -> Plan {
+    let Context {
+        busy_threads,
+        role,
+        home,
+        children_busy,
+    } = *context;
     let mut plan = Plan {
         apply: Vec::new(),
         held: Vec::new(),
@@ -161,8 +189,15 @@ pub fn plan_round(
             Some(Held::SwitchedOff)
         } else if attempts >= MAX_ATTEMPTS_PER_TARGET {
             Some(Held::GaveUp { attempts })
+        } else if candidate.kind == ItemKind::OpenCodex && role.is_none() {
+            Some(Held::RoleUnknown)
         } else if role == Some(Role::Child) && !home_runs(home, candidate) {
             Some(Held::WaitingForHome)
+        } else if candidate.kind == ItemKind::OpenCodex
+            && role == Some(Role::Home)
+            && children_busy != Some(0)
+        {
+            Some(Held::WaitingForChildren)
         } else {
             None
         };
