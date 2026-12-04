@@ -106,11 +106,64 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::UnlinkThreadPullRequest { .. } => {
             Box::pin(execute_forge_panel(host, &thread_id, frame)).await
         }
+        // A person's composer on another machine: this thread's skills (global and workspace roots).
+        // Only the thread names the workspace; a cwd from the sender is never read.
+        ClientFrame::RescanGlobalSkills {
+            req_id,
+            client_request_id,
+            include_built_in,
+            ..
+        } => {
+            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Read).await?;
+            let frame = ClientFrame::RescanGlobalSkills {
+                req_id: req_id.clone(),
+                client_request_id: client_request_id.clone(),
+                thread_id: Some(thread_id.clone()),
+                machine: None,
+                cwd: None,
+                include_built_in: *include_built_in,
+            };
+            let value = WsHost::command(host, frame).await?;
+            serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
+        }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unsupported remote panel frame",
         )),
     }
+}
+
+/// The owner side of a person's `workspace_asset_url` for one of this host's threads from another
+/// machine (H3): the thread and its workspace are checked as for any peer panel read, then the file
+/// is resolved and minted with the Files viewer's asset rules.
+pub(crate) async fn mint_peer_workspace_asset(
+    host: &Host,
+    thread_id: &ThreadId,
+    cwd: &str,
+    relative_path: String,
+) -> Result<goat2_contracts::mcp_app::AssetUrl, CommandError> {
+    let ws = validate_peer_thread_cwd(host, thread_id, Some(cwd), WorkspaceAccess::Read)
+        .await?
+        .ok_or_else(|| command_error(Reason::NotAvailable, "Thread has no workspace folder."))?;
+    let canonical = ws.canonical_cwd;
+    let internal = host.files_internal_dir();
+    let assets = host.inner.assets.clone();
+    // The file reasons as the Files viewer gives them (a boxed error keeps the closure's Result small).
+    tokio::task::spawn_blocking(move || {
+        crate::files::file_io::resolve_asset_file(&canonical, &relative_path, internal.as_deref())
+            .map_err(|failure| Box::new(failure.to_command_error()))?;
+        assets
+            .mint(crate::assets::AssetSource::WorkspaceFile {
+                cwd: canonical,
+                relative_path,
+            })
+            .map_err(|_| {
+                Box::new(crate::files::file_io::FileFailure::OperationFailed.to_command_error())
+            })
+    })
+    .await
+    .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+    .map_err(|error| *error)
 }
 
 async fn execute_workspace_panel(
