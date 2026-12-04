@@ -11,6 +11,8 @@ use std::time::Duration;
 use goat2_contracts::ThreadId;
 use goat2_host::projects::scripts::{ProjectScripts, ScriptEpochs, TrackedScriptHandle};
 use goat2_host::sandbox::{HostSandboxConfig, SandboxExecutionMode};
+// Links the testkit's pre-main git isolation (goat2-host-testkit tests/links.rs).
+use goat2_host_testkit as _;
 
 struct Fixture {
     _dir: tempfile::TempDir,
