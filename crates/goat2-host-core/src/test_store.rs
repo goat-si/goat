@@ -1,0 +1,169 @@
+//! Test-only: lane A's store, counting the log lines handed out by `read_after` and the paged
+//! reads, so a test can prove a path reads a bounded part of a thread's log (P1-03.7 (c)).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use goat2_contracts::log::Fold;
+use goat2_contracts::{
+    BlobRef, CardCursor, Epoch, FollowUpMode, LogEvent, LogLine, RunId, ThreadCard, ThreadChanged,
+    ThreadCreated, ThreadCursor, ThreadId, ThreadKind,
+};
+
+use crate::store::{Appended, CardsAfter, LaneAStore, StoreCardUpdate, StoreResult, ThreadStore};
+
+/// A plain person thread.
+pub(crate) fn created() -> ThreadCreated {
+    let card: ThreadCard = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    ThreadCreated {
+        kind: ThreadKind::User,
+        title: "long thread".into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: card.engine,
+        follow_up_mode: FollowUpMode::Steer,
+    }
+}
+
+/// `n` log lines of about 250 bytes that no reader under test looks at.
+pub(crate) fn filler(n: usize) -> Vec<LogEvent> {
+    (0..n)
+        .map(|i| {
+            LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                title: Some(format!("title {i} {}", "x".repeat(200))),
+                ..Default::default()
+            }))
+        })
+        .collect()
+}
+
+pub(crate) struct Counting {
+    pub inner: LaneAStore,
+    pub lines_read: AtomicUsize,
+}
+
+impl Counting {
+    pub fn open(dir: &std::path::Path) -> Self {
+        Counting {
+            inner: LaneAStore::open(dir).unwrap().0,
+            lines_read: AtomicUsize::new(0),
+        }
+    }
+
+    /// Lines read since the last call.
+    pub fn take_read(&self) -> usize {
+        self.lines_read.swap(0, Ordering::SeqCst)
+    }
+
+    fn count(&self, n: usize) {
+        self.lines_read.fetch_add(n, Ordering::SeqCst);
+    }
+}
+
+impl ThreadStore for Counting {
+    fn index_epoch(&self) -> Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+        self.inner.create(id, created)
+    }
+    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        self.inner.append(id, events)
+    }
+    fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.inner.append_if(id, expected, events)
+    }
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.inner.append_decided(id, build)
+    }
+    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+        self.inner.card(id)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<Fold> {
+        self.inner.fold(id)
+    }
+    fn cards(&self) -> Vec<ThreadCard> {
+        self.inner.cards()
+    }
+    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+        self.inner.cards_after(after)
+    }
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
+        self.inner.subscribe_cards(after)
+    }
+    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn restore_from_staged_dir(
+        &self,
+        id: &ThreadId,
+        staged_dir: &std::path::Path,
+    ) -> StoreResult<ThreadCard> {
+        self.inner.restore_from_staged_dir(id, staged_dir)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        let lines = self.inner.read_after(id, after)?;
+        self.count(lines.len());
+        Ok(lines)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool)> {
+        let page = self.inner.read_page(id, before, limit)?;
+        self.count(page.0.len());
+        Ok(page)
+    }
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        let page = self.inner.read_page_cursor(id, before, limit)?;
+        self.count(page.0.len());
+        Ok(page)
+    }
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+        self.inner.latest_run_started(id)
+    }
+    fn flush(&self) -> StoreResult<()> {
+        self.inner.flush()
+    }
+}
