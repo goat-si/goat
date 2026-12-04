@@ -1127,7 +1127,19 @@ async fn run_clone(
         ".",
     ]
     .map(std::ffi::OsStr::new);
-    let (child, stderr) = folder.spawn_git(&program, &args).map_err(|e| {
+    // A git written a moment ago can be "busy" (ETXTBSY) while another thread of this process forks
+    // and briefly holds the writer's descriptor: retry a few times, as the host's other Git spawns do.
+    let mut attempts = 0u64;
+    let spawned = loop {
+        match folder.spawn_git(&program, &args) {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
+            }
+            spawned => break spawned,
+        }
+    };
+    let (child, stderr) = spawned.map_err(|e| {
         let reason = if e.kind() == std::io::ErrorKind::NotFound {
             ProjectCloneFailureReason::GitUnavailable
         } else {
@@ -1918,10 +1930,20 @@ mod spawn_tests {
             std::fs::write(&git, body).unwrap();
             std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The fakes were just written: retry ETXTBSY as run_clone does (another test may be forking).
+        let spawn = |path_var: std::ffi::OsString| {
+            for attempt in 1.. {
+                match folder.spawn_git_on_path(Path::new("git"), &[], Some(path_var.clone())) {
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempt < 10 => {
+                        std::thread::sleep(Duration::from_millis(20 * attempt));
+                    }
+                    result => return result,
+                }
+            }
+            unreachable!()
+        };
         let path_var = std::env::join_paths([&first, &second]).unwrap();
-        let (child, _stderr) = folder
-            .spawn_git_on_path(Path::new("git"), &[], Some(path_var))
-            .unwrap();
+        let (child, _stderr) = spawn(path_var).unwrap();
         let mut process = GitProcess {
             child: Some(child),
             claim: std::sync::Arc::new(Claim(u64::MAX - 1)),
@@ -1930,10 +1952,7 @@ mod spawn_tests {
         assert!(process.settle(false).await.is_some_and(|s| s.success()));
         assert!(destination.join("ran").exists());
         let only_first = std::env::join_paths([&first]).unwrap();
-        let error = folder
-            .spawn_git_on_path(Path::new("git"), &[], Some(only_first))
-            .err()
-            .unwrap();
+        let error = spawn(only_first).err().unwrap();
         assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
         // A git that is there but not executable is EACCES, not a missing git.
         let third = dir.path().join("third");
@@ -1945,10 +1964,7 @@ mod spawn_tests {
         )
         .unwrap();
         let only_third = std::env::join_paths([&third]).unwrap();
-        let error = folder
-            .spawn_git_on_path(Path::new("git"), &[], Some(only_third))
-            .err()
-            .unwrap();
+        let error = spawn(only_third).err().unwrap();
         assert_eq!(error.raw_os_error(), Some(libc::EACCES));
     }
 }
