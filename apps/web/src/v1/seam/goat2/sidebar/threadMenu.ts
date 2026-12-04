@@ -23,6 +23,7 @@ import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { forkOperation } from "../forkOperation.ts";
 import { setNewThreadWorkspace, targetNewThread } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { openThreadFindForId } from "../timeline/openThreadFind.ts";
@@ -301,31 +302,8 @@ export async function forkSidebarThread(input: {
     });
     return false;
   }
-  try {
-    const result = await input.client.command({
-      type: "fork_thread",
-      threadId: input.threadId,
-      ...(input.mode === "worktree" ? { worktree: { includeUncommitted: true } } : {}),
-    });
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: "Could not fork thread",
-        description: result.error?.message || "Failed to fork thread.",
-      });
-      return false;
-    }
-    const forkedId = result.value?.threadId;
-    if (forkedId) input.onOpenThread(forkedId);
-    return true;
-  } catch (error) {
-    toastManager.add({
-      type: "error",
-      title: "Could not fork thread",
-      description: error instanceof Error ? error.message : "Failed to fork thread.",
-    });
-    return false;
-  }
+  return forkOperation({ client: input.client, threadId: input.threadId, open: input.onOpenThread,
+    ...(input.mode === "worktree" ? { worktree: { includeUncommitted: true } } : {}) });
 }
 
 /** Targets the new-thread draft at the card's project + branch/worktree and opens the new-thread view. */

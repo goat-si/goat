@@ -11,6 +11,7 @@ import { GitBranchIcon, GitForkIcon } from "../../components/solar";
 import { toastManager } from "../../components/ui/toast";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { forkOperation } from "../goat2/forkOperation";
 import { useNavigate } from "../npm/tanstack-react-router";
 import { useCheckpointRollbackStore } from "../state/checkpointRollback.ts";
 
@@ -77,33 +78,19 @@ export function useForkPaletteItems(
     inFlightRef.current = true;
     setForking(true);
     try {
-      const result = await client.command({
-        type: "fork_thread",
-        threadId: card.id,
-        ...(worktree ? { worktree } : {}),
-      });
-      if (!result.ok) {
-        toastManager.add({
-          type: "error",
-          title: "Could not fork thread",
-          description: result.error?.message || "Failed to fork thread.",
-        });
-        return;
-      }
-      const forkedId = result.value?.threadId;
-      if (forkedId) {
+      await forkOperation({ client, threadId: card.id, ...(worktree ? { worktree } : {}), open: (forkedId) => {
         const currentPort = currentPalettePort();
         if (currentPort) {
           currentPort.openThread(forkedId);
         } else {
-          await navigate({
+          void navigate({
             to: "/$environmentId/$threadId",
             params: buildThreadRouteParams(
               scopeThreadRef(activeThread.environmentId, ThreadId.make(forkedId)),
             ),
           });
         }
-      }
+      } });
     } finally {
       inFlightRef.current = false;
       setForking(false);

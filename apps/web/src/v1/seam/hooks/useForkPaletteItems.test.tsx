@@ -128,6 +128,7 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
       searcher: null,
       connected: true,
       bots: [],
+      activeThreadId: card.id,
     });
 
     let items: ReadonlyArray<CommandPaletteActionItem> = [];
@@ -255,6 +256,7 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
       searcher: null,
       connected: true,
       bots: [],
+      activeThreadId: card.id,
     });
 
     let items: ReadonlyArray<CommandPaletteActionItem> = [];

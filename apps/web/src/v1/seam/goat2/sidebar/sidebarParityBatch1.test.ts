@@ -4,6 +4,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toastManager } from "../../../components/ui/toast";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { installPalettePort, type PaletteHostPort } from "../palette/palettePort";
 import { sidebarProjectGroupsOf, sortSettledSidebarThreads, type Goat2SidebarCard } from "./sidebarProjects";
 import {
   copySidebarText,
@@ -191,6 +192,7 @@ describe("Stream 5 sidebar parity: grouping, sorting, thread menu & delegated ch
     });
 
     const onOpenThread = vi.fn();
+    installPalettePort({ activeThreadId: "t-1" } as PaletteHostPort);
     const command = vi.fn(async () => ({ ok: true as const, value: { threadId: "t-forked" } }));
     const forked = await forkSidebarThread({
       client: { command } as never,
@@ -205,6 +207,7 @@ describe("Stream 5 sidebar parity: grouping, sorting, thread menu & delegated ch
       worktree: { includeUncommitted: true },
     });
     expect(onOpenThread).toHaveBeenCalledWith("t-forked");
+    installPalettePort(null);
 
     const makeChildShell = (running: boolean) =>
       ({

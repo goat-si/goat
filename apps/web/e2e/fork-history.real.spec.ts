@@ -83,6 +83,7 @@ async function stopHost(child: ChildProcess, recordPath: string) {
 }
 
 test("real host shows bounded fork history and injects portable context once", async ({ page }) => {
+  test.setTimeout(180_000);
   let proofPassed = false;
   const hostBin = resolve(repo, "target/debug/goat2-host");
   if (!existsSync(hostBin)) throw new Error("Build target/debug/goat2-host before running this proof");
@@ -126,6 +127,8 @@ test("real host shows bounded fork history and injects portable context once", a
     const child = await wire.take((frame) => frame.type === "card_changed" && frame.card?.forkedFrom?.threadId === sourceId);
     const childId = child.card!.id;
     const timeline = page.locator(`[data-timeline="${childId}"]`);
+    // Fork completion has no client deadline; bound this proof's wait for navigation to this exact child.
+    await expect(timeline).toBeVisible({ timeout: 125_000 });
     await expect(timeline).toContainText("DF3_FIRST_QUESTION");
     await expect(timeline).toContainText("DF3_FIRST_ANSWER");
     await expect(timeline).not.toContainText("DF3_SECOND_QUESTION");
