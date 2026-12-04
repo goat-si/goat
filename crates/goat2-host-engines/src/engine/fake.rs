@@ -1169,6 +1169,10 @@ impl EngineFactory for FakeEngine {
         self.start_gated(spec, None).await
     }
 
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
     /// Like a real driver: the gate is passed right before the session's instructions are
     /// "written" (recorded), after the start holds; a refusal records nothing.
     async fn start_gated(
@@ -1268,6 +1272,10 @@ impl EngineSession for FakeSession {
         settings: &TurnSettings,
     ) -> TurnStartResult {
         self.start_turn_gated(inputs, settings, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
     }
 
     /// Like a real driver: the gate is passed after the start holds, right before the turn is

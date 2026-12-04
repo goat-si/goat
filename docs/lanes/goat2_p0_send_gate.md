@@ -20,6 +20,16 @@ have their own queues).
   session's instructions or the turn's input carry memory, and on a refusal sends again without the memory (nothing
   reached the provider, so this is not a resend).
 
+- Fail-open guard (coordinator): `EngineFactory::send_gate_support` / `EngineSession::send_gate_support` (default
+  false). The actor passes a gate only where it is true and keeps its own check for every engine;
+  `production_engines_declare_their_send_gate_support` (`goat2-host-core` `core/actor.rs`) lists every production
+  driver's value, and each per-engine slice flips its entry red-first.
+
+## Engines still ungated (actor-side check only)
+
+codex, claudeAgent, antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: all of them until their
+slices below land. The fake engine (tests) is the only gated one in the contract slice.
+
 ## Limit
 
 For engines that hand the write to a child process (the Cursor/OpenCode/Muse helper, the Claude and Pi CLIs) the

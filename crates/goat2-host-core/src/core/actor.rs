@@ -538,6 +538,59 @@ mod screen_driver_tests {
             );
         }
     }
+
+    /// P0-01.8: which production engines pass memory-bearing writes through the host's send gate
+    /// (EngineFactory::send_gate_support). A driver without it relies on the actor's own check
+    /// right before the call (a window remains inside the engine). Each per-engine slice flips its
+    /// entry here, red-first, together with its override; an entry that turns false again fails.
+    #[test]
+    fn production_engines_declare_their_send_gate_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
+        let sdk = crate::engine::sdk::sdk_factories(
+            dir.path(),
+            Some(goat2_engine_sdk::HelperLaunch::new(
+                "node",
+                "/opt/engine-helper/dist/main.js",
+            )),
+        );
+        let built_ins: Vec<(&str, Arc<dyn EngineFactory>, bool)> = vec![
+            (
+                "codex",
+                Arc::new(crate::engine::codex::codex_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "claudeAgent",
+                Arc::new(crate::engine::claude::claude_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "antigravity",
+                Arc::new(crate::engine::acp::antigravity_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "grok",
+                Arc::new(crate::engine::acp::grok_factory(dir.path(), None)),
+                false,
+            ),
+            (
+                "fx",
+                Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),
+                false,
+            ),
+            ("acpRegistry", registry.factory("test-agent"), false),
+            ("pi", sdk["pi"].clone(), false),
+            ("omo", sdk["omo"].clone(), false),
+            ("cursor", sdk["cursor"].clone(), false),
+            ("opencode", sdk["opencode"].clone(), false),
+            ("muse", sdk["muse"].clone(), false),
+        ];
+        for (driver, factory, gated) in built_ins {
+            assert_eq!(factory.send_gate_support(), gated, "{driver}");
+        }
+    }
 }
 
 /// A new input for a thread.
@@ -5341,9 +5394,10 @@ impl Actor {
                                 first_message_preamble: None,
                             });
                         }
-                        // Still allowed: the driver passes its write of these instructions through a
-                        // gate that checks the policy again under the memory send fence.
-                        let started = if frozen_l1.is_some() {
+                        // Still allowed: a driver that supports it passes its write of these
+                        // instructions through a gate that checks the policy again under the memory
+                        // send fence; for the others the check above is the last one.
+                        let started = if frozen_l1.is_some() && factory.send_gate_support() {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
                                 host: host.clone(),
                                 thread: spec.thread_id.clone(),
@@ -6306,7 +6360,7 @@ impl Actor {
             {
                 pending.withhold_notes(&mut first.text);
             }
-        } else if recall_fence.is_some() || brief.is_some() {
+        } else if session.send_gate_support() && (recall_fence.is_some() || brief.is_some()) {
             memory_gate = Some(Arc::new(MemorySendGate {
                 host: self.host.clone(),
                 thread: self.id.clone(),
