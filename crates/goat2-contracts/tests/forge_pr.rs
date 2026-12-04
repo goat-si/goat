@@ -47,3 +47,13 @@ fn diff_args_reject_oversize_path() {
         .is_err()
     );
 }
+
+#[test]
+fn linked_threads_reject_empty_ids() {
+    assert!(
+        serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(
+            json!({"threads":[""]})
+        )
+        .is_err()
+    );
+}

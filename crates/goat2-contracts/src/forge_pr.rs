@@ -36,6 +36,19 @@ fn nonempty_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String
     }
     Ok(values)
 }
+fn thread_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ThreadId>, D::Error> {
+    let values = Vec::<ThreadId>::deserialize(d)?;
+    if values
+        .iter()
+        .any(|id| id.0.is_empty() || id.0.trim() != id.0)
+    {
+        return Err(serde::de::Error::custom("invalid thread id"));
+    }
+    Ok(values)
+}
+fn thread_ids_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "array", "items": {"type": "string", "minLength": 1}})
+}
 fn optional_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let s = String::deserialize(d)?;
     if s.is_empty() || s.encode_utf16().count() > 4096 {
@@ -518,5 +531,7 @@ pub struct PullRequestDiffFileContentsResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestLinkedThreads {
+    #[serde(deserialize_with = "thread_ids")]
+    #[schemars(schema_with = "thread_ids_schema")]
     pub threads: Vec<ThreadId>,
 }
