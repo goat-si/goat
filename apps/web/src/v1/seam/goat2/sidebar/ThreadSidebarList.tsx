@@ -510,8 +510,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [stoppingDelegatedChildKey, setStoppingDelegatedChildKey] = useState<string | null>(null);
 
   // v1 Sidebar.tsx:2331-2422 (onStopDelegatedChild / onDelegatedChildContextMenu).
+  const delegatedChildKey = (ref: ScopedThreadRef) => threadKey(threadIdOf(ref),
+    ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId });
   const stopDelegatedChild = (threadRef: ScopedThreadRef) => {
-    const childId = threadIdOf(threadRef);
+    const childId = delegatedChildKey(threadRef);
     const childCard = cards[childId];
     if (stoppingDelegatedChildKeyRef.current !== null || !childCard || !canStopTaskChild(childCard)) return;
     const key = scopedThreadKey(threadRef);
@@ -523,7 +525,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
   const openDelegatedChildMenu = (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-    const childId = threadIdOf(threadRef);
+    const childId = delegatedChildKey(threadRef);
     const childCard = cards[childId];
     const childShell = childCard ? cardShell(childCard, cards) : null;
     if (!childShell || !childCard) return;
@@ -571,8 +573,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
   const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
-    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine));
+    props.onOpenThread(threadKey(threadIdOf(ref), ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId }));
   }, [props.onOpenThread]);
   const handleThreadClick = useCallback((_event: unknown, ref: ScopedThreadRef) => {
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
