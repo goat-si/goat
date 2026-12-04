@@ -3,6 +3,7 @@ import { webT } from "../i18n/index.ts";
 import type { LogLine } from "../host/wire.ts";
 import { useClient, useHostSelector, useThreadView } from "../host/HostProvider.tsx";
 import type { ServerProviderEntry } from "../providers/wire.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { providerSupportsManualCompaction } from "./contextWindowCatalog.ts";
 
 export const MANUAL_COMPACTION_START_TIMEOUT_MS = 15_000;
@@ -67,10 +68,12 @@ interface PendingCompaction {
 
 export function useManualCompaction(input: {
   readonly threadId: string | null;
+  /** The thread's machine when it runs on another one: /compact is a send, routed like any send to that machine. */
+  readonly machine?: MachineRef | null | undefined;
   readonly provider: ServerProviderEntry | null | undefined;
   readonly disabledReason: string | null;
 }) {
-  const { threadId, provider, disabledReason } = input;
+  const { threadId, machine, provider, disabledReason } = input;
   const client = useClient();
   const view = useThreadView(threadId);
   const [pendingByThread, setPendingByThread] = useState<Record<string, PendingCompaction>>({});
@@ -105,12 +108,12 @@ export function useManualCompaction(input: {
   const onCompact = useCallback(() => {
     if (!supported || !threadId || disabledReason || pending) return;
     setError(null);
-    const entry = client.sendMessage({ threadId }, "/compact", "followup");
+    const entry = client.sendMessage({ threadId, ...(machine ? { machine } : {}) }, "/compact", "followup");
     setPendingByThread((current) => ({ ...current, [threadId]: { threadId, clientRequestId: entry.clientRequestId } }));
     window.setTimeout(() => {
       setTimedOutIds((current) => new Set(current).add(entry.clientRequestId));
     }, MANUAL_COMPACTION_START_TIMEOUT_MS);
-  }, [client, disabledReason, pending, supported, threadId]);
+  }, [client, disabledReason, machine, pending, supported, threadId]);
 
   return {
     onCompact: supported ? onCompact : undefined,

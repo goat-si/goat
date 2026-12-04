@@ -5,8 +5,8 @@
 import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref, SVGProps } from "react";
 import type { El } from "../../../paper/parts";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
-export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
-export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
+export type ComposerUploads = { available: boolean; unavailableReason?: string | null; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
+export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
@@ -1128,7 +1128,7 @@ export interface V1ComposerEditorHandle {
 }
 
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
-export declare function notifyFileAttachmentsUnavailable(): void;
+export declare function notifyFileAttachmentsUnavailable(reason?: string | null): void;
 
 /** TipTap rich composer editor component (W5-S1/W5-S2/W5-S3). */
 export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent<

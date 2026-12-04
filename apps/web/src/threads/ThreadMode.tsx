@@ -48,6 +48,7 @@ import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
+import { useMachineProviders } from "../providers/machineProviders.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -903,7 +904,12 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
   composerAreaRef?: (element: HTMLDivElement | null) => void;
 }) {
-  const localProviderEntries = useProviderEntries(); const newTarget = useNewThreadTarget(); const providerEntries = !card && newTarget.machine ? newTarget.providers : localProviderEntries;
+  const localProviderEntries = useProviderEntries(); const newTarget = useNewThreadTarget();
+  // A thread on another machine reads that machine's catalog everywhere in its composer (model chip, /compact support,
+  // context window fallback, slash commands): this host's catalog can lack the model or describe it differently. Its
+  // chip is read-only (change_thread has no machine field, so the host cannot forward a model change yet).
+  const threadMachineProviders = useMachineProviders(card?.machine);
+  const providerEntries = card?.machine ? threadMachineProviders.entries : !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
   const viewId = card ? threadKey(card.id, card.machine) : null;
@@ -1162,7 +1168,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
   const browserAnnotations = previewAnnotations.useThreadAnnotations(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
-  const uploads = useComposerAttachmentUploads({ threadId: card?.id ?? null });
+  const uploads = useComposerAttachmentUploads({ threadId: card?.id ?? null, machine: card?.machine ?? null });
   // Needs-you dock: the thread's asks are answered in the composer's top drawer; the timeline keeps the concise record.
   const dock = useComposerDock({
     threadId: card?.id ?? null,
@@ -1371,11 +1377,18 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     return parts.join(" · ") || raw;
   };
   const queued = handoff.queued;
+  // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
+  // thread's machine (crates/goat2-host/src/core/commands.rs is_remote_control): say so instead of sending them here.
+  const remoteQueueReason = card?.machine ? webT("thread.remoteQueueUnavailable", { machine: card.machine.name || card.machine.nodeId }, locale) : null;
+  const queueRun: typeof run = remoteQueueReason === null ? run : async () => {
+    setError(remoteQueueReason);
+    return { type: "command_result", reqId: "", ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: remoteQueueReason, retryable: false } };
+  };
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} running={running} run={run}
+      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} running={running} run={queueRun}
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
-        edit={(q) => { const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
+        edit={(q) => { if (remoteQueueReason !== null) { setError(remoteQueueReason); return; } const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
   ) : null;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting && (card !== null || !startPending);
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
@@ -1399,7 +1412,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
-  const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
+  // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
+  const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
   const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
@@ -1412,7 +1426,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     : dock.active !== null ? webT("context.answerRequest", undefined, locale)
     : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
-  const compaction = useManualCompaction({ threadId: card?.id ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
+  const compaction = useManualCompaction({ threadId: card?.id ?? null, machine: card?.machine ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(card, newTarget.cwd ?? null, newTarget.machine ?? null),
@@ -1749,11 +1763,12 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
+            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(uploads.unavailableReason); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} {...(!card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
+          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (card.machine ? null : modelChange.change) : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+            {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : !card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
           voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
-          runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
+          runtimeMode={runtimeMode} onRuntimeModeChange={card?.machine ? null : changeRuntimeMode}
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
           onToggleInteractionMode={() => changeInteractionMode(interactionMode === "plan" ? "default" : "plan")}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}

@@ -57,6 +57,7 @@ import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
+import { useMachineProviders } from "./providers/machineProviders.ts";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
@@ -1005,7 +1006,11 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
     bot.threadId,
     bot.card?.engine.modelSelection ?? profileSelection,
   );
-  const handleSwitchNow = change === null ? null : (next: Selection) => {
+  // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
+  // would reach this host, not the bot's machine).
+  const machine = bot.card?.machine;
+  const machineProviders = useMachineProviders(machine);
+  const handleSwitchNow = change === null || machine ? null : (next: Selection) => {
     if (bot.threadId && running) {
       void client.command({ type: "stop_thread", threadId: bot.threadId }).finally(() => {
         change(next);
@@ -1017,7 +1022,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
   return (
     <ModelChip
       selection={selection ?? DEFAULT_SELECTION}
-      onChange={change}
+      onChange={machine ? null : change}
       onSwitchNow={handleSwitchNow}
       label={bot.name}
       error={error}
@@ -1025,6 +1030,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
       switchingStopsTurn={running}
       scopeKey={bot.threadId ?? bot.botId}
       locked={null}
+      {...(machine ? { entriesOverride: machineProviders.entries, lockedReason: [webTForLocale("modelChip.remoteLocked", { machine: machine.name || machine.nodeId }), machineProviders.error].filter(Boolean).join(" ") } : {})}
       {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
     />
   );
@@ -1081,7 +1087,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       ),
     [snap.outbox, bot.botId, bot.threadId, thread.acceptedClientRequestIds],
   );
-  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId });
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null });
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
@@ -1441,7 +1447,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
+              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(uploads.unavailableReason); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
             />
           }
