@@ -80,6 +80,329 @@ fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
     (log, sink)
 }
 
+/// A stop while git makes the checkout lets creation finish: the checkout is recorded and
+/// unlocked, and the stopped attempt fails with Retry carrying it.
+#[tokio::test]
+#[cfg(unix)]
+async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
+    use super::prepare::{PrepareExtras, PrepareProgress, PrepareRequest, prepare_cancellable};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "cancel-fence");
+    let branch = "cancel-during-add-fence";
+    let ready = dir.path().join("hook-ready");
+    let gate = dir.path().join("hook-gate");
+    // git runs post-checkout inside `worktree add`, with the creation lock still held.
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
+            ready.display(),
+            gate.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let request = PrepareRequest {
+        project_title: "cancel-fence".into(),
+        project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": branch, "startFromOrigin": false
+        }))
+        .unwrap(),
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    };
+    let events = Mutex::new(Vec::new());
+    let progress = |event| {
+        events.lock().unwrap().push(event);
+        Ok(())
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let git = Git::default();
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut preparation => panic!("preparation finished before the hook: {result:?}"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(25)) => {
+                    if ready.exists() { break; }
+                }
+            }
+        }
+    })
+    .await
+    .expect("git never reached the post-checkout hook");
+    cancel.send_replace(true);
+    std::fs::write(&gate, "").unwrap();
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(30), &mut preparation)
+        .await
+        .expect("the stopped preparation did not settle")
+        .unwrap_err();
+    assert!(failure.can_retry);
+    assert_eq!(failure.error, "Workspace preparation stopped.");
+    let checkout = *failure.created.expect("the created checkout is carried");
+    assert_eq!(checkout.branch, branch);
+    {
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+        );
+    }
+    assert!(Path::new(&checkout.path).join("README.md").exists());
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let record = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some(branch))
+        .unwrap();
+    assert!(
+        record.locked.is_none(),
+        "the checkout is unlocked after the stop"
+    );
+}
+
+/// A stop after the setup shell exited, while a worker it left in its process group still holds
+/// the output pipe (the drain), kills that worker: the group id is still reserved by the unreaped
+/// shell, so the signal cannot reach an unrelated reused group.
+#[tokio::test]
+#[cfg(unix)]
+async fn cancel_during_drain_kills_same_group_worker() {
+    use super::setup_script::{SetupScriptEnvOptions, run_setup_script_cancellable};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let ready = root.join("ready");
+    let script = ProjectScriptSpec {
+        id: "test".into(),
+        name: "test".into(),
+        // The ids are written to a temp file and renamed, so a read never sees half of them.
+        command: "sleep 30 & echo \"$$ $!\" > ready.tmp; mv ready.tmp ready; exit 0".into(),
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let run = tokio::spawn(async move {
+        run_setup_script_cancellable(
+            Path::new("/bin/sh"),
+            &script,
+            &root,
+            &root,
+            &SetupScriptEnvOptions::default(),
+            Arc::new(|_| {}),
+            Some(receiver),
+        )
+        .await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (shell, worker) = loop {
+        if let Ok(text) = std::fs::read_to_string(&ready) {
+            let ids: Vec<i32> = text
+                .split_whitespace()
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            if ids.len() == 2 {
+                break (ids[0], ids[1]);
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    // Wait for the shell's exit without reaping it (ECHILD: the runner already reaped it).
+    loop {
+        // SAFETY: waitid writes into this zeroed siginfo; WNOWAIT leaves the child waitable.
+        let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                shell as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: si_pid is valid to read for a WEXITED report.
+        if (rc == 0 && unsafe { info.si_pid() } == shell)
+            || (rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "shell did not exit");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    cancel.send(true).unwrap();
+    let result = run.await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: signal 0 only checks that the pid exists.
+        let exists = unsafe { libc::kill(worker, 0) == 0 };
+        #[cfg(target_os = "linux")]
+        let zombie = std::fs::read_to_string(format!("/proc/{worker}/stat")).is_ok_and(|s| {
+            s.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        });
+        #[cfg(not(target_os = "linux"))]
+        let zombie = false;
+        if !exists || zombie {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // Never leave the worker behind, even when the fence is missing.
+            // SAFETY: kills the test's own sleep worker.
+            unsafe {
+                libc::kill(worker, libc::SIGKILL);
+            }
+            panic!("the worker survived the stop: {result:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+}
+/// A stop while \`git submodule update\` runs (no time limit, as v1) kills its process group: the
+/// preparation settles failed with Retry, carrying the checkout, which stays recorded and
+/// unlocked.
+#[tokio::test]
+#[cfg(unix)]
+async fn stop_during_submodule_update_kills_it_and_keeps_the_recorded_checkout() {
+    use super::prepare::{PrepareExtras, PrepareProgress, PrepareRequest, prepare_cancellable};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "submodule-stop");
+    std::fs::write(
+        root.join(".gitmodules"),
+        "[submodule \"dummy\"]\n\tpath = dummy\n\turl = dummy\n",
+    )
+    .unwrap();
+    sh(&root, &["add", ".gitmodules"]);
+    sh(&root, &["commit", "-q", "-m", "submodule config"]);
+    // A git whose submodule update proves it started (its pid, written atomically), then hangs.
+    let ready = dir.path().join("submodule-ready");
+    let wrapper = dir.path().join("git-wrapper");
+    let real_git = goat2_host_testkit::git().get_program().to_owned();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = submodule ] && [ \"$2\" = update ]; then\n  echo $$ > '{r}.tmp'; mv '{r}.tmp' '{r}'\n  exec sleep 300\nfi\nexec '{g}' \"$@\"\n",
+            r = ready.display(),
+            g = Path::new(&real_git).display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let branch = "submodule-stop";
+    let request = PrepareRequest {
+        project_title: "submodule-stop".into(),
+        project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": branch, "startFromOrigin": false
+        }))
+        .unwrap(),
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    };
+    let events = Mutex::new(Vec::new());
+    let progress = |event| {
+        events.lock().unwrap().push(event);
+        Ok(())
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let git = Git::new(&wrapper);
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    // Bounded wait for the fake update to prove it runs, before the deadline under test is armed.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut preparation => panic!("preparation ended before the submodule update: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(25)) => if ready.exists() { break; },
+            }
+        }
+    })
+    .await
+    .expect("the submodule update did not start");
+    let pid: i32 = std::fs::read_to_string(&ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    cancel.send_replace(true);
+    let settled = tokio::time::timeout(Duration::from_secs(10), &mut preparation).await;
+    let Ok(result) = settled else {
+        // Never leave the fake behind, even when the stop does not reach it.
+        // SAFETY: kills the test's own fake git.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        panic!("the stopped preparation did not settle while the submodule update ran");
+    };
+    let failure = result.unwrap_err();
+    assert!(failure.can_retry);
+    assert_eq!(failure.error, "Workspace preparation stopped.");
+    let checkout = *failure.created.expect("the created checkout is carried");
+    assert_eq!(checkout.branch, branch);
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+    );
+    // The fake update is gone (killed with its group; a zombie awaiting its reaper counts).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: signal 0 only checks that the pid exists.
+        let exists = unsafe { libc::kill(pid, 0) == 0 };
+        #[cfg(target_os = "linux")]
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        });
+        #[cfg(not(target_os = "linux"))]
+        let zombie = false;
+        if !exists || zombie {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // SAFETY: kills the test's own fake git.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+            panic!("the submodule update survived the stop");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let records = list_worktrees(&Git::default(), "t", &root).await.unwrap();
+    let record = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some(branch))
+        .expect("the checkout stays registered");
+    assert!(
+        record.locked.is_none(),
+        "the checkout is unlocked after the stop"
+    );
+    assert!(Path::new(&checkout.path).join("README.md").exists());
+}
+
 #[test]
 fn folder_names_follow_v1() {
     assert_eq!(folder_name_for("feature/login", false), "feature-login");
