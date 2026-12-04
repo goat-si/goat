@@ -953,12 +953,15 @@ impl Providers {
                 let usage_epoch = self.usage_epoch(&id);
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
                 // never probed (it would fall back to the shared home's credentials).
-                let (probe, usage_update, target, machine_skills) = if !i.enabled {
+                // `route`: the model route the probe read (None: turned off, not probed or no
+                // route), recorded only when this probe's result is applied below.
+                let (probe, usage_update, target, machine_skills, route) = if !i.enabled {
                     (
                         status_only(ServerProviderState::Disabled, "Turned off in settings."),
                         ProbeUsageUpdate::Unchanged,
                         None,
                         Vec::new(),
+                        None,
                     )
                 } else {
                     match self.target_of(i) {
@@ -966,23 +969,15 @@ impl Providers {
                             // First, so an ACP waiting_row lands as its sign-in is published.
                             let skills = host.host_skills(&i.driver, None).await;
                             let (probe, usage_update) = probe(factory, &target, options).await;
-                            // The model route the probe read: recorded now, checked in the
-                            // background (2 s at most), so it never holds the probe result back.
-                            if self.set_route(&id, factory.model_route(&target).as_deref()) {
-                                let checker = host.clone_host();
-                                let instance = id.clone();
-                                let task = tokio::spawn(async move {
-                                    checker.providers().check_route(&instance).await;
-                                });
-                                host.track(&task);
-                            }
-                            (probe, usage_update, Some(target), skills)
+                            let route = factory.model_route(&target);
+                            (probe, usage_update, Some(target), skills, route)
                         }
                         Err(why) => (
                             status_only(ServerProviderState::Error, &why),
                             ProbeUsageUpdate::Unchanged,
                             None,
                             Vec::new(),
+                            None,
                         ),
                     }
                 };
@@ -1030,6 +1025,17 @@ impl Providers {
                             self.clear_probe_usage(host, &id, usage_epoch);
                         }
                         ProbeUsageUpdate::Unchanged => {}
+                    }
+                    // The route this probe read, only with its result (a stale probe whose
+                    // result did not land must not move the route either); checked in the
+                    // background (2 s at most), so it never holds the published result back.
+                    if self.set_route(&id, route.as_deref()) {
+                        let checker = host.clone_host();
+                        let instance = id.clone();
+                        let task = tokio::spawn(async move {
+                            checker.providers().check_route(&instance).await;
+                        });
+                        host.track(&task);
                     }
                 }
                 self.publish(host);
