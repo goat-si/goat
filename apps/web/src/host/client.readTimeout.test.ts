@@ -127,7 +127,9 @@ describe("HostClient read-only timeouts and DF3 pending retention", () => {
       const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
       transport.open();
 
-      const writePromise = client.gitRunAction({ cwd: "/repo", action: "commit" });
+      // Git actions, worktree removal and thread deletion stay pending while connected (lateMutations.test.ts);
+      // other writes keep the 15s bound.
+      const writePromise = client.command({ type: "archive_thread", threadId: "t1", archived: true });
       const refsPromise = client.listRefs({ cwd: "/repo" });
 
       // At 15s: write times out with unknown_outcome ("it may still apply"), while listRefs (30s vcsTimeoutMs) keeps waiting.

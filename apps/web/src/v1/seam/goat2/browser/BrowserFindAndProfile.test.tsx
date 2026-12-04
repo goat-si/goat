@@ -3,6 +3,9 @@ import type { DesktopPreviewFindResult } from "@goat/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 if (!Element.prototype.scrollTo) Element.prototype.scrollTo = () => undefined;
@@ -405,18 +408,19 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     }
   });
 
-  async function mountRaceGuest(overrides: Record<string, unknown> = {}) {
+  async function mountRaceGuest(overrides: Record<string, unknown> = {}, guestRef = ref) {
     const now = Date.now();
-    const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
+    const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null }, [threadKey(THREAD, { nodeId: "peer" })]: { status: "running", machine: { nodeId: "peer", name: "Peer" }, activeRunId: "run" } } } };
     const client = { getSnapshot: () => snapshot,
       subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined,
       setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
-    openGoat2BrowserTab(ref, "warm-race", "https://example.test/");
-    useRightPanelStore.getState().openBrowser(ref, "warm-race");
-    const runtime = goat2RuntimeTabId(ref, "warm-race");
+    openGoat2BrowserTab(guestRef, "warm-race", "https://example.test/");
+    useRightPanelStore.getState().openBrowser(guestRef, "warm-race");
+    const runtime = goat2RuntimeTabId(guestRef, "warm-race");
     const row = document.createElement("div"); document.body.append(row);
     const root = createRoot(row);
     cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    if (guestRef !== ref) cleanups.push(() => { useRightPanelStore.getState().removeThread(guestRef); removeGoat2BrowserTabs(`${guestRef.environmentId}:${guestRef.threadId}`, ["warm-race"]); });
     await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
     let lease!: ReturnType<typeof acquireBrowserSurface>;
     await act(async () => { lease = acquireBrowserSurface(runtime); lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
@@ -439,6 +443,16 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     bridgeCalls.length = 0;
     return { guest, lease, runtime, row, state };
   }
+
+  it("does not hibernate a remote guest when its local id collision is idle", async () => {
+    vi.useFakeTimers();
+    cleanups.push(() => vi.useRealTimers());
+    const remoteRef = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD));
+    await mountRaceGuest({}, remoteRef);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(finishIdle).toBeUndefined();
+    expect(bridgeCalls.filter(([name]) => name === "reserveIdleTabClose")).toHaveLength(0);
+  });
 
   it("recreates a mounted guest when a finish becomes stale before completion", async () => {
     vi.useFakeTimers();

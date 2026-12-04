@@ -4,6 +4,7 @@ import { deriveThreadCached } from '../host/HostProvider.tsx'
 import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import type { ThreadCard, TurnItem } from '../host/wire.ts'
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
+import { isFailedStartHold } from '../host/cardSelectors.ts'
 import type { AgentEntry, AgentLifecycle, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 
 const isRemoteDelegatedChildOf = (card: ThreadCard, parentThreadId: string): boolean => {
@@ -92,6 +93,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const activeRunId = card.activeRunId
     const status = archived ? card.latestRunOutcome ?? detail?.status ?? 'unknown'
       : activeRunId ? 'running'
+      // A run whose engine could not start is a failed child, never one waiting on the person (failed-marks.md).
+      : isFailedStartHold(card) ? 'failed'
       : card.status === 'needs_you' ? 'unknown'
       : card.status === 'idle' ? card.latestRunOutcome ?? detail?.status ?? 'unknown' : card.status
     const remotePeerLabel = remote ? peerLabelOf(card) : null

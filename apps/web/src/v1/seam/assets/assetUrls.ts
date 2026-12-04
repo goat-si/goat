@@ -7,6 +7,8 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
 import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
@@ -101,8 +103,11 @@ function isSupportedResource(resource: AssetResource): boolean {
   );
 }
 
-function resolveResourceThreadId(resource: AssetResource, fallbackThreadId: string | null): string | null {
+function resolveResourceThreadId(resource: AssetResource, fallbackThreadId: string | null, environmentId: EnvironmentId): string | null {
   if ("threadId" in resource && typeof resource.threadId === "string" && resource.threadId.length > 0) {
+    if (threadKeyParts(resource.threadId)) return resource.threadId;
+    if (environmentId !== GOAT2_ENVIRONMENT_ID) return threadKey(resource.threadId, { nodeId: environmentId });
+    if (fallbackThreadId && threadKeyParts(fallbackThreadId)?.threadId === resource.threadId) return fallbackThreadId;
     return resource.threadId;
   }
   return fallbackThreadId;
@@ -176,7 +181,7 @@ export function useAssetUrlState(
   }, [client, open]);
 
   const supported = resource !== null && isSupportedResource(resource);
-  const threadId = resource ? resolveResourceThreadId(resource, timelineThreadId) : null;
+  const threadId = resource && environmentId !== null ? resolveResourceThreadId(resource, timelineThreadId, environmentId) : null;
   const cwd = resource ? resolveResourceCwd(resource, workspaceRootOverride, timelineCwd) : null;
   const key =
     environmentId !== null && resource !== null && supported
@@ -258,7 +263,7 @@ export function useAssetUrls(
           ? resourceCacheKey(
               environmentId,
               resource,
-              resolveResourceThreadId(resource, timelineThreadId),
+              resolveResourceThreadId(resource, timelineThreadId, environmentId),
               resolveResourceCwd(resource, null, timelineCwd),
             )
           : null,
@@ -285,7 +290,7 @@ export function useAssetUrls(
     void Promise.all(
       missing.map(async ({ key, resource }) => {
         const minted = await mintAssetResourceUrl(client, resource, {
-          threadId: resolveResourceThreadId(resource, timelineThreadId),
+          threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
           cwd: resolveResourceCwd(resource, null, timelineCwd),
         }).catch(() => null);
         if (cancelled || epoch !== cacheEpoch) return;
@@ -327,7 +332,7 @@ export function useAssetUrlRefresh(
     if (client.getSnapshot().connection !== "open") {
       return null;
     }
-    const threadId = resolveResourceThreadId(resource, timelineThreadId);
+    const threadId = resolveResourceThreadId(resource, timelineThreadId, environmentId);
     const cwd = resolveResourceCwd(resource, workspaceRootOverride, timelineCwd);
     const key = resourceCacheKey(environmentId, resource, threadId, cwd, revision);
     const epoch = cacheEpoch;

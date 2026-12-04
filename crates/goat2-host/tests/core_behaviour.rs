@@ -1055,6 +1055,7 @@ async fn codex_compact_steer_is_queued_until_the_active_turn_finishes() {
     let refused = t
         .host
         .command(ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "compact-promote".into(),
             thread_id: id.clone(),
@@ -1395,6 +1396,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     assert_eq!(turns(&t, &bot).len(), 1, "queue held after Stop");
     t.host
         .command(ClientFrame::ResumeQueue {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resume-1".into(),
             thread_id: bot.clone(),
@@ -1639,6 +1641,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
         .unwrap();
     let cmd = |frame| t.host.command(frame);
     cmd(ClientFrame::EditQueued {
+        machine: None,
         req_id: "1".into(),
         client_request_id: "e1".into(),
         thread_id: id.clone(),
@@ -1648,6 +1651,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
     .await
     .unwrap();
     cmd(ClientFrame::CancelQueued {
+        machine: None,
         req_id: "2".into(),
         client_request_id: "e2".into(),
         thread_id: id.clone(),
@@ -1656,6 +1660,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
     .await
     .unwrap();
     cmd(ClientFrame::ReorderQueued {
+        machine: None,
         req_id: "3".into(),
         client_request_id: "e3".into(),
         thread_id: id.clone(),
@@ -1674,6 +1679,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
         vec![(c.clone(), "c".to_owned()), (a.clone(), "a2".to_owned())]
     );
     let missing = cmd(ClientFrame::CancelQueued {
+        machine: None,
         req_id: "4".into(),
         client_request_id: "e4".into(),
         thread_id: id.clone(),
@@ -1683,6 +1689,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
     .unwrap_err();
     assert_eq!(missing.reason, "not_queued");
     cmd(ClientFrame::PromoteToSteer {
+        machine: None,
         req_id: "5".into(),
         client_request_id: "e5".into(),
         thread_id: id.clone(),
@@ -7013,6 +7020,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
     let promoted = t
         .host
         .command(ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "cq-1".into(),
             thread_id: id.clone(),
@@ -7032,6 +7040,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
     let edited = t
         .host
         .command(ClientFrame::EditQueued {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "cq-2".into(),
             thread_id: id.clone(),
@@ -7047,6 +7056,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
     // A cancel removes it for good: it never starts.
     t.host
         .command(ClientFrame::CancelQueued {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "cq-3".into(),
             thread_id: id.clone(),
@@ -7551,6 +7561,7 @@ async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
     eventually("the engine is starting", || t.fake.starts_in_flight() == 1).await;
     t.host
         .command(ClientFrame::CancelQueued {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "cancelled-start-cq".into(),
             thread_id: id.clone(),
@@ -8023,6 +8034,7 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
             let bot = main_bot(&t);
             t.host
                 .command(ClientFrame::ChangeThread {
+                    machine: None,
                     interaction_mode: None,
                     req_id: "r".into(),
                     client_request_id: "lower".into(),
@@ -8762,6 +8774,7 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
     // The key is still reserved with the take over's arguments: another command reusing it is a
     // conflict, in either order.
     let other = |key: &str| ClientFrame::UnsettleThread {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -8799,6 +8812,7 @@ async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
         let _ = t
             .host
             .command(ClientFrame::UnsettleThread {
+                machine: None,
                 req_id: "r".into(),
                 client_request_id: format!("fill-{n}"),
                 thread_id: id.clone(),
@@ -9936,6 +9950,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
     // The next run (after Resume) that completes is not marked, and the card follows it.
     t.host
         .command(ClientFrame::ResumeQueue {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "sb-resume".into(),
             thread_id: bot.clone(),
@@ -10412,6 +10427,7 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
     // Explicit ResumeQueue releases the persisted hold and runs the queued message.
     t.host
         .command(ClientFrame::ResumeQueue {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "held-resume".into(),
             thread_id: id.clone(),

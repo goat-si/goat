@@ -1,9 +1,39 @@
 // WeakMap-indexed selectors over HostState.cards / bots (keeps repeated reads O(1) at 30-machine / 1,000+ thread scale).
 import type { BotProfile, ThreadCard } from "./wire.ts";
 import type { HostState } from "./store.ts";
+import { collectKnownRemoteNodeIds, resolveLauncherOwnerKey, threadKey } from "./threadIdentity.ts";
 
 /** The thread's workspace preparation failed: no run exists and waiting input starts none until retry. */
 export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | undefined): boolean => card?.workspace?.preparation === "failed";
+
+/** The summary only host actor.rs start_failed_hold writes (pinned by failedMarks.test.tsx against the Rust source). */
+export const FAILED_START_SUMMARY = "The engine could not start. Retry or drop?";
+
+/**
+ * A run whose engine could not start (host actor.rs start_failed_hold): the host opens a resend hold next to that run's
+ * failed run.finished, so the card says needs_you. It is a failed run (GOAT 1 marks it failed, threadListPriority.ts:35-63),
+ * never a question: the sidebar, Lineage and the needs-you count read it as failed, while the thread keeps its Retry /
+ * Drop banner. An unconfirmed send (resend after an unknown outcome, O-2) or any other open ask stays a needs-you item.
+ * Only the summary tells the two apart on a card: an unconfirmed steer's resend can sit next to a run that later failed.
+ */
+export function isFailedStartHold(
+  card: {
+    readonly needsYou?: { readonly kind: string; readonly summary?: string } | null | undefined;
+    readonly latestRunOutcome?: string | null | undefined;
+    readonly activeRunId?: string | null | undefined;
+    readonly openAsks?: number | null | undefined;
+    readonly openResends?: number | null | undefined;
+  } | null | undefined,
+): boolean {
+  return (
+    card?.needsYou?.kind === "resend" &&
+    card.needsYou.summary === FAILED_START_SUMMARY &&
+    card.latestRunOutcome === "failed" &&
+    !card.activeRunId &&
+    (card.openAsks ?? 0) === 0 &&
+    (card.openResends ?? 1) <= 1
+  );
+}
 
 export type BotTaskBucket = "needs_you" | "failed" | "running" | "done";
 
@@ -15,7 +45,8 @@ const BOT_TASK_BUCKET_RANK: Readonly<Record<BotTaskBucket, number>> = {
 };
 
 /** Classify a worker card into its Bot Home Tasks priority bucket. */
-export function botTaskBucket(card: Pick<ThreadCard, "status" | "workspace">): BotTaskBucket {
+export function botTaskBucket(card: Pick<ThreadCard, "status" | "workspace"> & Partial<Pick<ThreadCard, "needsYou" | "latestRunOutcome" | "activeRunId" | "openAsks" | "openResends">>): BotTaskBucket {
+  if (isFailedStartHold(card)) return "failed";
   if (card.status === "needs_you") return "needs_you";
   if (card.status === "failed" || preparationFailed(card)) return "failed";
   if (card.status === "running" || card.status === "queued") return "running";
@@ -66,12 +97,13 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
   if (index) return index;
   const cardsByBot = new Map<string, ThreadCard>();
   const workersByParent = new Map<string, ThreadCard[]>();
-  const addWorker = (ownerId: string, card: ThreadCard) => {
-    if (!ownerId || ownerId === card.id) return;
-    let list = workersByParent.get(ownerId);
+  const knownRemoteNodes = collectKnownRemoteNodeIds(cards);
+  const addWorker = (ownerKey: string, card: ThreadCard) => {
+    if (!ownerKey || ownerKey === threadKey(card.id, card.machine)) return;
+    let list = workersByParent.get(ownerKey);
     if (!list) {
       list = [];
-      workersByParent.set(ownerId, list);
+      workersByParent.set(ownerKey, list);
     }
     list.push(card);
   };
@@ -81,9 +113,11 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
     if (c.kind === "bot" && c.botId) cardsByBot.set(c.botId, c);
     if (!c.archivedAt) {
       const parentId = c.parent?.threadId ?? null;
-      const launchedById = c.launchedBy?.threadId ?? null;
-      if (parentId) addWorker(parentId, c);
-      if (launchedById && launchedById !== parentId) addWorker(launchedById, c);
+      const launchedBy = c.launchedBy ?? null;
+      if (parentId) addWorker(threadKey(parentId, c.machine), c);
+      if (launchedBy?.threadId && launchedBy.threadId !== parentId) {
+        addWorker(resolveLauncherOwnerKey(c, launchedBy, cards, knownRemoteNodes), c);
+      }
     }
   }
   index = {

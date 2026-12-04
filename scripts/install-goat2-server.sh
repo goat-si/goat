@@ -4,7 +4,7 @@
 set -eu
 fail() { printf 'goat2 install: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*" >&2; }
-archive= binary= sha= join=; base=${GOAT2_RELEASE_BASE_URL:-}; version=latest
+archive='' binary='' sha='' join=''; base=${GOAT2_RELEASE_BASE_URL:-}; version=''
 # Every piece a Linux server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host finds
 # each one beside itself, so the whole archive folder becomes the version folder: the helpers run SDK engines (engine),
@@ -12,21 +12,29 @@ archive= binary= sha= join=; base=${GOAT2_RELEASE_BASE_URL:-}; version=latest
 linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
+# Seconds a started host gets to answer goat2-host status; a reused keepalive adds its check interval.
+start_timeout=60; keepalive_interval=30
 while [ "$#" -gt 0 ]; do
  case $1 in
-  --archive|--binary|--sha256|--base-url|--version|--repo|--channel|--data-dir|--prefix|--join)
+  --archive|--binary|--sha256|--base-url|--version|--repo|--channel|--data-dir|--prefix|--join|--start-timeout)
    [ "$#" -ge 2 ] || fail "$1 needs a value"
    case $1 in
     --archive) archive=$2;; --binary) binary=$2;; --sha256) sha=$2;; --base-url) base=$2;;
     --version) version=$2;; --repo) repo=$2;; --channel) channel=$2;;
-    --data-dir) data=$2;; --prefix) prefix=$2;; --join) join=$2;;
+    --data-dir) data=$2;; --prefix) prefix=$2;; --join) join=$2;; --start-timeout) start_timeout=$2;;
    esac; shift 2;;
   --no-service) service=0; shift;; --enable-service-preview) preview=1; shift;; --allow-unverified) unverified=1; shift;; --yes) shift;;
-  --help|-h) say 'Options: [--archive FILE | --binary FILE | --base-url URL]; --repo OWNER/REPO; --channel stable|nightly; --sha256 HEX; --allow-unverified (binary only); --version V; --data-dir DIR; --prefix DIR; --no-service; --enable-service-preview; --join CODE; --yes'; exit 0;;
+  --help|-h) say 'Options: [--archive FILE | --binary FILE | --base-url URL]; --repo OWNER/REPO; --channel stable|nightly; --sha256 HEX; --allow-unverified (binary only); --version V (default: the release for downloads, runtime-manifest.json for --archive, goat2-host version for --binary); --data-dir DIR; --prefix DIR; --no-service; --enable-service-preview; --start-timeout SECONDS (default 60); --join CODE; --yes'; exit 0;;
   *) fail "unknown option $1";;
  esac
 done
 [ -z "$archive" ] || [ -z "$binary" ] || fail 'choose either --archive or --binary'
+case $start_timeout in ''|*[!0-9]*) fail "invalid --start-timeout '$start_timeout' (expected 1-3600 seconds)";; esac
+if [ "$start_timeout" -lt 1 ] || [ "$start_timeout" -gt 3600 ]; then fail "invalid --start-timeout '$start_timeout' (expected 1-3600 seconds)"; fi
+# A local file names its own version unless --version is given; downloads default to the latest release.
+local_file=0; [ -z "$archive$binary" ] || local_file=1
+[ "$local_file" = 1 ] || [ -n "$version" ] || version=latest
+[ "$local_file" = 0 ] || [ "$version" != latest ] || version=''
 case $channel in stable|nightly) ;; *) fail "invalid --channel '$channel' (expected stable or nightly)";; esac
 case $repo in
  ''|/*|*/|*/*/*|*..*|*[!A-Za-z0-9._/-]*) fail "invalid --repo '$repo' (expected owner/repo)";;
@@ -118,7 +126,20 @@ print(matched[0][0]); print(matched[0][1]); print(sums[0])' "$1" "$2"
   printf '%s\n' "$out"
  else fail 'python3 or jq is required to parse GitHub release JSON'; fi
 }
+# Print the "version" string of the JSON object on stdin (runtime-manifest.json or goat2-host version output).
+json_version() {
+ if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import json,sys
+try:
+ v=json.load(sys.stdin).get("version"); assert isinstance(v,str) and v
+except Exception: sys.exit(1)
+print(v)'
+ elif command -v jq >/dev/null 2>&1; then
+  jq -er 'if (.version|type)=="string" and .version!="" then .version else error("no version") end'
+ else return 1; fi
+}
 if [ -z "$archive$binary" ]; then
+ [ -n "$version" ] || version=latest
  if [ -n "$base" ]; then
   base=${base%/}
   if [ "$version" = latest ]; then
@@ -174,7 +195,7 @@ if [ -z "$archive$binary" ]; then
   archive=$work/$asset
  fi
 fi
-case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
+[ -z "$version" ] || case $version in .|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
 file=${archive:-$binary}; [ -f "$file" ] || fail "file not found: $file"
 sums=$(dirname "$file")/SHA256SUMS
 if [ -z "$sha" ] && [ -f "$sums" ]; then
@@ -182,7 +203,7 @@ if [ -z "$sha" ] && [ -f "$sums" ]; then
  [ -n "$sha" ] || fail "missing or duplicate checksum for $(basename "$file")"
 fi
 if [ -z "$sha" ]; then
- [ -n "$binary" ] && [ "$unverified" = 1 ] || fail 'SHA256SUMS or --sha256 is required'
+ if [ -z "$binary" ] || [ "$unverified" != 1 ]; then fail 'SHA256SUMS or --sha256 is required'; fi
  say 'WARNING: installing an unverified binary.'
 else
  [ "$(printf '%s' "$sha" | wc -c | tr -d ' ')" -eq 64 ] || fail 'invalid SHA256'
@@ -197,7 +218,8 @@ if [ -n "$archive" ]; then
  tar -tvzf "$archive" > "$work/types" || fail 'invalid archive'
  if grep -q '^[^d-]' "$work/types"; then fail 'archive contains links or special files'; fi
  tar -xzf "$archive" -C "$work/files" || fail 'archive extraction failed'
- found=$(find "$work/files" -type f -name goat2-host); [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" -eq 1 ] && [ -n "$found" ] || fail 'archive must contain one goat2-host'
+ found=$(find "$work/files" -type f -name goat2-host)
+ if [ -z "$found" ] || [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" -ne 1 ]; then fail 'archive must contain one goat2-host'; fi
  root=$(dirname "$found")
  if [ "$os" = linux ]; then
   for piece in $linux_server_pieces; do
@@ -209,7 +231,23 @@ if [ -n "$archive" ]; then
  fi
  cp "$found" "$work/host"
 else cp "$binary" "$work/host"; fi
-chmod 755 "$work/host"; "$work/host" version >/dev/null 2>&1 || fail 'host binary does not run'
+chmod 755 "$work/host"; host_version=$("$work/host" version 2>/dev/null) || fail 'host binary does not run'
+if [ -z "$version" ]; then
+ # The release pipeline writes runtime-manifest.json next to the binaries (scripts/release/package-platform-release.ts);
+ # the self-updater names a version directory by the version the binary reports (crates/goat2-host/src/update.rs).
+ if [ -n "$archive" ]; then
+  manifest=$(find "$work/files" -type f -name runtime-manifest.json)
+  [ -n "$manifest" ] || fail 'archive has no runtime-manifest.json; pass --version'
+  [ "$(printf '%s\n' "$manifest" | wc -l | tr -d ' ')" -eq 1 ] || fail 'archive has more than one runtime-manifest.json; pass --version'
+  version=$(json_version < "$manifest") || fail 'cannot read version from runtime-manifest.json (valid JSON and python3 or jq required); pass --version'
+  source_name=runtime-manifest.json
+ else
+  version=$(printf '%s\n' "$host_version" | json_version) || fail 'cannot read the version goat2-host reports (valid JSON and python3 or jq required); pass --version'
+  source_name='goat2-host version'
+ fi
+ case $version in .|..|latest|*[!A-Za-z0-9._+-]*) fail "invalid version in $source_name; pass --version";; esac
+ say "Version $version (from $source_name)."
+fi
 mkdir "$work/version"
 if [ -n "$archive" ]; then
  for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
@@ -227,8 +265,18 @@ if [ -n "$archive" ]; then
 else cp "$work/host" "$work/version/goat2-host"; chmod 755 "$work/version/goat2-host"; fi
 [ -f "$work/version/goat2" ] || ln -s goat2-host "$work/version/goat2"
 target=$prefix/versions/$version
-if [ -e "$target" ]; then
- [ -d "$target" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+# The staged folder takes the staging folder's unique name, so a copy nested by the race below is always this install's.
+stage_name=$(basename "$work"); mv "$work/version" "$work/$stage_name" || fail 'cannot install version'
+published=0
+if [ ! -e "$target" ] && [ ! -L "$target" ] && mv "$work/$stage_name" "$target" 2>/dev/null; then
+ # A concurrent install that published this version first turns the mv into a move inside it: take the copy back.
+ if [ -d "$target/$stage_name" ]; then mv "$target/$stage_name" "$work/version" || fail 'cannot install version'
+ else published=1; fi
+fi
+if [ "$published" = 0 ]; then
+ [ -d "$work/version" ] || mv "$work/$stage_name" "$work/version" || fail 'cannot install version'
+ [ -e "$target" ] || [ -L "$target" ] || fail 'cannot install version'
+ if [ ! -d "$target" ] || [ -L "$target" ]; then fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"; fi
  compare=goat2-host' goat2 goat2-acp-mcp-bridge goat2-screen-cell'
  [ -z "$archive" ] || [ "$os" != linux ] || compare=$linux_server_pieces
  # A Linux server archive is compared whole: a changed or missing file anywhere (helper node_modules included) means
@@ -240,36 +288,37 @@ if [ -e "$target" ]; then
   case $bin_name in
    */) [ -d "$target/$bin_name" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"; continue;;
   esac
+
   if [ -e "$work/version/$bin_name" ] || [ -L "$work/version/$bin_name" ]; then
-   [ -f "$target/$bin_name" ] && cmp -s "$work/version/$bin_name" "$target/$bin_name" || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+   if [ ! -f "$target/$bin_name" ] || ! cmp -s "$work/version/$bin_name" "$target/$bin_name"; then fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"; fi
   elif [ -e "$target/$bin_name" ] || [ -L "$target/$bin_name" ]; then
    fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
   fi
  done
-else mv "$work/version" "$target" || fail 'cannot install version'; fi
+fi
 # Resolve relative prefixes before linking from a different directory.
-target=$(CDPATH= cd "$target" && pwd -P)
+target=$(CDPATH='' cd "$target" && pwd -P)
 bin=$HOME/.local/bin; mkdir -p "$bin"
-versions=$(CDPATH= cd "$prefix/versions" && pwd -P)
+versions=$(CDPATH='' cd "$prefix/versions" && pwd -P)
 # Follow each link, resolving its parent physically. Broken and cyclic links fail closed.
 owned_launcher() (
  candidate=$1; hops=0
  while [ -L "$candidate" ]; do
   [ "$hops" -lt 40 ] || exit 1
-  parent=$(CDPATH= cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
+  parent=$(CDPATH='' cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
   link_target=$(readlink "$candidate") || exit 1
   case $link_target in /*) candidate=$link_target;; *) candidate=$parent/$link_target;; esac
   hops=$((hops + 1))
  done
  [ -f "$candidate" ] || exit 1
- parent=$(CDPATH= cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
+ parent=$(CDPATH='' cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
  case $parent/$(basename "$candidate") in "$versions"/*) exit 0;; *) exit 1;; esac
 )
 # Validate both slots before changing either, then check again immediately before switching.
 check_launcher() {
  path=$1
  if [ -e "$path" ] || [ -L "$path" ]; then
-  [ -L "$path" ] && owned_launcher "$path" || fail "another launcher is already at $path; it was left unchanged"
+  if [ ! -L "$path" ] || ! owned_launcher "$path"; then fail "another launcher is already at $path; it was left unchanged"; fi
  fi
 }
 for name in goat2-host goat2; do check_launcher "$bin/$name"; done
@@ -323,36 +372,66 @@ squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 start_keepalive() {
  for tool in setsid flock; do command -v "$tool" >/dev/null 2>&1 || fail "no systemd user manager and no $tool for the keepalive; start the host manually: $host serve --data-dir '$data'"; done
  keep=$prefix/keepalive.sh
- # One keepalive per prefix: a running one for another data folder is refused (it would keep its own folder).
- if [ -f "$keep" ] && ! flock -n "$prefix/keepalive.lock" true 2>/dev/null && ! grep -Fqx "data=$(squote "$data")" "$keep"; then
-  fail "a keepalive for another data folder already runs from $keep; stop it first: kill \$(cat '$prefix/keepalive.pid')"
- fi
- tmp=$(mktemp "$prefix/.keepalive.XXXXXXXX") || fail 'cannot stage keepalive'
- {
-  printf '%s\n' '#!/bin/sh' '# Written by install-goat2-server.sh: keeps goat2-host running where no systemd user manager exists.' 'set -u'
-  printf 'prefix=%s\ndata=%s\nhost=%s\n' "$(squote "$prefix")" "$(squote "$data")" "$(squote "$host")"
-  cat <<'KEEP'
+ stop_hint="kill \$(cat $(squote "$prefix/keepalive.pid"))"
+ # Installs into one prefix take turns from this check until the new keepalive holds keepalive.lock, so two installs
+ # for different data folders cannot both pass the check. Fd 8 is closed for every child: none may keep this lock.
+ exec 8>"$prefix/keepalive.install.lock" || fail "cannot open $prefix/keepalive.install.lock"
+ flock -w 30 8 || fail "another install into $prefix did not finish within 30 seconds; try again"
+ reused=0
+ if ! flock -n "$prefix/keepalive.lock" true 8>&- 2>/dev/null; then
+  # One keepalive per prefix. keepalive.sh describes the running one: it is written only under the install lock and
+  # only while no keepalive runs. A running one for another data folder is refused (it would keep its own folder).
+  [ -f "$keep" ] || fail "a keepalive already runs for $prefix but $keep is missing; stop it first: $stop_hint"
+  grep -Fqx "data=$(squote "$data")" "$keep" || fail "a keepalive for another data folder already runs from $keep; stop it first: $stop_hint"
+  reused=1
+ else
+  rm -f "$prefix/keepalive.pid"
+  tmp=$(mktemp "$prefix/.keepalive.XXXXXXXX") || fail 'cannot stage keepalive'
+  {
+   printf '%s\n' '#!/bin/sh' '# Written by install-goat2-server.sh: keeps goat2-host running where no systemd user manager exists.' 'set -u'
+   printf 'prefix=%s\ndata=%s\nhost=%s\ninterval=%s\n' "$(squote "$prefix")" "$(squote "$data")" "$(squote "$host")" "$keepalive_interval"
+   cat <<'KEEP'
+nap=''
+# kill $(cat keepalive.pid) also ends the pending sleep, so the lock is free at once.
+trap 'kill "$nap" 2>/dev/null; rm -f "$prefix/keepalive.pid"; exit 0' HUP INT TERM
 exec 9>"$prefix/keepalive.lock"
 flock -n 9 || exit 0
 echo $$ > "$prefix/keepalive.pid"
 while :; do
- if ! "$host" status --data-dir "$data" >/dev/null 2>&1; then
+ if ! "$host" status --data-dir "$data" >/dev/null 2>&1 9>&-; then
   echo "$(date -u +%FT%TZ) goat2-host not running; starting it" >> "$prefix/keepalive.log"
   setsid "$host" serve --data-dir "$data" >> "$prefix/host.log" 2>&1 < /dev/null 9>&- &
  fi
- sleep 30
+ sleep "$interval" 9>&- &
+ nap=$!
+ wait "$nap"
 done
 KEEP
- } > "$tmp" || { rm -f "$tmp"; fail 'cannot write keepalive'; }
- chmod 755 "$tmp" && mv -f "$tmp" "$keep" || { rm -f "$tmp"; fail 'cannot install keepalive'; }
- setsid "$keep" < /dev/null > /dev/null 2>&1 &
- # An already running keepalive looks again within its 30 s interval.
- deadline=$(($(date +%s) + 45))
+  } > "$tmp" || { rm -f "$tmp"; fail 'cannot write keepalive'; }
+  if ! chmod 755 "$tmp" || ! mv -f "$tmp" "$keep"; then rm -f "$tmp"; fail 'cannot install keepalive'; fi
+  setsid "$keep" < /dev/null > /dev/null 2>&1 8>&- &
+  # Hold the install lock until the new keepalive owns keepalive.lock and has written its pid.
+  deadline=$(($(date +%s) + 10))
+  until [ -s "$prefix/keepalive.pid" ] && ! flock -n "$prefix/keepalive.lock" true 8>&- 2>/dev/null; do
+   [ "$(date +%s)" -lt "$deadline" ] || fail "the keepalive did not start within 10 seconds ($keep)"
+   sleep 1
+  done
+ fi
+ exec 8>&-
+ # A new keepalive checks at once; a running one looks again within its interval. Either way the host then has
+ # --start-timeout seconds to answer.
+ budget=$start_timeout; why="--start-timeout $start_timeout"
+ if [ "$reused" = 1 ]; then
+  budget=$((start_timeout + keepalive_interval)); why="the running keepalive's $keepalive_interval s interval plus --start-timeout $start_timeout"
+  say "A keepalive already runs for this data folder; it keeps the host it started (to run $version now: goat2-host stop --data-dir $(squote "$data"); the keepalive starts it again)."
+ fi
+ deadline=$(($(date +%s) + budget))
  until "$host" status --data-dir "$data" >/dev/null 2>&1; do
-  [ "$(date +%s)" -lt "$deadline" ] || fail "keepalive started but no host answered within 45 seconds; see $prefix/host.log"
+  [ "$(date +%s)" -lt "$deadline" ] || fail "the keepalive runs but no host answered within $budget seconds ($why); see $prefix/host.log, or pass a larger --start-timeout"
   sleep 1
  done
- say "No systemd user manager here; $keep keeps the host running (stop it: kill \$(cat '$prefix/keepalive.pid'))."
+ say "No systemd user manager here; $keep keeps the host running (stop it: $stop_hint)."
+ say "Nothing starts the keepalive again after a reboot or VM rebuild: run setsid $(squote "$keep") </dev/null >/dev/null 2>&1 & (or this installer again); see docs/RELEASE.md."
 }
 if [ "$service" = 1 ] && [ "$os" = linux ] && user_manager_unavailable; then
  start_keepalive
@@ -369,7 +448,7 @@ elif [ "$service" = 1 ]; then
   else
    code=0; service_install --data-dir "$data" || code=$?
    if [ "$code" -eq 0 ]; then
-    deadline=$(($(date +%s) + 20)); confirmed=0
+    deadline=$(($(date +%s) + start_timeout)); confirmed=0
     while :; do
      status_code=0; status=$(service_call status --data-dir "$data" 2>/dev/null) || status_code=$?
      if [ "$status_code" -eq 0 ]; then
@@ -379,7 +458,7 @@ elif [ "$service" = 1 ]; then
      [ "$(date +%s)" -lt "$deadline" ] || break
      sleep 1
     done
-    [ "$confirmed" = 1 ] || fail 'service did not report a running service-owned host within 20 seconds; check goat2-host service status'
+    [ "$confirmed" = 1 ] || fail "service did not report a running service-owned host within $start_timeout seconds (--start-timeout); check goat2-host service status"
     say 'Service status confirms a running service-owned host.'
    fi
   fi

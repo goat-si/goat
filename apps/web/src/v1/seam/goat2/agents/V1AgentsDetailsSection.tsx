@@ -9,18 +9,19 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
-import { threadKey } from "../../../../host/threadIdentity.ts";
+import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
 import { agentName as agentTitleName } from "../../../../agents/agentTitle";
-import { compareAgents } from "../../../../agents/select";
 import type { AgentEntry } from "../../../../agents/model";
+import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
 import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import { SectionHeaderStatus } from "../../../components/ui/collapsible-section-header";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -42,6 +43,33 @@ import { cn } from "../../../lib/utils";
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
 
+// Owner 2026-12-04 (docs/parity/failed-marks.md): failed rows sink to the bottom and the "N failed" counts name only
+// failures the person has not read. GOAT 1 orders lineage newest first with no status rank (threadRelationships.ts:230-255)
+// and keeps running agents in their own list above Previous agents (ThreadRelationshipsControl.tsx:478-505).
+function previousAgentRank(agent: AgentEntry): number {
+  if (agent.needsYou) return 0;
+  return agent.lifecycle === "failed" ? 2 : 1;
+}
+
+/** Previous agents: needs you, then done and stopped, then failed; newest first within each. */
+function comparePreviousAgents(a: AgentEntry, b: AgentEntry): number {
+  const rank = previousAgentRank(a) - previousAgentRank(b);
+  if (rank !== 0) return rank;
+  const time = (b.updatedAt ?? -Infinity) - (a.updatedAt ?? -Infinity);
+  if (time) return time;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+/** Running agents: needs you first, then running before queued, oldest start first (as the Agents list). */
+function compareActiveAgents(a: AgentEntry, b: AgentEntry): number {
+  const rank = (agent: AgentEntry) => (agent.needsYou ? 0 : agent.lifecycle === "running" ? 1 : 2);
+  const diff = rank(a) - rank(b);
+  if (diff !== 0) return diff;
+  const time = (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity);
+  if (time) return time;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
 /** Defensive shape for ThreadCard.launchedBy (added by a sibling lane without requiring a contract bump here). */
 interface CardLaunchedBy {
   readonly threadId: string;
@@ -49,6 +77,7 @@ interface CardLaunchedBy {
   readonly threadTitle?: string | null | undefined;
   readonly kind?: string | null | undefined;
   readonly via?: string | null | undefined;
+  readonly environmentId?: string | null | undefined;
   readonly environmentLabel?: string | null | undefined;
 }
 
@@ -61,6 +90,8 @@ interface LaunchedRow {
   readonly title: string;
   readonly status: string;
   readonly updatedAt: string;
+  /** The person has not read this thread (host card.unread): a failure still counts in the header. */
+  readonly unread: boolean;
 }
 
 function readRawLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
@@ -83,10 +114,8 @@ function readDelegatedFrom(card: ThreadCard): CardLaunchedBy | null {
   return raw;
 }
 
-function isRemoteDelegatedChildOf(candidate: ThreadCard, parentThreadId: string): boolean {
-  if (!candidate.machine && candidate.id === parentThreadId) return false;
-  const delegatedFrom = readDelegatedFrom(candidate);
-  return delegatedFrom !== null && delegatedFrom.threadId === parentThreadId;
+function isChildOfCard(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): boolean {
+  return matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "direct_or_delegated" });
 }
 
 function peerLabelOf(card: ThreadCard): string | null {
@@ -98,20 +127,15 @@ function peerLabelOf(card: ThreadCard): string | null {
 
 // GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
 // thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
-function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string): boolean {
-  if (candidate.id === parentThreadId || candidate.archivedAt !== null || candidate.parent !== null) return false;
-  const launchedBy = readLaunchedBy(candidate);
-  if (launchedBy === null) return false;
-  return (
-    launchedBy.threadId === parentThreadId &&
-    (launchedBy.kind === undefined || launchedBy.kind === null || launchedBy.kind === "launch")
-  );
+function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): boolean {
+  return candidate.archivedAt === null && matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "launched_non_delegated" });
 }
 
 function cardLineageStatus(card: ThreadCard): string {
   if (card.fenced !== undefined && card.fenced !== null) return "failed";
   if (card.workspace?.preparation === "failed") return "failed";
   if (card.status === "failed") return "failed";
+  if (isFailedStartHold(card)) return "failed";
   if (card.status === "needs_you" || card.needsYou !== null) return "waiting";
   if (card.activeRunId || card.status === "running") return "running";
   if (card.status === "queued") return "queued";
@@ -154,7 +178,7 @@ function StatusBadgedIcon({
   readonly icon: typeof RocketIcon;
   readonly status: string | null;
 }) {
-  return (
+  const badge = (
     <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
       <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
       {status !== null ? (
@@ -168,6 +192,14 @@ function StatusBadgedIcon({
         />
       ) : null}
     </span>
+  );
+  if (status === null) return badge;
+  // The status dot names itself on hover (owner 2026-12-04: every colored mark says what it is).
+  return (
+    <Tooltip>
+      <TooltipTrigger delay={200} render={badge} />
+      <TooltipPopup side="top">{lineageStatusLabel(status)}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -192,8 +224,9 @@ function launchedRowPriority(status: string): number {
   if (status === "waiting") return 0;
   if (status === "running") return 1;
   if (status === "queued") return 2;
-  if (status === "failed") return 3;
-  return 4;
+  // Failed launched threads sink to the bottom (owner 2026-12-04).
+  if (status === "failed") return 4;
+  return 3;
 }
 
 function compareLaunchedRows(a: LaunchedRow, b: LaunchedRow): number {
@@ -223,7 +256,8 @@ function LaunchedThreadGroup({
   if (rows.length === 0) return null;
   const waitingCount = rows.filter((row) => row.status === "waiting").length;
   const runningCount = rows.filter((row) => row.status === "running" || row.status === "queued").length;
-  const failedCount = rows.filter((row) => row.status === "failed").length;
+  // Only failures not read yet: once read they stay listed (at the bottom, labelled Failed) without a red count.
+  const failedCount = rows.filter((row) => row.status === "failed" && row.unread).length;
   const doneCount = rows.filter((row) => row.status === "completed").length;
   const summaryDotStatus =
     waitingCount > 0 ? "waiting" : runningCount > 0 ? "running" : failedCount > 0 ? "failed" : null;
@@ -365,15 +399,18 @@ function agentLineageStatus(agent: AgentEntry): string {
 function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {
   const archived = child.archivedAt !== null;
   const activeRunId = child.activeRunId ?? null;
+  const failedStart = !archived && isFailedStartHold(child);
   const status = archived
     ? child.latestRunOutcome ?? "unknown"
     : activeRunId
       ? "running"
-      : child.status === "needs_you"
-        ? "unknown"
-        : child.status === "idle"
-          ? child.latestRunOutcome ?? "unknown"
-          : child.status;
+      : failedStart
+        ? "failed"
+        : child.status === "needs_you"
+          ? "unknown"
+          : child.status === "idle"
+            ? child.latestRunOutcome ?? "unknown"
+            : child.status;
   let lifecycle: AgentEntry["lifecycle"];
   switch (status) {
     case "queued":
@@ -419,7 +456,7 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
     model: child.engine.modelSelection.model,
     effort: null,
     lifecycle,
-    needsYou: !archived && (child.needsYou !== null || child.status === "needs_you"),
+    needsYou: !archived && !failedStart && (child.needsYou !== null || child.status === "needs_you"),
     createdAt: null,
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
     summary: child.latestAnswerExcerpt || null,
@@ -597,49 +634,63 @@ export function V1AgentsDetailsSection({
   }
 
   const launchedRows: LaunchedRow[] = Object.values(cards)
-    .filter((candidate) => isLaunchedThreadOf(candidate, threadId))
+    .filter((candidate) => isLaunchedThreadOf(candidate, threadId, card, cards))
     .map((candidate) => ({
       threadId: threadKey(candidate.id, candidate.machine),
       title: candidate.title || candidate.id,
       status: cardLineageStatus(candidate),
       updatedAt: candidate.updatedAt,
+      unread: candidate.unread === true,
     }))
     .sort(compareLaunchedRows);
 
   const launchedIds = new Set(launchedRows.map((row) => row.threadId));
 
   const subagentEntries: AgentEntry[] = client
-    ? projection.entries.filter(
-        (entry) => !(entry.childThreadId !== null && launchedIds.has(entry.childThreadId)),
-      )
+    ? projection.entries.filter((entry) => {
+        const key = entry.viewThreadId ?? entry.childThreadId;
+        return !(key !== null && launchedIds.has(key));
+      })
     : [];
-  const projectedChildIds = new Set(subagentEntries.map((entry) => entry.childThreadId));
+  const projectedChildIds = new Set(
+    subagentEntries.map((entry) => entry.viewThreadId ?? entry.childThreadId).filter(Boolean),
+  );
   for (const child of Object.values(cards)) {
+    const childKey = threadKey(child.id, child.machine);
     if (
-      (child.parent?.threadId === threadId || isRemoteDelegatedChildOf(child, threadId)) &&
-      !launchedIds.has(child.id) && !projectedChildIds.has(child.id)
+      isChildOfCard(child, threadId, card, cards) &&
+      !launchedIds.has(childKey) &&
+      !projectedChildIds.has(childKey)
     ) {
       subagentEntries.push(cardToFallbackAgentEntry(child, threadId));
-      projectedChildIds.add(child.id);
+      projectedChildIds.add(childKey);
     }
   }
 
   const activeAgents = subagentEntries
     .filter((entry) => entry.lifecycle === "running" || entry.lifecycle === "queued")
-    .sort(compareAgents);
+    .sort(compareActiveAgents);
   const previousAgents = subagentEntries
     .filter((entry) => entry.lifecycle !== "running" && entry.lifecycle !== "queued")
-    .sort(compareAgents);
+    .sort(comparePreviousAgents);
 
   const runningCount = activeAgents.filter((entry) => entry.lifecycle === "running").length;
   const previousCount = previousAgents.length;
-  const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed").length;
+  // A failure the person has read no longer shouts: an agent with its own thread follows that thread's read state, one
+  // without (a native subagent) follows this thread's.
+  const failureUnread = (entry: AgentEntry) => {
+    const own = (entry.viewThreadId ? cards[entry.viewThreadId] : undefined) ?? (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined);
+    return (own ?? card).unread === true;
+  };
+  const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed" && failureUnread(entry)).length;
   const needsYouCount = previousAgents.filter((entry) => entry.needsYou).length;
 
   const parentRef = card.parent;
-  const parentCard = parentRef ? cards[parentRef.threadId] : undefined;
+  const parentCardKey = parentRef ? threadKey(parentRef.threadId, card.machine) : null;
+  const parentCard = parentCardKey ? cards[parentCardKey] : undefined;
   const delegatedFrom = readDelegatedFrom(card);
-  const delegatedFromCard = delegatedFrom ? cards[delegatedFrom.threadId] : undefined;
+  const delegatedFromKey = delegatedFrom ? resolveLauncherOwnerKey(card, delegatedFrom, cards) : null;
+  const delegatedFromCard = delegatedFromKey ? cards[delegatedFromKey] : undefined;
   const delegatedFromTitle =
     delegatedFromCard?.title ??
     delegatedFrom?.title ??
@@ -647,8 +698,9 @@ export function V1AgentsDetailsSection({
     delegatedFrom?.threadId ??
     "";
   const launchedBy = readLaunchedBy(card);
-  const showLaunchedBy = launchedBy !== null && launchedBy.threadId !== parentRef?.threadId;
-  const launcherCard = launchedBy ? cards[launchedBy.threadId] : undefined;
+  const launchedByKey = launchedBy ? resolveLauncherOwnerKey(card, launchedBy, cards) : null;
+  const showLaunchedBy = launchedByKey !== null && launchedByKey !== parentCardKey;
+  const launcherCard = launchedByKey ? cards[launchedByKey] : undefined;
   const launcherTitle =
     launcherCard?.title ?? launchedBy?.title ?? launchedBy?.threadTitle ?? launchedBy?.threadId ?? "";
   const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : RocketIcon;
@@ -701,7 +753,7 @@ export function V1AgentsDetailsSection({
               disabled={!delegatedFromCard}
               title={!delegatedFromCard ? "This related thread is unavailable" : undefined}
               aria-label={`${webT("agents.delegatedFromAria", { title: delegatedFromTitle })}${!delegatedFromCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(delegatedFrom.threadId)}
+              onClick={() => delegatedFromCard && openThreadAndClose(threadKey(delegatedFromCard.id, delegatedFromCard.machine))}
             >
               <StatusBadgedIcon
                 icon={CornerLeftUpIcon}
@@ -738,7 +790,7 @@ export function V1AgentsDetailsSection({
               disabled={!launcherCard}
               title={!launcherCard ? "This related thread is unavailable" : undefined}
               aria-label={`${launcherLabel}: ${launcherTitle}${!launcherCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(launchedBy.threadId)}
+              onClick={() => launcherCard && openThreadAndClose(threadKey(launcherCard.id, launcherCard.machine))}
             >
               <LauncherIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
               <span className="min-w-0 flex-1 text-left">
@@ -771,7 +823,7 @@ export function V1AgentsDetailsSection({
               disabled={!parentCard}
               title={!parentCard ? "This related thread is unavailable" : undefined}
               aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}${!parentCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(parentRef.threadId)}
+              onClick={() => parentCardKey && openThreadAndClose(parentCardKey)}
             >
               <StatusBadgedIcon
                 icon={CornerLeftUpIcon}

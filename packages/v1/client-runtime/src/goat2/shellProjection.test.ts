@@ -75,7 +75,7 @@ describe("GOAT 2 shell projection", () => {
     cards.push(card("missing", { status: "needs_you", needsYou: { kind: "question", summary: "ask" } }), card("fenced", { status: "running", activeRunId: "run", fenced: { at, reason: "write_failed" } as NonNullable<ThreadCard["fenced"]> }), card("future", { status: "future" as ThreadCard["status"] }));
     const snap = projectShellSnapshot(cards, [], "host", kinds.map(decision));
     valid(snap);
-    expect(snap.threads.slice(0, 5).map((t) => t.pendingRuntimeRequest?.kind)).toEqual(["permission", "user_input", "auth_refresh", undefined, "user_input"]);
+    expect(snap.threads.slice(0, 5).map((t) => t.pendingRuntimeRequest?.kind)).toEqual(["permission", "user_input", "auth_refresh", "user_input", "user_input"]);
     expect(snap.threads[0]?.pendingRuntimeRequest?.id).toBe("request");
     expect(iso(snap.threads[0]?.pendingRuntimeRequest?.createdAt)).toBe("2026-11-01T00:00:00.000Z");
     expect(snap.threads[5]?.pendingRuntimeRequest).toBeNull();

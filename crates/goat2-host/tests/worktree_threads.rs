@@ -268,6 +268,7 @@ async fn skip_setup_requires_the_latest_refusal_run() {
     .await;
     let a = refusals()[0].clone();
     let retry = |key: &str, skip, run| ClientFrame::RetryThread {
+        machine: None,
         req_id: key.into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -612,6 +613,7 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     std::fs::rename(&away, &remote).unwrap();
     t.host
         .command(ClientFrame::RetryThread {
+            machine: None,
             skip_setup: None,
             expected_run_id: None,
             req_id: "r-retry".into(),
@@ -636,6 +638,7 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     let refused = t
         .host
         .command(ClientFrame::RetryThread {
+            machine: None,
             skip_setup: None,
             expected_run_id: None,
             req_id: "r-retry2".into(),
@@ -877,6 +880,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
     );
     t.host
         .command(ClientFrame::ResumeQueue {
+            machine: None,
             req_id: "r-resume".into(),
             client_request_id: "resume".into(),
             thread_id: child.clone(),
@@ -949,6 +953,7 @@ async fn retry_after_a_failed_setup_continues_in_the_same_worktree() {
     for (n, id) in [&generated, &named].into_iter().enumerate() {
         t.host
             .command(ClientFrame::RetryThread {
+                machine: None,
                 skip_setup: None,
                 expected_run_id: None,
                 req_id: format!("r-retry-{n}"),
@@ -1054,6 +1059,7 @@ async fn retry_after_a_restart_prepares_with_the_options_the_launch_asked_for() 
     tokio::time::timeout(
         Duration::from_secs(30),
         t.host.command(ClientFrame::RetryThread {
+            machine: None,
             skip_setup: None,
             expected_run_id: None,
             req_id: "r-retry".into(),
@@ -1655,6 +1661,7 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
     std::fs::write(&file, "not json").unwrap();
     t.host
         .command(ClientFrame::RetryThread {
+            machine: None,
             skip_setup: None,
             expected_run_id: None,
             req_id: "r-retry".into(),
@@ -1913,6 +1920,7 @@ async fn create_cache_write_failure_preserves_saved_launch_across_host_restart()
     restarted
         .host
         .command(ClientFrame::RetryThread {
+            machine: None,
             req_id: "r-retry-cache-fail".into(),
             client_request_id: "retry-cache-fail".into(),
             thread_id: id.clone(),

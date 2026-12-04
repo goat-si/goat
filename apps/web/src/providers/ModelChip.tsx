@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
+import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "../v1/packages/client-runtime/src/modelShortName.ts";
 import { effortStepFraction, findReasoningDescriptor, modelSelectionsEqual, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
 import { useProviderCall, useProviderEntries } from "./context.tsx";
@@ -90,21 +91,21 @@ function useQueuedModelChange(
   return { change, error, selection: pending ?? current ?? null, applying };
 }
 
-/** change_thread on a thread (null when there is no thread to change). */
-export function useThreadModelChange(threadId: string | null, current?: Selection) {
+/** change_thread on a thread (null when none); on another machine a lost answer is retried with the same key. */
+export function useThreadModelChange(threadId: string | null, current?: Selection, machine?: { readonly nodeId: string; readonly name: string }) {
   const client = useClient();
   return useQueuedModelChange(
     threadId,
     current,
-    threadId === null ? null : (selection) => client.command({
+    threadId === null ? null : (selection) => commandKeepingUncertainKey(client, {
       type: "change_thread",
-      threadId,
+      threadId, ...(machine ? { machine } : {}),
       modelSelection: {
         instanceId: selection.instanceId,
         model: selection.model,
         ...(selection.options?.length ? { options: selection.options } : {}),
       },
-    }),
+    }, machine !== undefined),
   );
 }
 
