@@ -10,6 +10,8 @@
 //! transcript does not expect at that point is answered with an account without limits, the answer
 //! a Codex without rate limits gives, so recordings made before GOAT sent it still replay. A
 //! transcript that records the read matches it like any other frame.
+//! Likewise, an unrecorded first `thread/goal/get` after opening a thread gets method-not-found;
+//! recordings that test startup reconciliation explicitly label that expectation.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -34,6 +36,8 @@ fn main() {
     let mut stdout = std::io::stdout().lock();
     let mut ids: HashMap<String, Value> = HashMap::new();
     let mut pending: Vec<Value> = Vec::new();
+    let mut opened = false;
+    let mut startup_goal_read_seen = false;
 
     for (index, entry) in transcript.entries.iter().enumerate() {
         match entry {
@@ -66,6 +70,16 @@ fn main() {
                             &format!("entry {index}: outbound line is not JSON: {e}: {line}"),
                         )
                     });
+                    if opened
+                        && !startup_goal_read_seen
+                        && actual.get("method").and_then(Value::as_str) == Some("thread/goal/get")
+                    {
+                        startup_goal_read_seen = true;
+                        if label.as_deref() != Some("startup-goal-read") {
+                            answer_unsupported_goal_read(&actual, &mut stdout);
+                            continue;
+                        }
+                    }
                     if frames_match(frame, &actual, &expected_rules).is_ok() {
                         break actual;
                     }
@@ -107,6 +121,12 @@ fn main() {
                         ),
                     );
                 };
+                if matches!(
+                    actual.get("method").and_then(Value::as_str),
+                    Some("thread/start" | "thread/resume")
+                ) {
+                    opened = true;
+                }
                 // Optional test handshake: publish only after this request was received and checked.
                 if let (Ok(method), Some(path)) = (
                     std::env::var("GOAT2_FAKE_CODEX_READY_METHOD"),
@@ -178,6 +198,22 @@ fn main() {
         match line {
             Ok(line) if line.trim().is_empty() => {}
             Ok(line) if answer_usage_read(&line, &mut stdout) => {}
+            Ok(line)
+                if opened
+                    && !startup_goal_read_seen
+                    && serde_json::from_str::<Value>(&line)
+                        .ok()
+                        .is_some_and(|frame| {
+                            if frame.get("method").and_then(Value::as_str)
+                                == Some("thread/goal/get")
+                            {
+                                startup_goal_read_seen = true;
+                                answer_unsupported_goal_read(&frame, &mut stdout);
+                                true
+                            } else {
+                                false
+                            }
+                        }) => {}
             Ok(line) => fail(
                 3,
                 &format!("unexpected outbound frame after the transcript ended: {line}"),
@@ -188,6 +224,20 @@ fn main() {
 }
 
 const USAGE_READ: &str = "account/rateLimits/read";
+
+fn answer_unsupported_goal_read(frame: &Value, stdout: &mut impl Write) {
+    let Some(id) = frame.get("id") else {
+        fail(3, "startup goal read has no id")
+    };
+    let answer =
+        serde_json::json!({"id": id, "error": {"code": -32601, "message": "Method not found"}});
+    if writeln!(stdout, "{answer}")
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        fail(5, "stdout closed");
+    }
+}
 
 /// Answers `line` when it is an account/rateLimits/read the transcript does not expect here.
 fn answer_usage_read(line: &str, stdout: &mut impl Write) -> bool {

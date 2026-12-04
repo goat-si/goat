@@ -523,6 +523,10 @@ pub struct RequestAnswer {
 /// Events from a running engine process, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
+    /// The provider's session-level goal changed, independently of any turn. None clears it.
+    GoalUpdated {
+        goal: Option<goat2_contracts::ProviderGoal>,
+    },
     /// Assistant text shorthand for ContentDelta with AssistantText. Never stored.
     TextDelta {
         turn_id: String,
@@ -1221,6 +1225,10 @@ impl ProbeOptions {
 /// work is idle, and reports a failed send as `TurnFinished` failed).
 #[async_trait]
 pub trait EngineSession: Send + Sync {
+    /// A goal event was durably recorded, already matched the card, or failed to record. A
+    /// driver may use the result to suppress only confirmed changes and retry a failed one.
+    /// The host must call this after handling each session-level GoalUpdated event.
+    fn goal_recorded(&self, _goal: Option<goat2_contracts::ProviderGoal>, _recorded: bool) {}
     /// Start a turn. `settings` carries the thread's current model and runtime mode, so a
     /// `change_thread` takes effect from the next run (Codex accepts both per turn).
     async fn start_turn(

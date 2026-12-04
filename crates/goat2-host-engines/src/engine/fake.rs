@@ -63,6 +63,11 @@ impl Default for FakeScript {
 /// A call the host made, for assertions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeCall {
+    GoalRecorded {
+        thread_id: ThreadId,
+        goal: Option<goat2_contracts::ProviderGoal>,
+        recorded: bool,
+    },
     Start {
         thread_id: ThreadId,
         resume: Option<String>,
@@ -1266,6 +1271,18 @@ fn ids(inputs: &[EngineInput]) -> Vec<String> {
 
 #[async_trait]
 impl EngineSession for FakeSession {
+    fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .calls
+            .push(FakeCall::GoalRecorded {
+                thread_id: self.thread_id.clone(),
+                goal,
+                recorded,
+            });
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

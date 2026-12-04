@@ -31,6 +31,7 @@ pub mod fleet_update;
 pub mod forge;
 pub mod gateway;
 pub mod git_sync;
+pub mod goal;
 pub mod handoff_request;
 pub mod host_status;
 pub mod ids;

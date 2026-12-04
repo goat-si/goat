@@ -54,6 +54,7 @@ pub fn codex_capabilities() -> ProviderCapabilities {
             "forkHonorsTargetCwd": true
         },
         "turns": {
+            "supportsNativeGoals": true,
             "exposesNativeTurnId": true,
             "emitsTurnStarted": true,
             "emitsTurnCompleted": true,

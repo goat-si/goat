@@ -4004,6 +4004,20 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 `crates/goat2-host-forge/src/forge/git_actions/text_generation.rs` also ports `packages/provider-core/src/server/textGenerationUtils.ts:52-76` @ `064e2b2814d`: generated subjects are truncated on grapheme boundaries before the 72 UTF-16-unit limit.
 
 `crates/goat2-host-forge/src/forge/git_actions/text_context.rs` ports GOAT 1 `apps/server/src/vcs/commitConflictMarkers.ts:17-117` and `GitVcsDriverCore.ts:1988-1993` @ `064e2b2814d`: verify unmerged files before staging all and preserve an empty staged diff when completing a merge.
+## Codex provider goals (`goat2_codex_goal_card`)
+
+| GOAT 2 path | GOAT 1 source at `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/card.rs`, `log.rs`; `crates/goat2-thread-store/src/fold.rs` | `packages/contracts/src/orchestrationV2.ts:931-985` | Goal shape ported to Rust; the additive `goal.updated` event and card fold are GOAT 2's log-backed projection. |
+| `crates/goat2-engine-codex/src/engine.rs`, `protocol/server.rs` | `apps/server/src/orchestration-v2/Adapters/CodexGoals.ts:30-49`, `CodexAdapterV2.ts:1304-1323,4106-4118` | Adapted status mapping, usage, deduplication and held set transitions. |
+| `crates/goat2-engine-codex/src/probe.rs`, `capabilities.rs` | `apps/server/src/provider/CodexProvider.ts:982-992`, `packages/contracts/src/providerCapabilityParts.ts:104` | Adapted goal command description; native-goal capability advertised after GOAT 2 wiring. |
+| `crates/goat2-host-core/src/core/actor.rs`, `packages/v1/client-runtime/src/goat2/{shellProjection,threadProjection,threadProjectionDetails}.ts`, `apps/web/src/v1/seam/goat2/composer/threadComposerBanners.ts` | `apps/server/src/orchestration-v2/ProjectionShellProvider.ts:30-34`, `packages/contracts/src/orchestrationV2.ts:931-985` | GOAT 2 boundary and replay adapters project the provider goal to existing banners. |
+
+Goal events use line version 3, and checkpoints and cached cards retaining a goal also use version 3. This extends the version-2 provider-handoff fence (`crates/goat2-contracts/src/log.rs` and `card.rs`): older hosts reject the cache and stop at the event or compacted checkpoint instead of writing over a goal they cannot fold. A clear event is also v3; after the goal is cleared, ordinary checkpoints and caches can use their prior versions. The header and earlier log lines are not migrated.
+
+Codex goal objectives are redacted before they are capped at 4,000 Unicode scalar values with an ellipsis, so a secret crossing the cutoff is not exposed and a JSON-escaped goal event stays within the log limit. The engine API's goal-recording acknowledgment is GOAT 2-specific: the host acknowledges a successful append or an already-matching card, and reports a failed append so a later identical provider update can be emitted again.
+
+GOAT 2 also clears a provider's goal in the same durable batch as a provider switch, and reconciles the goal after opening a Codex thread. The startup read extends the user-triggered `thread/goal/get` in v1 `CodexAdapterV2.ts:6758` @ `916b5ccc1b2`: it is bounded, ignores unsupported reads and yields to a newer goal notification.
 
 ## Failed marks in the sidebar and Lineage (lane goat2_failed_marks_sweep, 2026-12-04)
 

@@ -394,11 +394,14 @@ impl Replay {
         if m.is_empty() {
             return self.reply(frame);
         }
-        // The GOAT 2 Codex driver's open-time account/rateLimits/read and skills/extraRoots/set
-        // calls, which no v1 recording has: answered synthetically and not counted against the
-        // recording's outbound frames. A recording that has the call replays it as usual.
-        if matches!(m, "account/rateLimits/read" | "skills/extraRoots/set")
-            && !self.exchanges.iter().any(|e| method(&e.outbound) == m)
+        // The GOAT 2 Codex driver's open-time account/rateLimits/read, skills/extraRoots/set and
+        // thread/goal/get calls, which no v1 recording has: answered synthetically and not counted
+        // against the recording's outbound frames. A recording that has the call replays it as
+        // usual.
+        if matches!(
+            m,
+            "account/rateLimits/read" | "skills/extraRoots/set" | "thread/goal/get"
+        ) && !self.exchanges.iter().any(|e| method(&e.outbound) == m)
         {
             return self.synthesize(frame);
         }
@@ -549,6 +552,9 @@ impl Replay {
                 // (goat2-engine-codex usage.rs); v1 recordings predate it: an account without
                 // limits, so the driver sends nothing.
                 "account/rateLimits/read" => json!({"rateLimits":{"limitId":null,"limitName":null,"primary":null,"secondary":null}}),
+                // The driver reconciles the thread goal as a session opens (goat2-engine-codex);
+                // v1 recordings predate it: a thread without a goal.
+                "thread/goal/get" => json!({"goal":null}),
                 _ => json!({}),
             });
         self.write_report()?;
@@ -633,6 +639,27 @@ mod tests {
                 .iter()
                 .any(|m| m == "account/rateLimits/read")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    /// The GOAT 2 Codex driver reads the thread goal as a session opens; a v1 recording predates
+    /// it, so it is answered as a thread without a goal, not a mismatch.
+    #[test]
+    fn the_drivers_goal_read_at_open_is_not_a_mismatch() {
+        let (mut r, dir) = setup("simple_turn");
+        r.handle(&json!({"id":1,"method":"initialize","params":{}}))
+            .unwrap();
+        r.handle(&json!({"method":"initialized"})).unwrap();
+        r.handle(&json!({"id":2,"method":"thread/start","params":{"model":"gpt-6-luna"}}))
+            .unwrap();
+        let thread = r.thread().to_owned();
+        let read = r
+            .handle(&json!({"id":3,"method":"thread/goal/get","params":{"threadId":thread}}))
+            .unwrap();
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(read[0]["id"], 3);
+        assert!(read[0]["result"]["goal"].is_null(), "{read:?}");
+        assert!(r.report.mismatches.is_empty(), "{:?}", r.report.mismatches);
+        assert!(r.report.synthesized.iter().any(|m| m == "thread/goal/get"));
         fs::remove_dir_all(dir).unwrap();
     }
     /// The GOAT 2 Codex driver registers extra skill roots as a session opens; a v1 recording

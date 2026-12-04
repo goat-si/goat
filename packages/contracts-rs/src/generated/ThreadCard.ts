@@ -15,6 +15,7 @@ import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { ProviderGoal } from "./ProviderGoal.ts";
 import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { ProviderWait } from "./ProviderWait.ts";
 import type { RunId } from "./RunId.ts";
@@ -32,6 +33,10 @@ import type { TitleSource } from "./TitleSource.ts";
  * One row per thread. Every text field is bounded.
  */
 export type ThreadCard = {
+/**
+ * The latest provider goal, absent after it is cleared.
+ */
+goal?: ProviderGoal,
 /**
  * Effective host-projected mode; not a durable thread setting.
  */

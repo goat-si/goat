@@ -1,12 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
-import { OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
+import { EnvironmentId, OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
 import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
 import { hasUnseenCompletion, isThreadWoke } from "../state/threadListPriority.ts";
 import { presentThreadShell } from "../state/models.ts";
 import { threadWokeAt } from "../state/threadSettled.ts";
-import { EnvironmentId } from "@goat/contracts";
 import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
 
 const at = "2026-11-01T00:00:00Z";
@@ -24,6 +23,19 @@ const valid = (snapshot: ReturnType<typeof projectShellSnapshot>) => {
 const iso = (date: DateTime.Utc | null | undefined) => date ? DateTime.formatIso(date) : null;
 
 describe("GOAT 2 shell projection", () => {
+  it("projects goal changes into the phone thread shell", () => {
+    const goal = { objective: "Ship", status: "paused" as const, tokensUsed: 12, tokenBudget: null, timeUsedSeconds: 2 };
+    const withGoal = card("goal", { goal });
+    const shell = projectShellSnapshot([withGoal], [], "host").threads[0]!;
+    expect(presentThreadShell(EnvironmentId.make("host"), shell).goal).toEqual(goal);
+    const update = applyCardChanged(card("goal", { cardSeq: 2, goal: { ...goal, status: "active" } }))!;
+    expect(update.kind === "thread.updated" && update.thread.goal?.status).toBe("active");
+    const cleared = applyCardChanged(card("goal", { cardSeq: 3 }))!;
+    expect(cleared.kind === "thread.updated" && (cleared.thread.goal ?? null)).toBeNull();
+    const future = projectShellSnapshot([card("future", { goal: { ...goal, status: "future_status" } })], [], "host");
+    expect(future.threads).toHaveLength(1);
+    expect(future.threads[0]?.goal).toBeNull();
+  });
   it("projects real and folder projects, card fields, lineage and local sequence", () => {
     const project = { id: "real", title: "Real", workspaceRoot: "/real", defaultModelSelection: { instanceId: "codex", model: "m", options: null }, scripts: [], createdAt: at, updatedAt: at, deletedAt: null } as Project;
     const cards = [card("root", { projectId: "real", unread: true, pinnedAt: at, pinOrderKey: "x", latestAnswerExcerpt: "x".repeat(200), activeRunId: "run", activeRunStartedAt: at, latestRunCompletedAt: later, status: "running" }),

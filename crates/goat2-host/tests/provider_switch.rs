@@ -22,7 +22,7 @@ use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::TurnStartResult;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 use tokio_tungstenite::tungstenite::Message;
 
 async fn setup(script: FakeScript) -> (Host, FakeEngine, tempfile::TempDir) {
@@ -148,6 +148,107 @@ fn idle(host: &Host, id: &ThreadId) -> bool {
     host.store()
         .fold(id)
         .is_some_and(|f| f.active_run_id.is_none() && f.counters.runs > 0)
+}
+
+#[tokio::test]
+async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let store_options = || goat2_thread_store::StoreOptions {
+        compact_bytes: 8 * 1024,
+        ..Default::default()
+    };
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open_with_options(&path, store_options()).unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    add_instance(&host, "codex-2", true).await;
+    let id = started_thread(&host).await;
+    eventually("initial run", || idle(&host, &id)).await;
+    let goal: goat2_contracts::ProviderGoal =
+        serde_json::from_value(serde_json::json!({"objective":"Ship", "status":"paused"})).unwrap();
+    assert!(fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::GoalUpdated { goal: Some(goal) }
+    ));
+    eventually("goal recorded", || {
+        host.store()
+            .card(&id)
+            .is_some_and(|card| card.goal.is_some())
+    })
+    .await;
+    host.command(change(&id, "switch-goal", "codex-2"))
+        .await
+        .unwrap();
+    assert_eq!(host.store().card(&id).unwrap().goal, None);
+    let lines = host.store().read_after(&id, 0).unwrap();
+    let switch = lines
+        .iter()
+        .position(|line| matches!(line.event, LogEvent::ProviderSwitched(_)))
+        .unwrap();
+    assert!(
+        matches!(&lines[switch + 1].event, LogEvent::GoalUpdated(change) if change.goal.is_none())
+    );
+    assert_eq!(lines[switch + 1].seq, lines[switch].seq + 1);
+    assert_eq!(lines[switch + 1].v, 3);
+    let clear_seq = lines[switch + 1].seq;
+    let LogEvent::ThreadCreated(created) = &lines[0].event else {
+        panic!("expected creation line");
+    };
+    let (mut replayed_card, mut replayed_fold) = goat2_thread_store::fold::initial(
+        &id,
+        created,
+        &host.store().card(&id).unwrap().epoch,
+        lines[0].seq,
+        &lines[0].at,
+    );
+    for line in &lines[1..] {
+        goat2_thread_store::fold::apply(&mut replayed_card, &mut replayed_fold, line);
+    }
+    assert_eq!(replayed_card.goal, None);
+    host.command(send_text(&id, "after-goal-switch", &"x".repeat(10_000)))
+        .await
+        .unwrap();
+    eventually("next run", || idle_after(&host, &id, 2)).await;
+    let thread_dir = path.join("threads").join(id.as_str());
+    eventually("compaction past goal clear", || {
+        let segment_exists = std::fs::read_dir(&thread_dir).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".jsonl.zst")
+        });
+        let checkpoint = std::fs::read_to_string(thread_dir.join("goat.jsonl"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .nth(1)
+                    .and_then(|line| serde_json::from_str::<goat2_contracts::LogLine>(line).ok())
+            });
+        segment_exists
+            && checkpoint.is_some_and(|line| {
+                matches!(line.event, LogEvent::Checkpoint(_)) && line.seq > clear_seq
+            })
+    })
+    .await;
+    host.shutdown().await;
+    drop(host);
+    std::fs::remove_file(path.join("cards.sqlite")).unwrap();
+    std::fs::remove_file(thread_dir.join("card.json")).unwrap();
+    let (reopened, _) = LaneAStore::open_with_options(&path, store_options()).unwrap();
+    assert_eq!(reopened.card(&id).unwrap().goal, None);
 }
 
 #[tokio::test]

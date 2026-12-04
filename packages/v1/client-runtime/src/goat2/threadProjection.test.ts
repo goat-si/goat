@@ -242,6 +242,25 @@ describe("appendStream and keepTail", () => {
 });
 
 describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
+  it("clears the prior goal when a provider switch is followed by its goal-clear event", () => {
+    const goal = { objective: "Ship", status: "paused" as const };
+    let state = emptyThreadState("t-goal-switch");
+    state = { ...state, checkpointCard: makeCard({ goal, engineRef: { driver: "codex", id: "native" } }) };
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-goal-switch", line: { v: 2, seq: 6, at: AT, type: "provider.switched", contextHandoffId: "handoff", providerInstanceId: "codex-2", modelSelection: { instanceId: "codex-2", model: "gpt-5" }, fromProviderInstanceId: "codex", fromModelSelection: { instanceId: "codex", model: "gpt-5" }, strategy: "full_thread_summary" } });
+    expect(projectGoat2Thread(state).providerThreads[0]?.goal).toEqual(goal);
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-goal-switch", line: { v: 3, seq: 7, at: AT, type: "goal.updated", goal: null } });
+    expect(projectGoat2Thread(state).providerThreads[0]?.goal).toBeNull();
+  });
+  it("projects a goal from a card, updates and clears it from log lines", () => {
+    const goal = { objective: "Ship", status: "paused" as const, tokensUsed: 12, tokenBudget: null, timeUsedSeconds: 2 };
+    let state = emptyThreadState("t-goal");
+    state = { ...state, checkpointCard: makeCard({ goal, engineRef: { driver: "codex", id: "native" } }) };
+    expect(projectGoat2Thread(state).providerThreads[0]?.goal).toEqual(goal);
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-goal", line: { type: "goal.updated", goal: { ...goal, status: "active" }, v: 3, seq: 6, at: AT } });
+    expect(projectGoat2Thread(state).providerThreads[0]?.goal?.status).toBe("active");
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-goal", line: { type: "goal.updated", goal: null, v: 3, seq: 7, at: AT } });
+    expect(projectGoat2Thread(state).providerThreads[0]?.goal).toBeNull();
+  });
   it("projects an empty state with safe stand-in defaults", () => {
     const proj = projectGoat2Thread(emptyThreadState("t-empty"));
     expect(proj.thread.id).toBe("t-empty");

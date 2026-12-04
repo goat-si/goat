@@ -123,6 +123,17 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
                 answer("r1", "a1", "done"),
                 child_reported("c", &parent.epoch),
                 notified("result"),
+                LogEvent::GoalUpdated(GoalUpdated {
+                    goal: Some(ProviderGoal {
+                        objective: "Ship".into(),
+                        status: ProviderGoalStatus::Active,
+                        tokens_used: Some(5),
+                        token_budget: Some(None),
+                        time_used_seconds: Some(2),
+                        checks: None,
+                        last_check: None,
+                    }),
+                }),
                 finished("r1", RunOutcome::Completed),
             ],
         )

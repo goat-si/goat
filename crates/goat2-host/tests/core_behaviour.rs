@@ -3752,6 +3752,7 @@ async fn providers_list_refresh_and_instance_settings() {
         codex.capabilities,
         goat2_host::engine::codex::codex_capabilities()
     );
+    assert_eq!(codex.capabilities.turns.supports_native_goals, Some(true));
     assert_eq!(codex.probe.models[0].slug, "gpt-6.1-terra");
     // Refresh probes again and pushes the new result.
     t.fake.set_probe(Ok(ready_probe("0.168.0")));
@@ -5855,6 +5856,28 @@ async fn a_failed_log_write_fences_the_thread() {
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(turns(), before, "a fenced thread starts no run");
+}
+
+#[tokio::test]
+async fn goal_append_failure_is_reported_to_the_engine() {
+    let (t, _, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "goal-failure", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let goal: goat2_contracts::ProviderGoal =
+        serde_json::from_value(serde_json::json!({"objective":"Ship", "status":"active"})).unwrap();
+    *fail_type.lock().unwrap() = Some("goal.updated");
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::GoalUpdated {
+            goal: Some(goal.clone())
+        }
+    ));
+    eventually("failed goal acknowledgment", || t.fake.calls().iter().any(|call| matches!(call, FakeCall::GoalRecorded { thread_id, goal: Some(seen), recorded: false } if thread_id == &id && seen == &goal))).await;
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|event| matches!(event, LogEvent::GoalUpdated(_)))
+    );
 }
 
 type CardsWs =
@@ -9624,6 +9647,46 @@ async fn running_items_are_live_scoped_and_removed_on_completion_and_run_end() {
     assert!(t.fake.finish_turn(&id, "done"));
     eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
     assert!(t.host.running_items(&id).is_empty());
+}
+
+#[tokio::test]
+async fn provider_goal_is_recorded_once_and_cleared_while_idle() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "goal-projection", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("idle", || !running(&t, &id)).await;
+    let goal: goat2_contracts::ProviderGoal = serde_json::from_value(serde_json::json!({
+        "objective": "Ship", "status": "paused", "tokensUsed": 12, "tokenBudget": null, "timeUsedSeconds": 2
+    })).unwrap();
+    for _ in 0..2 {
+        assert!(t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::GoalUpdated {
+                goal: Some(goal.clone())
+            }
+        ));
+    }
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::GoalUpdated { goal: None }
+    ));
+    eventually("goal cleared in log", || {
+        events(&t, &id)
+            .iter()
+            .any(|event| matches!(event, LogEvent::GoalUpdated(e) if e.goal.is_none()))
+    })
+    .await;
+    eventually("goal acknowledgments", || t.fake.calls().iter().filter(|call| matches!(call, FakeCall::GoalRecorded { thread_id, recorded: true, .. } if thread_id == &id)).count() == 3).await;
+    let goals: Vec<_> = events(&t, &id)
+        .into_iter()
+        .filter_map(|event| match event {
+            LogEvent::GoalUpdated(e) => Some(e.goal),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(goals, vec![Some(goal), None]);
+    assert_eq!(t.host.store().card(&id).unwrap().goal, None);
 }
 
 /// Rate limits (EngineEvent::ProviderUsage) are session-level: kept during a run and while the

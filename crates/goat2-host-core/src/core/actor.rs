@@ -4866,6 +4866,11 @@ impl Actor {
             strategy: goat2_contracts::HandoffStrategy::FullThreadSummary,
         };
         let mut events = vec![LogEvent::ProviderSwitched(Box::new(switched))];
+        if store.card(&self.id).is_some_and(|card| card.goal.is_some()) {
+            events.push(LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
+                goal: None,
+            }));
+        }
         if runtime_mode.is_some() || follow_up_mode.is_some() {
             events.push(LogEvent::ThreadChanged(Box::new(
                 goat2_contracts::ThreadChanged {
@@ -6860,6 +6865,8 @@ impl Actor {
             | EngineEvent::ContinuationRequested { .. }
             | EngineEvent::ContinuationWithdrawn { .. }
             | EngineEvent::NativeCodeModeDetected { .. }
+            // Session-level, never a sign of the run's model output.
+            | EngineEvent::GoalUpdated { .. }
             | EngineEvent::Exited { .. } => return,
         };
         let Phase::Running(run) = &mut self.phase else {
@@ -6993,6 +7000,20 @@ impl Actor {
     async fn on_engine(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
         match event {
+            EngineEvent::GoalUpdated { goal } => {
+                let recorded = match self.host.inner.store.card(&self.id) {
+                    Some(card) if card.goal == goal => true,
+                    Some(_) => self
+                        .append(vec![LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
+                            goal: goal.clone(),
+                        })])
+                        .is_some(),
+                    None => false,
+                };
+                if let Some(session) = &self.session {
+                    session.session.goal_recorded(goal, recorded);
+                }
+            }
             EngineEvent::TextDelta {
                 turn_id,
                 item_id,

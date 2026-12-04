@@ -7017,6 +7017,17 @@ export const log_event__fork_thread_created = {
   }
 } satisfies LogEvent;
 
+export const log_event__goal_updated = {
+  "goal": {
+    "objective": "Ship",
+    "status": "active",
+    "timeUsedSeconds": 3,
+    "tokenBudget": null,
+    "tokensUsed": 5
+  },
+  "type": "goal.updated"
+} satisfies LogEvent;
+
 export const log_event__input_accepted = {
   "clientRequestId": "example",
   "from": {
@@ -8594,6 +8605,20 @@ export const log_line__fork_thread_created = {
     "root": "/repo",
     "worktreePath": null
   }
+} satisfies LogLine;
+
+export const log_line__goal_updated = {
+  "at": "2026-12-02T00:00:01Z",
+  "goal": {
+    "objective": "Ship",
+    "status": "active",
+    "timeUsedSeconds": 3,
+    "tokenBudget": null,
+    "tokensUsed": 5
+  },
+  "seq": 2,
+  "type": "goal.updated",
+  "v": 3
 } satisfies LogLine;
 
 export const log_line__input_accepted = {

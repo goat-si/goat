@@ -361,11 +361,32 @@ impl Connection {
         self.call(method, params, deadline).await
     }
 
+    /// An optional discovery read with a bounded wait. A silent unsupported method is forgotten
+    /// without probing or retiring an otherwise usable session.
+    pub(crate) async fn optional_read<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        limit: Duration,
+    ) -> Result<Value, CallError> {
+        self.call_inner(method, params, Some(limit), false).await
+    }
+
     async fn call<P: Serialize>(
         &self,
         method: &str,
         params: &P,
         deadline: Option<Duration>,
+    ) -> Result<Value, CallError> {
+        self.call_inner(method, params, deadline, true).await
+    }
+
+    async fn call_inner<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        deadline: Option<Duration>,
+        probe_on_timeout: bool,
     ) -> Result<Value, CallError> {
         let params =
             serde_json::to_value(params).map_err(|error| CallError::Decode(error.to_string()))?;
@@ -391,6 +412,15 @@ impl Connection {
             None => (&mut rx).await,
             Some(limit) => match tokio::time::timeout(limit, &mut rx).await {
                 Ok(answer) => answer,
+                Err(_) if !probe_on_timeout => {
+                    if let Ok(answer) = rx.try_recv() {
+                        return answer.map_err(CallError::Rpc);
+                    }
+                    self.forget(&id);
+                    return Err(CallError::Deadline {
+                        method: method.to_owned(),
+                    });
+                }
                 Err(_) => return self.past_deadline(&id, method, sent_at, rx),
             },
         };
@@ -532,5 +562,55 @@ fn resolve(shared: &Shared, id: RpcId, answer: Result<Value, RpcError>) {
                 "answer for id {id} that no call is waiting for"
             )));
         }
+    }
+}
+
+#[cfg(test)]
+mod optional_read_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test(start_paused = true)]
+    async fn optional_goal_read_timeout_keeps_the_connection_usable() {
+        let (client_write, server_read) = tokio::io::duplex(4096);
+        let (mut server_write, client_read) = tokio::io::duplex(4096);
+        let (connection, _inbound) = Connection::start(client_write, client_read, None);
+        let mut server_read = BufReader::new(server_read);
+        let read = {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                connection
+                    .optional_read("thread/goal/get", &json!({}), Duration::from_secs(10))
+                    .await
+            })
+        };
+        let mut line = String::new();
+        server_read.read_line(&mut line).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["method"],
+            "thread/goal/get"
+        );
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert!(matches!(
+            read.await.unwrap(),
+            Err(CallError::Deadline { .. })
+        ));
+        assert!(!connection.is_closed());
+        let later = {
+            let connection = connection.clone();
+            tokio::spawn(async move { connection.request_value("test/later", &json!({})).await })
+        };
+        line.clear();
+        server_read.read_line(&mut line).await.unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["method"], "test/later");
+        server_write
+            .write_all(
+                format!("{}\n", json!({"id":request["id"], "result":{"ok":true}})).as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(later.await.unwrap().unwrap(), json!({"ok":true}));
+        connection.close_input();
     }
 }
