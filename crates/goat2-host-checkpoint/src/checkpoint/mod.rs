@@ -1330,6 +1330,7 @@ impl CheckpointService {
                 status: t.status.clone(),
                 captured_at: t.captured_at.clone(),
                 files: t.totals,
+                reverted: false,
             })
             .collect();
         let result = match scope {
