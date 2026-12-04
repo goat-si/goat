@@ -119,11 +119,12 @@ function mapProjectEntry(entry: Goat2ProjectEntry): ProjectEntry {
 
 export function listGoat2WorkspaceEntries(
   wire: Wire,
-  input: ProjectListEntriesInput,
+  input: ProjectListEntriesInput & { readonly threadId?: string },
 ): Effect.Effect<ProjectListEntriesResult, ProjectListEntriesError> {
   return wire
     .command({
       type: "workspace_list_entries",
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       cwd: input.cwd,
       directoryPath: input.directoryPath ?? "",
     })
@@ -163,11 +164,12 @@ export function listGoat2WorkspaceEntries(
 
 export function readGoat2WorkspaceFile(
   wire: Wire,
-  input: ProjectReadFileInput,
+  input: ProjectReadFileInput & { readonly threadId?: string },
 ): Effect.Effect<ProjectReadFileResult, ProjectReadFileError> {
   return wire
     .command({
       type: "workspace_read_file",
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       cwd: input.cwd,
       relativePath: input.relativePath,
       ...(input.allowMissing !== undefined ? { allowMissing: input.allowMissing } : {}),
@@ -202,6 +204,7 @@ export function readGoat2WorkspaceFile(
               cwd: input.cwd,
               relativePath: input.relativePath,
               failure: mapFileFailure(error),
+              ...(error instanceof Goat2CommandError && error.reason === "remote_unsupported" ? { message: error.message } : {}),
               cause: error,
             }),
       ),
@@ -210,11 +213,12 @@ export function readGoat2WorkspaceFile(
 
 export function searchGoat2WorkspaceEntries(
   wire: Wire,
-  input: ProjectSearchEntriesInput,
+  input: ProjectSearchEntriesInput & { readonly threadId?: string },
 ): Effect.Effect<ProjectSearchEntriesResult, ProjectSearchEntriesError> {
   return wire
     .command({
       type: "workspace_search_entries",
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       input: {
         cwd: input.cwd,
         query: input.query,
@@ -259,11 +263,12 @@ export function searchGoat2WorkspaceEntries(
 
 export function searchGoat2WorkspaceContents(
   wire: Wire,
-  input: ProjectSearchContentsInput,
+  input: ProjectSearchContentsInput & { readonly threadId?: string },
 ): Effect.Effect<ProjectSearchContentsResult, ProjectSearchContentsError> {
   return wire
     .command({
       type: "workspace_search_contents",
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       input: {
         cwd: input.cwd,
         query: input.query,

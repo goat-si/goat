@@ -2237,3 +2237,19 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
 
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn remote_git_init_initializes_owner_workspace() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"git_init", "reqId":"remote-init", "clientRequestId":"remote-init", "cwd":work.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine()})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-init"
+    })
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(work.path().join(".git").exists());
+    mesh.close().await;
+}

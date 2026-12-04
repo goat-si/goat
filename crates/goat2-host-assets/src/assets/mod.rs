@@ -18,6 +18,7 @@
 
 pub mod app_icons;
 mod html_list;
+pub mod remote;
 pub mod uploads;
 
 use std::collections::HashMap;
@@ -70,6 +71,23 @@ impl<'a> WorkspaceRead<'a> {
 impl Drop for WorkspaceRead<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// A [WorkspaceRead] slot a streamed response holds until its body ends.
+struct OwnedWorkspaceRead(Arc<AssetService>);
+impl WorkspaceRead<'_> {
+    fn take_owned(assets: &Arc<AssetService>) -> Option<OwnedWorkspaceRead> {
+        let slot = WorkspaceRead::take(&assets.workspace_reads)?;
+        std::mem::forget(slot);
+        Some(OwnedWorkspaceRead(assets.clone()))
+    }
+}
+impl Drop for OwnedWorkspaceRead {
+    fn drop(&mut self) {
+        self.0
+            .workspace_reads
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -277,6 +295,9 @@ pub enum AssetError {
     /// A range that starts past the end of an asset of this many bytes (HTTP 416).
     #[error("range not satisfiable")]
     Unsatisfiable(u64),
+    /// The machine that has this file did not answer (a remote claim, [remote]).
+    #[error("the machine that has this file did not answer")]
+    Remote,
 }
 
 /// What a URL serves.
@@ -395,6 +416,9 @@ pub struct AssetService {
     internal_dir: Option<PathBuf>,
     app_icons: app_icons::NativeAppIconResolver,
     claims: Mutex<HashMap<String, Claim>>,
+    /// URLs of this host for assets of a thread on another machine ([remote]).
+    remote_claims: Mutex<HashMap<String, remote::RemoteClaim>>,
+    remote_reader: std::sync::OnceLock<Arc<dyn remote::RemoteAssetReader>>,
     /// Serializes index read-modify-write (one host, few writers).
     index_lock: Mutex<()>,
     workspace_reads: std::sync::atomic::AtomicUsize,
@@ -657,6 +681,8 @@ impl AssetService {
             internal_dir,
             app_icons,
             claims: Mutex::new(HashMap::new()),
+            remote_claims: Mutex::new(HashMap::new()),
+            remote_reader: std::sync::OnceLock::new(),
             index_lock: Mutex::new(()),
             workspace_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -1511,6 +1537,11 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::IF_RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        if let Some(response) =
+            remote::serve_remote(&assets, &token, true, range.as_deref(), if_range.as_deref()).await
+        {
+            return response;
+        }
         let opened = tokio::task::spawn_blocking(move || {
             assets.open_for_http(&token, range.as_deref(), if_range.as_deref())
         })
@@ -1546,6 +1577,17 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::IF_RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        if let Some(response) = remote::serve_remote(
+            &assets,
+            &token,
+            false,
+            range.as_deref(),
+            if_range.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
         #[cfg(test)]
         let test_counter = assets.test_body_bytes_read.clone();
         let opened = tokio::task::spawn_blocking(move || {

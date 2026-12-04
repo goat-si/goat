@@ -797,6 +797,10 @@ pub(crate) struct PeerRpcClient {
     supports_ui_delete_archive: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
     supports_ui_secret_answers: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ASSETS].
+    supports_ui_assets: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
+    supports_ui_remote_skills: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -997,6 +1001,16 @@ async fn open_and_handshake_peer_rpc(
             .iter()
             .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
         supports_ui_secret_answers,
+        supports_ui_remote_skills: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS),
+        supports_ui_assets: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
         deadline,
     })
 }
@@ -2844,60 +2858,67 @@ pub async fn thread_send_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let caller_runtime_mode = if let Some(client) =
-        crate::core::mcp_ops::outside_client_for_caller(caller)
-    {
-        let Some(ceiling) = client.runtime_mode_ceiling() else {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "capability_denied",
-                "This tool changes the environment, and this MCP client was approved for read-only access.",
-                false,
-            );
-        };
-        ceiling
-    } else {
-        let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "caller thread not found",
-                false,
-            );
-        };
-        caller_card.engine.runtime_mode
+    let caller_runtime_mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
     };
     let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
         Ok(client) => client,
         Err(err) => return err,
     };
+    // A machine that cannot apply the caller's runtime mode takes no message from it, a thread the
+    // caller launched there included: its launch binding may be broader than the caller is now
+    // (GOAT 1 SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
     if !client.supports_send_mode {
-        let owned = host
-            .inner
-            .remote_dispatch
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .persisted
-            .dispatched
-            .values()
-            .any(|entry| {
-                entry.origin_thread_id == caller.thread_id
-                    && entry.remote_peer_node_id == client.peer_node_id
-                    && entry.remote_thread_id.as_ref() == Some(&args.thread_id)
-            });
-        if !owned {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {}: it cannot apply this thread's runtime mode to a message, so nothing was sent",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    // The handshake can take a while: the caller must still be live and in the same mode right
+    // before the message leaves (GOAT 1 reruns its authorization there, SshRemoteDispatch.ts:1775-1790).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    match remote_send_ceiling(host, caller) {
+        Ok(now) if now == caller_runtime_mode => {}
+        Ok(now) => {
             return SurfaceResult::err(
                 ErrorCode::FailedPrecondition,
-                "remote_outdated",
-                "peer cannot enforce the caller runtime mode",
+                "caller_changed",
+                format!(
+                    "This thread's runtime mode changed from {} to {} during the call; nothing was sent to {}.",
+                    caller_runtime_mode.as_str(),
+                    now.as_str(),
+                    client.peer_name
+                ),
                 false,
             );
         }
+        Err(e) => return e,
+    }
+    // Nor may it have turned to Plan mode meanwhile: the router refused a Plan caller only when the
+    // call came in (GOAT 1: a remote write needs a caller in default interaction mode, checked again
+    // right before the request, HostToolAuthorization.ts:23-28, SshRemoteDispatch.ts:1775-1790).
+    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "caller_changed",
+            format!(
+                "This thread switched to Plan mode during the call; nothing was sent to {}.",
+                client.peer_name
+            ),
+            false,
+        );
     }
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
-        caller_runtime_mode: client.supports_send_mode.then_some(caller_runtime_mode),
+        caller_runtime_mode: Some(caller_runtime_mode),
         thread_id: args.thread_id,
         text: args.text,
         mode: args.mode,
@@ -3710,6 +3731,11 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
         Err(e) => return e,
     };
     if let Some(peer_host) = remote_host {
+        // A remote status is a read of another machine: the caller's run must still be live, as
+        // for a remote read (GOAT 1 HostToolAuthorization.ts:21-22 runs for reads too).
+        if let Err(e) = verify_caller_active(host, caller).await {
+            return e;
+        }
         let body = PeerRpcBody::StatusThread {
             caller_thread_id: caller.thread_id.clone(),
             thread_id: args.thread_id,
@@ -4149,6 +4175,41 @@ pub async fn handle_peer_rpc_with_access(
             }
         }
         PeerRpcBody::UiStartThread { request } => handle_ui_start(host, peer, request).await,
+        PeerRpcBody::UiAssetOpen { frame } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to read threads on this machine",
+                    false,
+                );
+            }
+            return match ui_asset_open(host, frame).await {
+                Ok(url) => {
+                    PeerRpcResponse::ok(req_id, serde_json::to_value(url).unwrap_or_default())
+                }
+                Err(error) => PeerRpcResponse::err(
+                    req_id,
+                    error.code,
+                    &error.reason,
+                    &error.message,
+                    error.retryable,
+                ),
+            };
+        }
+        PeerRpcBody::UiAssetRead { token, offset, len } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to read threads on this machine",
+                    false,
+                );
+            }
+            return ui_asset_read(host, req_id, token, offset, len).await;
+        }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,
             source_id,
@@ -4366,7 +4427,13 @@ pub async fn handle_peer_rpc_with_access(
         PeerRpcBody::StatusThread {
             caller_thread_id,
             thread_id,
-        } => handle_remote_status(host, peer, caller_thread_id, thread_id),
+        } => handle_remote_status(
+            host,
+            peer,
+            caller_thread_id,
+            thread_id,
+            access.map(Arc::as_ref),
+        ),
         PeerRpcBody::StopThread {
             caller_thread_id,
             thread_id,
@@ -4830,6 +4897,273 @@ pub(crate) async fn ui_thread_control(
     })
 }
 
+/// A person's asset URL (`create_asset_url` / `workspace_asset_url` with `machine`) for a thread on
+/// another machine (H3, [goat2_host_peer::peer::MESH_CAP_UI_ASSETS]): that machine mints its own URL
+/// with its own checks (`ui_asset_open`), and this host answers a URL of its own that serves the
+/// owner's bytes over the direct peer link ([PeerAssetReader]). The owner's token stays here.
+pub(crate) async fn ui_asset_url(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> crate::api::CommandReply {
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.clone()
+    } else {
+        machine.name.trim().to_owned()
+    };
+    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(|result| match result {
+            SurfaceResult::Error { error } => goat2_contracts::CommandError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: None,
+            },
+            _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+        })?;
+    if client.peer_device_id != machine.node_id {
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_assets {
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to show its images and files here"),
+            retryable: false,
+            details: None,
+        });
+    }
+    match &mut frame {
+        goat2_contracts::ClientFrame::CreateAssetUrl { machine, .. }
+        | goat2_contracts::ClientFrame::WorkspaceAssetUrl { machine, .. } => *machine = None,
+        _ => {
+            return Err(crate::api::command_error(
+                crate::api::Reason::InvalidRequest,
+                "not an asset URL request",
+            ));
+        }
+    }
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiAssetOpen { frame })
+        .await
+        .map_err(|_| {
+            let mut error = crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                format!("{label} did not answer; try again"),
+            );
+            error.retryable = true;
+            error
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                "The remote machine returned no result",
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let owner: goat2_contracts::mcp_app::AssetUrl =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                "The remote machine returned an invalid asset URL",
+            )
+        })?;
+    let url = host
+        .inner
+        .assets
+        .mint_remote(&machine.node_id, &owner)
+        .map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                "the asset could not be prepared",
+            )
+        })?;
+    Ok(crate::api::CommandValue {
+        asset_url: Some(url),
+        ..Default::default()
+    })
+}
+
+/// The owner side of `ui_asset_open`: this host's own URL for one of its threads' files, with the
+/// checks a local request gets (the thread must be here; a workspace file must resolve inside that
+/// thread's workspace).
+async fn ui_asset_open(
+    host: &Host,
+    frame: goat2_contracts::ClientFrame,
+) -> Result<goat2_contracts::mcp_app::AssetUrl, goat2_contracts::CommandError> {
+    match frame {
+        goat2_contracts::ClientFrame::CreateAssetUrl { .. } => WsHost::command(host, frame)
+            .await?
+            .asset_url
+            .ok_or_else(|| crate::api::command_error(crate::api::Reason::Internal, "no asset URL")),
+        goat2_contracts::ClientFrame::WorkspaceAssetUrl {
+            thread_id: Some(thread_id),
+            cwd,
+            relative_path,
+            ..
+        } => {
+            crate::ws::remote_panel::mint_peer_workspace_asset(
+                host,
+                &thread_id,
+                cwd.as_str(),
+                relative_path,
+            )
+            .await
+        }
+        _ => Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "unsupported asset URL request",
+        )),
+    }
+}
+
+/// The owner side of `ui_asset_read`: at most [goat2_host_peer::rpc::REMOTE_ASSET_CHUNK_BYTES] of
+/// one of this host's own asset URLs.
+async fn ui_asset_read(
+    host: &Host,
+    req_id: String,
+    token: String,
+    offset: u64,
+    len: u32,
+) -> PeerRpcResponse {
+    use base64::Engine as _;
+    let assets = host.inner.assets.clone();
+    let read = tokio::task::spawn_blocking(move || assets.read_chunk(&token, offset, len)).await;
+    match read {
+        Ok(Ok(chunk)) => {
+            let value = goat2_host_peer::rpc::UiAssetChunk {
+                data: base64::engine::general_purpose::STANDARD.encode(&chunk.bytes),
+                total: chunk.total,
+                content_type: chunk.content_type,
+                etag: chunk.etag,
+            };
+            PeerRpcResponse::ok(req_id, serde_json::to_value(value).unwrap_or_default())
+        }
+        Ok(Err(crate::assets::AssetError::Busy)) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::ResourceExhausted,
+            "busy",
+            "Too many file reads at once; try again",
+            true,
+        ),
+        Ok(Err(crate::assets::AssetError::TooLarge)) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::FailedPrecondition,
+            "too_large",
+            "This file is too large to preview",
+            false,
+        ),
+        Ok(Err(crate::assets::AssetError::Unsatisfiable(_))) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::InvalidRequest,
+            "range_not_satisfiable",
+            "The range is past the end of the file",
+            false,
+        ),
+        _ => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::NotFound,
+            "asset_not_found",
+            "This file is no longer available",
+            false,
+        ),
+    }
+}
+
+/// Reads the bytes of an asset another machine minted ([ui_asset_url]) over one direct peer stream
+/// per response (the asset service's [crate::assets::remote::RemoteAssetReader]).
+pub(crate) struct PeerAssetReader {
+    pub(crate) svc: Arc<RemoteDispatchService>,
+}
+
+struct PeerAssetSession {
+    client: PeerRpcClient,
+    svc: Arc<RemoteDispatchService>,
+}
+
+impl crate::assets::remote::RemoteAssetReader for PeerAssetReader {
+    fn open(
+        &self,
+        node_id: String,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<Box<dyn crate::assets::remote::RemoteAssetSession>, crate::assets::AssetError>,
+    > {
+        let svc = self.svc.clone();
+        Box::pin(async move {
+            let client = open_and_handshake_peer_rpc(&svc, &node_id)
+                .await
+                .map_err(|_| crate::assets::AssetError::Remote)?;
+            if client.peer_device_id != node_id || !client.supports_ui_assets {
+                return Err(crate::assets::AssetError::Remote);
+            }
+            Ok(Box::new(PeerAssetSession { client, svc })
+                as Box<dyn crate::assets::remote::RemoteAssetSession>)
+        })
+    }
+}
+
+impl crate::assets::remote::RemoteAssetSession for PeerAssetSession {
+    fn read(
+        &mut self,
+        owner_token: String,
+        offset: u64,
+        len: u32,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<crate::assets::remote::RemoteAssetChunk, crate::assets::AssetError>,
+    > {
+        Box::pin(async move {
+            use crate::assets::AssetError;
+            use base64::Engine as _;
+            let deadline = tokio::time::Instant::now() + self.svc.rpc_timeout();
+            let body = PeerRpcBody::UiAssetRead {
+                token: owner_token,
+                offset,
+                len,
+            };
+            let response = rpc_round_trip(&mut self.client, body, deadline)
+                .await
+                .map_err(|_| AssetError::Remote)?;
+            if !response.ok {
+                return Err(match response.error.as_ref().map(|e| e.reason.as_str()) {
+                    Some("asset_not_found") => AssetError::NotFound,
+                    Some("too_large") => AssetError::TooLarge,
+                    Some("busy") => AssetError::Busy,
+                    _ => AssetError::Remote,
+                });
+            }
+            let chunk: goat2_host_peer::rpc::UiAssetChunk =
+                serde_json::from_value(response.value.unwrap_or(Value::Null))
+                    .map_err(|_| AssetError::Remote)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(chunk.data)
+                .map_err(|_| AssetError::Remote)?;
+            if bytes.len() > len as usize {
+                return Err(AssetError::Remote);
+            }
+            Ok(crate::assets::remote::RemoteAssetChunk {
+                bytes,
+                total: chunk.total,
+                content_type: chunk.content_type,
+                etag: chunk.etag,
+            })
+        })
+    }
+}
+
 /// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to
 /// its machine id. Preserves the owning host's reply, idempotency, and refusal details.
 pub(crate) async fn ui_thread_panel(
@@ -4886,6 +5220,20 @@ pub(crate) async fn ui_thread_panel(
             message: format!(
                 "{label} runs an older GOAT 2; update it to use remote Files, terminal and Git"
             ),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::RescanGlobalSkills { .. }
+    ) && !client.supports_ui_remote_skills
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to use its skills from here"),
             retryable: false,
             details: None,
         });
@@ -5984,15 +6332,37 @@ async fn handle_remote_read_options(
     host.thread_read(&caller, args).await
 }
 
+/// Peer side of a remote `thread.status`: the launcher, or any thread of a full peer
+/// (`RemoteThreads`), as for a remote read. GOAT 1 answers a status for any thread of the machine
+/// (OrchestratorMcpService.ts:3604-3612 @9a305e95e5b); worker and voter members keep their limits.
 fn handle_remote_status(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
     thread_id: ThreadId,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
     let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
         Ok(c) => c,
-        Err(e) => return *e,
+        Err(e) => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+                return *e;
+            }
+            match host.inner.store.card(&thread_id) {
+                Some(card) => card,
+                None => {
+                    return SurfaceResult::err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "remote thread not found",
+                        false,
+                    );
+                }
+            }
+        }
     };
     SurfaceResult::ok(status_json(host, card))
 }
@@ -6660,6 +7030,34 @@ async fn fence_caller(
 async fn verify_caller_active(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
     let _guard = fence_caller(host, caller).await?;
     Ok(())
+}
+
+/// The runtime mode a remote send carries as its ceiling: an outside client's token ceiling (none
+/// for a read-only token, which may not send), else the calling thread's current mode.
+#[allow(clippy::result_large_err)]
+fn remote_send_ceiling(host: &Host, caller: &Caller) -> Result<RuntimeMode, SurfaceResult> {
+    if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
+        return client.runtime_mode_ceiling().ok_or_else(|| {
+            SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This tool changes the environment, and this MCP client was approved for read-only access.",
+                false,
+            )
+        });
+    }
+    host.inner
+        .store
+        .card(&caller.thread_id)
+        .map(|card| card.engine.runtime_mode)
+        .ok_or_else(|| {
+            SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "caller thread not found",
+                false,
+            )
+        })
 }
 
 fn status_json(host: &Host, card: ThreadCard) -> Value {

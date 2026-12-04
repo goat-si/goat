@@ -207,6 +207,7 @@ export type * from "./GitCommitStepStatus.ts";
 export type * from "./GitCreateBranchResult.ts";
 export type * from "./GitCwdOnlyIntent.ts";
 export type * from "./GitDeleteBranchResult.ts";
+export type * from "./GitInitResult.ts";
 export type * from "./GitPrStep.ts";
 export type * from "./GitPrStepStatus.ts";
 export type * from "./GitPullRequest.ts";

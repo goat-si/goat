@@ -1526,6 +1526,13 @@ impl Supervisor {
         }
     }
 
+    /// Cleans up any residual native desktop overlay belonging to a finished run.
+    pub fn finish_cursor_run(&self, run_id: &str) {
+        if let Some(engine) = &self.app_engine {
+            engine.finish_cursor_run(run_id);
+        }
+    }
+
     /// Take the least recently used idle child, retaining its live permit until it is reaped.
     fn evict_idle(&self) -> Option<Session> {
         let threads = self.threads.lock().unwrap();

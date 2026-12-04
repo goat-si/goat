@@ -669,6 +669,17 @@ pub enum Msg {
         follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
+    /// A bot provider reconciliation decided outside the command lock: switches (deferring while
+    /// busy, as [Msg::SwitchProvider] with `defer_if_busy`) only if, when it reaches the mailbox,
+    /// the host is not shutting down, the bot still owns this thread with `expected_profile` as
+    /// its default, the thread still runs `expected`, and the target provider is still usable.
+    ReconcileBotProvider {
+        bot_id: goat2_contracts::BotId,
+        selection: goat2_contracts::ModelSelection,
+        expected_profile: goat2_contracts::ModelSelection,
+        expected: goat2_contracts::ModelSelection,
+        reply: Reply<()>,
+    },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Option<u64>, Reply<()>),
@@ -814,6 +825,7 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
+            Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
             Msg::Stop { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
@@ -1463,6 +1475,7 @@ fn refuse_deleted(msg: Msg) {
             drop(reply.send(Err(gone())))
         }
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
         } => drop(reply.send(Err(gone()))),
@@ -1706,6 +1719,7 @@ impl Actor {
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
+            || self.preparation_failed()
         {
             return false;
         }
@@ -1925,7 +1939,13 @@ impl Actor {
         // it ends; a start already admitted (WaitingPermit, Starting) still begins.
         let window = self.not_before.is_some_and(|t| Instant::now() < t)
             && matches!(self.phase, Phase::Idle | Phase::Running(_));
-        let keep = if self.held || self.is_fenced() || resend_blocked_in(&fold) || window {
+        // A failed workspace preparation waits for Retry: its queued input is not starting.
+        let keep = if self.held
+            || self.is_fenced()
+            || resend_blocked_in(&fold)
+            || window
+            || self.preparation_failed()
+        {
             Vec::new()
         } else {
             match &self.phase {
@@ -1946,7 +1966,14 @@ impl Actor {
     }
 
     fn sync_runtime(&self) {
-        let busy = !matches!(self.phase, Phase::Idle) || !self.pending().is_empty();
+        // A queue that cannot start on its own (Stop hold, resend hold, failed preparation) is
+        // idle; a preparation in progress is busy.
+        let busy = !matches!(self.phase, Phase::Idle)
+            || self.preparing
+            || (!self.held
+                && !self.preparation_failed()
+                && !self.resend_blocked()
+                && !self.pending().is_empty());
         let running = self.active_run_id();
         let stopping = matches!(&self.phase, Phase::Running(run) if run.stopping);
         let run_slot = match &self.phase {
@@ -2190,6 +2217,38 @@ impl Actor {
                     follow_up_mode,
                 ))
                 .await;
+                let _ = reply.send(result);
+            }
+            Msg::ReconcileBotProvider {
+                bot_id,
+                selection,
+                expected_profile,
+                expected,
+                reply,
+            } => {
+                #[cfg(test)]
+                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
+                let providers = &self.host.inner.providers;
+                let still_wanted = !self.host.is_shutting_down()
+                    && self.host.bot(&bot_id).is_some_and(|bot| {
+                        bot.archived_at.is_none()
+                            && bot.session_thread_id == self.id
+                            && bot.default_model_selection == expected_profile
+                    })
+                    && self.host.inner.store.card(&self.id).is_some_and(|card| {
+                        crate::bot::registry::thread_selection(&card) == expected
+                    })
+                    && providers
+                        .instance(selection.instance_id.as_str())
+                        .is_some_and(|instance| instance.enabled)
+                    && providers
+                        .model_elsewhere(selection.instance_id.as_str(), &selection.model)
+                        .is_none();
+                let result = if still_wanted {
+                    Box::pin(self.switch_provider(selection, true, None, None)).await
+                } else {
+                    Ok(())
+                };
                 let _ = reply.send(result);
             }
             Msg::OpenTui(size, reply) => {
@@ -3809,6 +3868,16 @@ impl Actor {
                 tracing::warn!(thread = %self.id, code = ?refusal.code, "an engine continuation was not recorded");
             }
         }
+    }
+
+    /// Whether this thread's workspace preparation failed and waits for Retry.
+    fn preparation_failed(&self) -> bool {
+        self.host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
     }
 
     /// Whether the workspace keeps the queue from starting: it is being prepared (a task is

@@ -1234,6 +1234,12 @@ impl ApprovalDesk for HostDesk {
         })
         .await;
     }
+
+    fn thread_label(&self, thread: &ThreadId) -> Option<String> {
+        let card = self.host()?.store().card(thread)?;
+        let title = card.title.trim();
+        (!title.is_empty()).then(|| title.to_owned())
+    }
 }
 
 #[cfg(test)]
