@@ -77,6 +77,7 @@ describe("GOAT 2 pull request lookup error classification", () => {
           });
           const wire = yield* makeGoat2Wire(host.socket);
           yield* wire.hello;
+          host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_list"] });
           recordGoat2ProjectRoot(wire, "proj-repo", "/work/app");
           recordGoat2ProjectRoot(wire, "proj-notes", "/work/notes");
 
@@ -93,12 +94,14 @@ describe("GOAT 2 pull request lookup error classification", () => {
   });
 
   it("returns an empty non-error listing with no providers when every project is not a repository", async () => {
+    const refreshes: Array<boolean | undefined> = [];
     const result = await run(
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
             command: (frame) => {
               if (frame.type === "pull_request_list") {
+                refreshes.push(frame.refresh);
                 return {
                   type: "command_result",
                   ok: false,
@@ -134,6 +137,7 @@ describe("GOAT 2 pull request lookup error classification", () => {
     expect(result.list.providers).toEqual([]);
     expect(result.list.errors).toEqual([]);
     expect(result.filters.references).toEqual([]);
+    expect(refreshes.every((refresh) => refresh === undefined)).toBe(true);
   });
 
   it("fails with the host reason when all repository lookups fail instead of returning an empty state", async () => {
