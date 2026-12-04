@@ -2834,3 +2834,227 @@ async fn diff_list_bounds_restore_safety_by_baseline_budget() {
     assert_eq!(list.restore_safety, None);
     drop(held);
 }
+
+#[tokio::test]
+async fn file_contents_serves_change_new_deleted_and_renames_from_issued_commits() {
+    let fx = Fixture::new();
+    let long_old: String = (1..=40).map(|i| format!("line-{i}\n")).collect();
+    write(&fx.repo, "change.txt", &long_old);
+    write(&fx.repo, "delete.txt", "gone-old\n");
+    write(&fx.repo, "rename_pure_old.txt", "pure-1\npure-2\n");
+    write(
+        &fx.repo,
+        "rename_chg_old.txt",
+        "chg-1\nchg-2\nchg-3\nchg-4\n",
+    );
+    git(&fx.repo, &["add", "-A"]);
+    git(&fx.repo, &["commit", "-q", "-m", "fixture-base"]);
+
+    let long_new = long_old.replace("line-30\n", "line-30-edited\n");
+    write(&fx.repo, "change.txt", &long_new);
+    write(&fx.repo, "added.txt", "brand-new\n");
+    std::fs::remove_file(fx.repo.join("delete.txt")).unwrap();
+    std::fs::rename(
+        fx.repo.join("rename_pure_old.txt"),
+        fx.repo.join("rename_pure_new.txt"),
+    )
+    .unwrap();
+    std::fs::remove_file(fx.repo.join("rename_chg_old.txt")).unwrap();
+    write(
+        &fx.repo,
+        "rename_chg_new.txt",
+        "chg-1\nchg-2-mod\nchg-3\nchg-4\n",
+    );
+
+    let list = fx.list(DiffScope::Uncommitted).await;
+    assert_eq!(list.state, DiffListState::Ready);
+    let from = list.from.as_deref().expect("from oid");
+    let to = list.to.as_deref().expect("to oid");
+
+    // Mutate disk after vcs_diff; snapshot reads must still match the issued (from, to) commits.
+    write(&fx.repo, "change.txt", "mutated-after-vcs-diff\n");
+
+    let changed = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "change.txt",
+            "change.txt",
+            DiffFileChangeType::Change,
+        )
+        .await
+        .expect("change contents");
+    assert_eq!(changed.old_contents, long_old);
+    assert_eq!(changed.new_contents, long_new);
+
+    let added = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "added.txt",
+            "added.txt",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect("new contents");
+    assert_eq!(added.old_contents, "");
+    assert_eq!(added.new_contents, "brand-new\n");
+
+    let deleted = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "delete.txt",
+            "delete.txt",
+            DiffFileChangeType::Deleted,
+        )
+        .await
+        .expect("deleted contents");
+    assert_eq!(deleted.old_contents, "gone-old\n");
+    assert_eq!(deleted.new_contents, "");
+
+    let pure_rename = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "rename_pure_old.txt",
+            "rename_pure_new.txt",
+            DiffFileChangeType::RenamePure,
+        )
+        .await
+        .expect("pure rename contents");
+    assert_eq!(pure_rename.old_contents, "pure-1\npure-2\n");
+    assert_eq!(pure_rename.new_contents, "pure-1\npure-2\n");
+
+    let changed_rename = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "rename_chg_old.txt",
+            "rename_chg_new.txt",
+            DiffFileChangeType::RenameChanged,
+        )
+        .await
+        .expect("changed rename contents");
+    assert_eq!(changed_rename.old_contents, "chg-1\nchg-2\nchg-3\nchg-4\n");
+    assert_eq!(
+        changed_rename.new_contents,
+        "chg-1\nchg-2-mod\nchg-3\nchg-4\n"
+    );
+}
+
+#[tokio::test]
+async fn file_contents_refuses_unissued_invalid_binary_and_over_limit_files() {
+    let fx = Fixture::new();
+    std::fs::write(fx.repo.join("bin.dat"), b"abc\x00def").unwrap();
+    let exact_limit = "x".repeat(DIFF_FILE_CONTENTS_MAX_BYTES);
+    let over_limit = "y".repeat(DIFF_FILE_CONTENTS_MAX_BYTES + 1);
+    write(&fx.repo, "exact.txt", &exact_limit);
+    write(&fx.repo, "over.txt", &over_limit);
+
+    let list = fx.list(DiffScope::Uncommitted).await;
+    assert_eq!(list.state, DiffListState::Ready);
+    let from = list.from.as_deref().expect("from oid");
+    let to = list.to.as_deref().expect("to oid");
+
+    // Exact 1 MiB limit succeeds.
+    let exact = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "exact.txt",
+            "exact.txt",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect("exact 1 MiB blob should succeed");
+    assert_eq!(exact.new_contents.len(), DIFF_FILE_CONTENTS_MAX_BYTES);
+
+    // 1 MiB + 1 byte fails with TooLarge matching v1 message.
+    let too_large = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "over.txt",
+            "over.txt",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect_err("over 1 MiB blob must fail");
+    assert!(
+        matches!(too_large, DiffFileContentsError::TooLarge(_)),
+        "expected TooLarge, got {too_large:?}"
+    );
+    assert_eq!(
+        too_large.to_string(),
+        "Diff file 'over.txt' exceeds the 1 MB expansion limit."
+    );
+
+    // Binary file with NUL byte fails with Binary matching v1 message.
+    let binary = fx
+        .svc
+        .file_contents(
+            &fx.thread,
+            fx.cwd(),
+            from,
+            to,
+            "bin.dat",
+            "bin.dat",
+            DiffFileChangeType::New,
+        )
+        .await
+        .expect_err("binary blob must fail");
+    assert!(
+        matches!(binary, DiffFileContentsError::Binary(_)),
+        "expected Binary, got {binary:?}"
+    );
+    assert_eq!(binary.to_string(), "Cannot expand binary file 'bin.dat'.");
+
+    // Unissued path, invalid OID, and traversal paths are refused.
+    for (bad_from, bad_to, bad_path) in [
+        (from, to, "a.txt"),
+        ("HEAD", to, "exact.txt"),
+        (from, to, "../exact.txt"),
+        (from, to, "./exact.txt"),
+        (from, to, "/exact.txt"),
+    ] {
+        let err = fx
+            .svc
+            .file_contents(
+                &fx.thread,
+                fx.cwd(),
+                bad_from,
+                bad_to,
+                bad_path,
+                bad_path,
+                DiffFileChangeType::New,
+            )
+            .await
+            .expect_err("invalid or unissued file_contents must fail");
+        assert!(
+            matches!(err, DiffFileContentsError::Invalid(_)),
+            "expected Invalid for ({bad_from}, {bad_to}, {bad_path}), got {err:?}"
+        );
+    }
+}

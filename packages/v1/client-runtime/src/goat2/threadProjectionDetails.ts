@@ -1,17 +1,28 @@
 import {
   EnvironmentId,
+  NodeId,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2RunAttempt,
   OrchestrationV2TurnItem,
   PREVIEW_HANDOFF_PATH,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
+  RunId,
   ThreadId,
   TurnItemId,
   type HandoffState,
+  type OrchestrationV2RunStatus,
   type OrchestrationV2SecretRequestStatus,
+  type OrchestrationV2Subagent,
   type OrchestrationV2TurnItemStatus,
   type ThreadTokenUsageSnapshot,
 } from "@goat/contracts";
 import type {
   EngineRef,
+  NativeAgentSummary,
   ProviderCapabilities,
   RequestOpened,
   ThreadCard,
@@ -20,6 +31,7 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { extractCardGoal } from "./shellProjection.ts";
 
 export interface ProjectGoat2ThreadOptions {
   readonly environmentId?: string;
@@ -28,6 +40,7 @@ export interface ProjectGoat2ThreadOptions {
   readonly resolveProviderCapabilities?: (instanceId: string) => ProviderCapabilities | undefined;
   readonly childCards?: ReadonlyArray<ThreadCard>;
   readonly resolveProviderDriver?: (instanceId: string) => string | undefined;
+  readonly threadCard?: ThreadCard | null;
 }
 
 export interface RequestProjectionRecord {
@@ -397,12 +410,14 @@ export function projectProviderSessionsAndThreads(input: {
   readonly providerSessions: Array<Record<string, unknown>>;
   readonly providerThreads: Array<Record<string, unknown>>;
 } {
+  const goal = extractCardGoal(input.options?.threadCard);
   const hasProviderSignal =
     input.engineRef !== null ||
     Option.isSome(input.decodedUsage) ||
     input.options?.providerCapabilities !== undefined ||
     input.options?.providerHandoff === true ||
-    input.runCount > 0;
+    input.runCount > 0 ||
+    goal !== null;
   if (!hasProviderSignal) {
     return { activeProviderThreadId: null, providerSessions: [], providerThreads: [] };
   }
@@ -456,7 +471,7 @@ export function projectProviderSessionsAndThreads(input: {
       pendingBackgroundTasks: [],
       contextUsage: Option.isSome(input.decodedUsage) ? input.decodedUsage.value : null,
       nativeMetadata: null,
-      goal: null,
+      goal,
       createdAt: input.createdAt,
       updatedAt: input.usageUpdatedAt ?? input.updatedAt,
     },
@@ -467,4 +482,236 @@ export function projectProviderSessionsAndThreads(input: {
     providerSessions,
     providerThreads,
   };
+}
+
+export interface ExecutionRunInput {
+  readonly id: string;
+  readonly userMessageId: string;
+  readonly providerInstanceId: string;
+  readonly status: OrchestrationV2RunStatus;
+  readonly requestedAt: DateTime.Utc;
+  readonly startedAt: DateTime.Utc | null;
+  readonly completedAt: DateTime.Utc | null;
+}
+
+const mapRunStatusToTurnStatus = (
+  status: OrchestrationV2RunStatus,
+): OrchestrationV2ProviderTurn["status"] => {
+  switch (status) {
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+      return "interrupted";
+    default:
+      return "running";
+  }
+};
+
+const mapRunStatusToNodeStatus = (
+  status: OrchestrationV2RunStatus,
+): OrchestrationV2ExecutionNode["status"] => {
+  switch (status) {
+    case "queued":
+    case "preparing":
+    case "starting":
+      return "pending";
+    case "waiting":
+      return "waiting";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+      return "interrupted";
+    default:
+      return "running";
+  }
+};
+
+const mapRunStatusToAttemptStatus = (
+  status: OrchestrationV2RunStatus,
+): OrchestrationV2RunAttempt["status"] => {
+  switch (status) {
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+      return "interrupted";
+    case "queued":
+    case "preparing":
+    case "starting":
+      return "pending";
+    default:
+      return "running";
+  }
+};
+
+const decodeNode = Schema.decodeUnknownOption(OrchestrationV2ExecutionNode);
+const decodeProviderTurn = Schema.decodeUnknownOption(OrchestrationV2ProviderTurn);
+const decodeRunAttempt = Schema.decodeUnknownOption(OrchestrationV2RunAttempt);
+
+export function projectExecutionEntities(input: {
+  readonly threadId: string;
+  readonly runs: ReadonlyArray<ExecutionRunInput>;
+  readonly activeRunId: string | null;
+  readonly activeProviderThreadId: string | null;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly streaming: Readonly<Record<string, string>>;
+  readonly toolOutput: Readonly<Record<string, { readonly finishedRunId?: string | undefined }>>;
+  readonly nativeAgents?: ReadonlyArray<NativeAgentSummary> | undefined;
+  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly fenced: boolean;
+  readonly effectiveUpdatedAt: DateTime.Utc;
+}): {
+  readonly runRefsById: ReadonlyMap<string, { readonly rootNodeId: typeof NodeId.Type; readonly activeAttemptId: typeof RunAttemptId.Type | null }>;
+  readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
+  readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
+  readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+} {
+  const threadId = ThreadId.make(nonBlank(input.threadId, "thread"));
+  const activeStreaming =
+    !input.fenced &&
+    (Object.keys(input.streaming).length > 0 ||
+      Object.values(input.toolOutput).some((out) => out.finishedRunId === undefined));
+
+  const providerItemRuns = new Set<string>();
+  for (const item of input.turnItems) {
+    if (
+      item.runId !== null &&
+      item.type !== "user_message" &&
+      item.type !== "run_interrupt_result"
+    ) {
+      providerItemRuns.add(item.runId);
+    }
+  }
+  const nativeAgentRuns = new Set<string>();
+  for (const agent of input.nativeAgents ?? []) {
+    if (agent.runId) nativeAgentRuns.add(agent.runId);
+  }
+
+  const runRefsById = new Map<string, { readonly rootNodeId: typeof NodeId.Type; readonly activeAttemptId: typeof RunAttemptId.Type | null }>();
+  const turnIdByRunId = new Map<string, typeof ProviderTurnId.Type>();
+  const attempts: Array<OrchestrationV2RunAttempt> = [];
+  const nodes: Array<OrchestrationV2ExecutionNode> = [];
+  const providerTurns: Array<OrchestrationV2ProviderTurn> = [];
+
+  for (let i = 0; i < input.runs.length; i += 1) {
+    const r = input.runs[i]!;
+    const runIdStr = nonBlank(r.id, `run-${i + 1}`);
+    const runId = RunId.make(runIdStr);
+    const rootNodeId = NodeId.make(`root:${runIdStr}`);
+    const attemptId =
+      input.activeProviderThreadId !== null ? RunAttemptId.make(`attempt:${runIdStr}`) : null;
+    runRefsById.set(r.id, { rootNodeId, activeAttemptId: attemptId });
+
+    const isStreamingForRun = !input.fenced && input.activeRunId === r.id && activeStreaming;
+    const hasActivity =
+      isStreamingForRun ||
+      providerItemRuns.has(r.id) ||
+      nativeAgentRuns.has(r.id) ||
+      r.status === "completed" ||
+      r.status === "failed" ||
+      (r.status === "interrupted" && (r.startedAt !== null || r.completedAt !== null));
+
+    let turnId: typeof ProviderTurnId.Type | null = null;
+    if (input.activeProviderThreadId !== null && attemptId !== null && hasActivity) {
+      const candidateTurnId = ProviderTurnId.make(`turn:${runIdStr}`);
+      const turnStatus = input.fenced
+        ? "interrupted"
+        : mapRunStatusToTurnStatus(r.status);
+      const completedAt =
+        turnStatus === "completed" || turnStatus === "failed" || turnStatus === "interrupted"
+          ? (r.completedAt ?? input.effectiveUpdatedAt)
+          : null;
+      const decodedTurn = decodeProviderTurn({
+        id: candidateTurnId,
+        providerThreadId: ProviderThreadId.make(input.activeProviderThreadId),
+        nodeId: rootNodeId,
+        runAttemptId: attemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: turnStatus,
+        startedAt: r.startedAt ?? r.requestedAt,
+        completedAt,
+      });
+      if (Option.isSome(decodedTurn)) {
+        providerTurns.push(decodedTurn.value);
+        turnId = candidateTurnId;
+        turnIdByRunId.set(r.id, candidateTurnId);
+      }
+    }
+
+    if (input.activeProviderThreadId !== null && attemptId !== null) {
+      const decodedAttempt = decodeRunAttempt({
+        id: attemptId,
+        runId,
+        attemptOrdinal: 1,
+        rootNodeId,
+        providerInstanceId: ProviderInstanceId.make(nonBlank(r.providerInstanceId, "codex")),
+        providerThreadId: ProviderThreadId.make(input.activeProviderThreadId),
+        providerTurnId: turnId,
+        reason: "initial",
+        status: mapRunStatusToAttemptStatus(r.status),
+        startedAt: r.startedAt,
+        completedAt: r.completedAt,
+      });
+      if (Option.isSome(decodedAttempt)) attempts.push(decodedAttempt.value);
+    }
+
+    const decodedRootNode = decodeNode({
+      id: rootNodeId,
+      threadId,
+      runId,
+      parentNodeId: null,
+      rootNodeId,
+      kind: "root_turn",
+      status: mapRunStatusToNodeStatus(r.status),
+      countsForRun: true,
+      providerThreadId: input.activeProviderThreadId,
+      providerTurnId: turnId,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: r.startedAt,
+      completedAt: r.completedAt,
+    });
+    if (Option.isSome(decodedRootNode)) nodes.push(decodedRootNode.value);
+  }
+
+  for (const sub of input.subagents) {
+    if (sub.origin !== "provider_native") continue;
+    const subNodeId = NodeId.make(nonBlank(sub.id, "subagent-node"));
+    const rootNodeId = NodeId.make(
+      sub.runId !== null ? `root:${sub.runId}` : nonBlank(sub.parentNodeId, sub.id),
+    );
+    const parentNodeId =
+      sub.parentNodeId !== null
+        ? NodeId.make(sub.parentNodeId)
+        : sub.runId !== null
+          ? rootNodeId
+          : null;
+    const decodedSubNode = decodeNode({
+      id: subNodeId,
+      threadId,
+      runId: sub.runId,
+      parentNodeId,
+      rootNodeId,
+      kind: "subagent",
+      status: sub.status,
+      countsForRun: false,
+      providerThreadId: sub.providerThreadId ?? input.activeProviderThreadId,
+      providerTurnId: sub.runId !== null ? (turnIdByRunId.get(sub.runId) ?? null) : null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: sub.startedAt,
+      completedAt: sub.completedAt,
+    });
+    if (Option.isSome(decodedSubNode)) nodes.push(decodedSubNode.value);
+  }
+
+  return { runRefsById, attempts, nodes, providerTurns };
 }

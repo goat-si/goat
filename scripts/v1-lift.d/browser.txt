@@ -7,7 +7,7 @@ apps/web/src/components/preview/browserAddressDraftStore.ts
 apps/web/src/components/preview/browserAddressSuggestions.ts
 apps/web/src/browser/BrowserSurfaceSlot.tsx
 apps/web/src/browser/browserSurfaceStore.ts
-adapted:apps/web/src/browser/HostedBrowserWebview.tsx ddc1c37ff45a48327718131e4d1e0649a6bd2d3f1f306160519b48bc80478189  # GOAT 2 browser2150 + perf1800 + verdict92: hibernation, recovery, scroll restore and slow-loading notice
+adapted:apps/web/src/browser/HostedBrowserWebview.tsx 32b9873f9079e0be012985da7295691edd9ff9321b0e2d9dac5c5d0e1121d61e  # GOAT 2 browser2150 + perf1800 + verdict92 + F49: hibernation, recovery, scroll restore, slow-loading notice, and fixed agent viewport without device controls
 apps/web/src/browser/hostedBrowserWebviewStyle.ts
 apps/web/src/browser/webviewCrashRecovery.ts
 adapted:apps/web/src/browser/desktopTabLifetime.ts 279d8d8bc8dbf2b59397631c6e7116a5b8d15727260174bff144cfefc53f12c3  # GOAT 2 browser2150: reserved idle close, cancellation and restored defaults

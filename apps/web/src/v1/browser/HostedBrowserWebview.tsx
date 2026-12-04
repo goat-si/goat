@@ -62,6 +62,8 @@ export function HostedBrowserWebview(props: {
   readonly runtimeTabId: string;
   readonly initialUrl: string | null;
   readonly viewport: PreviewViewportSetting;
+  /** Keep the agent viewport fixed while fitting it to the panel without device controls. */
+  readonly fixedAgentViewport?: boolean;
   readonly pictureInPicture: boolean;
   /** Fixed for the tab lifetime; Electron reads partition before guest attachment. */
   readonly profileId: string | undefined;
@@ -405,7 +407,7 @@ export function HostedBrowserWebview(props: {
   // Build from primitives on each side of the resize hook to keep both objects cached.
   const containerSize =
     active && lastRect ? lastRect : { width: hiddenWidth, height: hiddenHeight };
-  const deviceToolbarVisible = active && viewport._tag !== "fill" && !presentation.fitSourceContent;
+  const deviceToolbarVisible = active && viewport._tag !== "fill" && !presentation.fitSourceContent && !props.fixedAgentViewport;
   const {
     activeDrag,
     commitViewportChange,
@@ -619,7 +621,7 @@ export function HostedBrowserWebview(props: {
             }}
           />
         </div>
-        {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport ? (
+        {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport && !props.fixedAgentViewport ? (
           <>
             <BrowserViewportResizeHandles
               layout={layout}

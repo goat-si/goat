@@ -3436,6 +3436,22 @@
       ],
       "type": "object"
     },
+    "DiffFileContents": {
+      "description": "Answer to `vcs_diff_file_contents`: full old and new UTF-8 file contents between two commits\na `vcs_diff` answer named (v1 `ReviewDiffFileContentsResult`,\n`packages/contracts/src/review.ts:90-94` @ 064e2b2814d).",
+      "properties": {
+        "newContents": {
+          "type": "string"
+        },
+        "oldContents": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oldContents",
+        "newContents"
+      ],
+      "type": "object"
+    },
     "DiffFileStat": {
       "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
       "properties": {
@@ -20962,6 +20978,10 @@
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
           "type": "boolean"
         },
+        "remoteSecretAnswers": {
+          "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "type": "boolean"
+        },
         "remoteThreadCommands": {
           "description": "This host forwards the thread commands that name another machine (change_thread, queue edits,\nretry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)\nto that machine. A host before this field ignores `machine` on the open frames and would act\non a same-id local thread, so clients send `machine` only when this is true. Omitted when false.",
           "type": "boolean"
@@ -21016,7 +21036,8 @@
             "$ref": "#/$defs/PhoneRow"
           },
           "maxItems": 8,
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "subId": {
           "type": "string"
@@ -21402,9 +21423,14 @@
         "scopes": {
           "description": "Host-authoritative GOAT 1 scopes granted to this paired device session.\nAbsent on older hosts (client falls back to legacy scopes); an explicit empty list\ngrants zero scopes (fail-closed).",
           "items": {
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_-]*:[a-z0-9:_-]*[a-z0-9_-]$",
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
         },
         "trustLevel": {
           "$ref": "#/$defs/PhoneTrustLevel",
@@ -21825,6 +21851,35 @@
         "reqId",
         "threadId",
         "patch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsDiffFileContents].",
+      "properties": {
+        "contents": {
+          "$ref": "#/$defs/DiffFileContents"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff_file_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "contents"
       ],
       "type": "object"
     },

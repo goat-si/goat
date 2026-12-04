@@ -20,7 +20,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { ThreadHistoryLoadEarlierResult } from "../state/threadHistoryController.ts";
 import type { FrameOf, HostFrame } from "./frames.ts";
-import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import {
+  decodeRemoteMachineThreadId,
+  encodeRemoteMachineThreadId,
+  wireThread,
+} from "./remoteThreadIdentity.ts";
 import {
   getGoat2ProviderCapabilities,
   getGoat2ProviderHandoff,
@@ -31,7 +35,9 @@ import {
 import {
   clearGoat2OpenRequest,
   getGoat2ChildCards,
+  getGoat2ThreadCard,
   onGoat2ChildCardsChange,
+  onGoat2ThreadCardChange,
   recordGoat2AttachmentThread,
   recordGoat2CheckpointTurn,
   recordGoat2OpenRequest,
@@ -430,6 +436,7 @@ export function subscribeGoat2Thread(
               resolveProviderCapabilities: (instanceId) =>
                 getGoat2ProviderCapabilities(wire, instanceId),
               childCards: getGoat2ChildCards(wire, input.threadId),
+              threadCard: getGoat2ThreadCard(wire, input.threadId) ?? null,
               resolveProviderDriver: (instanceId) =>
                 getGoat2ProvidersState(wire)?.entriesByInstanceId.get(instanceId)?.driver,
             }));
@@ -543,6 +550,14 @@ export function subscribeGoat2Thread(
           saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopChildCardsListen));
+        // Keep the thread's own latest card synced on card_changed (P0 card-ahead-of-log activeRunId & card.fenced parity).
+        const stopOwnCardListen = onGoat2ThreadCardChange(wire, input.threadId, () => {
+          if (!live || closed) return;
+          flushPendingText();
+          emit(emitSnapshot());
+          saveCursor();
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(stopOwnCardListen));
         const flushPendingReplayLines = () => {
           if (pendingReplayLines.length === 0) return;
           const batch = pendingReplayLines;
@@ -623,14 +638,14 @@ export function subscribeGoat2Thread(
               }
             }
           }
-          const childCardsByRawId = new Map(
-            getGoat2ChildCards(wire, input.threadId).map((card) => [card.id, card]),
+          const childCardsByScopedId = new Map(
+            getGoat2ChildCards(wire, input.threadId).map((card) => [
+              card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id,
+              card,
+            ]),
           );
           for (const sub of projection.subagents) {
-            const rawChildId = sub.childThreadId
-              ? (decodeRemoteMachineThreadId(sub.childThreadId)?.threadId ?? sub.childThreadId)
-              : null;
-            const childCard = rawChildId !== null ? childCardsByRawId.get(rawChildId) : undefined;
+            const childCard = sub.childThreadId !== null ? childCardsByScopedId.get(sub.childThreadId) : undefined;
             recordGoat2Subagent(wire, input.threadId, {
               subagentId: sub.id,
               origin: sub.origin,

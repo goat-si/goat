@@ -795,6 +795,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
     supports_ui_delete_archive: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
+    supports_ui_secret_answers: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -943,6 +945,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
+    let supports_ui_secret_answers = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
 
     Ok(PeerRpcClient {
         socket,
@@ -989,6 +996,7 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
+        supports_ui_secret_answers,
         deadline,
     })
 }
@@ -4701,6 +4709,11 @@ pub(crate) async fn ui_thread_control(
                 }
             )));
         }
+        Some(ThreadCommandKind::SecretAnswer) if !client.supports_ui_secret_answers => {
+            return Err(outdated(
+                "Update the remote machine to answer its secret requests from here",
+            ));
+        }
         Some(_) => {}
         None => {
             return Err(crate::api::command_error(
@@ -4765,16 +4778,23 @@ pub(crate) async fn ui_thread_control(
         client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
     }
     clear_thread_command_machine(&mut frame);
+    // A secret answer has no replay (the owner keeps no receipt for it): after a lost reply the
+    // person checks the request, which says whether the answer arrived.
+    let retry_hint = if matches!(
+        frame,
+        goat2_contracts::ClientFrame::AnswerSecretRequest { .. }
+    ) {
+        "The remote machine may have taken this answer; check the request before answering again"
+    } else {
+        "The remote machine may have applied this command; retry with the same request key"
+    };
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame })
         .await
         .map_err(|result| {
             if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
                 return surface_error(result);
             }
-            let mut error = crate::api::command_error(
-                crate::api::Reason::UnknownOutcome,
-                "The remote machine may have applied this command; retry with the same request key",
-            );
+            let mut error = crate::api::command_error(crate::api::Reason::UnknownOutcome, retry_hint);
             error.retryable = true;
             error
         })?;
