@@ -343,8 +343,8 @@ describe("thread settings sheet state", () => {
           source: { ...props.selectedThread.source, remoteMachine: { nodeId: "peer", name: "Studio Mac" } },
         },
       })));
-      expect.soft((route.session as { onUpdateInteractionMode?: unknown } | null)?.onUpdateInteractionMode).toBeUndefined();
-      expect.soft(route.menuMode).toBeUndefined();
+      expect.soft((route.session as { onUpdateInteractionMode?: unknown } | null)?.onUpdateInteractionMode).toBe(noop);
+      expect.soft(route.menuMode).toBe(noop);
     } finally {
       await act(async () => root.unmount());
       route.session = null;

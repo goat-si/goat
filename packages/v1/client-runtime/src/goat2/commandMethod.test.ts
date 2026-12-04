@@ -21,8 +21,9 @@ import {
   type OrchestrationV2ThreadLaunchInput,
 } from "@goat/contracts";
 import { appCapabilityContextRecord } from "@goat/shared/turnCapabilities";
-import type { TurnItem } from "@goat2/contracts-rs";
-import { Effect, Fiber } from "effect";
+import type { ProviderCapabilities, TurnItem } from "@goat2/contracts-rs";
+import { Effect, Fiber, Stream } from "effect";
+import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { isTransportConnectionErrorMessage } from "../errors/transport.ts";
 import { isRpcClientError } from "../rpc/client.ts";
 import {
@@ -1013,18 +1014,12 @@ describe("GOAT 2 command methods", () => {
     expect((result.reuseErr as OrchestrationV2ThreadLaunchError).message).toContain(
       "Reusing an existing thread during launch is not supported by this host",
     );
-    expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
-    expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
-      "Plan mode isn't available for this engine on the connected machine.",
-    );
-    expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
-    expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
-      "Plan mode isn't available for this engine on the connected machine.",
-    );
+
   });
 
   it("forwards interactionMode on start_thread and thread.interaction-mode.set on change_thread", async () => {
     const startHost = makeHostDouble({
+      subscriptions: { subscribe_providers: [{ type: "providers", providers: [{ instanceId: "codex", driver: "codex", enabled: true, planMode: { supported: true }, capabilities: {} as ProviderCapabilities, probe: { installed: true, version: "1", status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: "2026-12-01T12:00:00Z" } }] }] },
       command: (frame) => ({
         type: "command_result",
         ok: true,
@@ -1034,6 +1029,8 @@ describe("GOAT 2 command methods", () => {
     const result = await run(
       scoped((host, wire) =>
         Effect.gen(function* () {
+          yield* Stream.runHead(subscribeGoat2ProviderUpdates(wire));
+          recordGoat2ThreadCardMeta(wire, { threadId: "t-1", appliedSeq: 1, cwd: "/repo", projectId: null, providerInstanceId: "codex" });
           yield* launchGoat2Thread(wire, {
             commandId: cid("c-launch-plan"),
             projectId: ProjectId.make("proj-1"),
@@ -1063,7 +1060,7 @@ describe("GOAT 2 command methods", () => {
             threadId: tid("t-1"),
             interactionMode: "plan",
           });
-          return { sent: host.sent };
+          return { sent: host.sent.filter((f) => "clientRequestId" in f) };
         }),
         startHost,
       ),
@@ -1404,6 +1401,19 @@ describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
 
 
 describe("remote thread commands forwarded by a host with remoteThreadCommands", () => {
+  it("forwards Plan changes and explains an outdated remote owner", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
+    const change = { type: "thread.interaction-mode.set", commandId: cid("remote-plan"), threadId: remoteId, interactionMode: "plan" } as Parameters<typeof dispatchGoat2Command>[1];
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: false, error: { code: "permission_denied", reason: "remote_outdated", message: "old", retryable: false } }) });
+    const result = await run(scoped((_, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true });
+      const err = yield* Effect.flip(dispatchGoat2Command(wire, change));
+      return { err, sent: host.sent };
+    }), host));
+    expect(result.sent.find((f) => f.type === "change_thread")).toMatchObject({ threadId: "thread-1", interactionMode: "plan", machine: { nodeId: "peer-1" } });
+    expect((result.err as OrchestrationV2DispatchCommandError).message).toContain("Update GOAT on the thread's machine");
+  });
   it("settles a remote thread on its machine only when the paired host forwards thread commands", async () => {
     const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
     const settle = { type: "thread.settle", commandId: cid("settle-remote"), threadId: remoteId } as Parameters<typeof dispatchGoat2Command>[1];

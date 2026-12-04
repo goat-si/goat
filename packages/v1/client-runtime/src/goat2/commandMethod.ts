@@ -845,6 +845,9 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     if (error.code === "unknown_outcome") {
       return new Goat2ResultUnknownError({ code: 0, reason: error.reason });
     }
+    if (error.reason === "remote_outdated" && input.type === "thread.interaction-mode.set" && input.interactionMode === "plan") {
+      return dispatchError(input, "Update GOAT on the thread's machine before switching to Plan mode.", "remote_outdated", error);
+    }
     if (
       error.code === "not_allowed" ||
       error.code === "unsupported" ||
@@ -946,7 +949,7 @@ export function dispatchGoat2Command(
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     if (input.type === "thread.interaction-mode.set" && wire.remoteThreadCommands() !== true) {
-      return Effect.fail(dispatchError(input, `Change the mode on ${remoteMachineName(wire, remote.nodeId) ?? "the remote machine"}; this connection cannot route that change.`, "unsupported"));
+      return Effect.fail(dispatchError(input, `Change the mode on ${remoteMachineName(wire, remote.nodeId) ?? "the remote Mac"}; this connection cannot route that change.`, "unsupported"));
     }
     if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
