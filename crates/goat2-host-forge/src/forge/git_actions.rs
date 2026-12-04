@@ -62,12 +62,53 @@ pub struct CreatePrInput {
     pub draft: bool,
 }
 
+/// A provider has either returned an existing repository or authoritatively confirmed absence.
+#[derive(Debug, Clone)]
+pub enum PublishRepositoryLookup {
+    Existing {
+        full_name: Option<String>,
+        owner: Option<String>,
+        visibility: Option<String>,
+        archived: Option<bool>,
+    },
+    ConfirmedAbsent,
+}
+
 /// Abstract PR readiness, lookup, and creation seam for [`run_stacked_action`].
 ///
 /// Production uses the host's forge adapter; tests inject a deterministic in-memory fake with
 /// zero network calls.
 #[async_trait]
 pub trait ForgePrDriver: Send + Sync + 'static {
+    /// Reconcile an unknown create outcome. Errors never authorize a new create.
+    async fn lookup_published_repository(
+        &self,
+        _cwd: &Path,
+        _repository: &str,
+    ) -> Result<PublishRepositoryLookup, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Repository outcome cannot be reconciled.".into(),
+        ))
+    }
+    async fn publish_account(&self, _cwd: &Path) -> Result<String, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Publish account unavailable.".into(),
+        ))
+    }
+    async fn check_publish_ready(&self, cwd: &Path) -> Result<(), GitActionError> {
+        self.check_ready(cwd).await
+    }
+    /// Create a remote repository; unavailable drivers must fail before making a request.
+    async fn create_repository(
+        &self,
+        _cwd: &Path,
+        _repository: &str,
+        _visibility: goat2_contracts::PublishVisibility,
+    ) -> Result<goat2_contracts::PublishedRepository, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Repository publishing is unavailable for this provider.".into(),
+        ))
+    }
     /// Preflight check run BEFORE mutating the repository when an action will create/open a PR.
     async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError>;
 
@@ -213,6 +254,7 @@ fn non_repo_status() -> GitStatusResult {
     GitStatusResult {
         is_repo: false,
         has_primary_remote: false,
+        publish_pending: None,
         is_default_ref: false,
         ref_name: None,
         upstream_ref: None,
@@ -446,7 +488,7 @@ async fn resolve_default_branch(git: &Git, cwd: &Path) -> Option<String> {
         .flatten()
 }
 
-async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionError> {
+pub(crate) async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionError> {
     let out = git
         .run(
             "git_actions.remotes",
@@ -461,8 +503,10 @@ async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionErr
         )
         .await
         .map_err(map_git_error)?;
-    if !out.success() {
-        return Ok(Vec::new());
+    if !out.success() || out.stdout_truncated || out.stdout_unfinished {
+        return Err(GitActionError::GitFailed(
+            "Could not list Git remotes.".into(),
+        ));
     }
     Ok(out
         .stdout
@@ -777,6 +821,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
     Ok(GitStatusResult {
         is_repo: true,
         has_primary_remote,
+        publish_pending: None,
         is_default_ref,
         ref_name,
         has_upstream: upstream_ref.is_some(),

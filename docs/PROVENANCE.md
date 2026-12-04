@@ -399,6 +399,11 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   "Couldn't load output: <reason>" line as is; output an older run never kept (the host answers not_available: no blob,
   no engine copy) is a calm muted line, "This run's output wasn't kept.". Pinned as adapted in timeline_render.txt;
   seam/goat2/timeline/outputPanels.test.ts strips the hunks and checks v1's hashes.
+- `components/ui/button.tsx` (owner backlog row PERF-P0-04, docs/backlog/P0.md "Performance (PRD Part 11, owner
+  2026-12-05)"; lane goat2_perf_renderer): the standing `will-change: scale` class on enabled Buttons is removed (one class
+  token; the press transition is unchanged): it gave every enabled Button its own compositing layer (threads screen at
+  140 cards: 31 layers while streaming, 22 without it). Pinned as adapted in timeline.txt;
+  seam/goat2/perf/buttonAdaptation.test.ts puts the class back and checks v1's hash. See docs/parity/button-will-change.md.
 - \`components/chat/TimelineWorkEntryRow.tsx\` (owner Jun 2026-12-01, relayed by lane G; P3-S screen-cell thumbnails): one import
   and one render line, \`<ScreenCellThumbnails itemId=... />\` at the end of the work row, drawing seam
   \`seam/goat2/timeline/screenCellThumbnails.tsx\` (a completed cell's redacted thumbnails under its goat_screen_run
@@ -4069,6 +4074,9 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/timeline/{TimelineOverlays.tsx,useScrollToEndClearance.ts,V1ThreadTimeline.tsx,ScrollToEndPosition.browser.test.tsx}`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/goat2/surfaces.types.ts` | `apps/web/src/components/chat/TimelineOverlays.tsx:23-44`, `apps/web/src/components/ChatView.tsx:2356-2405,3614-3622`, `apps/web/src/components/composerFooterLayout.ts:182-197`, `apps/web/src/index.css:3016-3020` | Adapted: removes `inset-x-0` override on `ScrollToEndButton` so `.chat-scroll-to-bottom` inherits `--chat-lane-inset-start/end` matching `[data-chat-composer-area]`, portals `ScrollToEndButton` into the positioned parent of `[data-chat-composer-area]` (`[data-thread-main]`), computes `bottom` clearance via lifted `resolveScrollToEndClearance` + `observeResize` across `[data-chat-composer-main-surface="true"]`, `[data-composer-banner-surface="attached"]`, and in-flow above-composer siblings, hides the pill while `ThreadFind` is active, and adds `motion-reduce:transition-none motion-reduce:active:scale-100`. |
 
+### Browser desktop surface guard
+
+`crates/goat2-host-cua/src/cua/desktop/browser_surface.rs` ports `apps/server/src/screenCode/BrowserAppSurfaceGuard.ts` and its tests at GOAT 1 `905c3e48af9660a6eaddc6e3dd01a7f448db3cf0`; the observe and engine hooks adapt `DesktopTargetHost.ts` at the same commit. GOAT 2 uses fixed app-neutral messages and omits `detail`: `AppError` intentionally accepts only static text (`crates/goat2-host-screen/src/screen/app_port.rs:211-232`), and `ScreenRunError` has no detail field (`crates/goat2-contracts/src/screen.rs:102-119`). GOAT 2's cell group admission does not send all members to the host for preflight, so browser input groups are refused before any member is dispatched; v1 inspects the group and can admit safe groups.
 ## Remote turn thread cards (`goat2_turn_thread_cards_remote`, d22aaf04cd, 2026-12-04)
 
 | GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | Treatment |
@@ -4082,3 +4090,14 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 | `apps/web/src/v1/seam/goat2/timeline/messageSkills.ts`, `V1ThreadTimeline.tsx` (`skills` to MessagesTimeline) | `apps/web/src/components/ChatView.tsx` passing provider skills to `MessagesTimeline` | adapted: the thread's composer `$` catalog (catalog, global and built-in skills, other harnesses included), read only once a message may name a skill |
 | `apps/web/src/v1/seam/goat2/composer/useComposerSkillSources.ts` | none (moved out of GOAT 2's `useComposerTriggerSources.ts`) | written new: the composer's skill feeds and remote-machine rules, unchanged, shared by the composer menu and the timeline |
 | `apps/web/src/v1/seam/goat2/timeline/messageFileMentions.ts`, `TimelineUserMessageRow.logic.ts` | none; GOAT 1 left a bare `@path` as text | written new: a bare `@path` that `parseMarkdownFileLink` reads as a file becomes the link `serializeComposerFileLink` writes for a picked file, so it draws as v1's file chip |
+## Remote descendants open on their machine (`goat2_remote_subagent_open`, 2026-12-04)
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `apps/web/src/host/threadIdentity.ts` (`resolveThreadOpenKey`), `apps/web/src/v1/seam/components/chat/MarkdownThreadLink.tsx`, `apps/web/src/threads/ThreadMode.tsx` (`openFromThread`), `apps/web/src/v1/seam/state/turnThreadCardPlace.ts` | `packages/shared/src/threadLinks.ts:171-192` (`resolveThreadLinkRef`), `apps/web/src/components/chat/MarkdownThreadLink.tsx:20-41` | adapted: a thread id resolves on its source's environment first, then on the one other environment holding it (none when two do), and opens the matched thread's environment. New in GOAT 2 (GOAT 1 clients held every environment's shells): an id no held card names inherits the source thread's machine, and from this machine's own surfaces the host is asked (`locate_thread`, written new in `crates/goat2-host-ws/src/ws/locate_thread.rs`). |
+## Right panel repository publishing
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+|---|---|---|
+| `apps/web/src/v1/components/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
+| `crates/goat2-contracts/src/forge.rs`, `subscribe.rs`, `crates/goat2-host-forge/src/forge/host.rs` | `packages/contracts/src/sourceControl.ts:85-105`, `apps/server/src/sourceControl/SourceControlRepositoryService.ts:529-633` | Ported the publish input/result and create/add/push sequence to the Rust host with GOAT 2 thread, permission and peer routing. |

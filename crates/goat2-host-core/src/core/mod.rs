@@ -1821,6 +1821,7 @@ impl Host {
             }
         }
         self.spawn_auto_pull_sweep();
+        self.spawn_repository_identity_sync();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
         self.start_memory_v2_subsystems();
@@ -3908,6 +3909,21 @@ impl Host {
                 }
             }
         });
+        self.track(&task);
+    }
+
+    /// P1:281 (GOAT 1 #3236 / P0-01.4): keeps every project's repository identity filled from its configured
+    /// git remote, without credentials ([crate::projects::repository_identity]).
+    fn spawn_repository_identity_sync(&self) {
+        let Ok(projects) = &self.inner.projects else {
+            return;
+        };
+        let task = tokio::spawn(
+            crate::projects::repository_identity::sync_repository_identities(
+                Arc::downgrade(projects),
+                projects.subscribe(),
+            ),
+        );
         self.track(&task);
     }
 
