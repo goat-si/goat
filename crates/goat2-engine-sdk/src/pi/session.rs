@@ -12,8 +12,8 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, SteerStatus, TurnSettings,
-    TurnStartResult,
+    ProviderTarget, RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendRefused,
+    SessionSpec, SteerResult, SteerStatus, TurnSettings, TurnStartResult,
 };
 use serde_json::{Value, json};
 use std::{
@@ -481,6 +481,9 @@ struct PiSession {
     turn_prefix: String,
     runtime_mode: RuntimeMode,
     preamble: Mutex<Option<String>>,
+    /// P0-01.8: the gate the session was started with (its instructions carry GOAT memory);
+    /// a turn start the host passes no gate for goes through it ([PiSession::start_turn_gated]).
+    gate: Option<Arc<dyn SendGate>>,
     command_lock: Mutex<()>,
     baseline_model: Option<(String, String)>,
     baseline_thinking: Option<String>,
@@ -1331,6 +1334,23 @@ pub(super) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
 #[async_trait]
 impl EngineFactory for PiFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the session's instructions reach Pi only as `--append-system-prompt` in its
+    /// launch arguments (and the first prompt's preamble, [PiSession::start_turn_gated]). The
+    /// spawn takes a permit right before it and drops it right after: refused, nothing is
+    /// spawned and the start is `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)`. Pi starts only
+    /// here (no respawn or restart inside a session). The session keeps the gate.
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
         let args = resolve_launch_args(
             spec.launch().map(|l| l.args.as_slice()).unwrap_or(&[]),
             self.profile.name(),
@@ -1458,7 +1478,15 @@ impl EngineFactory for PiFactory {
                 external_mcp.path().as_os_str().to_owned(),
             ));
         }
-        let (mut process, client, mut inbound) = spawn(&launch)?;
+        let permit = match &gate {
+            Some(gate) => Some(gate.acquire().await.map_err(|SendRefused| {
+                EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into())
+            })?),
+            None => None,
+        };
+        let spawned = spawn(&launch);
+        drop(permit);
+        let (mut process, client, mut inbound) = spawned?;
         if self.profile == PiProfile::Omo
             && let Err(error) = client
                 .call(json!({"type":"prompt","message":"/computer off"}))
@@ -1572,6 +1600,7 @@ impl EngineFactory for PiFactory {
             } else {
                 None
             }),
+            gate,
             command_lock: Mutex::new(()),
             baseline_model,
             baseline_thinking,
@@ -1649,6 +1678,28 @@ impl EngineSession for PiSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
+        self.start_turn_gated(inputs, settings, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the prompt that starts a turn goes out under the turn's gate, or without one
+    /// under the session's own ([PiSession::gate]: Pi sends the system prompt it was launched
+    /// with, `--append-system-prompt`, with every model call a turn makes, and the first prompt
+    /// carries the preamble). The permit is taken after the command lock, the configuration and
+    /// the idle barrier, never while waiting for the state lock, and held across the prompt's
+    /// state change and its write (the writer task writes and flushes it whole). Refused, the
+    /// turn is `Declined` with nothing written or changed (a held wake stays held) and no retry;
+    /// a stop while it waits declines it. Steers stay ungated (a steer adds no memory to the
+    /// turn already running), and a continuation writes nothing to Pi.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
         let _guard = self.command_lock.lock().await;
         let raw_message = inputs
             .iter()
@@ -1710,8 +1761,34 @@ impl EngineSession for PiSession {
             self.next_turn.fetch_add(1, Ordering::Relaxed)
         );
         let id = self.client.next_id();
+        let gate = gate.or_else(|| self.gate.clone());
+        let (permit, mut state) = match &gate {
+            None => (None, self.shared.lock().await),
+            Some(gate) => loop {
+                let permit = match self.client.conn.permit(gate).await {
+                    Ok(permit) => permit,
+                    Err(CallError::SendRefused) => {
+                        return TurnStartResult::Declined {
+                            reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                        };
+                    }
+                    Err(_) => {
+                        return TurnStartResult::Declined {
+                            reason: "Pi exited; the session is over".into(),
+                        };
+                    }
+                };
+                // Never held while waiting for the pump: busy, let it finish and ask again.
+                match self.shared.try_lock() {
+                    Ok(state) => break (Some(permit), state),
+                    Err(_) => {
+                        drop(permit);
+                        drop(self.shared.lock().await);
+                    }
+                }
+            },
+        };
         {
-            let mut state = self.shared.lock().await;
             if state.exited {
                 return TurnStartResult::Declined {
                     reason: "Pi exited; the session is over".into(),
@@ -1755,7 +1832,9 @@ impl EngineSession for PiSession {
                     json!({"id": id, "type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
                 }
             };
-            if let Err(error) = self.client.conn.send(&request).await {
+            let sent = self.client.conn.send(&request).await;
+            drop(permit);
+            if let Err(error) = sent {
                 return TurnStartResult::Unknown {
                     reason: error.to_string(),
                 };
@@ -1775,6 +1854,7 @@ impl EngineSession for PiSession {
                 }
             }
         }
+        drop(state);
         watch_start_ack(self.shared.clone(), self.events.clone(), id);
         if compact.is_none() {
             *preamble = None;
@@ -2646,6 +2726,7 @@ mod dialog_lifecycle_tests {
                 turn_prefix: "test".into(),
                 runtime_mode: RuntimeMode::FullAccess,
                 preamble: Mutex::new(None),
+                gate: None,
                 command_lock: Mutex::new(()),
                 baseline_model: None,
                 baseline_thinking: None,
