@@ -5272,6 +5272,7 @@ impl Actor {
                                         .map(|b| b.bot_id.as_str().to_owned()),
                                     exclude_shared_memory,
                                     incognito: false,
+                                    thread_id: Some(spec.thread_id.clone()),
                                 };
                                 crate::memory::context::build_frozen_session_l1(
                                     &host.inner.memory,
