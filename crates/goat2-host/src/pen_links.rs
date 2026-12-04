@@ -480,21 +480,28 @@ pub fn decide(
     }
 }
 
-/// The Pen binary of a channel: on PATH, else `~/.local/bin`.
+/// The Pen binary of a channel: on PATH, else `~/.local/bin`. On Windows the file is `goat2-pen.exe`
+/// (pen/install/install.ps1 puts it in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so
+/// the name carries EXE_SUFFIX and the home comes from config::home_dir (HOME, else USERPROFILE).
 pub fn pen_binary(channel: PenChannel) -> Option<PathBuf> {
-    let name = match channel {
-        PenChannel::Release => "goat2-pen",
-        PenChannel::Dev => "goat2-dev-pen",
-    };
+    let name = format!(
+        "{}{}",
+        match channel {
+            PenChannel::Release => "goat2-pen",
+            PenChannel::Dev => "goat2-dev-pen",
+        },
+        std::env::consts::EXE_SUFFIX
+    );
     let on_path = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
-            .map(|d| d.join(name))
+            .map(|d| d.join(&name))
             .find(|p| p.is_file())
     });
     on_path.or_else(|| {
-        let p = PathBuf::from(std::env::var_os("HOME")?)
-            .join(".local/bin")
-            .join(name);
+        let p = crate::config::home_dir()?
+            .join(".local")
+            .join("bin")
+            .join(&name);
         p.is_file().then_some(p)
     })
 }
