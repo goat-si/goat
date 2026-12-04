@@ -2271,6 +2271,7 @@ async fn peer_linked_pr_read_only_discloses_authorized_thread() {
     mesh.b
         .host
         .command(ClientFrame::ArchiveThread {
+            machine: None,
             req_id: "archive".into(),
             client_request_id: "archive".into(),
             thread_id: threads[2].0.clone(),
