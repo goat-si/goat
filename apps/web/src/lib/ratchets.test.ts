@@ -34,6 +34,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "unscoped-css-has": [],
     "suppression-without-reason": [],
     "raw-engine-cwd-reads": [],
+    "production-pre-exec": [],
   };
 }
 
