@@ -101,6 +101,30 @@ async fn configured_commit_policy_is_applied_without_repository_examples() {
         assert!(!prompts[0].contains("Recent commit subjects from this repository:"));
     }
 }
+
+#[tokio::test]
+async fn forge_host_uses_configured_text_generator() {
+    use crate::forge::host::{ForgeHost, ForgeHostConfig};
+    use std::sync::Arc;
+    let (dir, cwd) = repo();
+    let text = Arc::new(FakeText::new(vec![Ok(
+        json!({"subject":"Generated via host","body":""}),
+    )]));
+    let host = ForgeHost::open(
+        dir.path().join("data"),
+        Some(ForgeHostConfig {
+            text_generator: Some(text.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+    host.git_run_action(input(cwd.clone()), None).await.unwrap();
+    assert_eq!(
+        git(&cwd, &["log", "-1", "--format=%s"]),
+        "Generated via host"
+    );
+    assert_eq!(text.prompts.lock().unwrap().len(), 1);
+}
 impl FakeText {
     fn new(answers: Vec<Result<Value, GitActionError>>) -> Self {
         Self {
