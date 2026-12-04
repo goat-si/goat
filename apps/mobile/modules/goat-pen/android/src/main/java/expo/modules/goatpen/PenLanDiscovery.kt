@@ -22,6 +22,7 @@ internal class PenLanDiscovery(context: Context) {
     private const val USED_KEY = "lanDiscovery"
     private const val MAX_NODES = 32
     private const val MAX_QUEUED = 64
+    private const val MAX_TRACKED = 256
 
     /** The node id a result advertises a direct listener for: its service name, when TXT names it and lists direct. */
     fun directNode(serviceName: String, txt: Map<String, String>): String? =
@@ -41,9 +42,11 @@ internal class PenLanDiscovery(context: Context) {
   private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
   private val lock = Any()
   private val addressByNode = HashMap<String, String>()
-  // Services found and not lost since: a resolution that completes for a service lost meanwhile is dropped.
-  private val present = HashSet<String>()
-  private val queue = ArrayDeque<NsdServiceInfo>()
+  // Services found and not lost since, each with the generation of its latest sighting: a resolution counts only if
+  // its service is still present under the generation it was started for. Bounded by MAX_TRACKED.
+  private val present = HashMap<String, Long>()
+  private var generation = 0L
+  private val queue = ArrayDeque<Pair<NsdServiceInfo, Long>>()
   private var resolving = false
   private var listener: NsdManager.DiscoveryListener? = null
   private var stopped = false
@@ -86,26 +89,32 @@ internal class PenLanDiscovery(context: Context) {
     }
     override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
     override fun onServiceFound(info: NsdServiceInfo) {
-      synchronized(lock) { if (!stopped) present.add(info.serviceName) }
-      enqueue(info)
+      val gen = synchronized(lock) {
+        if (stopped || (info.serviceName !in present && present.size >= MAX_TRACKED)) return
+        generation += 1
+        present[info.serviceName] = generation
+        generation
+      }
+      enqueue(info, gen)
     }
     override fun onServiceLost(info: NsdServiceInfo) {
       synchronized(lock) {
         present.remove(info.serviceName)
         addressByNode.remove(info.serviceName)
-        queue.removeAll { it.serviceName == info.serviceName }
+        queue.removeAll { it.first.serviceName == info.serviceName }
       }
     }
   }
 
   // NsdManager resolves one service at a time on older Android versions, so resolutions run in turn.
-  private fun enqueue(info: NsdServiceInfo) {
+  private fun enqueue(info: NsdServiceInfo, gen: Long) {
     val next = synchronized(lock) {
       if (stopped || queue.size >= MAX_QUEUED) return
-      queue.addLast(info)
+      queue.removeAll { it.first.serviceName == info.serviceName }
+      queue.addLast(info to gen)
       if (resolving) null else queue.removeFirst().also { resolving = true }
     } ?: return
-    resolve(next)
+    resolve(next.first, next.second)
   }
 
   private fun resolveNext() {
@@ -117,11 +126,11 @@ internal class PenLanDiscovery(context: Context) {
         queue.removeFirst()
       }
     } ?: return
-    resolve(next)
+    resolve(next.first, next.second)
   }
 
   @Suppress("DEPRECATION") // resolveService and NsdServiceInfo.host: their replacements need API 34.
-  private fun resolve(info: NsdServiceInfo) {
+  private fun resolve(info: NsdServiceInfo, gen: Long) {
     val nsd = nsd
     if (nsd == null) {
       resolveNext()
@@ -135,7 +144,7 @@ internal class PenLanDiscovery(context: Context) {
         val address = node?.let { hostPort(resolved.host, resolved.port) }
         synchronized(lock) {
           when {
-            stopped || resolved.serviceName !in present -> {}
+            stopped || present[resolved.serviceName] != gen -> {}
             node == null || address == null -> addressByNode.remove(resolved.serviceName)
             addressByNode.containsKey(node) || addressByNode.size < MAX_NODES -> addressByNode[node] = address
           }

@@ -152,6 +152,7 @@ final class PenLANDiscovery {
     if let connection = resolving.removeValue(forKey: node) {
       connection.stateUpdateHandler = nil
       connection.cancel()
+      startQueued()
     }
   }
 
@@ -199,6 +200,11 @@ final class PenLANDiscovery {
     if resolving[node] === connection { resolving.removeValue(forKey: node) }
     connection.stateUpdateHandler = nil
     connection.cancel()
+    startQueued()
+  }
+
+  // On `queue`. Fills freed resolution slots from the queue, oldest first.
+  private func startQueued() {
     while resolving.count < Self.maxResolving, !queueOrder.isEmpty {
       let next = queueOrder.removeFirst()
       if let endpoint = queued.removeValue(forKey: next) { resolve(next, endpoint) }

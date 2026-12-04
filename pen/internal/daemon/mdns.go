@@ -23,6 +23,8 @@ const (
 )
 
 type mdnsState struct {
+	// update serializes record changes (setMDNSRecord), so a goodbye always withdraws the record peers last heard.
+	update  sync.Mutex
 	mux     *mdnsMux
 	adv     *mdns.Advertiser
 	browser *mdns.Browser
@@ -413,18 +415,26 @@ func (d *Daemon) mdnsBrowseLoop(ctx context.Context, st *mdnsState, browseEvery,
 	}
 }
 
-// refreshMDNSAddresses re-advertises this node's mDNS record when its addresses, port or capabilities changed. A
-// record that lost its last address is withdrawn (goodbye) first, since the advertiser sends nothing for it.
+// refreshMDNSAddresses re-advertises this node's mDNS record when its addresses, port or capabilities changed.
 func (d *Daemon) refreshMDNSAddresses(st *mdnsState) {
 	if st == nil || st.adv == nil {
 		return
 	}
-	rec := d.mdnsRecord()
+	d.setMDNSRecord(st, d.mdnsRecord(), false)
+}
+
+// setMDNSRecord is the one path that changes the advertised record. A record that loses its last address is
+// withdrawn (goodbye) before it is replaced, since the advertiser sends nothing for an empty record; unless force,
+// an unchanged record is left alone.
+func (d *Daemon) setMDNSRecord(st *mdnsState, rec mdns.Record, force bool) {
+	st.update.Lock()
+	defer st.update.Unlock()
 	old := st.adv.Current()
-	if slices.Equal(old.Addresses, rec.Addresses) && old.Port == rec.Port && slices.Equal(old.Caps, rec.Caps) {
+	if !force && slices.Equal(old.Addresses, rec.Addresses) && old.Port == rec.Port && slices.Equal(old.Caps, rec.Caps) &&
+		old.MeshID == rec.MeshID {
 		return
 	}
-	if len(rec.Addresses) == 0 {
+	if len(rec.Addresses) == 0 && len(old.Addresses) > 0 {
 		_ = st.adv.Goodbye()
 	}
 	if err := st.adv.SetRecord(rec); err != nil {
@@ -446,9 +456,7 @@ func (d *Daemon) refreshMDNS() {
 		st.cache.SetMeshFilter(rec.MeshID)
 	}
 	if st.adv != nil {
-		if err := st.adv.SetRecord(rec); err != nil {
-			d.opt.Logf("mdns: refresh failed: %v", err)
-		}
+		d.setMDNSRecord(st, rec, true)
 	}
 	if st.browser != nil {
 		_ = st.browser.QueryOnce()

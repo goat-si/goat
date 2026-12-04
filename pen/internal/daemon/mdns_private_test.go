@@ -168,4 +168,24 @@ func TestTheMDNSRecordFollowsTheNetwork(t *testing.T) {
 	if got := seen("10.4.4.4"); got != "10.4.4.4" {
 		t.Fatalf("after moving to another LAN the node advertised %q, want 10.4.4.4", got)
 	}
+	// Leaving every private network withdraws the record with a goodbye (TTL 0).
+	set("203.0.113.9")
+	buf := make([]byte, 4096)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if time.Now().After(deadline) {
+			t.Fatal("the node never withdrew its record after losing its last private address")
+		}
+		_ = observer.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		n, _, err := observer.ReadFrom(buf)
+		if err != nil {
+			continue
+		}
+		recs, err := mdns.ParseResponse(buf[:n], mdns.ServiceType, time.Now())
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(recs, func(r mdns.Record) bool { return r.NodeID == a.d.NodeID() && r.TTL == 0 }) {
+			break
+		}
+	}
 }
