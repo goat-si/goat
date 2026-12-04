@@ -171,10 +171,14 @@ impl ManagerRunner for ProcessRunner {
                 .map_err(|_| RunError::Timeout)?
                 .map_err(|e| RunError::Spawn(e.to_string()))?;
             if !output.status.success() {
+                // Redacted and bounded where the error is built (GOAT 1 #3262, P0-01.5).
                 return Err(RunError::Failed(format!(
                     "{program} {}: {}",
                     args.join(" "),
-                    String::from_utf8_lossy(&output.stderr).trim()
+                    crate::ssh::host_prepare::command_output_detail(
+                        &String::from_utf8_lossy(&output.stderr),
+                        None
+                    )
                 )));
             }
             Ok(Output {
@@ -1667,6 +1671,32 @@ fn verify_running(ctx: &Context<'_>) -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// GOAT 1 #3262 (P0-01.5, review R1): a failed manager command's stderr is redacted and
+    /// bounded where [RunError::Failed] is built.
+    #[cfg(unix)]
+    #[test]
+    fn failed_command_error_is_redacted_and_bounded() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        // The token is assembled by the child, so only its stderr holds it whole (the message
+        // also names the command's arguments).
+        let script = format!(
+            "printf 'Authorization: Bearer %s%s\\n' ghp_ {} >&2; head -c 100000 /dev/zero | tr '\\0' x >&2; exit 3",
+            &token[4..]
+        );
+        let err = ProcessRunner
+            .run("sh", &["-c", &script], Duration::from_secs(30))
+            .expect_err("command fails");
+        let RunError::Failed(message) = err else {
+            panic!("expected Failed, got {err:?}");
+        };
+        assert!(!message.contains(token), "stderr kept a token");
+        assert!(
+            message.len() <= 4096,
+            "stderr kept unbounded: {} bytes",
+            message.len()
+        );
+    }
     struct Fake {
         calls: Mutex<Vec<String>>,
         linger: bool,

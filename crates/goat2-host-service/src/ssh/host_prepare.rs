@@ -44,6 +44,10 @@ const MAX_JOIN_CODE_BYTES: usize = 512;
 const MAX_VERSION_BYTES: usize = 128;
 const MAX_DATA_DIR_BYTES: usize = 512;
 const REDACTED_MARKER: &str = "[REDACTED]";
+/// Most bytes of a remote (or local) command's output an error keeps (GOAT 1 #3262, P0-01.5).
+pub(crate) const MAX_COMMAND_OUTPUT_DETAIL_BYTES: usize = 2048;
+/// Most bytes of a failed result's error: a label and one [MAX_COMMAND_OUTPUT_DETAIL_BYTES] detail.
+const MAX_ERROR_BYTES: usize = MAX_COMMAND_OUTPUT_DETAIL_BYTES + 256;
 const JOIN_REDACT_REPLACEMENT: &str = "$1[REDACTED]";
 const SERVICE_RUNNING_CONFIRMATION: &str = "Service status confirms a running service-owned host.";
 
@@ -211,10 +215,7 @@ impl SshTransport for ProcessSshTransport {
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
-        if let Some(transport_err) = classify_ssh_exec_failure(exit_code, &stderr) {
-            return Err(transport_err);
-        }
-
+        // Exit 255 is classified by the caller ([exec_on]), which knows the join code to redact.
         Ok(SshExecOutput {
             exit_code,
             stdout,
@@ -400,6 +401,46 @@ pub fn redact_sensitive(text: &str, join_code: Option<&str>) -> String {
     redact_text(&out)
 }
 
+/// The text of a command's output an error may keep (GOAT 1 #3262, P0-01.5: an error that kept a
+/// remote command's raw stdout could carry a valid token). Secrets are removed from the whole
+/// output first, then a long output loses its middle, so the start and the end (where commands
+/// say what failed) stay and the result is at most [MAX_COMMAND_OUTPUT_DETAIL_BYTES].
+pub(crate) fn command_output_detail(output: &str, join_code: Option<&str>) -> String {
+    command_output_text(output, join_code, MAX_COMMAND_OUTPUT_DETAIL_BYTES)
+}
+
+/// [command_output_detail] with its own bound, for short values read from a command's output
+/// (a version, a path) that a result keeps.
+pub(crate) fn command_output_text(output: &str, join_code: Option<&str>, max: usize) -> String {
+    let redacted = redact_sensitive(output.trim(), join_code);
+    cut_middle(redacted.trim(), max)
+}
+
+/// `text` when it fits in `max` bytes, else its start and end around a marker, `max` bytes in all.
+fn cut_middle(text: &str, max: usize) -> String {
+    const CUT: &str = "\n[... output cut ...]\n";
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    if max < CUT.len() * 2 {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_owned();
+    }
+    let keep = max - CUT.len();
+    let mut head = keep / 2;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - (keep - keep / 2);
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!("{}{CUT}{}", &text[..head], &text[tail..])
+}
+
 /// Prepares a remote host using [`SshHostPrepareConfig::default`].
 pub async fn prepare_host<T: SshTransport + ?Sized>(
     transport: &T,
@@ -425,9 +466,14 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
 
     // Stage 2: Probe
     let probe_cmd = build_probe_command(&validated.data_dir, validated.port);
-    let probe_output = match transport
-        .exec(&validated.host, &probe_cmd, config.command_timeout)
-        .await
+    let probe_output = match exec_on(
+        transport,
+        &validated.host,
+        &probe_cmd,
+        config.command_timeout,
+        validated.join_code.as_deref(),
+    )
+    .await
     {
         Ok(out) => out,
         Err(err) => return state.fail(SshHostPrepareStage::Probe, err.to_string()),
@@ -435,11 +481,15 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
     if probe_output.exit_code != 0 {
         return state.fail(
             SshHostPrepareStage::Probe,
-            format_exec_failure("remote host probe", &probe_output),
+            format_exec_failure(
+                "remote host probe",
+                &probe_output,
+                validated.join_code.as_deref(),
+            ),
         );
     }
 
-    let probe = match parse_probe_output(&probe_output.stdout) {
+    let probe = match parse_probe_output(&probe_output.stdout, validated.join_code.as_deref()) {
         Ok(info) => info,
         Err(msg) => return state.fail(SshHostPrepareStage::Probe, msg),
     };
@@ -474,13 +524,17 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         }
 
         // Stage 3: Transfer
-        let remote_stage_dir =
-            match create_remote_staging_dir(transport, &validated.host, config.command_timeout)
-                .await
-            {
-                Ok(dir) => dir,
-                Err(msg) => return state.fail(SshHostPrepareStage::Transfer, msg),
-            };
+        let remote_stage_dir = match create_remote_staging_dir(
+            transport,
+            &validated.host,
+            config.command_timeout,
+            validated.join_code.as_deref(),
+        )
+        .await
+        {
+            Ok(dir) => dir,
+            Err(msg) => return state.fail(SshHostPrepareStage::Transfer, msg),
+        };
 
         let remote_script_path = format!("{remote_stage_dir}/install-goat2-server.sh");
         let script_source = effective_install_script(config);
@@ -498,6 +552,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 &validated.host,
                 &remote_stage_dir,
                 config.command_timeout,
+                validated.join_code.as_deref(),
             )
             .await;
             return state.fail(SshHostPrepareStage::Transfer, msg);
@@ -523,6 +578,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                     &validated.host,
                     &remote_stage_dir,
                     config.command_timeout,
+                    validated.join_code.as_deref(),
                 )
                 .await;
                 return state.fail(
@@ -533,9 +589,14 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
 
             // Stage 4: Verify remote SHA-256 against local expected digest
             let verify_cmd = build_remote_sha256_command(&remote_artifact_path);
-            let verify_out = match transport
-                .exec(&validated.host, &verify_cmd, config.command_timeout)
-                .await
+            let verify_out = match exec_on(
+                transport,
+                &validated.host,
+                &verify_cmd,
+                config.command_timeout,
+                validated.join_code.as_deref(),
+            )
+            .await
             {
                 Ok(out) => out,
                 Err(err) => {
@@ -544,6 +605,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                         &validated.host,
                         &remote_stage_dir,
                         config.command_timeout,
+                        validated.join_code.as_deref(),
                     )
                     .await;
                     return state.fail(
@@ -558,11 +620,16 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                     &validated.host,
                     &remote_stage_dir,
                     config.command_timeout,
+                    validated.join_code.as_deref(),
                 )
                 .await;
                 return state.fail(
                     SshHostPrepareStage::Verify,
-                    format_exec_failure("remote SHA-256 computation", &verify_out),
+                    format_exec_failure(
+                        "remote SHA-256 computation",
+                        &verify_out,
+                        validated.join_code.as_deref(),
+                    ),
                 );
             }
             let remote_sha = match parse_remote_sha256(&verify_out.stdout) {
@@ -573,6 +640,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                         &validated.host,
                         &remote_stage_dir,
                         config.command_timeout,
+                        validated.join_code.as_deref(),
                     )
                     .await;
                     return state.fail(SshHostPrepareStage::Verify, msg);
@@ -584,6 +652,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                     &validated.host,
                     &remote_stage_dir,
                     config.command_timeout,
+                    validated.join_code.as_deref(),
                 )
                 .await;
                 return state.fail(
@@ -603,9 +672,14 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         // Stage 5: Install
         let install_cmd =
             build_install_command(&remote_script_path, staged_artifact.as_ref(), &validated);
-        let install_res = transport
-            .exec(&validated.host, &install_cmd, config.install_timeout)
-            .await;
+        let install_res = exec_on(
+            transport,
+            &validated.host,
+            &install_cmd,
+            config.install_timeout,
+            validated.join_code.as_deref(),
+        )
+        .await;
 
         // Always clean up remote staging directory after install completes or fails.
         cleanup_remote_staging(
@@ -613,6 +687,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             &validated.host,
             &remote_stage_dir,
             config.command_timeout,
+            validated.join_code.as_deref(),
         )
         .await;
 
@@ -623,7 +698,11 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         if install_out.exit_code != 0 {
             return state.fail(
                 SshHostPrepareStage::Install,
-                format_exec_failure("remote installer", &install_out),
+                format_exec_failure(
+                    "remote installer",
+                    &install_out,
+                    validated.join_code.as_deref(),
+                ),
             );
         }
 
@@ -635,9 +714,14 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         if is_upgrade || !installer_confirmed_running {
             let service_subcmd = if is_upgrade { "restart" } else { "install" };
             let service_cmd = build_service_command(service_subcmd, &validated.data_dir);
-            let service_out = match transport
-                .exec(&validated.host, &service_cmd, config.command_timeout)
-                .await
+            let service_out = match exec_on(
+                transport,
+                &validated.host,
+                &service_cmd,
+                config.command_timeout,
+                validated.join_code.as_deref(),
+            )
+            .await
             {
                 Ok(out) => out,
                 Err(err) => {
@@ -649,7 +733,11 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 state.server_healthy = false;
                 return state.fail(
                     SshHostPrepareStage::ServiceStart,
-                    format_exec_failure(&format!("remote service {service_subcmd}"), &service_out),
+                    format_exec_failure(
+                        &format!("remote service {service_subcmd}"),
+                        &service_out,
+                        validated.join_code.as_deref(),
+                    ),
                 );
             }
         }
@@ -657,7 +745,15 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         // Stage 6: HealthWait
         state.server_healthy = false;
         let health_cmd = build_health_check_command(validated.port);
-        match wait_for_remote_health(transport, &validated.host, &health_cmd, config).await {
+        match wait_for_remote_health(
+            transport,
+            &validated.host,
+            &health_cmd,
+            config,
+            validated.join_code.as_deref(),
+        )
+        .await
+        {
             Ok(reported_version) => {
                 state.server_healthy = true;
                 if let Some(ver) = reported_version {
@@ -676,9 +772,14 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
     } else if let Some(ref join_code) = validated.join_code {
         // Host binary and service are already healthy, but caller explicitly requested Pen 2 join.
         let join_cmd = build_pen_join_command(join_code);
-        let join_out = match transport
-            .exec(&validated.host, &join_cmd, config.command_timeout)
-            .await
+        let join_out = match exec_on(
+            transport,
+            &validated.host,
+            &join_cmd,
+            config.command_timeout,
+            validated.join_code.as_deref(),
+        )
+        .await
         {
             Ok(out) => out,
             Err(err) => return state.fail(SshHostPrepareStage::Install, err.to_string()),
@@ -686,16 +787,25 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         if join_out.exit_code != 0 {
             return state.fail(
                 SshHostPrepareStage::Install,
-                format_exec_failure("remote Pen 2 join", &join_out),
+                format_exec_failure(
+                    "remote Pen 2 join",
+                    &join_out,
+                    validated.join_code.as_deref(),
+                ),
             );
         }
     }
 
     // Stage 7: ProviderDiagnosis
     let diag_cmd = build_provider_diagnosis_command();
-    let diag_out = match transport
-        .exec(&validated.host, &diag_cmd, config.command_timeout)
-        .await
+    let diag_out = match exec_on(
+        transport,
+        &validated.host,
+        &diag_cmd,
+        config.command_timeout,
+        validated.join_code.as_deref(),
+    )
+    .await
     {
         Ok(out) => out,
         Err(err) => return state.fail(SshHostPrepareStage::ProviderDiagnosis, err.to_string()),
@@ -703,7 +813,11 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
     if diag_out.exit_code != 0 {
         return state.fail(
             SshHostPrepareStage::ProviderDiagnosis,
-            format_exec_failure("remote provider diagnosis", &diag_out),
+            format_exec_failure(
+                "remote provider diagnosis",
+                &diag_out,
+                validated.join_code.as_deref(),
+            ),
         );
     }
 
@@ -783,9 +897,9 @@ impl RunState {
             arch: self.arch.clone(),
             server_healthy: self.server_healthy,
             providers_diagnosed: self.providers_diagnosed.clone(),
-            error: Some(redact_sensitive(
-                message.as_ref(),
-                self.join_code.as_deref(),
+            error: Some(cut_middle(
+                &redact_sensitive(message.as_ref(), self.join_code.as_deref()),
+                MAX_ERROR_BYTES,
             )),
         }
     }
@@ -1078,11 +1192,31 @@ fn is_ssh_unreachable(stderr: &str) -> bool {
         || lower.contains("kex_exchange_identification")
 }
 
-fn classify_ssh_exec_failure(exit_code: i32, stderr: &str) -> Option<SshTransportError> {
+/// Runs one remote command: an ssh exit 255 becomes a transport error, built here with the join
+/// code redacted before the text is bounded (GOAT 1 #3262, review R2).
+async fn exec_on<T: SshTransport + ?Sized>(
+    transport: &T,
+    host: &str,
+    remote_cmd: &str,
+    timeout_duration: Duration,
+    join_code: Option<&str>,
+) -> Result<SshExecOutput, SshTransportError> {
+    let out = transport.exec(host, remote_cmd, timeout_duration).await?;
+    match classify_ssh_exec_failure(out.exit_code, &out.stderr, join_code) {
+        Some(err) => Err(err),
+        None => Ok(out),
+    }
+}
+
+fn classify_ssh_exec_failure(
+    exit_code: i32,
+    stderr: &str,
+    join_code: Option<&str>,
+) -> Option<SshTransportError> {
     if exit_code != 255 {
         return None;
     }
-    let detail = redact_sensitive(stderr.trim(), None);
+    let detail = command_output_detail(stderr, join_code);
     if is_ssh_auth_failure(stderr) {
         return Some(SshTransportError::AuthFailed(format!(
             "non-interactive SSH key authentication failed (configure SSH keys/agent or ~/.ssh/config): {detail}"
@@ -1096,7 +1230,8 @@ fn classify_ssh_exec_failure(exit_code: i32, stderr: &str) -> Option<SshTranspor
 }
 
 fn classify_scp_failure(exit_code: i32, stderr: &str) -> SshTransportError {
-    let detail = redact_sensitive(stderr.trim(), None);
+    // scp copies local files and never carries the join code; its stderr is redacted and bounded.
+    let detail = command_output_detail(stderr, None);
     if is_ssh_auth_failure(stderr) {
         return SshTransportError::AuthFailed(format!(
             "non-interactive SCP key authentication failed (configure SSH keys/agent or ~/.ssh/config): {detail}"
@@ -1146,7 +1281,7 @@ printf 'OS=%s\\nARCH=%s\\nBIN=%s\\nVERSION=%s\\nHEALTHY=%s\\nWRITABLE=%s\\n' \"$
     )
 }
 
-fn parse_probe_output(stdout: &str) -> Result<ProbeInfo, String> {
+fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo, String> {
     let mut kv: HashMap<&str, &str> = HashMap::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -1162,7 +1297,11 @@ fn parse_probe_output(stdout: &str) -> Result<ProbeInfo, String> {
         other => {
             return Err(format!(
                 "unsupported remote OS: {}",
-                if other.is_empty() { "unknown" } else { other }
+                if other.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    command_output_text(other, join_code, MAX_VERSION_BYTES)
+                }
             ));
         }
     };
@@ -1174,7 +1313,11 @@ fn parse_probe_output(stdout: &str) -> Result<ProbeInfo, String> {
         other => {
             return Err(format!(
                 "unsupported remote architecture: {}",
-                if other.is_empty() { "unknown" } else { other }
+                if other.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    command_output_text(other, join_code, MAX_VERSION_BYTES)
+                }
             ));
         }
     };
@@ -1184,7 +1327,10 @@ fn parse_probe_output(stdout: &str) -> Result<ProbeInfo, String> {
         .copied()
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let installed_version = kv.get("VERSION").copied().and_then(parse_host_version);
+    let installed_version = kv
+        .get("VERSION")
+        .copied()
+        .and_then(|v| parse_host_version(v, join_code));
     let healthy = matches!(kv.get("HEALTHY").copied(), Some("yes" | "true" | "1"));
     let writable = matches!(kv.get("WRITABLE").copied(), Some("yes" | "true" | "1"));
 
@@ -1198,7 +1344,13 @@ fn parse_probe_output(stdout: &str) -> Result<ProbeInfo, String> {
     })
 }
 
-fn parse_host_version(raw: &str) -> Option<String> {
+/// The host version a command printed, redacted (join code included) before it is cut to
+/// [MAX_VERSION_BYTES]: results keep it.
+fn parse_host_version(raw: &str, join_code: Option<&str>) -> Option<String> {
+    parse_host_version_text(raw).map(|v| command_output_text(&v, join_code, MAX_VERSION_BYTES))
+}
+
+fn parse_host_version_text(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -1231,14 +1383,14 @@ async fn create_remote_staging_dir<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
     cmd_timeout: Duration,
+    join_code: Option<&str>,
 ) -> Result<String, String> {
     let cmd = "umask 077 && mktemp -d \"${TMPDIR:-/tmp}/goat2-prepare.XXXXXXXX\"";
-    let out = transport
-        .exec(host, cmd, cmd_timeout)
+    let out = exec_on(transport, host, cmd, cmd_timeout, join_code)
         .await
         .map_err(|e| format!("failed to create remote staging directory: {e}"))?;
     if out.exit_code != 0 {
-        return Err(format_exec_failure("remote mktemp", &out));
+        return Err(format_exec_failure("remote mktemp", &out, join_code));
     }
     let dir = out
         .stdout
@@ -1264,9 +1416,10 @@ async fn cleanup_remote_staging<T: SshTransport + ?Sized>(
     host: &str,
     remote_stage_dir: &str,
     cmd_timeout: Duration,
+    join_code: Option<&str>,
 ) {
     let cmd = format!("rm -rf -- {}", shell_quote(remote_stage_dir));
-    let _ = transport.exec(host, &cmd, cmd_timeout).await;
+    let _ = exec_on(transport, host, &cmd, cmd_timeout, join_code).await;
 }
 
 async fn upload_script_content<T: SshTransport + ?Sized>(
@@ -1387,7 +1540,7 @@ fi"
     )
 }
 
-fn parse_health_output(stdout: &str) -> (bool, Option<String>) {
+fn parse_health_output(stdout: &str, join_code: Option<&str>) -> (bool, Option<String>) {
     let mut healthy = false;
     let mut version = None;
     for line in stdout.lines() {
@@ -1400,7 +1553,7 @@ fn parse_health_output(stdout: &str) -> (bool, Option<String>) {
                     healthy = true;
                 }
                 "VERSION" => {
-                    version = parse_host_version(v);
+                    version = parse_host_version(v, join_code);
                 }
                 _ => {}
             }
@@ -1414,6 +1567,7 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     host: &str,
     health_cmd: &str,
     config: &SshHostPrepareConfig,
+    join_code: Option<&str>,
 ) -> Result<Option<String>, String> {
     let deadline = Instant::now() + config.health_wait_timeout;
     let mut last_reason = String::from("health endpoint did not return HTTP 200");
@@ -1425,19 +1579,22 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
             .command_timeout
             .min(remaining.max(Duration::from_millis(100)));
 
-        match transport.exec(host, health_cmd, attempt_timeout).await {
+        match exec_on(transport, host, health_cmd, attempt_timeout, join_code).await {
             Ok(out) if out.exit_code == 0 => {
-                let (healthy, version) = parse_health_output(&out.stdout);
+                let (healthy, version) = parse_health_output(&out.stdout, join_code);
                 if healthy {
                     return Ok(version);
                 }
                 let trimmed = out.stdout.trim();
                 if !trimmed.is_empty() {
-                    last_reason = format!("health endpoint not ready ({trimmed})");
+                    last_reason = format!(
+                        "health endpoint not ready ({})",
+                        command_output_detail(trimmed, join_code)
+                    );
                 }
             }
             Ok(out) => {
-                last_reason = format_exec_failure("remote health check", &out);
+                last_reason = format_exec_failure("remote health check", &out, join_code);
             }
             Err(err) => {
                 last_reason = err.to_string();
@@ -1530,10 +1687,10 @@ fn parse_provider_diagnosis_output(
         }
         let installed = matches!(fields[2].trim(), "1" | "true" | "yes");
         let path_str = fields[3].trim();
-        let path = (!path_str.is_empty()).then(|| path_str.to_owned());
+        let path = (!path_str.is_empty()).then(|| command_output_detail(path_str, join_code));
         let healthy = matches!(fields[4].trim(), "1" | "true" | "yes");
         let raw_tail = if fields.len() > 5 {
-            redact_sensitive(fields[5..].join(" ").trim(), join_code)
+            command_output_detail(&fields[5..].join(" "), join_code)
         } else {
             String::new()
         };
@@ -1588,15 +1745,20 @@ fn parse_provider_diagnosis_output(
         .collect()
 }
 
-fn format_exec_failure(label: &str, out: &SshExecOutput) -> String {
+/// The error for a remote command that exited non-zero: its stderr, else its stdout, through
+/// [command_output_detail] (redacted and bounded here, before the text goes anywhere).
+fn format_exec_failure(label: &str, out: &SshExecOutput, join_code: Option<&str>) -> String {
     let stderr = out.stderr.trim();
-    let stdout = out.stdout.trim();
-    if !stderr.is_empty() {
-        format!("{label} failed (exit {}): {stderr}", out.exit_code)
-    } else if !stdout.is_empty() {
-        format!("{label} failed (exit {}): {stdout}", out.exit_code)
+    let output = if stderr.is_empty() {
+        out.stdout.trim()
     } else {
+        stderr
+    };
+    let detail = command_output_detail(output, join_code);
+    if detail.is_empty() {
         format!("{label} failed (exit {})", out.exit_code)
+    } else {
+        format!("{label} failed (exit {}): {detail}", out.exit_code)
     }
 }
 
@@ -2079,7 +2241,7 @@ mod tests {
             "BatchMode=yes: cannot prompt for password",
             "No more authentication methods to try.",
         ] {
-            let err = classify_ssh_exec_failure(255, sample)
+            let err = classify_ssh_exec_failure(255, sample, None)
                 .expect("exit 255 must classify as transport error");
             assert!(
                 matches!(err, SshTransportError::AuthFailed(_)),
@@ -2291,5 +2453,211 @@ WRITABLE=yes";
         let err = fail_res.error.as_deref().expect("error");
         assert!(!err.contains(secret_join), "join_code leaked: {err}");
         assert!(err.contains(REDACTED_MARKER));
+    }
+
+    const LEAKED_TOKEN: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+
+    fn noisy_output_with_token() -> String {
+        format!(
+            "installer: starting\nfatal: Authorization: Bearer {LEAKED_TOKEN}\n{}\nerror: done\n",
+            "x".repeat(100_000)
+        )
+    }
+
+    /// GOAT 1 #3262 (P0-01.5): remote output is redacted and bounded where the error text is
+    /// built, whether the remote command wrote it to stderr or only to stdout.
+    #[test]
+    fn exec_failure_text_is_redacted_and_bounded_where_it_is_built() {
+        for (stdout, stderr) in [
+            (noisy_output_with_token(), String::new()),
+            (String::new(), noisy_output_with_token()),
+        ] {
+            let out = SshExecOutput {
+                exit_code: 1,
+                stdout,
+                stderr,
+            };
+            let message = format_exec_failure("remote installer", &out, None);
+            assert!(
+                !message.contains(LEAKED_TOKEN),
+                "remote output kept a token"
+            );
+            assert!(
+                message.len() <= MAX_COMMAND_OUTPUT_DETAIL_BYTES + 64,
+                "remote output kept unbounded: {} bytes",
+                message.len()
+            );
+            assert!(message.starts_with("remote installer failed (exit 1): "));
+        }
+    }
+
+    /// The failed result (sent to the UI and MCP callers) carries a bounded, redacted error.
+    #[tokio::test]
+    async fn failed_prepare_result_error_is_redacted_and_bounded() {
+        let transport = MockTransport::new();
+        transport.push_exec_output(1, String::new(), noisy_output_with_token());
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(res.stage, SshHostPrepareStage::Probe);
+        let err = res.error.expect("error");
+        assert!(!err.contains(LEAKED_TOKEN), "result error kept a token");
+        assert!(
+            err.len() <= MAX_COMMAND_OUTPUT_DETAIL_BYTES + 64,
+            "result error unbounded: {} bytes",
+            err.len()
+        );
+    }
+
+    const JOIN: &str = "join-QwErTy0987654321ZxCv";
+
+    /// Output that puts [JOIN] across the place [cut_middle] cuts a long detail.
+    fn join_across_the_cut() -> String {
+        let head = (MAX_COMMAND_OUTPUT_DETAIL_BYTES - "\n[... output cut ...]\n".len()) / 2;
+        format!("{}{JOIN}{}", "a".repeat(head - 6), "b".repeat(10_000))
+    }
+
+    fn assert_no_join_fragment(text: &str) {
+        for start in 0..=JOIN.len() - 6 {
+            let fragment = &JOIN[start..start + 6];
+            assert!(
+                !text.contains(fragment),
+                "join code fragment {fragment:?} kept"
+            );
+        }
+    }
+
+    struct AlwaysTransport(SshExecOutput);
+
+    #[async_trait]
+    impl SshTransport for AlwaysTransport {
+        async fn exec(
+            &self,
+            _: &str,
+            _: &str,
+            _: Duration,
+        ) -> Result<SshExecOutput, SshTransportError> {
+            Ok(self.0.clone())
+        }
+        async fn upload_file(
+            &self,
+            _: &str,
+            _: &Path,
+            _: &str,
+            _: Duration,
+        ) -> Result<(), SshTransportError> {
+            Ok(())
+        }
+    }
+
+    /// Review R1 P1: the join code is redacted before any cut, so no piece of it survives.
+    #[tokio::test]
+    async fn join_code_across_the_cut_leaves_no_fragment() {
+        // ssh exit 255 (transport error), then the failed result.
+        let transport_err =
+            classify_ssh_exec_failure(255, &join_across_the_cut(), Some(JOIN)).expect("255");
+        let res = RunState::new("devbox".into(), Some(JOIN.into()))
+            .fail(SshHostPrepareStage::Probe, transport_err.to_string());
+        let err = res.error.expect("error");
+        assert_no_join_fragment(&err);
+        assert!(err.len() <= MAX_ERROR_BYTES, "{} bytes", err.len());
+
+        // A health check that keeps failing with the join code in its output.
+        let transport = AlwaysTransport(SshExecOutput {
+            exit_code: 1,
+            stdout: join_across_the_cut(),
+            stderr: String::new(),
+        });
+        let reason = wait_for_remote_health(
+            &transport,
+            "devbox",
+            "health",
+            &fast_test_config(),
+            Some(JOIN),
+        )
+        .await
+        .expect_err("never healthy");
+        assert_no_join_fragment(&reason);
+
+        // The staging folder step.
+        let reason =
+            create_remote_staging_dir(&transport, "devbox", Duration::from_secs(5), Some(JOIN))
+                .await
+                .expect_err("mktemp failed");
+        assert_no_join_fragment(&reason);
+    }
+
+    /// Review R1 P1: values a successful diagnosis keeps are redacted and bounded too.
+    #[test]
+    fn provider_paths_and_versions_from_output_are_redacted_and_bounded() {
+        let long = "p".repeat(10_000);
+        let stdout = format!(
+            "PROVIDER\tcodex\t1\t/opt/{JOIN}/Bearer {LEAKED_TOKEN}/{long}\t1\tcodex-cli 0.12.0\n"
+        );
+        let parsed = parse_provider_diagnosis_output(&stdout, Some(JOIN));
+        let codex = parsed
+            .iter()
+            .find(|p| p.provider == "codex")
+            .expect("codex");
+        let path = codex.path.as_deref().expect("path");
+        assert!(
+            !path.contains(LEAKED_TOKEN) && !path.contains(JOIN),
+            "{path}"
+        );
+        assert!(path.len() <= MAX_COMMAND_OUTPUT_DETAIL_BYTES);
+
+        let version =
+            parse_host_version(&format!("Bearer {LEAKED_TOKEN}{long}"), None).expect("version");
+        assert!(!version.contains(LEAKED_TOKEN));
+        assert!(version.len() <= MAX_VERSION_BYTES);
+        assert_eq!(
+            parse_host_version("goat2-host 0.4.0", None).as_deref(),
+            Some("0.4.0")
+        );
+    }
+
+    #[test]
+    fn cut_middle_keeps_its_bound_for_any_limit() {
+        let text = "\u{e9}".repeat(100);
+        for max in [0, 1, 5, 21, 43, 44, 45, 100, 199, 200, 1000] {
+            let cut = cut_middle(&text, max);
+            assert!(cut.len() <= max, "max {max}: {} bytes", cut.len());
+        }
+        assert_eq!(cut_middle("", 10), "");
+        assert_eq!(cut_middle("short", 10), "short");
+    }
+
+    /// Review R2 P1: a version a remote printed is redacted with the join code before it is kept.
+    #[tokio::test]
+    async fn probe_and_health_versions_never_keep_the_join_code() {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(format!(
+            "OS=Linux\nARCH=x86_64\nBIN=/home/ubuntu/.local/bin/goat2-host\nVERSION={{\"version\":\"{JOIN}\"}}\nHEALTHY=yes\nWRITABLE=yes\n"
+        ));
+        transport.push_exec_ok("joined\n");
+        transport.push_exec_ok(sample_provider_diag_stdout());
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            join_code: Some(JOIN.into()),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        let version = res.version.unwrap_or_default();
+        assert_no_join_fragment(&version);
+        assert!(!version.contains(JOIN), "probe version kept the join code");
+    }
+
+    /// Review R2 P1: an ssh exit 255 builds its transport error with the join code redacted.
+    #[test]
+    fn exit_255_transport_error_never_keeps_the_join_code() {
+        let err = classify_ssh_exec_failure(255, &format!("echoed {JOIN} then failed"), Some(JOIN))
+            .expect("255");
+        assert!(
+            !err.to_string().contains(JOIN),
+            "transport error kept the join code"
+        );
     }
 }

@@ -26,6 +26,7 @@ pub mod commands;
 pub use goat2_host_worktree::projects::goat_file;
 pub mod named;
 pub mod paths;
+pub mod repository_identity;
 pub mod script_lifecycle;
 pub mod service;
 
@@ -45,5 +46,7 @@ mod clone_policy_tests;
 mod clone_race_tests;
 #[cfg(test)]
 mod clone_tests;
+#[cfg(test)]
+mod repository_identity_tests;
 #[cfg(test)]
 mod tests;

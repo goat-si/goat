@@ -1174,3 +1174,140 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
 
     host.shutdown().await;
 }
+
+/// P1:281 + P0-01.4 (GOAT 1 #3236): the host fills a project's repository identity from the
+/// configured remote (never an insteadOf rewrite), and no URL in it keeps a credential.
+#[tokio::test]
+async fn host_fills_repository_identity_from_the_configured_remote_without_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = |name: &str, remote: Option<&str>| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git_cmd(&dir, &["init", "-q"]);
+        if let Some(url) = remote {
+            git_cmd(&dir, &["remote", "add", "origin", url]);
+        }
+        dir
+    };
+    // An insteadOf rule that would put a token into every github.com URL git prints.
+    let github = repo("Repo", Some("https://github.com/Owner/Repo.git"));
+    git_cmd(
+        &github,
+        &[
+            "config",
+            "url.https://x-access-token:SEKRET123@github.com/.insteadOf",
+            "https://github.com/",
+        ],
+    );
+    assert!(
+        git_cmd(&github, &["remote", "-v"]).contains("SEKRET123"),
+        "fixture: git prints the rewritten URL"
+    );
+    // A configured URL that carries credentials itself, and an ssh remote with a login name.
+    let gitlab = repo(
+        "proj",
+        Some("https://alice:tok999@gitlab.com/Group/Proj.git?private_token=q1#frag"),
+    );
+    let ssh = repo("ssh-repo", Some("git@github.com:Owner/Other.git"));
+    // No identity: a plain folder, and a repository whose only remote is a local path.
+    let plain = tmp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let local = repo("local", Some("../elsewhere"));
+
+    let data = tmp.path().join("data");
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let opts =
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), github.display().to_string());
+    let host = crate::core::Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    let projects = host.inner.projects.as_ref().unwrap().clone();
+    for (id, root) in [
+        ("p-github", &github),
+        ("p-gitlab", &gitlab),
+        ("p-ssh", &ssh),
+        ("p-plain", &plain),
+        ("p-local", &local),
+    ] {
+        projects.create(create(id, root)).unwrap();
+    }
+    host.start(&[]).await.unwrap();
+
+    let identity = |id: &str| {
+        projects
+            .get(&pid(id), false)
+            .and_then(|p| p.repository_identity)
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while ["p-github", "p-gitlab", "p-ssh"]
+        .iter()
+        .any(|id| identity(id).is_none())
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let gh = identity("p-github").expect("github identity filled");
+    assert_eq!(gh.canonical_key.as_str(), "github.com/owner/repo");
+    assert_eq!(gh.locator.source.as_str(), "git-remote");
+    assert_eq!(gh.locator.remote_name.as_str(), "origin");
+    assert_eq!(
+        gh.locator.remote_url.as_str(),
+        "https://github.com/Owner/Repo.git"
+    );
+    assert_eq!(gh.provider.as_ref().map(|p| p.as_str()), Some("github"));
+    assert_eq!(
+        gh.display_name.as_ref().map(|p| p.as_str()),
+        Some("Owner/Repo")
+    );
+    assert_eq!(gh.owner.as_ref().map(|p| p.as_str()), Some("Owner"));
+    assert_eq!(gh.name.as_ref().map(|p| p.as_str()), Some("Repo"));
+    assert_eq!(
+        gh.root_path.as_ref().map(|p| p.as_str().to_owned()),
+        Some(git_cmd(&github, &["rev-parse", "--show-toplevel"]))
+    );
+
+    let gl = identity("p-gitlab").expect("gitlab identity filled");
+    assert_eq!(gl.canonical_key.as_str(), "gitlab.com/group/proj");
+    assert_eq!(
+        gl.locator.remote_url.as_str(),
+        "https://gitlab.com/Group/Proj.git"
+    );
+    assert_eq!(gl.provider.as_ref().map(|p| p.as_str()), Some("gitlab"));
+
+    let sh = identity("p-ssh").expect("ssh identity filled");
+    assert_eq!(sh.canonical_key.as_str(), "github.com/owner/other");
+    assert_eq!(sh.locator.remote_url.as_str(), "github.com:Owner/Other.git");
+
+    assert!(identity("p-plain").is_none());
+    assert!(identity("p-local").is_none());
+
+    let every_project = serde_json::to_string(&projects.list(true)).unwrap();
+    for secret in [
+        "SEKRET123",
+        "x-access-token",
+        "alice",
+        "tok999",
+        "q1",
+        "frag",
+    ] {
+        assert!(
+            !every_project.contains(secret),
+            "{secret} reached the project rows"
+        );
+    }
+    let on_disk = std::fs::read_to_string(data.join(PROJECTS_FILE_NAME)).unwrap();
+    assert!(
+        on_disk.contains("github.com/owner/repo"),
+        "identity is kept"
+    );
+    for secret in ["SEKRET123", "x-access-token", "alice", "tok999"] {
+        assert!(!on_disk.contains(secret), "{secret} reached projects.json");
+    }
+
+    host.shutdown().await;
+}
