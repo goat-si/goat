@@ -202,6 +202,24 @@ async fn custom_feature_branch_with_no_selected_changes_does_not_mutate() {
     assert!(!failure.mutated);
     assert_eq!(git(&cwd, &["branch", "--show-current"]), "main");
 }
+
+#[tokio::test]
+async fn generated_commit_skips_clean_selected_paths() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("unchanged"), "same\n").unwrap();
+    git(&cwd, &["add", "unchanged"]);
+    git(&cwd, &["commit", "-m", "Add unchanged"]);
+    let mut action = input(cwd.clone());
+    action.file_paths = Some(vec!["unchanged".into()]);
+    let text = FakeText::new(vec![]);
+    let result =
+        run_stacked_action_with_text(&Git::default(), &FakePr::default(), Some(&text), action)
+            .await
+            .unwrap();
+    assert_eq!(result.commit.status, GitCommitStepStatus::SkippedNoChanges);
+    assert!(text.prompts.lock().unwrap().is_empty());
+    assert_eq!(git(&cwd, &["log", "-1", "--format=%s"]), "Add unchanged");
+}
 #[tokio::test]
 async fn generated_pr_receives_template() {
     let (_dir, cwd) = repo();

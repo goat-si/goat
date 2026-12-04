@@ -1044,6 +1044,7 @@ pub async fn run_stacked_action_with_text(
         .commit_message
         .as_deref()
         .is_none_or(|s| s.trim().is_empty());
+    let mut skip_selected_commit = false;
     if wants_commit
         && initial.has_working_tree_changes
         && (needs_branch || (needs_message && text.is_some()))
@@ -1062,29 +1063,33 @@ pub async fn run_stacked_action_with_text(
                     input.file_paths.as_deref(),
                 )
                 .await
-                .map_err(GitActionFailure::pre_mutation)?
-                .ok_or_else(|| {
-                    GitActionFailure::pre_mutation(GitActionError::Precondition(
-                        "No selected changes to commit.".into(),
-                    ))
-                })?;
-                let examples = text_context::read_style_examples(git, &repo_root).await;
-                let suggestion = text_generation::generate_commit(
-                    generator,
-                    &repo_root,
-                    initial.ref_name.as_deref(),
-                    &context.summary,
-                    &context.patch,
-                    needs_branch,
-                    &examples,
-                )
-                .await
                 .map_err(GitActionFailure::pre_mutation)?;
-                preferred = suggestion.branch;
-                input.commit_message = Some(text_generation::format_commit_message(
-                    &suggestion.subject,
-                    &suggestion.body,
-                ));
+                if let Some(context) = context {
+                    let examples = text_context::read_style_examples(git, &repo_root).await;
+                    let suggestion = text_generation::generate_commit(
+                        generator,
+                        &repo_root,
+                        initial.ref_name.as_deref(),
+                        &context.summary,
+                        &context.patch,
+                        needs_branch,
+                        &examples,
+                    )
+                    .await
+                    .map_err(GitActionFailure::pre_mutation)?;
+                    preferred = suggestion.branch;
+                    input.commit_message = Some(text_generation::format_commit_message(
+                        &suggestion.subject,
+                        &suggestion.body,
+                    ));
+                } else if input.feature_branch {
+                    return Err(GitActionFailure::pre_mutation(
+                        GitActionError::Precondition("No selected changes to commit.".into()),
+                    ));
+                } else {
+                    // v1 GitManager.ts:1854-1863: no selected changes skips the commit.
+                    skip_selected_commit = true;
+                }
             }
         } else if needs_branch {
             text_context::prepare_commit_context(git, &repo_root, input.file_paths.as_deref())
@@ -1196,22 +1201,23 @@ pub async fn run_stacked_action_with_text(
     };
 
     // Validate commit message & selective-staging merge/cherry-pick/revert state BEFORE mutating.
-    let parsed_commit_message = if wants_commit && initial.has_working_tree_changes {
-        let raw_msg = input.commit_message.as_deref().ok_or_else(|| {
-            GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
-                "commitMessage is required when committing working tree changes.".to_owned(),
-            ))
-        })?;
-        let parsed = parse_commit_message(raw_msg).map_err(GitActionFailure::pre_mutation)?;
-        if input.file_paths.is_some() {
-            check_no_partial_commit_conflict_state(git, &repo_root)
-                .await
-                .map_err(GitActionFailure::pre_mutation)?;
-        }
-        Some(parsed)
-    } else {
-        None
-    };
+    let parsed_commit_message =
+        if wants_commit && initial.has_working_tree_changes && !skip_selected_commit {
+            let raw_msg = input.commit_message.as_deref().ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
+                    "commitMessage is required when committing working tree changes.".to_owned(),
+                ))
+            })?;
+            let parsed = parse_commit_message(raw_msg).map_err(GitActionFailure::pre_mutation)?;
+            if input.file_paths.is_some() {
+                check_no_partial_commit_conflict_state(git, &repo_root)
+                    .await
+                    .map_err(GitActionFailure::pre_mutation)?;
+            }
+            Some(parsed)
+        } else {
+            None
+        };
 
     // Validate remote availability before mutating when a push will be required.
     if wants_push && (!initial.has_upstream || input.feature_branch) {
@@ -1336,7 +1342,13 @@ pub async fn run_stacked_action_with_text(
     }
 
     // Step 2: Commit (v1 GitVcsDriverCore.ts:2361-2430,2518-2553, GitManager.ts:2102-2211).
-    if wants_commit {
+    if wants_commit && skip_selected_commit {
+        commit_step = GitCommitStep {
+            status: GitCommitStepStatus::SkippedNoChanges,
+            commit_sha: None,
+            subject: None,
+        };
+    } else if wants_commit {
         let current = match read_git_status(git, &repo_root).await {
             Ok(s) => s,
             Err(err) => {
