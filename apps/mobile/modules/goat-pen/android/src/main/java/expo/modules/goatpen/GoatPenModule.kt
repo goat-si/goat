@@ -167,6 +167,7 @@ class GoatPenModule : Module() {
     AsyncFunction("noisePubFromKey") { key: String -> makeIdentity(decode(key)).noisePub() }
     AsyncFunction("signPubFromKey") { key: String -> makeIdentity(decode(key)).signPub() }
     AsyncFunction("cancelOpen") { requestId: String -> synchronized(lock) { opens[requestId] }?.cancel(); Unit }
+    AsyncFunction("evictPenTunnelSessions") { Penbridge.evictTunnelSessions().toInt() }
     AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()

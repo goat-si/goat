@@ -196,6 +196,9 @@ public class GoatPenModule: Module {
     AsyncFunction("cancelOpen") { (requestId: String) in
       self.lock.lock(); let op = self.opens[requestId]; self.lock.unlock(); op?.cancel()
     }
+    AsyncFunction("evictPenTunnelSessions") { () -> Int in
+      PenbridgeEvictTunnelSessions()
+    }
     AsyncFunction("pair") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
       let op = PenbridgeNewOp()!

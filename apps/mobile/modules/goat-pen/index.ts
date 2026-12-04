@@ -229,6 +229,7 @@ interface NativePen {
   upload(options: UploadOptions): Promise<UploadResult>;
   registerMediaProxyRoute?(options: MediaProxyRouteOptions): Promise<string>;
   unregisterMediaProxyRoute?(routeUrl: string): Promise<void>;
+  evictPenTunnelSessions?(): Promise<number>;
   subscribeAccountRoom(options: SubscribeAccountRoomOptions): Promise<string>;
   publishAccountRoomPresence(roomId: string, nodeId: string, name: string, online: boolean, relay: string): Promise<void>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
@@ -550,6 +551,17 @@ export function upload(options: UploadOptions): Promise<UploadResult> {
 
 export function isMediaProxyAvailable(): boolean {
   return typeof native.registerMediaProxyRoute === "function";
+}
+
+/**
+ * Drops every idle pooled HTTP tunnel session (fetchToSink, upload) so the next request dials fresh, and keeps the
+ * sessions busy right now from going back to the pool. Call it after a long background stay or a network path change:
+ * the OS may have killed the sockets without the sessions noticing yet. Resolves to the number of idle sessions closed,
+ * 0 on a native binary without the pool.
+ */
+export function evictPenTunnelSessions(): Promise<number> {
+  if (typeof native.evictPenTunnelSessions !== "function") return Promise.resolve(0);
+  return native.evictPenTunnelSessions();
 }
 
 export function registerMediaProxyRoute(options: MediaProxyRouteOptions): Promise<string> {

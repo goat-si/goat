@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   fetchToSink: vi.fn(),
   upload: vi.fn(),
   cancelOpen: vi.fn(),
+  evictPenTunnelSessions: vi.fn(async () => 0),
   isMediaProxyAvailable: vi.fn(),
   registerMediaProxyRoute: vi.fn(),
   unregisterMediaProxyRoute: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock("@goat/mobile-pen-native", () => ({
   fetchToSink: mocks.fetchToSink,
   upload: mocks.upload,
   cancelOpen: mocks.cancelOpen,
+  evictPenTunnelSessions: mocks.evictPenTunnelSessions,
   isMediaProxyAvailable: mocks.isMediaProxyAvailable,
   registerMediaProxyRoute: mocks.registerMediaProxyRoute,
   unregisterMediaProxyRoute: mocks.unregisterMediaProxyRoute,
@@ -1093,6 +1095,13 @@ describe("Pen HTTP after resume", () => {
     resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1 });
     await expect(pending).resolves.toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/[0-9a-f]+\.png$/);
     expect(mocks.fetchToSink).toHaveBeenCalledTimes(2);
+  });
+
+
+  it("drops the native bridge's pooled tunnel sessions so the next request dials fresh", async () => {
+    mocks.evictPenTunnelSessions.mockClear();
+    expect(resetPenHttpAfterResume({ startedBeforeMs: Date.now() })).toBe(0);
+    await vi.waitFor(() => expect(mocks.evictPenTunnelSessions).toHaveBeenCalledOnce());
   });
 
   it("forgets loopback media-proxy URLs so the next play registers a fresh route", async () => {

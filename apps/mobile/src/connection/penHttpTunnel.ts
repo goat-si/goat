@@ -254,7 +254,9 @@ const inFlightPenHttpFetches = new Set<InFlightPenHttpFetch>();
  * its 30-60 s timeout); each cancelled GET fails with {@link PenHttpStreamEvictedError} and is
  * retried once by its own caller. It also forgets the loopback media-proxy URLs, so the next play
  * registers a fresh route. Uploads are left alone: resending a body is not known to be safe.
- * Returns the number of cancelled streams.
+ * It also asks the native bridge to drop its pooled tunnel sessions and retire its relay tunnels
+ * (`evictPenTunnelSessions`), so the next request dials fresh instead of reusing a socket the OS
+ * may have killed. Returns the number of cancelled streams.
  */
 export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: number }): number {
   let cancelled = 0;
@@ -265,7 +267,17 @@ export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: numbe
     fetch.cancel();
   }
   registeredMediaProxyUrls.clear();
+  evictNativePenTunnelSessions();
   return cancelled;
+}
+
+function evictNativePenTunnelSessions(): void {
+  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0.
+  void loadPenNativeModules()
+    .then(({ Pen }) =>
+      typeof Pen.evictPenTunnelSessions === "function" ? Pen.evictPenTunnelSessions() : 0,
+    )
+    .catch(() => undefined);
 }
 
 export function isPenTarget(
