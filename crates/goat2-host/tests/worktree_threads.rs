@@ -213,6 +213,17 @@ fn indexed_active_run(data: &Path, id: &ThreadId) -> i64 {
         .unwrap()
 }
 
+/// A failed preparation holds its input for Retry: nothing starts, nothing reads as starting,
+/// and the thread does not count as busy.
+fn failed_and_idle(t: &T, id: &ThreadId) -> bool {
+    preparation(t, id) == Some(WorktreePreparation::Failed)
+        && t.host
+            .store()
+            .fold(id)
+            .is_some_and(|f| f.starting_input_ids.is_empty())
+        && t.host.busy_threads() == 0
+}
+
 fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
     t.fake
         .calls()
@@ -958,12 +969,17 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         "{:?}",
         serde_json::to_value(&stopped)
     );
-    std::fs::write(&gate, "").unwrap();
-    eventually("the preparation finishes", 60, || {
-        preparation(&t, &child) == Some(WorktreePreparation::Ready)
+    // The stop ends the waiting setup: the preparation settles failed with Retry, and the
+    // checkout stays on the card.
+    eventually("the stopped preparation settles", 60, || {
+        preparation(&t, &child) == Some(WorktreePreparation::Failed)
     })
     .await;
-    // The finished preparation does not start the stopped child; resuming its queue does.
+    assert_eq!(
+        workspace(&t, &child).worktree_path.as_deref(),
+        Some(path.as_str())
+    );
+    // The stopped preparation does not start the child; retrying it does.
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -972,19 +988,105 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         turns(&t, &child).is_empty(),
         "the stopped child did not start"
     );
+    std::fs::write(&gate, "").unwrap();
     t.host
-        .command(ClientFrame::ResumeQueue {
+        .command(ClientFrame::RetryThread {
             machine: None,
-            req_id: "r-resume".into(),
-            client_request_id: "resume".into(),
+            skip_setup: None,
+            expected_run_id: None,
+            req_id: "r-retry".into(),
+            client_request_id: "retry".into(),
             thread_id: child.clone(),
         })
         .await
         .unwrap();
-    eventually("the child runs after resume", 30, || {
+    eventually("the child runs after retry", 30, || {
         !turns(&t, &child).is_empty()
     })
     .await;
+}
+
+#[tokio::test]
+async fn stopped_preparation_settles_idle_and_retry_keeps_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let ready = dir.path().join("ready");
+    let gate = dir.path().join("gate");
+    // The setup proves it started (its shell pid, written atomically) before the test stops it.
+    gated_setup(
+        &root,
+        &gate,
+        &format!(
+            "echo partial >> partial.txt; echo $$ > '{r}.tmp'; mv '{r}.tmp' '{r}'; ",
+            r = ready.display()
+        ),
+        "true",
+    );
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "stopped-prep",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "startFromOrigin": false
+        })),
+    )
+    .await;
+    eventually("the setup script runs", 30, || ready.exists()).await;
+    let pid: i32 = std::fs::read_to_string(&ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let input = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    let path = workspace(&t, &id).worktree_path.unwrap();
+    let stop: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "stop_thread", "reqId": "stop", "clientRequestId": "stop", "threadId": id
+    }))
+    .unwrap();
+    t.host.command(stop).await.unwrap();
+    eventually("the stopped setup settles", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    assert!(!gate.exists());
+    // The setup shell is gone: killed with its group and reaped.
+    assert!(
+        !Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success(),
+        "the setup shell survived the stop"
+    );
+    eventually("the held input is idle", 10, || failed_and_idle(&t, &id)).await;
+    assert_eq!(
+        t.host.store().fold(&id).unwrap().queued_inputs[0].input_id,
+        input
+    );
+    assert!(turns(&t, &id).is_empty());
+    // Retry is the request to continue: it runs the same input in the same checkout.
+    std::fs::write(&gate, "").unwrap();
+    let retry: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "retry_thread", "reqId": "retry", "clientRequestId": "retry", "threadId": id
+    }))
+    .unwrap();
+    t.host.command(retry).await.unwrap();
+    eventually("the original input starts", 30, || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(turns(&t, &id), vec![vec![input.to_string()]]);
+    assert_eq!(
+        workspace(&t, &id).worktree_path.as_deref(),
+        Some(path.as_str())
+    );
+    assert!(Path::new(&path).join("partial.txt").exists());
+    t.host.shutdown().await;
 }
 
 #[tokio::test]
