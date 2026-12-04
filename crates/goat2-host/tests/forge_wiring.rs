@@ -694,6 +694,10 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
             "clientRequestId": "setup-key",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "feat: initial",
             "threadId": thread_id,
         }),
@@ -962,6 +966,10 @@ async fn local_git_action_edge_cases_match_v1() {
             "clientRequestId": "sel",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "feat: only one",
             "featureBranch": true,
             "branchName": "feat/selective",
@@ -1009,6 +1017,10 @@ async fn local_git_action_edge_cases_match_v1() {
             "clientRequestId": "existing-pr",
             "cwd": cwd,
             "action": "create_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
         }),
     )
     .await;
@@ -1205,6 +1217,10 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
             "clientRequestId": "cross-act",
             "cwd": a_cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "cross",
             "threadId": thread_b,
         }),
@@ -1856,6 +1872,10 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "clientRequestId": "retryable-pr-key",
         "cwd": cwd,
         "action": "commit_push_pr",
+        // An explicit PR title and body keep this test independent of whether the host
+        // text generator is ready yet (provider probe timing).
+        "prTitle": "Forge wiring test PR",
+        "prBody": "Forge wiring test body.",
         "commitMessage": "feat: gated on auth",
         "featureBranch": true,
         "branchName": "feat/unauth",
@@ -1914,6 +1934,10 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
             "clientRequestId": "base-eq-head",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "should not commit on main",
             "prBaseBranch": "main",
             "threadId": thread_id,
@@ -1937,6 +1961,10 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
             "clientRequestId": "init-pr",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "feat: initial",
             "threadId": thread_id,
         }),
@@ -1978,6 +2006,10 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "clientRequestId": "partial-key",
         "cwd": cwd,
         "action": "commit_push_pr",
+        // An explicit PR title and body keep this test independent of whether the host
+        // text generator is ready yet (provider probe timing).
+        "prTitle": "Forge wiring test PR",
+        "prBody": "Forge wiring test body.",
         "commitMessage": "feat: step 2",
         "threadId": thread_id,
     });

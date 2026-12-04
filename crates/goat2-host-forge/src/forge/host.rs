@@ -1033,7 +1033,9 @@ impl ForgeHost {
         match run_stacked_action_with_text_options(
             &self.git,
             self.pr_driver.as_ref(),
-            self.text_generator.as_deref(),
+            self.text_generator
+                .as_deref()
+                .filter(|generator| generator.available()),
             input,
             options,
         )

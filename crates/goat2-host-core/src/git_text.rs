@@ -31,17 +31,22 @@ fn valid_generated_value(schema: &Value, answer: &Value) -> bool {
 }
 
 pub(crate) fn ready(host: &crate::core::Host) -> bool {
-    let selection = host.inner.settings.get().text_generation_model_selection;
-    if host
-        .inner
-        .providers
+    providers_ready(&host.inner.providers, &host.inner.settings)
+}
+
+/// The readiness behind HostStatus.gitTextGeneration and EngineGitTextGenerator::available.
+fn providers_ready(
+    providers: &crate::providers::Providers,
+    settings: &crate::settings::SettingsStore,
+) -> bool {
+    let selection = settings.get().text_generation_model_selection;
+    if providers
         .factory_for_start(selection.instance_id.as_str())
         .is_err()
     {
         return false;
     }
-    host.inner
-        .providers
+    providers
         .current()
         .is_some_and(|providers| selection_ready(&selection, &providers))
 }
@@ -217,6 +222,10 @@ pub(crate) fn thread_context_from_store(
 
 #[async_trait]
 impl GitTextGenerator for EngineGitTextGenerator {
+    fn available(&self) -> bool {
+        providers_ready(&self.providers, &self.settings)
+    }
+
     async fn generate(
         &self,
         cwd: &Path,
@@ -413,27 +422,23 @@ mod tests {
                 .unwrap()
                 .git_text_generation
         );
-        let result = host
-            .inner
-            .forge
-            .git_run_action(
-                StackedActionInput {
-                    cwd: work,
-                    action: GitStackedAction::Commit,
-                    commit_message: None,
-                    feature_branch: false,
-                    branch_name: None,
-                    file_paths: None,
-                    pr_title: None,
-                    pr_body: None,
-                    pr_base_branch: None,
-                    pr_draft: false,
-                },
-                None,
-            )
-            .await;
-        assert!(result.is_ok());
-        assert_eq!(factory.requests.lock().unwrap().len(), 1);
+        let blank_commit = || StackedActionInput {
+            cwd: work.clone(),
+            action: GitStackedAction::Commit,
+            commit_message: None,
+            feature_branch: false,
+            branch_name: None,
+            file_paths: None,
+            pr_title: None,
+            pr_body: None,
+            pr_base_branch: None,
+            pr_draft: false,
+        };
+        // Not ready yet (providers not probed): the generator is not called, so an empty commit
+        // message is refused as without text generation.
+        let before = host.inner.forge.git_run_action(blank_commit(), None).await;
+        assert!(before.is_err());
+        assert_eq!(factory.requests.lock().unwrap().len(), 0);
         let mut providers = host.providers_subscribe();
         tokio::time::timeout(
             Duration::from_secs(10),
@@ -447,6 +452,10 @@ mod tests {
                 .unwrap()
                 .git_text_generation
         );
+        // Ready: the blank message is generated through the engine factory.
+        let result = host.inner.forge.git_run_action(blank_commit(), None).await;
+        assert!(result.is_ok());
+        assert_eq!(factory.requests.lock().unwrap().len(), 1);
         host.inner
             .settings
             .update(|settings| {

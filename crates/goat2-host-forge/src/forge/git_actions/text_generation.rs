@@ -16,6 +16,14 @@ pub trait GitTextGenerator: Send + Sync {
         prompt: &str,
         output_schema: Value,
     ) -> Result<Value, GitActionError>;
+
+    /// Whether the generator can answer right now (the host's gitTextGeneration readiness).
+    /// While false a git action runs as without a generator: an empty commit message is refused
+    /// and a PR takes its title from the commit, as the clients expect when they show no
+    /// "leave blank to generate" affordance.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 // v1 apps/server/src/git/promptContextLimits.ts:5-8 @ 064e2b2814d.
