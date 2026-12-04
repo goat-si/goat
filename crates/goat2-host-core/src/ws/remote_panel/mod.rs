@@ -678,9 +678,8 @@ async fn execute_forge_panel(
                 return Err(command_error(Reason::InvalidRequest, "invalid forge read"));
             };
             host.reserve_read(taken.key(), taken.args()).await?;
-            let forge = WsHost::forge(host).ok_or_else(|| {
-                command_error(Reason::NotAvailable, "forge is not available on this host")
-            })?;
+            let forge = WsHost::forge(host)
+                .ok_or_else(|| crate::forge::ws::missing_forge_error(&taken.request))?;
             let value = Box::pin(crate::forge::ws::execute_read_scoped(
                 host,
                 &forge,
@@ -729,5 +728,26 @@ async fn execute_forge_panel(
             Reason::InvalidRequest,
             "unsupported remote panel frame",
         )),
+    }
+}
+
+#[cfg(test)]
+mod forge_unavailable_tests {
+    use super::*;
+
+    #[test]
+    fn remote_pr_read_without_forge_uses_disabled_reason() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"pull_request_timeline","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}})).unwrap();
+        let taken = crate::forge::ws::take_read_frame(frame).unwrap();
+        assert_eq!(
+            crate::forge::ws::missing_forge_error(&taken.request).reason,
+            "forge_disabled"
+        );
+        let git: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        let taken = crate::forge::ws::take_read_frame(git).unwrap();
+        assert_eq!(
+            crate::forge::ws::missing_forge_error(&taken.request).reason,
+            "not_available"
+        );
     }
 }

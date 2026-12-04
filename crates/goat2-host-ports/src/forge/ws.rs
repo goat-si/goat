@@ -425,28 +425,28 @@ pub async fn serve_read(host: &dyn WsHost, taken: TakenRead) -> HostFrame {
         return HostFrame::command_err(taken.req_id, error);
     }
     let Some(forge) = host.forge() else {
-        if matches!(
-            taken.request,
-            ForgeReadRequest::PullRequestList { .. }
-                | ForgeReadRequest::PullRequestGet { .. }
-                | ForgeReadRequest::PrRead { .. }
-                | ForgeReadRequest::ThreadPullRequest { .. }
-        ) {
-            return HostFrame::command_err(
-                taken.req_id,
-                map_forge_error(ForgeHostError::Disabled(
-                    "forge service is not configured on this host".into(),
-                )),
-            );
-        }
-        return HostFrame::command_err(
-            taken.req_id,
-            command_error(Reason::NotAvailable, "forge is not available on this host"),
-        );
+        return HostFrame::command_err(taken.req_id, missing_forge_error(&taken.request));
     };
     match execute_read(host, &forge, taken.request).await {
         Ok(value) => HostFrame::command_ok(taken.req_id, value),
         Err(error) => HostFrame::command_err(taken.req_id, error),
+    }
+}
+
+/// Shared local and peer mapping when no forge coordinator is available.
+pub fn missing_forge_error(request: &ForgeReadRequest) -> CommandError {
+    if matches!(
+        request,
+        ForgeReadRequest::PullRequestList { .. }
+            | ForgeReadRequest::PullRequestGet { .. }
+            | ForgeReadRequest::PrRead { .. }
+            | ForgeReadRequest::ThreadPullRequest { .. }
+    ) {
+        map_forge_error(ForgeHostError::Disabled(
+            "forge service is not configured on this host".into(),
+        ))
+    } else {
+        command_error(Reason::NotAvailable, "forge is not available on this host")
     }
 }
 
