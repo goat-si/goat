@@ -454,7 +454,7 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             let mut result = json!({
                 "protocolVersion": answered,
                 "agentCapabilities": caps,
-                "agentInfo": {"name": "t3-acp-mock-agent", "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
+                "agentInfo": {"name": env("GOAT_ACP_AGENT_NAME").unwrap_or_else(|| "t3-acp-mock-agent".into()), "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
                 "authMethods": []
             });
             if let Some(method_id) = env("GOAT_ACP_AUTH_METHOD_ID") {
@@ -1173,11 +1173,15 @@ fn play_script(
     // `requestAsync` steps run on their own thread so later steps go on while the client holds
     // the request open; `join` waits for them (P2-B approval identity tests).
     let mut pending_requests = Vec::new();
+    let mut answered = false;
     for line in script.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(step) = serde_json::from_str::<Value>(&line.replace("$SESSION", session)) else {
             continue;
         };
-        if let Some(update) = step.get("update") {
+        if let Some(response) = step.get("respond") {
+            agent.respond(id, response.clone());
+            answered = true;
+        } else if let Some(update) = step.get("update") {
             let target = step
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -1244,7 +1248,7 @@ fn play_script(
             return false;
         }
     }
-    true
+    !answered
 }
 
 fn main() {
