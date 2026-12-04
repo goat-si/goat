@@ -764,10 +764,7 @@ mod macos_spawn {
     use rmcp::transport::Transport;
     use rmcp::transport::async_rw::AsyncRwTransport;
 
-    use super::{
-        OVERLAY_CHILD_FD, is_child_leader_unreaped, is_child_pid_running, process_group_alive,
-        signal_child,
-    };
+    use super::{OVERLAY_CHILD_FD, is_child_leader_unreaped, signal_child};
 
     const CHILD_MIN_SRC_FD: libc::c_int = OVERLAY_CHILD_FD + 1;
     const GRACEFUL_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -987,19 +984,24 @@ mod macos_spawn {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum ReapState {
-        /// Direct child `pid` is unreaped; signalling and non-blocking checks are valid under the
-        /// mutex and cannot race with reaping or PID reuse.
+        /// Direct child `pid` has not been reaped by `waitpid` yet; because `pid` remains our
+        /// unreaped direct child, XNU guarantees neither PID `pid` nor PGID `pid` can be recycled
+        /// by any unrelated process.
         Unreaped(libc::pid_t),
-        /// A single blocking reaper owns `waitpid(pid, 0)` after `SIGKILL`; no second reaper may
-        /// start and no further signals may be sent.
+        /// A single blocking reaper exclusively owns waiting for leader `pid`, draining any
+        /// descendants in PGID `pid` while `pid` remains unreaped as the kernel ownership anchor,
+        /// and calling `waitpid(pid, 0)` only once PGID `pid` is empty.
         Reaping,
-        /// Leader `pid` was reaped, but descendants in process group `pid` were still alive when
-        /// the drain returned; `pgid` stays reserved while any group member survives, so liveness
-        /// checks remain unconfirmed until `process_group_alive(pid)` is false.
-        GroupLingering(libc::pid_t),
-        /// `waitpid` has reaped `pid` (or confirmed `ECHILD`) and its process group is empty;
-        /// OS PID reuse may now occur.
+        /// Leader `pid` exited, all PGID `pid` descendants exited before `waitpid`, and `pid` has
+        /// now been reaped (or `waitid` confirmed `ECHILD`); zero signals may ever be sent again.
         Reaped,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LeaderState {
+        Running,
+        Zombie,
+        NotOurChild,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1007,6 +1009,112 @@ mod macos_spawn {
         StillRunning,
         Reaping,
         Reaped,
+    }
+
+    /// `<sys/proc_info.h>`: list PIDs belonging to a single process group (`pgid`).
+    const PROC_PGRP_ONLY: u32 = 2;
+
+    /// Queries our direct child `pid` WITHOUT reaping (`WNOWAIT`), retrying `EINTR`.
+    fn query_leader_state(pid: libc::pid_t) -> LeaderState {
+        let Ok(u_pid) = u32::try_from(pid) else {
+            return LeaderState::NotOurChild;
+        };
+        if u_pid <= 1 {
+            return LeaderState::NotOurChild;
+        }
+        loop {
+            // SAFETY: `siginfo_t` is plain data; `waitid(WNOWAIT)` inspects our own child without
+            // reaping it.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    u_pid,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if r == 0 {
+                return if info.si_pid == 0 {
+                    LeaderState::Running
+                } else {
+                    LeaderState::Zombie
+                };
+            }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return LeaderState::NotOurChild;
+        }
+    }
+
+    /// Waits up to `deadline` for our unreaped direct child `pid` to exit WITHOUT reaping it
+    /// (`WNOWAIT`), preserving `pid` as the kernel ownership anchor for PGID `pid`.
+    fn wait_leader_exit_unreaped(pid: libc::pid_t, deadline: std::time::Instant) -> LeaderState {
+        loop {
+            match query_leader_state(pid) {
+                LeaderState::Running => {
+                    if std::time::Instant::now() >= deadline {
+                        return LeaderState::Running;
+                    }
+                    std::thread::sleep(super::SIGTERM_POLL);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Returns `true` if any process OTHER than the unreaped group leader `leader_pid` still
+    /// belongs to process group `leader_pid`, failing closed (`true`) on query errors or cap
+    /// exhaustion. Caller MUST hold `leader_pid` unreaped so PGID `leader_pid` cannot be reused.
+    fn has_live_pgrp_descendants(leader_pid: libc::pid_t) -> bool {
+        let Ok(pgid) = u32::try_from(leader_pid) else {
+            return false;
+        };
+        if pgid <= 1 {
+            return false;
+        }
+        // SAFETY: null buffer queries the required byte count from XNU `libproc`.
+        let estimated =
+            unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgid, std::ptr::null_mut(), 0) };
+        if estimated < 0 {
+            return true;
+        }
+        if estimated == 0 {
+            return false;
+        }
+        let pid_size = std::mem::size_of::<libc::pid_t>();
+        let mut cap_pids = (estimated as usize / pid_size).saturating_add(16).max(16);
+        const MAX_CAP_PIDS: usize = 65_536;
+        loop {
+            let mut buf: Vec<libc::pid_t> = vec![0; cap_pids];
+            let Ok(buf_bytes) = libc::c_int::try_from(cap_pids.saturating_mul(pid_size)) else {
+                return true;
+            };
+            // SAFETY: `buf` is uniquely owned and `buf_bytes` equals its byte length.
+            let got = unsafe {
+                libc::proc_listpids(
+                    PROC_PGRP_ONLY,
+                    pgid,
+                    buf.as_mut_ptr().cast::<libc::c_void>(),
+                    buf_bytes,
+                )
+            };
+            if got < 0 {
+                return true;
+            }
+            let count = (got as usize) / pid_size;
+            if buf[..count].iter().any(|&p| p > 0 && p != leader_pid) {
+                return true;
+            }
+            if count < cap_pids {
+                return false;
+            }
+            if cap_pids >= MAX_CAP_PIDS {
+                return true;
+            }
+            cap_pids = cap_pids.saturating_mul(2).min(MAX_CAP_PIDS);
+        }
     }
 
     /// Single-owner coordinator for every signal, liveness query, and reap of one `posix_spawn`
@@ -1030,7 +1138,10 @@ mod macos_spawn {
         }
 
         pub(super) fn mark_transport_eof(&self) {
-            let _ = self.transport_eof.send(true);
+            // `send_replace` retains `true` even when no subscriber currently exists (e.g., EOF
+            // occurring between tool calls), so subsequent `is_transport_eof()` and
+            // `subscribe_transport_eof()` calls observe the closed state.
+            let _ = self.transport_eof.send_replace(true);
         }
 
         pub(super) fn is_transport_eof(&self) -> bool {
@@ -1045,48 +1156,55 @@ mod macos_spawn {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match *guard {
                 ReapState::Unreaped(pid) => u32::try_from(pid).ok(),
-                ReapState::Reaping | ReapState::GroupLingering(_) | ReapState::Reaped => None,
+                ReapState::Reaping | ReapState::Reaped => None,
             }
         }
 
         pub(super) fn is_running(&self) -> bool {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match *guard {
-                ReapState::Unreaped(pid) => u32::try_from(pid).is_ok_and(is_child_pid_running),
-                ReapState::Reaping | ReapState::GroupLingering(_) | ReapState::Reaped => false,
+                ReapState::Unreaped(pid) => matches!(query_leader_state(pid), LeaderState::Running),
+                ReapState::Reaping | ReapState::Reaped => false,
             }
         }
 
         pub(super) fn is_alive(&self, is_group: bool) -> bool {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match *guard {
-                ReapState::Unreaped(pid) => {
-                    let Ok(u_pid) = u32::try_from(pid) else {
-                        return false;
-                    };
-                    if !is_child_leader_unreaped(u_pid) {
-                        return false;
-                    }
-                    if is_group {
-                        process_group_alive(u_pid)
-                    } else {
-                        is_child_pid_running(u_pid)
-                    }
-                }
-                // `force_kill_and_start_reap` transitions to `Reaping` BEFORE blocking `waitpid`
-                // and descendant draining complete; treat as still alive/unconfirmed until `Reaped`.
-                ReapState::Reaping => true,
-                ReapState::GroupLingering(pid) => {
-                    if !is_group {
-                        return false;
-                    }
-                    let alive = u32::try_from(pid).is_ok_and(process_group_alive);
-                    if !alive {
+                ReapState::Unreaped(pid) => match query_leader_state(pid) {
+                    LeaderState::NotOurChild => {
                         *guard = ReapState::Reaped;
                         self.done.notify_all();
+                        false
                     }
-                    alive
-                }
+                    LeaderState::Running => true,
+                    LeaderState::Zombie => {
+                        if has_live_pgrp_descendants(pid) {
+                            // Keep leader `pid` unreaped as the kernel ownership anchor until all
+                            // descendants in PGID `pid` exit.
+                            is_group
+                        } else {
+                            let mut status: libc::c_int = 0;
+                            // SAFETY: `pid` is our unreaped zombie and PGID `pid` has zero
+                            // remaining descendants, so reaping cannot race with PGID signals.
+                            let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                            if waited == pid
+                                || (waited < 0
+                                    && std::io::Error::last_os_error().raw_os_error()
+                                        == Some(libc::ECHILD))
+                            {
+                                *guard = ReapState::Reaped;
+                                self.done.notify_all();
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                },
+                // `force_kill_and_start_reap` transitions to `Reaping` BEFORE the single reaper
+                // finishes waiting for the leader, draining descendants, and reaping the leader.
+                ReapState::Reaping => true,
                 ReapState::Reaped => false,
             }
         }
@@ -1107,9 +1225,14 @@ mod macos_spawn {
             *self.state.lock().unwrap_or_else(|e| e.into_inner()) = ReapState::Reaped;
         }
 
+        #[cfg(test)]
+        pub(super) async fn wait_until_reap_cycle_ends_for_test(self: &Arc<Self>) {
+            self.wait_until_reap_cycle_ends().await;
+        }
+
         /// Sends `sig` to the unreaped child (or its process group) while holding the lifecycle
-        /// mutex, guaranteeing `waitpid` cannot reap the child and allow PID reuse between the
-        /// unreaped check and `killpg`/`kill`.
+        /// mutex, guaranteeing `waitpid` cannot reap the child and allow PID/PGID reuse between
+        /// the unreaped check and `killpg`/`kill`.
         pub(super) fn signal(&self, is_group: bool, sig: libc::c_int) -> bool {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match *guard {
@@ -1117,26 +1240,31 @@ mod macos_spawn {
                     let Ok(u_pid) = u32::try_from(pid) else {
                         return false;
                     };
-                    if !is_child_leader_unreaped(u_pid) {
-                        return false;
-                    }
-                    signal_child(u_pid, is_group, sig);
-                    true
-                }
-                ReapState::GroupLingering(pid) if is_group => {
-                    if u32::try_from(pid).is_ok_and(process_group_alive) {
-                        // SAFETY: pgid remains reserved while any group member is alive.
-                        unsafe {
-                            let _ = libc::killpg(pid, sig);
+                    match query_leader_state(pid) {
+                        LeaderState::NotOurChild => {
+                            *guard = ReapState::Reaped;
+                            self.done.notify_all();
+                            false
                         }
-                        true
-                    } else {
-                        *guard = ReapState::Reaped;
-                        self.done.notify_all();
-                        false
+                        LeaderState::Running => {
+                            signal_child(u_pid, is_group, sig);
+                            true
+                        }
+                        LeaderState::Zombie => {
+                            if is_group && has_live_pgrp_descendants(pid) {
+                                // SAFETY: leader `pid` is still our unreaped zombie under
+                                // `self.state`, so PGID `pid` cannot be recycled.
+                                unsafe {
+                                    let _ = libc::killpg(pid, sig);
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     }
                 }
-                _ => false,
+                ReapState::Reaping | ReapState::Reaped => false,
             }
         }
 
@@ -1144,96 +1272,84 @@ mod macos_spawn {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match *guard {
                 ReapState::Reaped => ReapPoll::Reaped,
-                ReapState::GroupLingering(pid) => {
-                    if u32::try_from(pid).is_ok_and(process_group_alive) {
-                        // SAFETY: pgid remains reserved while any group member is alive.
-                        unsafe {
-                            let _ = libc::killpg(pid, libc::SIGKILL);
-                        }
-                        ReapPoll::StillRunning
-                    } else {
-                        *guard = ReapState::Reaped;
-                        self.done.notify_all();
-                        ReapPoll::Reaped
-                    }
-                }
                 ReapState::Reaping => ReapPoll::Reaping,
-                ReapState::Unreaped(pid) => {
-                    let Ok(u_pid) = u32::try_from(pid) else {
+                ReapState::Unreaped(pid) => match query_leader_state(pid) {
+                    LeaderState::NotOurChild => {
                         *guard = ReapState::Reaped;
                         self.done.notify_all();
-                        return ReapPoll::Reaped;
-                    };
-                    // Check without reaping first (`WNOWAIT`): if the leader has already exited
-                    // as a zombie while a descendant in its process group lingers, sweep the group
-                    // BEFORE `waitpid` reaps the leader and releases its pgid.
-                    // SAFETY: `siginfo_t` is plain data; `waitid(WNOWAIT)` does not reap.
-                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-                    let r = unsafe {
-                        libc::waitid(
-                            libc::P_PID,
-                            u_pid,
-                            &mut info,
-                            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                        )
-                    };
-                    if r == 0 && info.si_pid == 0 {
-                        return ReapPoll::StillRunning;
+                        ReapPoll::Reaped
                     }
-                    if r == 0 {
-                        // SAFETY: leader is an unreaped zombie, so pgid `pid` is still ours.
-                        unsafe {
-                            let _ = libc::killpg(pid, libc::SIGKILL);
+                    LeaderState::Running => ReapPoll::StillRunning,
+                    LeaderState::Zombie => {
+                        if has_live_pgrp_descendants(pid) {
+                            // SAFETY: leader `pid` is still our unreaped zombie, so PGID `pid`
+                            // stays reserved; sweep descendants WITHOUT reaping `pid` yet.
+                            unsafe {
+                                let _ = libc::killpg(pid, libc::SIGKILL);
+                            }
+                            return ReapPoll::StillRunning;
+                        }
+                        let mut status: libc::c_int = 0;
+                        // SAFETY: `pid` is our unreaped zombie and PGID `pid` has zero descendants.
+                        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                        if waited == pid
+                            || (waited < 0
+                                && std::io::Error::last_os_error().raw_os_error()
+                                    == Some(libc::ECHILD))
+                        {
+                            *guard = ReapState::Reaped;
+                            self.done.notify_all();
+                            ReapPoll::Reaped
+                        } else {
+                            ReapPoll::StillRunning
                         }
                     }
-                    let mut status: libc::c_int = 0;
-                    // SAFETY: `pid` is our own unreaped direct child; guarded by `self.state`.
-                    let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                    if waited == pid
-                        || (waited < 0
-                            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
-                    {
-                        *guard = if process_group_alive(u_pid) {
-                            ReapState::GroupLingering(pid)
-                        } else {
-                            ReapState::Reaped
-                        };
-                        self.done.notify_all();
-                        ReapPoll::Reaped
-                    } else {
-                        ReapPoll::StillRunning
-                    }
-                }
+                },
             }
         }
 
         /// Idempotently transitions `Unreaped(pid) -> Reaping` under the mutex, sends `SIGKILL`
         /// to the child's process group under the same mutex, and starts at most ONE blocking
-        /// reaper task that drains any descendants before transitioning `Reaping -> Reaped`
-        /// (or `GroupLingering(pid)` if descendants still outlive the bounded drain).
+        /// reaper task that keeps leader `pid` unreaped until every PGID descendant has exited,
+        /// only then calling `waitpid(pid, 0)` to transition `Reaping -> Reaped`. If the leader or
+        /// any descendant outlives `SIGTERM_GRACE`, returns to `Unreaped(pid)` without reaping so
+        /// PGID ownership remains kernel-anchored and the engine stays fenced.
         pub(super) fn force_kill_and_start_reap(self: &Arc<Self>) {
             let pid_to_reap = {
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 match *guard {
                     ReapState::Reaped | ReapState::Reaping => return,
-                    ReapState::GroupLingering(pid) => {
-                        if u32::try_from(pid).is_ok_and(process_group_alive) {
-                            // SAFETY: pgid remains reserved while any group member is alive.
+                    ReapState::Unreaped(pid) => match query_leader_state(pid) {
+                        LeaderState::NotOurChild => {
+                            *guard = ReapState::Reaped;
+                            self.done.notify_all();
+                            return;
+                        }
+                        LeaderState::Zombie => {
+                            if !has_live_pgrp_descendants(pid) {
+                                let mut status: libc::c_int = 0;
+                                // SAFETY: `pid` is our unreaped zombie and PGID `pid` is empty.
+                                let waited =
+                                    unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                                if waited == pid
+                                    || (waited < 0
+                                        && std::io::Error::last_os_error().raw_os_error()
+                                            == Some(libc::ECHILD))
+                                {
+                                    *guard = ReapState::Reaped;
+                                    self.done.notify_all();
+                                    return;
+                                }
+                            }
+                            // SAFETY: leader `pid` is still our unreaped zombie, so PGID `pid` is
+                            // kernel-anchored and cannot be recycled.
                             unsafe {
                                 let _ = libc::killpg(pid, libc::SIGKILL);
                             }
-                        } else {
-                            *guard = ReapState::Reaped;
-                            self.done.notify_all();
+                            *guard = ReapState::Reaping;
+                            pid
                         }
-                        return;
-                    }
-                    ReapState::Unreaped(pid) => {
-                        // Signal the whole process group BEFORE any `waitpid` can reap a zombie
-                        // leader and release its pgid, so orphaned descendants never survive.
-                        if let Ok(u_pid) = u32::try_from(pid)
-                            && is_child_leader_unreaped(u_pid)
-                        {
+                        LeaderState::Running => {
                             // SAFETY: signals only the process group led by our unreaped child.
                             if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
                                 // SAFETY: fallback to the unreaped direct child itself.
@@ -1241,50 +1357,41 @@ mod macos_spawn {
                                     libc::kill(pid, libc::SIGKILL);
                                 }
                             }
+                            *guard = ReapState::Reaping;
+                            pid
                         }
-                        let mut status: libc::c_int = 0;
-                        // SAFETY: `pid` is our own unreaped direct child; guarded by `self.state`.
-                        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                        if waited == pid
-                            || (waited < 0
-                                && std::io::Error::last_os_error().raw_os_error()
-                                    == Some(libc::ECHILD))
-                        {
-                            *guard = if u32::try_from(pid).is_ok_and(process_group_alive) {
-                                ReapState::GroupLingering(pid)
-                            } else {
-                                ReapState::Reaped
-                            };
-                            self.done.notify_all();
-                            return;
-                        }
-                        *guard = ReapState::Reaping;
-                        pid
-                    }
+                    },
                 }
             };
 
             let lifecycle = Arc::clone(self);
             let reap = move || {
-                reap_blocking(pid_to_reap);
-                let u_pid = u32::try_from(pid_to_reap).ok();
-                if let Some(u_pid) = u_pid {
-                    let deadline = std::time::Instant::now() + super::SIGTERM_GRACE;
-                    while process_group_alive(u_pid) && std::time::Instant::now() < deadline {
-                        // SAFETY: pgid remains reserved while any group member is alive.
-                        unsafe {
-                            let _ = libc::killpg(pid_to_reap, libc::SIGKILL);
+                let deadline = std::time::Instant::now() + super::SIGTERM_GRACE;
+                let final_state = match wait_leader_exit_unreaped(pid_to_reap, deadline) {
+                    LeaderState::NotOurChild => ReapState::Reaped,
+                    LeaderState::Running => ReapState::Unreaped(pid_to_reap),
+                    LeaderState::Zombie => {
+                        while has_live_pgrp_descendants(pid_to_reap) {
+                            // SAFETY: `pid_to_reap` is still our unreaped zombie, so PGID
+                            // `pid_to_reap` cannot be recycled by any unrelated process.
+                            unsafe {
+                                let _ = libc::killpg(pid_to_reap, libc::SIGKILL);
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                break;
+                            }
+                            std::thread::sleep(super::SIGTERM_POLL);
                         }
-                        std::thread::sleep(super::SIGTERM_POLL);
+                        if has_live_pgrp_descendants(pid_to_reap) {
+                            ReapState::Unreaped(pid_to_reap)
+                        } else {
+                            reap_blocking(pid_to_reap);
+                            ReapState::Reaped
+                        }
                     }
-                }
-                let still_group = u_pid.is_some_and(process_group_alive);
-                let mut guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = if still_group {
-                    ReapState::GroupLingering(pid_to_reap)
-                } else {
-                    ReapState::Reaped
                 };
+                let mut guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = final_state;
                 lifecycle.done.notify_all();
             };
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
@@ -1294,15 +1401,13 @@ mod macos_spawn {
             }
         }
 
-        async fn wait_until_reaped(self: &Arc<Self>) {
+        async fn wait_until_reap_cycle_ends(self: &Arc<Self>) {
             let lifecycle = Arc::clone(self);
             let _ = tokio::task::spawn_blocking(move || {
                 let guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
                 let _guard = lifecycle
                     .done
-                    .wait_while(guard, |state| {
-                        matches!(*state, ReapState::Unreaped(_) | ReapState::Reaping)
-                    })
+                    .wait_while(guard, |state| *state == ReapState::Reaping)
                     .unwrap_or_else(|e| e.into_inner());
             })
             .await;
@@ -1314,7 +1419,7 @@ mod macos_spawn {
                 match self.try_reap_nonblocking() {
                     ReapPoll::Reaped => return,
                     ReapPoll::Reaping => {
-                        self.wait_until_reaped().await;
+                        self.wait_until_reap_cycle_ends().await;
                         return;
                     }
                     ReapPoll::StillRunning => {}
@@ -1325,7 +1430,7 @@ mod macos_spawn {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             self.force_kill_and_start_reap();
-            self.wait_until_reaped().await;
+            self.wait_until_reap_cycle_ends().await;
         }
     }
 
@@ -4500,5 +4605,138 @@ while True:
             .unwrap()
             .unwrap();
         assert_eq!(eof, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn transport_eof_persists_when_marked_before_first_subscriber() {
+        // When EOF happens between tool calls, no watch::Receiver exists yet; `send_replace(true)`
+        // must still retain the closed state for both `is_transport_eof()` and later subscribers.
+        let lifecycle = macos_spawn::ChildLifecycle::new(1);
+        assert!(!lifecycle.is_transport_eof());
+        lifecycle.mark_transport_eof();
+        assert!(
+            lifecycle.is_transport_eof(),
+            "mark_transport_eof must retain true with zero active receivers"
+        );
+        let rx = lifecycle.subscribe_transport_eof();
+        assert!(
+            *rx.borrow(),
+            "subscriber attached after EOF must immediately observe true"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stale_or_non_child_pid_never_signals_and_transitions_to_reaped() {
+        use std::os::unix::process::CommandExt;
+
+        // 1. Live non-child PID (our own process): signaling would kill this test process;
+        //    `ChildLifecycle` must confirm `NotOurChild` (`ECHILD`), send zero signals, and mark
+        //    itself `Reaped`.
+        let self_pid = libc::pid_t::try_from(std::process::id()).unwrap();
+        let non_child = macos_spawn::ChildLifecycle::new(self_pid);
+        assert!(!non_child.signal(true, libc::SIGKILL));
+        assert!(!non_child.is_alive(true));
+        assert!(non_child.is_reaped());
+
+        // 2. Stale already-reaped child PID: must never signal even if the OS later reuses it.
+        let mut child =
+            spawn_fake_child(std::process::Command::new("/usr/bin/true").process_group(0)).unwrap();
+        let stale_pid = libc::pid_t::try_from(child.id()).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+
+        let stale = macos_spawn::ChildLifecycle::new(stale_pid);
+        assert!(!stale.signal(true, libc::SIGKILL));
+        assert!(!stale.is_alive(true));
+        assert!(stale.is_reaped());
+        stale.force_kill_and_start_reap();
+        assert!(stale.is_reaped());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn zombie_leader_stays_unreaped_while_pgrp_descendant_lives_then_reaps_cleanly() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("leader-with-descendant.py");
+        let desc_pid_file = dir.path().join("desc.pid");
+        let desc_ready = dir.path().join("desc.ready");
+        write_fake_executable(
+            &script,
+            format!(
+                r#"#!/usr/bin/env python3
+import os, time
+pid = os.fork()
+if pid == 0:
+    with open({desc_pid:?}, "w") as f:
+        f.write(str(os.getpid()))
+    with open({desc_ready:?}, "w") as f:
+        f.write("ready\n")
+    while True:
+        time.sleep(0.05)
+os._exit(0)
+"#,
+                desc_pid = desc_pid_file.display().to_string(),
+                desc_ready = desc_ready.display().to_string(),
+            ),
+        );
+
+        let child = spawn_fake_child(std::process::Command::new(&script).process_group(0)).unwrap();
+        let leader_pid = libc::pid_t::try_from(child.id()).unwrap();
+        // Transfer reap ownership to ChildLifecycle so std::process::Child never races waitpid.
+        std::mem::forget(child);
+        let lifecycle = macos_spawn::ChildLifecycle::new(leader_pid);
+        struct ReapOnDrop(std::sync::Arc<macos_spawn::ChildLifecycle>);
+        impl Drop for ReapOnDrop {
+            fn drop(&mut self) {
+                self.0.force_kill_and_start_reap();
+            }
+        }
+        let _cleanup = ReapOnDrop(std::sync::Arc::clone(&lifecycle));
+
+        // Wait until descendant is live AND leader has exited into zombie state.
+        let wait_start = std::time::Instant::now();
+        while !desc_ready.exists() || lifecycle.is_running() {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "descendant started and leader became zombie"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let desc_pid: libc::pid_t = std::fs::read_to_string(&desc_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // While the descendant is alive, `is_alive(true)` must report true AND keep the zombie
+        // leader unreaped as our kernel ownership anchor for PGID `leader_pid`.
+        assert!(lifecycle.is_alive(true));
+        assert!(
+            !lifecycle.is_reaped(),
+            "leader must stay unreaped while PGID descendant is alive"
+        );
+        assert!(
+            is_child_leader_unreaped(leader_pid as u32),
+            "zombie leader must remain kernel-anchored until PGID drains"
+        );
+
+        // Now force-kill and drain: reaper kills PGID while leader stays unreaped, then reaps
+        // leader only once the descendant has exited.
+        lifecycle.force_kill_and_start_reap();
+        lifecycle.wait_until_reap_cycle_ends_for_test().await;
+
+        assert!(lifecycle.is_reaped());
+        assert!(!lifecycle.is_alive(true));
+        assert!(!is_child_leader_unreaped(leader_pid as u32));
+        // Descendant must be gone (no leaked child process).
+        let desc_check = unsafe { libc::kill(desc_pid, 0) };
+        assert!(
+            desc_check != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
+            "descendant {desc_pid} must be dead after ownership-safe PGID drain"
+        );
     }
 }
