@@ -1477,6 +1477,8 @@ export class FakeHost implements Transport {
       return this.fail("not_allowed", "interaction mode is unavailable for remote starts");
     }
     switch (frame.type) {
+      case "select_phone_codec":
+        return this.fail("not_available", "Phone codec is unavailable.");
       case "clone_project":
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":

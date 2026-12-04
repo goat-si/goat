@@ -9652,6 +9652,19 @@
       ],
       "type": "object"
     },
+    "PhoneCodec": {
+      "anyOf": [
+        {
+          "enum": [
+            "zstd_json"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "PhoneInvite": {
       "additionalProperties": false,
       "description": "What create_phone_invite answers (command_result.value.phoneInvite). The QR text carries the invite secret: it\ntravels on the local UI socket only, is never logged, never stored in UI state and never echoed in a refusal; its\nDebug shows the QR as \"<redacted>\", so no Debug of a command result or frame carries it (lane C P1).",
@@ -16453,6 +16466,45 @@
         }
       ]
     },
+    "TerminalPatchLine": {
+      "properties": {
+        "row": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/TerminalRun"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "row",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "TerminalRun": {
+      "properties": {
+        "style": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "style"
+      ],
+      "type": "object"
+    },
     "TerminalStatusQuality": {
       "description": "v1 turn `terminalStatusQuality`.",
       "enum": [
@@ -16461,6 +16513,64 @@
         "none"
       ],
       "type": "string"
+    },
+    "TerminalStyle": {
+      "description": "Color is a palette index 0..=255 or 0x01000000 | 0xRRGGBB.",
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "maximum": 33554431,
+              "minimum": 16777216,
+              "type": "integer"
+            }
+          ]
+        },
+        "bold": {
+          "type": "boolean"
+        },
+        "dim": {
+          "type": "boolean"
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "maximum": 33554431,
+              "minimum": 16777216,
+              "type": "integer"
+            }
+          ]
+        },
+        "inverse": {
+          "type": "boolean"
+        },
+        "italic": {
+          "type": "boolean"
+        },
+        "strike": {
+          "type": "boolean"
+        },
+        "underline": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "TerminalSummary": {
       "description": "A terminal the host owns for a thread.",
@@ -21053,6 +21163,105 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames the host sends.\n\nNo frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that\nwould be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a\n`command_result` error (a command), never sent cut.",
   "oneOf": [
+    {
+      "description": "The text-frame acknowledgement after a successful codec selection.",
+      "properties": {
+        "codec": {
+          "$ref": "#/$defs/PhoneCodec"
+        },
+        "dictionary": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "phone_codec_selected",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "codec",
+        "dictionary"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Screen state after cursor's output, on a phone subscription that requested patches\nwith a selected codec. A full patch contains every row, first and after a gap or reset.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor": {
+          "$ref": "#/$defs/TerminalCursor"
+        },
+        "cursorCol": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursorRow": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursorVisible": {
+          "type": "boolean"
+        },
+        "full": {
+          "type": "boolean"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/TerminalPatchLine"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "styles": {
+          "items": {
+            "$ref": "#/$defs/TerminalStyle"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cursor",
+        "cols",
+        "rows",
+        "cursorRow",
+        "cursorCol",
+        "cursorVisible",
+        "full",
+        "styles",
+        "lines"
+      ],
+      "type": "object"
+    },
     {
       "properties": {
         "clones": {

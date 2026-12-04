@@ -3598,6 +3598,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UnlinkThreadPullRequest { .. }
         | Command::SubscribePullRequest { .. }
         | Command::SearchThreads { .. }
+        | Command::SelectPhoneCodec { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
         | Command::TerminalResize { .. }

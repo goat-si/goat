@@ -779,7 +779,7 @@ async fn panel_stream_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None }) => {
+                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None, .. }) => {
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
                                 continue;
@@ -795,7 +795,7 @@ async fn panel_stream_connection(
                                 subs.insert(id, super::Sub::new(handle, None, live));
                             };
                             let _ = crate::terminal::ws::handle(
-                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: None, machine: None },
+                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, patches: None, thread_id: None, machine: None },
                                 &app.host,
                                 &terminal_ctrl_tx,
                                 &mut terminal_conn,

@@ -2031,6 +2031,17 @@ export const client_frame__search_threads_hosts = {
   "type": "search_threads"
 } satisfies ClientFrame;
 
+export const client_frame__select_phone_codec = {
+  "clientRequestId": "c",
+  "codec": "zstd_json",
+  "dictionaries": [
+    0,
+    1
+  ],
+  "reqId": "r",
+  "type": "select_phone_codec"
+} satisfies ClientFrame;
+
 export const client_frame__send_input = {
   "clientRequestId": "example",
   "mode": "steer",
@@ -5485,6 +5496,12 @@ export const host_frame__page = {
   "type": "page"
 } satisfies HostFrame;
 
+export const host_frame__phone_codec_selected = {
+  "codec": "zstd_json",
+  "dictionary": 1,
+  "type": "phone_codec_selected"
+} satisfies HostFrame;
+
 export const host_frame__phone_hello = {
   "environmentId": "machine-a",
   "hello": {
@@ -6165,6 +6182,36 @@ export const host_frame__terminal_output_reset = {
   "subId": "example",
   "terminalId": "t7",
   "type": "terminal_output"
+} satisfies HostFrame;
+
+export const host_frame__terminal_patch = {
+  "cols": 2,
+  "cursor": {
+    "epoch": 1,
+    "position": 2
+  },
+  "cursorCol": 1,
+  "cursorRow": 0,
+  "cursorVisible": true,
+  "full": true,
+  "lines": [
+    {
+      "row": 0,
+      "runs": [
+        {
+          "style": 0,
+          "text": "hi"
+        }
+      ]
+    }
+  ],
+  "rows": 1,
+  "styles": [
+    {}
+  ],
+  "subId": "s",
+  "terminalId": "t",
+  "type": "terminal_patch"
 } satisfies HostFrame;
 
 export const host_frame__text_append = {

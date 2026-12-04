@@ -370,6 +370,7 @@ pub fn terminal_frame(
                 sub_id: format!("term:{id}"),
                 terminal_id: terminal.clone(),
                 after: None,
+                patches: None,
                 cols: *cols,
                 rows: *rows,
                 thread_id: None,

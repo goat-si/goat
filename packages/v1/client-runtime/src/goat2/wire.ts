@@ -20,7 +20,7 @@ export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: s
 // Recognized host variants; unknown types are counted but never dispatched.
 // Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
 // counted as unknown and never dispatched). phone_hello is the handshake, handled before dispatch.
-const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> = {
+const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, boolean> = {
   agent_cursor: true,
   appearance_updated: true,
   attention: true,
@@ -45,6 +45,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,
+  phone_codec_selected: false,
   phones: true,
   ping: true,
   preview_frame: true,
@@ -58,6 +59,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   storage_cleanup_report: true,
   terminal_exited: true,
   terminal_output: true,
+  terminal_patch: false,
   text_append: true,
   thread_caught_up: true,
   thread_event: true,
@@ -71,7 +73,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   workspace_changed: true,
   workspace_watching: true,
 };
-export const HOST_TYPES: ReadonlySet<string> = new Set(Object.keys(HOST_TYPE_FLAGS));
+export const HOST_TYPES: ReadonlySet<string> = new Set(Object.entries(HOST_TYPE_FLAGS).filter(([, enabled]) => enabled).map(([type]) => type));
 export type ComputerUseStateFrame = Extract<HostFrame, { type: "computer_use_state" }>;
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };

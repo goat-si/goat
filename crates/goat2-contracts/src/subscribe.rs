@@ -508,6 +508,22 @@ fn default_include_uncommitted() -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Phone streams only, once after phone_hello advertising phone_codec/1.
+    /// The host answers command_result, then phone_codec_selected as text;
+    /// subsequent host frames may be binary envelopes. Other sockets refuse it.
+    #[serde(deserialize_with = "closed_select_phone_codec")]
+    #[schemars(extend("additionalProperties" = false))]
+    SelectPhoneCodec {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        codec: crate::phone_codec::PhoneCodec,
+        #[schemars(schema_with = "phone_dictionaries_schema")]
+        dictionaries: Vec<u32>,
+    },
     /// Fetch the remote machine's new-thread choices. This is a read and is retried afresh.
     #[serde(deserialize_with = "closed_open_machine")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2964,6 +2980,15 @@ pub enum ClientFrame {
         after: Option<crate::terminal::TerminalCursor>,
         cols: u16,
         rows: u16,
+        /// Request patches on a phone stream with a selected codec; absent means terminal_output.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        patches: Option<bool>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -5280,7 +5305,10 @@ impl ClientFrame {
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
-            Self::GetMachineNewThreadOptions {
+            Self::SelectPhoneCodec {
+                client_request_id, ..
+            }
+            | Self::GetMachineNewThreadOptions {
                 client_request_id, ..
             }
             | Self::LocateThread {
@@ -6546,6 +6574,26 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// The text-frame acknowledgement after a successful codec selection.
+    PhoneCodecSelected {
+        codec: crate::phone_codec::PhoneCodec,
+        dictionary: u32,
+    },
+    /// Screen state after cursor's output, on a phone subscription that requested patches
+    /// with a selected codec. A full patch contains every row, first and after a gap or reset.
+    TerminalPatch {
+        sub_id: String,
+        terminal_id: String,
+        cursor: crate::terminal::TerminalCursor,
+        cols: u16,
+        rows: u16,
+        cursor_row: u16,
+        cursor_col: u16,
+        cursor_visible: bool,
+        full: bool,
+        styles: Vec<crate::phone_codec::TerminalStyle>,
+        lines: Vec<crate::phone_codec::TerminalPatchLine>,
+    },
     ProjectClones {
         sub_id: String,
         clones: Vec<crate::ProjectCloneSnapshot>,
@@ -7684,6 +7732,28 @@ macro_rules! closed_frame {
         }
     };
 }
+
+fn phone_dictionaries_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"array", "items":{"type":"integer", "minimum":0, "maximum":4294967295_u64}, "maxItems":8, "uniqueItems":true})
+}
+fn phone_dictionaries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Error> {
+    let values = Vec::<u32>::deserialize(d)?;
+    if values.len() > crate::phone_codec::PHONE_CODEC_DICTIONARIES_MAX
+        || values
+            .iter()
+            .enumerate()
+            .any(|(i, v)| values[..i].contains(v))
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok(values)
+}
+closed_frame!(closed_select_phone_codec, (String, String, crate::phone_codec::PhoneCodec, Vec<u32>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    codec: crate::phone_codec::PhoneCodec,
+    #[serde(deserialize_with = "phone_dictionaries")] dictionaries: Vec<u32>
+}, |r: Raw| (r.req_id, r.client_request_id, r.codec, r.dictionaries));
 
 // Commands have a closed nested machine reference even though wire records are open.
 #[derive(JsonSchema)]

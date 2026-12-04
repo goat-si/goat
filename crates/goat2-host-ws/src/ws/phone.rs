@@ -794,7 +794,7 @@ pub enum PhoneFramePolicy {
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
         // Protocol housekeeping allowed for any authenticated Pen session.
-        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } => {
+        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SelectPhoneCodec { .. } => {
             PhoneFramePolicy::SessionControl
         }
 

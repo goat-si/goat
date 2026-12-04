@@ -45,6 +45,7 @@ pub mod model;
 pub mod panel;
 pub mod peer;
 pub mod phone;
+pub mod phone_codec;
 pub mod preview_frames;
 pub mod probe;
 pub mod project;

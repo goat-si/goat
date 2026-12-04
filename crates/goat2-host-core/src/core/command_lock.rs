@@ -57,6 +57,7 @@ impl Drop for CommandGuard<'_> {
 /// Match variants without formatting or serializing their arguments.
 pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
     match frame {
+        crate::api::Command::SelectPhoneCodec { .. } => "SelectPhoneCodec",
         crate::api::Command::GetMachineNewThreadOptions { .. } => "GetMachineNewThreadOptions",
         crate::api::Command::OpenMachine { .. } => "OpenMachine",
         crate::api::Command::LocateThread { .. } => "LocateThread",

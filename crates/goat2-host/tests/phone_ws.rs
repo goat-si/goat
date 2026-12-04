@@ -1722,6 +1722,28 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
 }
 
 #[tokio::test]
+async fn phone_codec_is_not_advertised_and_is_refused() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    let hello = next_json(&mut ws).await.unwrap();
+    assert!(
+        !hello["hello"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "phone_codec/1")
+    );
+    ws.send(Message::text(json!({"type":"select_phone_codec","reqId":"codec","clientRequestId":"codec","codec":"zstd_json","dictionaries":[]}).to_string())).await.unwrap();
+    let (reply, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "codec"
+    })
+    .await;
+    assert_eq!(reply["error"]["reason"], "not_available");
+}
+
+#[tokio::test]
 async fn paired_phone_hello_advertises_owner_trust_and_scopes() {
     let h = setup_harness().await;
     let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)

@@ -215,6 +215,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 sub_id: sub_id.clone(),
                 terminal_id,
                 after,
+                patches: None,
                 cols,
                 rows,
                 thread_id: Some(thread_id),

@@ -1101,6 +1101,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             continue;
                         } };
+                        if let ClientFrame::SelectPhoneCodec { req_id, .. } = &frame {
+                            send(&tx, HostFrame::command_err(req_id.clone(), crate::api::command_error(crate::api::Reason::NotAvailable, "Phone codec is unavailable.")));
+                            continue;
+                        }
                         let send_trace = match &frame {
                             ClientFrame::SendInput { client_request_id, .. } => {
                                 let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
@@ -8339,6 +8343,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn phone_codec_is_unavailable_on_ui_socket() {
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"select_phone_codec","reqId":"r","clientRequestId":"k","codec":"zstd_json","dictionaries":[]})).await;
+        let reply = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "r"
+        })
+        .await;
+        assert_eq!(reply["error"]["reason"], "not_available");
+    }
+
+    #[tokio::test]
     async fn terminal_frames_open_stream_type_list_and_close_and_refuse_foreign_terminals() {
         use crate::terminal::fake_core::{FakeCore, record};
         let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
@@ -8369,7 +8385,7 @@ mod tests {
 
         write(
             &mut ws,
-            json!({"type":"subscribe_terminal","subId":"s1","terminalId":id,"cols":80,"rows":24}),
+            json!({"type":"subscribe_terminal","subId":"s1","terminalId":id,"cols":80,"rows":24,"patches":true}),
         )
         .await;
         let mut shown = String::new();

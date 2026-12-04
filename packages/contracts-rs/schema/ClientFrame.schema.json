@@ -1279,6 +1279,19 @@
         }
       ]
     },
+    "PhoneCodec": {
+      "anyOf": [
+        {
+          "enum": [
+            "zstd_json"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProjectEntryKindKnown": {
       "enum": [
         "file",
@@ -2994,6 +3007,47 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result, refusals included). One exception: a refusal that the host marks as a passing\ncondition where it raises it, and that applied nothing (`not_available` / `unavailable` before\nany effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a\nretry with the same id runs again. A retry with the same id and different arguments is still\n`idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,\nbecause the thread already exists by then. `handoff_take_over` and reads such as `list_refs`\nrun again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are\nnon-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply\nenvelopes small. JSON Schema counts code points rather than UTF-16 units; serde is\nauthoritative.",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Phone streams only, once after phone_hello advertising phone_codec/1.\nThe host answers command_result, then phone_codec_selected as text;\nsubsequent host frames may be binary envelopes. Other sockets refuse it.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "codec": {
+          "$ref": "#/$defs/PhoneCodec"
+        },
+        "dictionaries": {
+          "items": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "select_phone_codec",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "codec",
+        "dictionaries"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "Fetch the remote machine's new-thread choices. This is a read and is retried afresh.",
@@ -6783,6 +6837,10 @@
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "patches": {
+          "description": "Request patches on a phone stream with a selected codec; absent means terminal_output.",
+          "type": "boolean"
         },
         "rows": {
           "format": "uint16",
