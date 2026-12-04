@@ -2393,7 +2393,10 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     .await;
     assert_eq!(watch_on["ok"], true, "{watch_on}");
 
-    let card_watching = mesh.b.host.serve_card(&tid).expect("owner card exists");
+    let card_watching = mesh
+        .b
+        .host
+        .serve_card(mesh.b.host.store().card(&tid).expect("owner card exists"));
     let prs_on = card_watching
         .pull_requests
         .as_deref()
@@ -2427,7 +2430,10 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     .await;
     assert_eq!(watch_off["ok"], true, "{watch_off}");
 
-    let card_unwatched = mesh.b.host.serve_card(&tid).expect("owner card exists");
+    let card_unwatched = mesh
+        .b
+        .host
+        .serve_card(mesh.b.host.store().card(&tid).expect("owner card exists"));
     let prs_off = card_unwatched
         .pull_requests
         .as_deref()
