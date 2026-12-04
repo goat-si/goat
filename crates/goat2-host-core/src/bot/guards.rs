@@ -22,7 +22,9 @@
 //!   logs" and goes on to work acks the person even when it never calls goat_send_to_user.
 //!
 //! Adapted: v1's 20 s line is written by the reception model from progressSummary; GOAT 2 has
-//! no reception model, so the host writes the line from the same progress facts. Not carried:
+//! no reception model, so the host writes the line from the same progress facts, told as kinds
+//! of work in plain words ([Step]): the session's raw commands, tool names, paths and search
+//! text never reach the person (argv can hold secrets). Not carried:
 //! deadlines across a restart (quitting the app ends the work, PART1 fixed decision). v1 seals
 //! the message when the next item exists; the GOAT 2 log records items when they complete, so
 //! the next item seals it when that item completes.
@@ -39,7 +41,6 @@ use crate::core::Host;
 
 /// v1 CHANNEL_COPY.sessionWorking.
 pub const SESSION_WORKING: &str = "Working on it — I'll reply here.";
-const STEP_CHARS: usize = 120;
 const STEPS_TOLD: usize = 3;
 
 /// Guard timers; [Default] is v1's values, tests shrink them.
@@ -269,37 +270,64 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
 pub enum Progress {
     Answering,
     Composing,
-    Working(Vec<String>),
+    /// The kinds of work done so far, each once, newest last.
+    Working(Vec<Step>),
     Queued,
 }
 
-/// v1 workStep: a finished item that is work toward the answer, in words.
-pub fn work_step(body: &TurnItemBody) -> Option<String> {
-    let step = match body {
-        TurnItemBody::CommandExecution { input, .. } => format!("ran {input}"),
-        TurnItemBody::DynamicTool {
-            tool_name, input, ..
-        } => {
-            let name = tool_name.as_deref().unwrap_or("a tool");
-            if name.ends_with("send_to_user") {
+/// A kind of work toward the answer (v1 workStep without its raw text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Checks,
+    Lookups,
+    WebSearch,
+    FileSearch,
+    FileChange,
+    Helper,
+}
+
+impl Step {
+    /// What the person reads after "So far I've".
+    fn words(self) -> &'static str {
+        match self {
+            Self::Checks => "run a few checks",
+            Self::Lookups => "looked a few things up",
+            Self::WebSearch => "searched the web",
+            Self::FileSearch => "searched the files",
+            Self::FileChange => "started on a file change",
+            Self::Helper => "asked a helper to pitch in",
+        }
+    }
+}
+
+/// v1 workStep: a finished item that is work toward the answer, as its kind.
+pub fn work_step(body: &TurnItemBody) -> Option<Step> {
+    Some(match body {
+        TurnItemBody::CommandExecution { .. } => Step::Checks,
+        TurnItemBody::DynamicTool { tool_name, .. } => {
+            if tool_name
+                .as_deref()
+                .is_some_and(|n| n.ends_with("send_to_user"))
+            {
                 return None;
             }
-            let path = input
-                .get("path")
-                .and_then(|p| p.as_str())
-                .map(|p| format!(" {p}"))
-                .unwrap_or_default();
-            format!("called {name}{path}")
+            Step::Lookups
         }
-        TurnItemBody::WebSearch { patterns, .. } => match patterns {
-            Some(p) if !p.is_empty() => format!("searched the web for {}", p.join(", ")),
-            _ => "searched the web".to_owned(),
-        },
-        TurnItemBody::FileChange { .. } => "prepared a file change".to_owned(),
-        TurnItemBody::Subagent { prompt, .. } => format!("asked a helper: {prompt}"),
+        TurnItemBody::WebSearch { .. } => Step::WebSearch,
+        TurnItemBody::FileSearch { .. } => Step::FileSearch,
+        TurnItemBody::FileChange { .. } => Step::FileChange,
+        TurnItemBody::Subagent { .. } => Step::Helper,
         _ => return None,
-    };
-    Some(step.chars().take(STEP_CHARS).collect())
+    })
+}
+
+/// "a", "a and b", "a, b and c".
+fn spoken_list(parts: &[&str]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// The 20 s line for a session that has not replied itself (v1 progressSummary, written for the
@@ -307,7 +335,16 @@ pub fn work_step(body: &TurnItemBody) -> Option<String> {
 pub fn progress_line(progress: &Progress) -> Option<String> {
     match progress {
         Progress::Answering | Progress::Composing => None,
-        Progress::Working(steps) => Some(format!("Still on it. So far I {}.", steps.join("; "))),
+        Progress::Working(steps) if steps.is_empty() => {
+            Some("Still on it. I'll reply here when it's done.".to_owned())
+        }
+        Progress::Working(steps) => {
+            let words: Vec<&str> = steps.iter().map(|s| s.words()).collect();
+            Some(format!(
+                "Still on it. So far I've {}. I'll reply here when it's done.",
+                spoken_list(&words)
+            ))
+        }
         Progress::Queued => Some(
             "Got your message. I'll start on it as soon as I finish the one before it.".to_owned(),
         ),
@@ -344,7 +381,7 @@ fn progress(host: &Host, p: &Pending) -> Progress {
         .read_page(&p.thread, last + 1, 400)
         .map(|(l, _)| l)
         .unwrap_or_default();
-    let mut steps = Vec::new();
+    let mut steps: Vec<Step> = Vec::new();
     for line in lines {
         let LogEvent::ItemCompleted(done) = line.event else {
             continue;
@@ -355,7 +392,12 @@ fn progress(host: &Host, p: &Pending) -> Progress {
         match &done.item.body {
             // v1 sessionProgress: any assistant message (commentary too) means it is answering.
             TurnItemBody::AssistantMessage { .. } => return Progress::Answering,
-            body => steps.extend(work_step(body)),
+            body => {
+                if let Some(step) = work_step(body) {
+                    steps.retain(|s| *s != step);
+                    steps.push(step);
+                }
+            }
         }
     }
     if steps.is_empty() {
@@ -761,13 +803,71 @@ mod tests {
         assert_eq!(progress_line(&Progress::Composing), None);
         assert_eq!(progress_line(&Progress::Answering), None);
         assert_eq!(
-            progress_line(&Progress::Working(vec!["ran cargo test".into()])).unwrap(),
-            "Still on it. So far I ran cargo test."
+            progress_line(&Progress::Working(vec![Step::Checks])).unwrap(),
+            "Still on it. So far I've run a few checks. I'll reply here when it's done."
+        );
+        assert_eq!(
+            progress_line(&Progress::Working(vec![
+                Step::WebSearch,
+                Step::Lookups,
+                Step::Helper
+            ]))
+            .unwrap(),
+            "Still on it. So far I've searched the web, looked a few things up and asked a helper to pitch in. I'll reply here when it's done."
         );
         assert!(
             progress_line(&Progress::Queued)
                 .unwrap()
                 .contains("finish the one before")
         );
+    }
+
+    /// The 20 s line is written for the person: it says what kind of work is going on, never the
+    /// raw command, tool name, path or search text the session used (argv can hold secrets).
+    #[test]
+    fn the_20s_line_is_plain_words_without_raw_commands_tools_or_paths() {
+        let bodies = [
+            TurnItemBody::CommandExecution {
+                input: "curl -H 'Authorization: Bearer sk-SECRET123' https://internal.example/x"
+                    .into(),
+                command_actions: None,
+                output: None,
+                output_omitted: None,
+                output_indicates_failure: None,
+                exit_code: Some(0),
+            },
+            TurnItemBody::DynamicTool {
+                tool_name: Some("mcp__goat__goat_call".into()),
+                input: serde_json::json!({"path": "/Users/jun/.ssh/config"}),
+                output: None,
+                output_omitted: None,
+                tool_summary: None,
+                output_meta: None,
+            },
+            TurnItemBody::WebSearch {
+                patterns: Some(vec!["jun private diagnosis".into()]),
+                results: None,
+            },
+        ];
+        let steps = bodies.iter().filter_map(work_step).collect::<Vec<_>>();
+        let line = progress_line(&Progress::Working(steps)).expect("a working line");
+        for raw in [
+            "curl",
+            "sk-SECRET123",
+            "Bearer",
+            "internal.example",
+            "goat_call",
+            "mcp__",
+            ".ssh",
+            "/Users",
+            "diagnosis",
+            "ran ",
+            "called ",
+        ] {
+            assert!(!line.contains(raw), "{raw:?} leaked into {line:?}");
+        }
+        assert!(line.starts_with("Still on it"), "{line}");
+        assert!(line.contains("searched the web"), "{line}");
+        assert!(line.ends_with('.'), "{line}");
     }
 }

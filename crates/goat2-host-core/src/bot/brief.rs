@@ -1,7 +1,12 @@
 //! A bot session's brief: what a new engine session is told once, in its first message, frozen in
 //! a fixed order so the engine's prompt cache keeps it; later messages carry only their own text.
 //! Plus rotation: when the brief a session started with no longer matches the bot's profile or
-//! notes, the next message starts a fresh engine session.
+//! the standing rules, the next message starts a fresh engine session, and so it does when a
+//! note or bot-memory line the session was given is no longer in force (deleted, forgotten,
+//! corrected, or memory turned off): the session must not keep what the person withdrew. Notes
+//! or memory that were only added never break a live session's prompt cache: they wait for a
+//! natural boundary (the session idle as long as the engine idle stop, or a day old), then the
+//! fresh brief takes them.
 //!
 //! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2):
 //! - `channels/channelBotSessionBrief.ts`: SESSION_PREFIX_HEADINGS, section() (escaped body
@@ -9,6 +14,8 @@
 //!   GOAT 2's explicit `goat_send_to_user` ack/result, PRD bot-reply.md decision 2).
 //! - `channels/channelBotSessionRotation.ts`: rotation order profile, then notes. v1's cache and
 //!   context-budget reasons need provider token usage, which GOAT 2 does not record yet.
+//!   Adapted: v1 rotates on changed notes at once; GOAT 2 defers it to the idle or daily
+//!   boundary, where v1's own `cache_expired` reason says a rotation costs no cache.
 //! - `channels/channelBotRecall.ts` journalFor (15 entries, 3,000 chars, 160-char results) and
 //!   `CHANNEL_RECEPTION_TAIL_LIMITS` (20 messages, 16 KiB) for the recent conversation.
 //! - `channels/channelWorkerBrief.ts` PERSONAL_DATA_RULE, verbatim.
@@ -17,12 +24,16 @@
 //! `bots/<botId>/session.json` next to the bot's notes.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use goat2_contracts::{
     BotId, BotProfile, EngineRef, LogEvent, MemoryAccessCeiling, ThreadCard, ThreadId, ThreadKind,
     ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::notes;
 use super::registry::bot_dir;
@@ -51,7 +62,7 @@ pub const PERSONAL_DATA_RULE: &str = "Personal data rule: read browser memory or
 pub const SESSION_RULES: [&str; 6] = [
     "You are GOAT Bot's working session for one conversation. GOAT sends each message from the person as its own message. Discover GOAT paths with goat_describe and run them via goat_call {path, args} or the listed goat_* tool name.",
     "Keep each turn short: anything that needs more than about a minute goes to a bounded worker task with task.create or thread.start (goat_thread_start, mode async) so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person with goat_send_to_user (path user.send) {kind: \"result\"}.",
-    "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"} carrying the whole answer: no other tool calls, and no reading notes or memory first. Any other request begins with goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step. The person reads it at once, so never say it again: your result carries only what the ack did not say.",
+    "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"} carrying the whole answer: no other tool calls, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then send one goat_send_to_user {kind: \"result\"} with the answer. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step; if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your result carries only what the ack did not say.",
     "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first, then go on with what you were doing.",
     "When the person must choose, call goat_ask (path request.ask) with questions, each with 2 to 4 options and a one-line description per option, the option you recommend first with \" (Recommended)\" at the end of its label; then end your turn. The answer arrives as a new message. Save a note only when the person asks you to remember something, with goat_bot_notes_change (path bot.notes_change); read older notes with goat_bot_notes_read (path bot.notes_read).",
     PERSONAL_DATA_RULE,
@@ -175,6 +186,34 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+/// SHA-256 of the standing rules a brief carries (the prompt core): new rules replace a live
+/// session at once, like a changed identity.
+pub fn rules_fingerprint() -> String {
+    sha256_hex(&SESSION_RULES.join("\n"))
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a session record keeps of one delivered note or memory line: a digest of its exact text
+/// (only the line's outer whitespace trimmed), so an edit of case or spacing inside a line
+/// still withdraws it; the record never holds memory text.
+fn line_digest(line: &str) -> String {
+    sha256_hex(line.trim())
+}
+
+fn line_digests<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(line_digest)
+        .collect()
+}
+
 /// The brief a session started with (`bots/<botId>/session.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,17 +222,27 @@ pub struct SessionRecord {
     pub engine_ref: Option<EngineRef>,
     /// v1 identityIsCurrent compares this text.
     pub identity: String,
+    /// [rules_fingerprint] when the session was briefed; absent in records written before it
+    /// was kept, which rotate once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
     /// The standing notes the brief carried (newest notes, without the ones matched to the
-    /// message, so a different message alone never rotates the session).
+    /// message, so a different message alone never rotates the session). A change waits for
+    /// [deferred_rotation_due].
     pub standing_notes: String,
     /// Bidirectional shared-memory isolation state when this session was briefed; changing it
     /// rotates the session so the frozen L1 `<goat_memory>` system block is recomputed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclude_shared_memory: bool,
     /// SHA-256 revision of `<dataDir>/memory/bots/<botId>/MEMORY.md` when L1 delivered it;
-    /// changing it rotates the session on the next message.
+    /// a change waits for [deferred_rotation_due], like the standing notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_memory_revision: Option<String>,
+    /// [line_digest] of every note in force the session was given: the lines the brief's
+    /// `## Standing notes` carried (standing and matched) and the note lines L1 delivered. One
+    /// no longer in force (deleted or corrected) rotates at once. None in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_notes: Option<Vec<String>>,
     pub started_at: String,
 }
 
@@ -208,6 +257,194 @@ fn record_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
 pub struct Briefed {
     bots: HashMap<BotId, SessionRecord>,
     workers: HashMap<ThreadId, EngineRef>,
+    /// When each bot session thread's last run ended (this host run only).
+    last_active: HashMap<ThreadId, DateTime<Utc>>,
+}
+
+/// A bot session this long without a run has lost its prompt cache anyway: the engine idle
+/// stop has ended its process. Changed notes are taken in then.
+pub const NOTES_IDLE_ABSORB: Duration =
+    Duration::from_secs(goat2_contracts::limits::ENGINE_IDLE_STOP_SECS);
+/// A session briefed this long ago takes changed notes in on its next message even when it is
+/// busy all day.
+pub const NOTES_DAILY_ABSORB: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Hook (a bot session thread's run ended): the idle clock for [deferred_rotation_due] starts.
+pub fn note_activity(host: &Host, thread: &ThreadId, at: DateTime<Utc>) {
+    host.inner
+        .bot
+        .briefed
+        .lock()
+        .expect("briefed")
+        .last_active
+        .insert(thread.clone(), at);
+}
+
+fn last_active(host: &Host, thread: &ThreadId) -> Option<DateTime<Utc>> {
+    host.inner
+        .bot
+        .briefed
+        .lock()
+        .expect("briefed")
+        .last_active
+        .get(thread)
+        .copied()
+}
+
+/// Whether a session whose notes changed may be replaced now, without throwing away a warm
+/// prompt cache: idle at least [NOTES_IDLE_ABSORB] since its last run ended (or since it was
+/// briefed, when this host has seen no run of it: a restarted host restarted its engine too),
+/// or briefed at least [NOTES_DAILY_ABSORB] ago. A session whose brief time is unknown is
+/// replaced (the safe side: its notes are known to be stale, and a busy session would otherwise
+/// never reach either boundary).
+pub fn deferred_rotation_due(
+    started_at: Option<DateTime<Utc>>,
+    last_active: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    let at_least = |since: DateTime<Utc>, d: Duration| {
+        now.signed_duration_since(since)
+            .to_std()
+            .is_ok_and(|age| age >= d)
+    };
+    let Some(started_at) = started_at else {
+        return Some("notes_unknown_age");
+    };
+    if at_least(last_active.unwrap_or(started_at), NOTES_IDLE_ABSORB) {
+        return Some("notes_idle");
+    }
+    if at_least(started_at, NOTES_DAILY_ABSORB) {
+        return Some("notes_daily");
+    }
+    None
+}
+
+/// The bot-memory lines of a rendered `<goat_memory>` block (the same section
+/// `delivered_bot_memory_lines` reads: the bot slot is the block's last section).
+fn bot_lines_in_l1(rendered: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut in_bot_section = false;
+    for line in rendered.lines() {
+        if line.starts_with("## Bot Memory (") {
+            in_bot_section = true;
+            continue;
+        }
+        if !in_bot_section {
+            continue;
+        }
+        if line.starts_with("</goat_memory") {
+            break;
+        }
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with("... [truncated:")
+        {
+            lines.push(trimmed.to_owned());
+        }
+    }
+    lines
+}
+
+/// Where the actor keeps a session's frozen L1 (`goat2_host_memory` context.rs
+/// `persist_session_memory_state`: `<memory_root>/.sessions/<slug>.json`).
+const SESSION_MEMORY_DIR: &str = ".sessions";
+
+/// The bot-memory lines the engine session `engine_ref` was actually started with: read from
+/// the frozen L1 the actor persisted for it (the block a resume reuses), so a forget between
+/// the engine start and the brief is still seen. Some(empty) when that session got no L1; None
+/// when no frozen state for this session is on disk: the actor writes it at every engine start
+/// and after every turn, so it is missing only when that write failed or has not landed, and
+/// then what the session holds is unknown ([rotation_reason_at] fails closed).
+fn frozen_session_bot_lines(
+    host: &Host,
+    bot: &BotProfile,
+    engine_ref: &EngineRef,
+) -> Option<Vec<String>> {
+    let root = host.inner.memory.memory_root();
+    let rel = std::path::Path::new(SESSION_MEMORY_DIR).join(format!(
+        "{}.json",
+        goat2_memory::paths::sanitize_slug(bot.session_thread_id.as_str())
+    ));
+    let path = goat2_memory::paths::resolve_no_symlinks(root, &rel).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    let state: crate::memory::context::PersistedSessionMemoryState =
+        serde_json::from_slice(&bytes).ok()?;
+    if &state.engine_ref != engine_ref {
+        return None;
+    }
+    Some(
+        state
+            .frozen_l1
+            .map(|l1| bot_lines_in_l1(&l1.rendered))
+            .unwrap_or_default(),
+    )
+}
+
+/// Whether a bot-memory line of the session's frozen L1 is no longer delivered (forgotten,
+/// deleted, edited, or memory turned off for the bot).
+fn memory_withdrawn(host: &Host, bot: &BotProfile, frozen: &[String]) -> bool {
+    let sent = line_digests(frozen.iter().map(String::as_str));
+    if sent.is_empty() {
+        return false;
+    }
+    let now: HashSet<String> = l1_delivered_bot_memory_lines(host, bot)
+        .iter()
+        .map(|l| line_digest(l))
+        .collect();
+    sent.iter().any(|d| !now.contains(d))
+}
+
+/// [line_digest] of the bot's notes in force now (corrections applied); None when the notes
+/// cannot be read.
+fn notes_in_force(host: &Host, bot: &BotProfile) -> Option<HashSet<String>> {
+    notes_now(host, bot).map(|(in_force, _)| in_force)
+}
+
+/// [line_digest] of the bot's note lines now: those in force and those a correction replaced;
+/// None when the notes cannot be read.
+fn notes_now(host: &Host, bot: &BotProfile) -> Option<(HashSet<String>, HashSet<String>)> {
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
+    let tail = notes::read_tail(&path).ok()?;
+    let mut in_force = HashSet::new();
+    let mut replaced = HashSet::new();
+    for line in tail.map(|t| notes::parse_lines(&t)).unwrap_or_default() {
+        let digest = line_digest(&line.raw);
+        if line.replaced_by.is_none() {
+            in_force.insert(digest);
+        } else {
+            replaced.insert(digest);
+        }
+    }
+    Some((in_force, replaced))
+}
+
+/// Whether a note the session was given is no longer in force (deleted, or replaced by a
+/// correction): a note of the brief (record digests; an older record compares its standing
+/// notes) no longer in force, or a line of the session's frozen L1 that was in force there and
+/// is replaced by a correction now (a frozen line deleted or edited is [memory_withdrawn]'s).
+/// A failed read never rotates (v1 sessionRotationReason).
+fn notes_withdrawn(
+    host: &Host,
+    bot: &BotProfile,
+    record: &SessionRecord,
+    frozen: &[String],
+) -> bool {
+    let Some((in_force, replaced)) = notes_now(host, bot) else {
+        return false;
+    };
+    let sent = match &record.delivered_notes {
+        Some(sent) => sent.clone(),
+        None => line_digests(record.standing_notes.lines()),
+    };
+    if sent.iter().any(|d| !in_force.contains(d)) {
+        return true;
+    }
+    notes::parse_lines(&frozen.join("\n"))
+        .into_iter()
+        .filter(|l| l.replaced_by.is_none())
+        .map(|l| line_digest(&l.raw))
+        .any(|d| replaced.contains(&d) && !in_force.contains(&d))
 }
 
 fn worker_record_path(host: &Host, bot: &BotProfile, worker: &ThreadId) -> std::path::PathBuf {
@@ -334,11 +571,24 @@ pub fn current_standing_notes(host: &Host, bot: &BotProfile) -> Option<String> {
 
 /// Why the bot's engine session must be replaced before its next message (v1
 /// sessionRotationReason: profile, then notes). `engine_ref` = the session the next start
-/// would resume; a session GOAT never briefed is replaced too.
+/// would resume; a session GOAT never briefed is replaced too. Identity, shared-memory
+/// isolation, the standing rules and any withdrawn note or memory line rotate at once; notes
+/// or memory only added wait for a natural boundary ([deferred_rotation_due]), so saving a note
+/// keeps the live prompt cache.
 pub fn rotation_reason(
     host: &Host,
     bot: &BotProfile,
     engine_ref: Option<&EngineRef>,
+) -> Option<&'static str> {
+    rotation_reason_at(host, bot, engine_ref, Utc::now())
+}
+
+/// [rotation_reason] at `now` (tests pass a fixed clock).
+pub fn rotation_reason_at(
+    host: &Host,
+    bot: &BotProfile,
+    engine_ref: Option<&EngineRef>,
+    now: DateTime<Utc>,
 ) -> Option<&'static str> {
     let engine_ref = engine_ref?;
     let Some(record) = read_record(host, bot) else {
@@ -352,15 +602,33 @@ pub fn rotation_reason(
     {
         return Some("profile");
     }
+    if record.rules.as_deref() != Some(rules_fingerprint().as_str()) {
+        return Some("rules");
+    }
     let current_v2_rev =
         notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
-    if current_v2_rev != record.bot_memory_revision {
-        return Some("notes");
+    let memory_changed = current_v2_rev != record.bot_memory_revision;
+    // What the session holds is its frozen L1; without it (the actor's write failed or is
+    // late) a forget since the freeze cannot be ruled out, so the session is replaced.
+    let Some(frozen) = frozen_session_bot_lines(host, bot, engine_ref) else {
+        return Some("memory_unknown");
+    };
+    // Checked even when the file is unchanged: turning memory off withdraws what L1 delivered.
+    if memory_withdrawn(host, bot, &frozen) {
+        return Some("memory_withdrawn");
     }
-    match current_standing_notes(host, bot) {
-        Some(now) if now != record.standing_notes => Some("notes"),
-        _ => None,
+    let notes_changed =
+        current_standing_notes(host, bot).is_some_and(|n| n != record.standing_notes);
+    if !memory_changed && !notes_changed {
+        return None;
     }
+    if notes_withdrawn(host, bot, &record, &frozen) {
+        return Some("notes_withdrawn");
+    }
+    let started_at = DateTime::parse_from_rfc3339(&record.started_at)
+        .ok()
+        .map(|t| t.with_timezone(&Utc));
+    deferred_rotation_due(started_at, last_active(host, &bot.session_thread_id), now)
 }
 
 /// Length as v1 counts it (JavaScript string length: UTF-16 code units).
@@ -546,6 +814,19 @@ pub fn build_with_handoff_options(
     let bot_memory_revision =
         notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
     let filtered_section = filter_notes_covered_by_l1(&snap.section(), l1_delivered_lines);
+    // What the session is given, for [notes_withdrawn]: the notes the brief carries plus the L1
+    // lines that are notes in force now (a line already replaced by a correction is not kept,
+    // so it can never count as withdrawn later).
+    let memory_digests = line_digests(l1_delivered_lines.iter().map(String::as_str));
+    let mut delivered_notes = line_digests(filtered_section.lines());
+    if let Some(in_force) = notes_in_force(host, bot) {
+        delivered_notes.extend(
+            memory_digests
+                .iter()
+                .filter(|d| in_force.contains(*d))
+                .cloned(),
+        );
+    }
     let notes_text = if filtered_section.is_empty() {
         String::new()
     } else {
@@ -597,9 +878,11 @@ pub fn build_with_handoff_options(
     let record = SessionRecord {
         engine_ref: None,
         identity: parts.identity.clone(),
+        rules: Some(rules_fingerprint()),
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
         bot_memory_revision,
+        delivered_notes: Some(delivered_notes),
         started_at: crate::util::now_rfc3339(),
     };
     (frozen_prefix(&parts), record)
@@ -764,6 +1047,495 @@ mod tests {
         assert!(REPORT_RESULT.contains("thread.report_result"));
     }
 
+    /// A quick read (within about 10 s) is answered with one result and no ack; only longer
+    /// work, file changes, coding and delegated work open with a one-line ack.
+    #[test]
+    fn quick_reads_answer_with_one_result_and_only_longer_work_acks_first() {
+        let standing = SESSION_RULES.join("\n");
+        assert!(standing.contains("about 10 seconds"), "{standing}");
+        assert!(
+            standing.contains(
+                "needs no ack: do it, then send one goat_send_to_user {kind: \"result\"}"
+            ),
+            "{standing}"
+        );
+        for longer in [
+            "takes longer than that",
+            "changes a file",
+            "coding",
+            "hands work to a worker",
+        ] {
+            assert!(standing.contains(longer), "{longer:?} missing: {standing}");
+        }
+        assert!(
+            standing.contains("begins with one short goat_send_to_user {kind: \"ack\"}"),
+            "{standing}"
+        );
+        assert!(
+            standing.contains("send the ack as soon as you notice"),
+            "{standing}"
+        );
+        assert!(
+            !standing.contains("Any other request begins with goat_send_to_user {kind: \"ack\"}"),
+            "the old ack-first-for-every-tool-call rule is gone: {standing}"
+        );
+        // Single receipt per message stays in the rules.
+        assert!(standing.contains("never say it again"), "{standing}");
+    }
+
+    fn frozen_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
+        host.inner
+            .memory
+            .memory_root()
+            .join(SESSION_MEMORY_DIR)
+            .join(format!(
+                "{}.json",
+                goat2_memory::paths::sanitize_slug(bot.session_thread_id.as_str())
+            ))
+    }
+
+    /// What the actor persists at an engine start: the session's frozen L1 with these
+    /// bot-memory lines.
+    fn write_frozen(
+        host: &Host,
+        bot: &BotProfile,
+        engine_ref: &EngineRef,
+        frozen_lines: &[String],
+    ) {
+        let state = crate::memory::context::PersistedSessionMemoryState {
+            engine_ref: engine_ref.clone(),
+            frozen_l1: Some(crate::memory::context::FrozenL1Context {
+                rendered: format!(
+                    "<goat_memory l1_hash=\"h\" scope=\"bot:{id}\">\n## Bot Memory (bots/{id}/MEMORY.md)\n{}\n</goat_memory>",
+                    frozen_lines.join("\n"),
+                    id = bot.bot_id
+                ),
+                l1_hash: "h".into(),
+                scope: format!("bot:{}", bot.bot_id),
+                sources: Vec::new(),
+                bot_memory_included: true,
+                exclude_shared_memory: false,
+                slots: Vec::new(),
+            }),
+            provided_receipt_recorded: false,
+            recalled_chunks: Vec::new(),
+            recalled_turns_count: 0,
+            last_user_message: None,
+        };
+        let path = frozen_path(host, bot);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+
+    /// An engine start now: L1 frozen from the memory as it is.
+    fn freeze_now(host: &Host, bot: &BotProfile, engine_ref: &EngineRef) {
+        write_frozen(
+            host,
+            bot,
+            engine_ref,
+            &l1_delivered_bot_memory_lines(host, bot),
+        );
+    }
+
+    async fn test_host(dir: &std::path::Path) -> Host {
+        use crate::core::HostOptions;
+        use crate::stall::StallRecorder;
+        use std::sync::Arc;
+
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    /// Editing the bot's notes (legacy standing notes or memory/bots/<id>/MEMORY.md) keeps the
+    /// live session and its prompt cache; a changed identity or shared-memory isolation still
+    /// replaces the session before the next message.
+    #[tokio::test]
+    async fn note_edits_keep_the_live_session_while_identity_and_isolation_rotate_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        let v2_path = notes::v2_notes_path(dir.path(), bot.bot_id.as_str());
+        std::fs::create_dir_all(v2_path.parent().unwrap()).unwrap();
+        std::fs::write(&v2_path, "## Current\n- Always run canary check.\n").unwrap();
+
+        let engine_ref = EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "sess-cache".into(),
+        };
+        let (_, mut record) = build(&host, &bot, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        freeze_now(&host, &bot, &engine_ref);
+        write_record(&host, &bot, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+
+        // A memory line and a standing note only added: the live session stays.
+        std::fs::write(
+            &v2_path,
+            "## Current\n- Always run canary check.\n- Also run the smoke test.\n",
+        )
+        .unwrap();
+        let canonical = notes::notes_path(dir.path(), bot.bot_id.as_str());
+        notes::append(
+            &canonical,
+            "Jun prefers short answers",
+            "2026-12-04",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            None,
+            "a note edit must not break the live session's prompt cache"
+        );
+
+        // Identity (prompt core) and isolation boundaries still rotate at once.
+        let mut renamed = bot.clone();
+        renamed.name = "Juno".into();
+        assert_eq!(
+            rotation_reason(&host, &renamed, Some(&engine_ref)),
+            Some("profile")
+        );
+        let mut instructed = bot.clone();
+        instructed.instructions = Some("Answer in Korean.".into());
+        assert_eq!(
+            rotation_reason(&host, &instructed, Some(&engine_ref)),
+            Some("profile")
+        );
+        let mut isolated = bot.clone();
+        isolated.exclude_shared_memory = true;
+        assert_eq!(
+            rotation_reason(&host, &isolated, Some(&engine_ref)),
+            Some("profile")
+        );
+
+        // Fake clock: the changed notes wait while the session is busy, and are taken in at
+        // the idle boundary (10 min after its last run) or once the session is a day old.
+        let t0 = Utc::now();
+        let mins = chrono::Duration::minutes;
+        let thread = bot.session_thread_id.clone();
+        note_activity(&host, &thread, t0 + mins(5));
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), t0 + mins(14)),
+            None,
+            "9 min after the last run the cache is warm: keep the session"
+        );
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), t0 + mins(15)),
+            Some("notes_idle")
+        );
+        let day = chrono::Duration::hours(24);
+        note_activity(&host, &thread, t0 + day - mins(1));
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), t0 + day - mins(2)),
+            None
+        );
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), t0 + day + mins(1)),
+            Some("notes_daily"),
+            "a session busy all day takes its notes in once it is a day old"
+        );
+
+        // Time alone never rotates: a session briefed with the current notes stays however
+        // long it idles.
+        let (_, mut fresh) = build(&host, &bot, "hello", &[]);
+        fresh.engine_ref = Some(engine_ref.clone());
+        freeze_now(&host, &bot, &engine_ref);
+        write_record(&host, &bot, &fresh).unwrap();
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), t0 + day * 3),
+            None
+        );
+
+        // New standing rules (the prompt core) rotate at once, and so does a record written
+        // before the rules fingerprint was kept.
+        let mut legacy = fresh.clone();
+        legacy.rules = None;
+        write_record(&host, &bot, &legacy).unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("rules")
+        );
+        legacy.rules = Some("old-rules".into());
+        write_record(&host, &bot, &legacy).unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("rules")
+        );
+
+        // Withdrawn content never waits for a boundary: the session must not keep what the
+        // person took back. Memory forget (a delivered MEMORY.md line removed):
+        let rebrief = |host: &Host| {
+            let (_, mut r) = build(host, &bot, "hello", &[]);
+            r.engine_ref = Some(engine_ref.clone());
+            freeze_now(host, &bot, &engine_ref);
+            write_record(host, &bot, &r).unwrap();
+            assert_eq!(rotation_reason(host, &bot, Some(&engine_ref)), None);
+        };
+        rebrief(&host);
+        std::fs::write(&v2_path, "## Current\n- Also run the smoke test.\n").unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("memory_withdrawn"),
+            "a forgotten memory line rotates at once, busy or not"
+        );
+        // A delivered memory line corrected in place is withdrawn too.
+        rebrief(&host);
+        std::fs::write(&v2_path, "## Current\n- Also run the full smoke test.\n").unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("memory_withdrawn")
+        );
+        // A note corrected (replaced by a later note) or deleted. Notes and bot memory share
+        // one file, so L1 or `## Standing notes` delivered it: either reason rotates at once.
+        let withdrawn = |r: Option<&'static str>| {
+            assert!(
+                matches!(r, Some("notes_withdrawn" | "memory_withdrawn")),
+                "{r:?}"
+            );
+        };
+        notes::append(
+            &canonical,
+            "Jun prefers short answers",
+            "2026-12-04",
+            None,
+            None,
+        )
+        .unwrap();
+        rebrief(&host);
+        // A correction the bot saved for the person (bot.notes_change carries its source).
+        notes::append(
+            &canonical,
+            "Jun prefers detailed answers",
+            "2026-12-04",
+            Some("run_fix"),
+            Some("Jun prefers short answers"),
+        )
+        .unwrap();
+        withdrawn(rotation_reason(&host, &bot, Some(&engine_ref)));
+        rebrief(&host);
+        let kept = std::fs::read_to_string(&canonical)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.contains("detailed answers"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&canonical, kept).unwrap();
+        withdrawn(rotation_reason(&host, &bot, Some(&engine_ref)));
+
+        // The legacy standing-notes bucket alone (a record that predates L1 digests and saw no
+        // memory line): a deleted standing note still rotates at once.
+        let mut only_notes = fresh.clone();
+        only_notes.delivered_notes = None;
+        only_notes.bot_memory_revision =
+            notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
+        only_notes.standing_notes = "- 2026-12-04: A note the person deleted".into();
+        freeze_now(&host, &bot, &engine_ref);
+        write_record(&host, &bot, &only_notes).unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("notes_withdrawn")
+        );
+
+        host.shutdown().await;
+    }
+
+    /// terra round 2: what the engine session really got is its frozen L1 (persisted by the
+    /// actor at engine start, reused on resume), so a forget between the engine start and the
+    /// brief still rotates; and a line edited only in case is withdrawn too.
+    #[tokio::test]
+    async fn a_forget_before_the_brief_and_a_case_only_edit_still_rotate_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        let v2_path = notes::v2_notes_path(dir.path(), bot.bot_id.as_str());
+        std::fs::create_dir_all(v2_path.parent().unwrap()).unwrap();
+        let engine_ref = EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "sess-frozen".into(),
+        };
+
+        // Engine start: L1 is frozen with the secret line and persisted for this session.
+        std::fs::write(
+            &v2_path,
+            "## Current\n- The door code is 4321.\n- Deploy to PROD-EU.\n",
+        )
+        .unwrap();
+        let frozen_lines = l1_delivered_bot_memory_lines(&host, &bot);
+        assert!(
+            frozen_lines.iter().any(|l| l.contains("4321")),
+            "{frozen_lines:?}"
+        );
+        write_frozen(&host, &bot, &engine_ref, &frozen_lines);
+
+        // The person forgets the code before the brief is built: the record never sees it.
+        std::fs::write(&v2_path, "## Current\n- Deploy to PROD-EU.\n").unwrap();
+        let (_, mut record) = build(&host, &bot, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        write_record(&host, &bot, &record).unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("memory_withdrawn"),
+            "the live session still holds the forgotten line in its frozen L1"
+        );
+
+        // A frozen state of another engine session is not this session's, and no frozen state
+        // at all (the actor's write failed or is late): what the session holds is unknown, so
+        // it is replaced (a record built after the freeze cannot rule out a forget).
+        write_frozen(
+            &host,
+            &bot,
+            &EngineRef {
+                driver: goat2_contracts::EngineDriver::Codex,
+                id: "sess-older".into(),
+            },
+            &frozen_lines,
+        );
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("memory_unknown")
+        );
+        std::fs::remove_file(frozen_path(&host, &bot)).unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("memory_unknown")
+        );
+
+        // A delivered line edited only in case (a case-sensitive name) is withdrawn.
+        freeze_now(&host, &bot, &engine_ref);
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+        std::fs::write(&v2_path, "## Current\n- Deploy to prod-eu.\n").unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("memory_withdrawn")
+        );
+
+        // A correction saved between the engine start and the brief: the record never sees the
+        // replaced note in force, the frozen L1 does: it rotates at once (L1 drops the replaced
+        // line, or the frozen note is replaced now). The notes header sentence the frozen L1
+        // also carries is never taken for a withdrawn note (the added-note case below).
+        let canonical = notes::notes_path(dir.path(), bot.bot_id.as_str());
+        std::fs::write(&canonical, "").unwrap();
+        notes::append(
+            &canonical,
+            "Jun prefers short answers",
+            "2026-12-04",
+            None,
+            None,
+        )
+        .unwrap();
+        let frozen_lines = l1_delivered_bot_memory_lines(&host, &bot);
+        write_frozen(&host, &bot, &engine_ref, &frozen_lines);
+        notes::append(
+            &canonical,
+            "Jun prefers detailed answers",
+            "2026-12-04",
+            Some("run_fix"),
+            Some("Jun prefers short answers"),
+        )
+        .unwrap();
+        let (_, mut record) = build(&host, &bot, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        write_record(&host, &bot, &record).unwrap();
+        let corrected = rotation_reason(&host, &bot, Some(&engine_ref));
+        assert!(
+            matches!(corrected, Some("notes_withdrawn" | "memory_withdrawn")),
+            "{corrected:?}"
+        );
+        assert!(
+            notes_withdrawn(&host, &bot, &record, &frozen_lines),
+            "the frozen note is replaced now"
+        );
+        // Same frozen L1, only an added note: the live session stays.
+        std::fs::write(&canonical, "").unwrap();
+        notes::append(
+            &canonical,
+            "Jun prefers short answers",
+            "2026-12-04",
+            None,
+            None,
+        )
+        .unwrap();
+        let frozen_lines = l1_delivered_bot_memory_lines(&host, &bot);
+        write_frozen(&host, &bot, &engine_ref, &frozen_lines);
+        notes::append(&canonical, "Jun drinks tea", "2026-12-04", None, None).unwrap();
+        let (_, mut record) = build(&host, &bot, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        write_record(&host, &bot, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+        assert!(
+            !notes_withdrawn(&host, &bot, &record, &frozen_lines),
+            "the notes header line in the frozen L1 is not a withdrawn note: {frozen_lines:?}"
+        );
+
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn deferred_note_rotation_waits_for_the_idle_or_daily_boundary() {
+        use chrono::TimeZone;
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 4, 9, 0, 0).unwrap();
+        let mins = chrono::Duration::minutes;
+        let day = chrono::Duration::hours(24);
+        // Busy: last run ended 1 min ago.
+        assert_eq!(
+            deferred_rotation_due(Some(t0), Some(t0 + mins(59)), t0 + mins(60)),
+            None
+        );
+        // Idle 9 min 59 s keeps it; 10 min takes the notes in.
+        assert_eq!(
+            deferred_rotation_due(
+                Some(t0),
+                Some(t0 + mins(50)),
+                t0 + mins(60) - chrono::Duration::seconds(1)
+            ),
+            None
+        );
+        assert_eq!(
+            deferred_rotation_due(Some(t0), Some(t0 + mins(50)), t0 + mins(60)),
+            Some("notes_idle")
+        );
+        // No run seen by this host: the brief time is the idle clock.
+        assert_eq!(deferred_rotation_due(Some(t0), None, t0 + mins(9)), None);
+        assert_eq!(
+            deferred_rotation_due(Some(t0), None, t0 + mins(10)),
+            Some("notes_idle")
+        );
+        // Busy all day: the daily boundary.
+        assert_eq!(
+            deferred_rotation_due(Some(t0), Some(t0 + day - mins(2)), t0 + day - mins(1)),
+            None
+        );
+        assert_eq!(
+            deferred_rotation_due(Some(t0), Some(t0 + day - mins(1)), t0 + day),
+            Some("notes_daily")
+        );
+        // A clock that went back never counts as idle.
+        assert_eq!(
+            deferred_rotation_due(Some(t0), Some(t0 + mins(5)), t0),
+            None
+        );
+        // Unknown brief time with stale notes: replaced, the safe side, even while busy (a
+        // busy session would otherwise never reach either boundary).
+        assert_eq!(
+            deferred_rotation_due(None, None, t0),
+            Some("notes_unknown_age")
+        );
+        assert_eq!(
+            deferred_rotation_due(None, Some(t0 - mins(1)), t0),
+            Some("notes_unknown_age")
+        );
+    }
+
     #[tokio::test]
     async fn brief_omits_duplicate_standing_notes_when_l1_carries_bot_memory_and_rotates_on_isolation_change()
      {
@@ -823,7 +1595,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let (prefix_mixed, record_mixed) = build_with_handoff_options(
+        let (prefix_mixed, _) = build_with_handoff_options(
             &host,
             &bot,
             "deploy now",
@@ -840,17 +1612,36 @@ mod tests {
             !prefix_mixed.contains("Always run canary check."),
             "duplicate L1 note must still be suppressed: {prefix_mixed}"
         );
-        record = record_mixed;
+        // The rotation checks below need the record of a real brief (its digests are of the
+        // lines L1 really delivers).
+        record = build(&host, &bot, "deploy now", &[]).1;
 
         let engine_ref = EngineRef {
             driver: goat2_contracts::EngineDriver::Codex,
             id: "sess-1".into(),
         };
         record.engine_ref = Some(engine_ref.clone());
+        freeze_now(&host, &bot, &engine_ref);
         write_record(&host, &bot, &record).unwrap();
         assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
 
-        // Editing memory/bots/<botId>/MEMORY.md triggers notes rotation.
+        // Editing memory/bots/<botId>/MEMORY.md keeps the live session (its prompt cache) and is
+        // taken in once the session has been idle as long as the engine idle stop.
+        let mut grown = std::fs::read_to_string(&v2_path).unwrap();
+        if !grown.ends_with('\n') {
+            grown.push('\n');
+        }
+        grown.push_str("- Also run the smoke test.\n");
+        std::fs::write(&v2_path, grown).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+        let idle_later = Utc::now()
+            + chrono::Duration::from_std(NOTES_IDLE_ABSORB).unwrap()
+            + chrono::Duration::seconds(5);
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), idle_later),
+            Some("notes_idle")
+        );
+        // Replacing the delivered line instead withdraws it: rotation at once.
         std::fs::write(
             &v2_path,
             "## Current\n- Always run canary check AND smoke test.\n",
@@ -858,12 +1649,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             rotation_reason(&host, &bot, Some(&engine_ref)),
-            Some("notes")
+            Some("memory_withdrawn")
         );
 
         // Re-record at new revision, then toggle exclude_shared_memory -> triggers profile rotation.
         let (_, mut record2) = build(&host, &bot, "deploy now", &[]);
         record2.engine_ref = Some(engine_ref.clone());
+        freeze_now(&host, &bot, &engine_ref);
         write_record(&host, &bot, &record2).unwrap();
         assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
 
