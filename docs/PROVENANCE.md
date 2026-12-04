@@ -399,6 +399,11 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   "Couldn't load output: <reason>" line as is; output an older run never kept (the host answers not_available: no blob,
   no engine copy) is a calm muted line, "This run's output wasn't kept.". Pinned as adapted in timeline_render.txt;
   seam/goat2/timeline/outputPanels.test.ts strips the hunks and checks v1's hashes.
+- `components/ui/button.tsx` (owner backlog row PERF-P0-04, docs/backlog/P0.md "Performance (PRD Part 11, owner
+  2026-12-05)"; lane goat2_perf_renderer): the standing `will-change: scale` class on enabled Buttons is removed (one class
+  token; the press transition is unchanged): it gave every enabled Button its own compositing layer (threads screen at
+  140 cards: 31 layers while streaming, 22 without it). Pinned as adapted in timeline.txt;
+  seam/goat2/perf/buttonAdaptation.test.ts puts the class back and checks v1's hash. See docs/parity/button-will-change.md.
 - \`components/chat/TimelineWorkEntryRow.tsx\` (owner Jun 2026-12-01, relayed by lane G; P3-S screen-cell thumbnails): one import
   and one render line, \`<ScreenCellThumbnails itemId=... />\` at the end of the work row, drawing seam
   \`seam/goat2/timeline/screenCellThumbnails.tsx\` (a completed cell's redacted thumbnails under its goat_screen_run
