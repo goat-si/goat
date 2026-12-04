@@ -626,6 +626,42 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
+fn record_git_branch(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    cwd: &std::path::Path,
+    branch: &str,
+) -> Result<(), CommandError> {
+    let Some(id) = thread_id else {
+        return Ok(());
+    };
+    let Some(card) = host.inner.store.card(id) else {
+        return Ok(());
+    };
+    let Some(mut workspace) = card.workspace.clone() else {
+        return Ok(());
+    };
+    let Ok(cwd) = cwd.canonicalize() else {
+        return Ok(());
+    };
+    let matches = [card.resolved_cwd(), workspace.root.as_str()]
+        .iter()
+        .any(|path| {
+            std::path::Path::new(path)
+                .canonicalize()
+                .is_ok_and(|candidate| candidate == cwd)
+        });
+    if matches && workspace.branch.as_deref() != Some(branch) {
+        workspace.branch = Some(branch.to_owned());
+        host.append(
+            id,
+            vec![crate::worktree::wiring::workspace_changed(workspace)],
+        )
+        .map_err(store_error)?;
+    }
+    Ok(())
+}
+
 /// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
 /// would sit in [execute]'s poll frame, which debug builds keep for every arm at once (a merge
 /// test overflowed its 2 MiB stack).
@@ -6460,7 +6496,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::StackedActionInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 action,
                 commit_message,
                 feature_branch: feature_branch == Some(true),
@@ -6471,11 +6507,23 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 pr_base_branch,
                 pr_draft: pr_draft == Some(true),
             };
-            match host.inner.forge.git_run_action(input, thread_id).await {
-                Ok(result) => Ok(CommandValue {
-                    git_action: Some(Box::new(result)),
-                    ..Default::default()
-                }),
+            match host
+                .inner
+                .forge
+                .git_run_action(input, thread_id.clone())
+                .await
+            {
+                Ok(result) => {
+                    if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(branch) = result.branch.name.as_deref()
+                    {
+                        record_git_branch(host, thread_id.as_ref(), &cwd_path, branch)?;
+                    }
+                    Ok(CommandValue {
+                        git_action: Some(Box::new(result)),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
                     let mutated = err.mutated;
                     let wire = crate::forge::ws::map_git_action_error(err);
@@ -6513,16 +6561,21 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::CreateBranchInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 branch,
                 start_point,
                 checkout: checkout.unwrap_or(true),
             };
             match host.inner.forge.git_create_branch(input).await {
-                Ok(result) => Ok(CommandValue {
-                    git_create_branch: Some(result),
-                    ..Default::default()
-                }),
+                Ok(result) => {
+                    if result.checked_out {
+                        record_git_branch(host, thread_id.as_ref(), &cwd_path, &result.branch)?;
+                    }
+                    Ok(CommandValue {
+                        git_create_branch: Some(result),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
                     let passing = matches!(
                         err,
@@ -6564,14 +6617,17 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::CheckoutBranchInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 branch,
             };
             match host.inner.forge.git_checkout_branch(input).await {
-                Ok(result) => Ok(CommandValue {
-                    git_checkout_branch: Some(result),
-                    ..Default::default()
-                }),
+                Ok(result) => {
+                    record_git_branch(host, thread_id.as_ref(), &cwd_path, &result.branch)?;
+                    Ok(CommandValue {
+                        git_checkout_branch: Some(result),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
                     let passing = matches!(
                         err,

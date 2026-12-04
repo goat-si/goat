@@ -429,6 +429,76 @@ async fn start_thread(host: &Host, cwd: &Path) -> String {
 }
 
 #[tokio::test]
+async fn checkout_updates_only_the_requested_thread_workspace_once() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "feature"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let other = start_thread_keyed(&host, "other", &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let other_id = goat2_contracts::ThreadId::new(other);
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
+        "mode": "local", "root": work, "worktreePath": null, "branch": "main",
+        "baseRef": null, "managed": false, "preparation": null
+    }))
+    .unwrap();
+    for target in [&id, &other_id] {
+        host.append(
+            target,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                workspace.clone(),
+            )],
+        )
+        .unwrap();
+    }
+    let before = host.store().last_seq(&id).unwrap();
+    let cwd = work.to_string_lossy();
+    for (req, branch, with_thread, expected) in [
+        ("switch", "feature", true, true),
+        ("same", "feature", true, true),
+        ("cwd-only", "main", false, true),
+        ("failure", "missing-branch", true, false),
+    ] {
+        let mut frame = json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":cwd, "branch":branch});
+        if with_thread {
+            frame["threadId"] = json!(thread);
+        } else {
+            frame["cwdOnlyIntent"] = json!("project");
+        }
+        send_json(&mut ws, frame).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == req).await;
+        assert_eq!(response["ok"], expected, "{response}");
+        assert_eq!(
+            host.store()
+                .card(&id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("feature")
+        );
+        assert_eq!(
+            host.store()
+                .card(&other_id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("main")
+        );
+        let lines = host.store().read_after(&id, before).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].event.type_tag(), "thread.changed");
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn git_init_initializes_thread_workspace_and_requires_intent() {
     let frame = json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":"/work", "threadId":"thread"});
     assert!(
