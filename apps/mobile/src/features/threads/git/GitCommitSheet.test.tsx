@@ -32,10 +32,17 @@ const state = vi.hoisted(() => ({
   }>,
   finishCommit: null as ((result: object | null) => void) | null,
   failureRenders: 0,
+  serverConfig: null as null | { settings: object; providers: unknown[] },
 }));
 
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: state.goBack, isFocused: () => state.focused }),
+}));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => state.serverConfig }));
+vi.mock("../../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
+vi.mock("@goat/shared/serverSettings", () => ({
+  resolveSourceControlWriterModelSelection: () => ({ instanceId: "codex", model: "default" }),
+  resolveTextGenerationRoute: () => ({ selection: { instanceId: "codex", model: "default" } }),
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
@@ -125,6 +132,18 @@ it("requires a message until the selected host reports text generation ready", a
   expect(state.buttons.get("Commit changes")!.disabled).toBe(false);
   act(() => root.unmount());
   clearGitTextGeneration("environment", owner);
+});
+
+it("keeps GOAT 1 provider-based availability when no GOAT 2 capability exists", async () => {
+  state.serverConfig = { settings: {}, providers: [] };
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<GitCommitSheet {...({} as Parameters<typeof GitCommitSheet>[0])} />));
+    expect(state.buttons.get("Commit changes")!.disabled).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    state.serverConfig = null;
+  }
 });
 
 async function commitTyped(message: string) {

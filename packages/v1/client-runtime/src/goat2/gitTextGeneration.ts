@@ -7,8 +7,10 @@ export const watchGitTextGeneration = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
+export const gitTextGenerationStatus = (environmentId: string | null): boolean | null =>
+  environmentId === null ? null : states.get(environmentId)?.enabled ?? null;
 export const gitTextGenerationEnabled = (environmentId: string | null): boolean =>
-  environmentId !== null && states.get(environmentId)?.enabled === true;
+  gitTextGenerationStatus(environmentId) === true;
 export function beginGitTextGeneration(environmentId: string, owner: object): void {
   states.set(environmentId, { owner, enabled: false });
   notify();

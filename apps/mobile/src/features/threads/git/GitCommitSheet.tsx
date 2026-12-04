@@ -5,7 +5,9 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
-import { gitTextGenerationEnabled, watchGitTextGeneration } from "@goat/client-runtime/goat2/git-text-generation";
+import { gitTextGenerationStatus, watchGitTextGeneration } from "@goat/client-runtime/goat2/git-text-generation";
+import { resolveSourceControlWriterModelSelection, resolveTextGenerationRoute } from "@goat/shared/serverSettings";
+import { useAtomValue } from "@effect/atom-react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -18,6 +20,7 @@ import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-
 import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
+import { serverEnvironment } from "../../../state/server";
 import { GitActionFailure } from "./gitSheetComponents";
 
 type GitCommitSheetProps = StaticScreenProps<{
@@ -30,8 +33,11 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
   const insets = useSafeAreaInsets();
   const { selectedThread } = useThreadSelection();
   const environmentId = selectedThread?.environmentId ?? null;
-  const getGitTextGeneration = useCallback(() => gitTextGenerationEnabled(environmentId), [environmentId]);
-  const gitTextGeneration = useSyncExternalStore(watchGitTextGeneration, getGitTextGeneration, getGitTextGeneration);
+  const getGitTextGeneration = useCallback(() => gitTextGenerationStatus(environmentId), [environmentId]);
+  const goat2Ready = useSyncExternalStore(watchGitTextGeneration, getGitTextGeneration, getGitTextGeneration);
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const projectId = selectedThread?.projectId ?? null;
+  const gitTextGeneration = goat2Ready ?? (config ? resolveTextGenerationRoute(config.settings, resolveSourceControlWriterModelSelection(config.settings, config.providers, projectId), config.providers, projectId, Date.now()).selection !== null : false);
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();

@@ -768,6 +768,11 @@ export const makeGoat2RpcSession = (
       );
     }
     const gitTextOwner = {};
+    if (target.environmentId) {
+      const environmentId = target.environmentId;
+      beginGitTextGeneration(environmentId, gitTextOwner);
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(environmentId, gitTextOwner)));
+    }
     yield* getHello.pipe(
       Effect.flatMap((hello) => Effect.scoped(Effect.gen(function* () {
         yield* Effect.sync(() => beginGitTextGeneration(hello.environmentId, gitTextOwner));
