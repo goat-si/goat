@@ -246,6 +246,7 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
                 req_id: "delete-1".into(),
                 client_request_id: "delete-1".into(),
                 thread_id: thread_id.clone(),
+                machine: None,
             }),
         )
         .await

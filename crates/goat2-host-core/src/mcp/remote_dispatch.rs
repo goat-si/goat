@@ -49,9 +49,10 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
-    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD,
-    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
+    Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
@@ -785,6 +786,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_panels: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
+    supports_ui_delete_archive: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -953,6 +955,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_remote_panels,
         supports_ui_mark_read,
         supports_ui_attachments,
+        supports_ui_delete_archive: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
         deadline,
     })
 }
@@ -3984,6 +3991,23 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
+            // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
+            // without an access policy too.
+            if matches!(
+                frame,
+                goat2_contracts::ClientFrame::DeleteThread { .. }
+                    | goat2_contracts::ClientFrame::ArchiveThread { .. }
+            ) && !access
+                .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
+            {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to delete or archive threads on this machine",
+                    false,
+                );
+            }
             let reply = WsHost::command(host, frame).await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -4469,6 +4493,26 @@ pub(crate) async fn ui_thread_control(
             }
             *machine = None;
         }
+        goat2_contracts::ClientFrame::DeleteThread { machine, .. }
+        | goat2_contracts::ClientFrame::ArchiveThread { machine, .. } => {
+            // An older peer refuses the frame shape; say what to do instead (GOAT 1 addresses
+            // archive and delete to the thread's own environment, useThreadActionMenu.ts:346).
+            if !client.supports_ui_delete_archive {
+                return Err(goat2_contracts::CommandError {
+                    code: ErrorCode::FailedPrecondition,
+                    reason: "remote_outdated".into(),
+                    message: format!(
+                        "Update GOAT 2 on {} to delete or archive its threads from another machine",
+                        machine
+                            .as_ref()
+                            .map_or(client.peer_name.as_str(), |m| m.name.as_str())
+                    ),
+                    retryable: false,
+                    details: None,
+                });
+            }
+            *machine = None;
+        }
         _ => {
             return Err(crate::api::command_error(
                 crate::api::Reason::InvalidRequest,
@@ -4476,6 +4520,7 @@ pub(crate) async fn ui_thread_control(
             ));
         }
     }
+    let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame })
         .await
         .map_err(|result| {
@@ -4504,12 +4549,21 @@ pub(crate) async fn ui_thread_control(
             details: None,
         });
     }
-    serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-        crate::api::command_error(
-            crate::api::Reason::UnknownOutcome,
-            "The remote machine returned an invalid result; retry with the same request key",
-        )
-    })?
+    let reply: crate::api::CommandReply =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine returned an invalid result; retry with the same request key",
+            )
+        })?;
+    // A delete receipt names the owning machine's recovery shelf; this host cannot restore it, so
+    // a client must not offer Undo against it here.
+    reply.map(|mut value| {
+        if is_delete {
+            value.delete_receipt = None;
+        }
+        value
+    })
 }
 
 /// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to
@@ -5668,6 +5722,18 @@ async fn handle_remote_stop(
     .await
     {
         Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
+        // The actor took the stop and ended before it answered (`ask`: "the thread's actor
+        // stopped"): the run may have stopped, so the caller checks before stopping again (an
+        // unfenced repeat can stop a later run).
+        Err(r) if r.code == crate::api::Reason::Internal => SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            format!(
+                "The stop may have run ({}); read the thread's status before stopping again",
+                r.message
+            ),
+            false,
+        ),
         Err(r) => {
             let e = crate::api::command_error(r.code, r.message);
             SurfaceResult::err(e.code, e.reason, e.message, e.retryable)

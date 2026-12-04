@@ -276,6 +276,7 @@ async fn archiving_a_thread_via_host_closes_its_terminals_and_leaves_others_runn
         client_request_id: "c-archive".into(),
         thread_id: archived.clone(),
         archived: true,
+        machine: None,
     })
     .await
     .unwrap();
@@ -394,6 +395,7 @@ async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_comm
             client_request_id: "c-w-arch".into(),
             thread_id: t_archive,
             archived: true,
+            machine: None,
         }),
     )
     .await
@@ -419,6 +421,7 @@ async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_comm
             req_id: "r-w-del".into(),
             client_request_id: "c-w-del".into(),
             thread_id: t_delete,
+            machine: None,
         }),
     )
     .await

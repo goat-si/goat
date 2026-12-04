@@ -513,6 +513,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   };
   const archiveThread = (threadId: string) => {
     const title = snap.cards[threadId]?.title ?? "this thread";
+    // A thread on another machine is archived there (host_status.remoteDeleteArchive, HostClient scopes it).
+    const machine = snap.cards[threadId]?.machine;
+    const scope = machine ? { machine } : {};
     runWithThreadConfirmation({
       action: "archive",
       key: threadId,
@@ -521,9 +524,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       confirm: confirmDialog,
       isDialogActive: isConfirmDialogActive,
       inFlight: inFlightConfirmations.current,
+      deleteContext: { machine: machine ?? null },
       onConfirmed: () => {
         setSidebarError(null);
-        void client.command({ type: "archive_thread", threadId, archived: true }).then((r) => {
+        void client.command({ type: "archive_thread", threadId, archived: true, ...scope }).then((r) => {
           if (!r.ok) {
             setSidebarError("Could not archive: " + (r.error?.message ?? "the host did not take this."));
             return;
@@ -532,7 +536,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             kind: "archive",
             summary: `Archived ${title}`,
             onUndo: async () => {
-              const restored = await client.command({ type: "archive_thread", threadId, archived: false });
+              const restored = await client.command({ type: "archive_thread", threadId, archived: false, ...scope });
               if (!restored.ok) {
                 setSidebarError("Could not restore: " + (restored.error?.message ?? "the host did not take this."));
               }
@@ -544,6 +548,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   };
   const deleteThread = (threadId: string) => {
     const title = snap.cards[threadId]?.title ?? "this thread";
+    const machine = snap.cards[threadId]?.machine;
     const wasSelected = ui.threadId === threadId;
     runWithThreadConfirmation({
       action: "delete",
@@ -553,9 +558,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       confirm: confirmDialog,
       isDialogActive: isConfirmDialogActive,
       inFlight: inFlightConfirmations.current,
+      deleteContext: { softDeleteReceipts: client.softDeleteReceipts(), machine: machine ?? null },
       onConfirmed: () => {
         setSidebarError(null);
-        void client.command({ type: "delete_thread", threadId }).then((r) => {
+        void client.command({ type: "delete_thread", threadId, ...(machine ? { machine } : {}) }).then((r) => {
           if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));

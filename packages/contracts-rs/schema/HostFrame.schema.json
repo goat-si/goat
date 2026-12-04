@@ -20844,6 +20844,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "remoteDeleteArchive": {
+          "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
+          "type": "boolean"
+        },
         "remoteMarkRead": {
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
@@ -20866,6 +20870,10 @@
         },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
+          "type": "boolean"
+        },
+        "softDeleteReceipts": {
+          "description": "True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),\nfalse when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say\nwhich before they ask. Absent from a host before this field (it soft-deletes by default).",
           "type": "boolean"
         },
         "subId": {

@@ -39,7 +39,7 @@ export const LATER_UPDATE = "Comes with a later update";
 
 const REMOTE_ACTIONS = new Set<string>([
   "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
-  "rename", "regenerate-title", "archive", "delete", "fork", "fork:current",
+  "rename", "regenerate-title", "fork", "fork:current",
   "fork:worktree", "new-thread-on-branch",
 ]);
 const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");

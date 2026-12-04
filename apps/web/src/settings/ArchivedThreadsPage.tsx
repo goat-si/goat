@@ -6,6 +6,7 @@
 // person-only list_delete_receipts / restore_deleted_thread / purge_delete_receipt commands.
 import { useEffect, useRef, useState } from "react";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -134,12 +135,15 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       return next;
     });
   };
-  const unarchive = (threadId: string) => {
+  // A row is its card (threadKey: a thread on another machine keeps its machine, so a same-id local thread is never the
+  // one unarchived or deleted); the command names that machine (host_status.remoteDeleteArchive forwarding).
+  const unarchive = (card: ThreadCard) => {
+    const threadId = threadKey(card.id, card.machine);
     if (deletingIds.has(threadId)) return;
     if (confirmDeleteId === threadId) setConfirmDeleteId(null);
     setError(null);
     // v1 :217-222: a failure says so; the row stays until the host's card change takes it out.
-    void client.command({ type: "archive_thread", threadId, archived: false }).then((r) => {
+    void client.command({ type: "archive_thread", threadId: card.id, archived: false, ...(card.machine ? { machine: card.machine } : {}) }).then((r) => {
       if (!r.ok) {
         setError(webT("settings.archived.errorUnarchive", {
           reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
@@ -147,7 +151,12 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       }
     });
   };
-  const confirmDelete = (threadId: string, title: string) => {
+  // "Delete permanently" only when this host said it deletes for good (host_status.softDeleteReceipts false), as the
+  // delete dialogs do; a thread of another machine follows that machine's own setting, which this host does not know.
+  const deleteIsPermanent = (card: ThreadCard) => !card.machine && client.softDeleteReceipts() === false;
+  const confirmDelete = (card: ThreadCard) => {
+    const threadId = threadKey(card.id, card.machine);
+    const title = card.title;
     if (deletingIds.has(threadId)) return;
     setError(null);
     setDeletingIds((current) => {
@@ -155,7 +164,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       next.add(threadId);
       return next;
     });
-    void client.command({ type: "delete_thread", threadId }).then((r) => {
+    void client.command({ type: "delete_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }).then((r) => {
       removeDeletingId(threadId);
       if (!r.ok) {
         setError(webT("settings.archived.errorDelete", {
@@ -257,27 +266,30 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
             <section key={key} aria-label={groupLabel} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <h2 style={{ margin: 0, ...text(12, FAINT, 500) }}>{groupLabel}</h2>
               {threads.map((c) => {
-                const isConfirming = confirmDeleteId === c.id;
-                const isDeleting = deletingIds.has(c.id);
+                const rowKey = threadKey(c.id, c.machine);
+                const isConfirming = confirmDeleteId === rowKey;
+                const isDeleting = deletingIds.has(rowKey);
                 const archivedAt = c.archivedAt
                   ? new Date(c.archivedAt).toLocaleString(locale === "ko" ? "ko-KR" : undefined)
                   : "";
                 return (
-                  <div key={c.id} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 8 }}>
+                  <div key={rowKey} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 8 }}>
                     <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0 }}>
                       <div style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</div>
                       <div style={text(12, MUTED)}>{webT("settings.archived.archivedAt", { time: archivedAt })}</div>
                     </div>
                     <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
-                      <button type="button" disabled={isDeleting} onClick={() => unarchive(c.id)} aria-label={webT("settings.archived.unarchiveAria", { title: c.title })}
+                      <button type="button" disabled={isDeleting} onClick={() => unarchive(c)} aria-label={webT("settings.archived.unarchiveAria", { title: c.title })}
                         style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
                         {webT("settings.archived.unarchive")}
                       </button>
                       {isConfirming ? (
                         <>
-                          <button type="button" disabled={isDeleting} onClick={() => confirmDelete(c.id, c.title)} aria-label={webT("settings.archived.confirmDeleteAria", { title: c.title })}
+                          <button type="button" disabled={isDeleting} onClick={() => confirmDelete(c)} aria-label={webT("settings.archived.confirmDeleteAria", { title: c.title })}
                             style={{ border: `1px solid ${DANGER}`, borderRadius: 6, background: DANGER, cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, PRIMARY_INK, 500) }}>
-                            {isDeleting ? webT("settings.archived.deleting") : webT("settings.archived.deletePermanently")}
+                            {isDeleting
+                              ? webT("settings.archived.deleting")
+                              : webT(deleteIsPermanent(c) ? "settings.archived.deletePermanently" : "settings.archived.delete")}
                           </button>
                           <button type="button" disabled={isDeleting} onClick={() => setConfirmDeleteId(null)} aria-label={webT("settings.archived.cancelDeleteAria", { title: c.title })}
                             style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
@@ -285,7 +297,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
                           </button>
                         </>
                       ) : (
-                        <button type="button" disabled={isDeleting} onClick={() => { setError(null); setConfirmDeleteId(c.id); }} aria-label={webT("settings.archived.deleteAria", { title: c.title })}
+                        <button type="button" disabled={isDeleting} onClick={() => { setError(null); setConfirmDeleteId(rowKey); }} aria-label={webT("settings.archived.deleteAria", { title: c.title })}
                           style={{ border: `1px solid ${DANGER_BORDER}`, borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, DANGER, 500) }}>
                           {webT("settings.archived.delete")}
                         </button>

@@ -36,13 +36,44 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
       message: 'Archive thread "Auth fix"?',
       variant: "default",
     });
-    const deletePrompt = threadConfirmationPrompt("delete", "Auth fix");
+    const deletePrompt = threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: true });
     expect(deletePrompt).toEqual({
       message: 'Delete thread "Auth fix"?\nYou can restore it from Recently deleted in Settings for 7 days.',
       variant: "destructive",
     });
     expect(deletePrompt.message.toLowerCase()).not.toContain("permanent");
     expect(threadConfirmationPrompt("archive", "   ").message).toBe('Archive thread "this thread"?');
+  });
+
+  it("says a delete is permanent when the host has soft delete off, and promises recovery only when it said so", () => {
+    expect(threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: false })).toEqual({
+      message: 'Delete thread "Auth fix"?\nThis permanently clears conversation history for this thread.',
+      variant: "destructive",
+    });
+    expect(threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: true }).message).toContain("for 7 days");
+    // No status yet, or a host before softDeleteReceipts (it may run with soft delete off): no recovery promised.
+    for (const unknown of [threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: null }), threadConfirmationPrompt("delete", "Auth fix", {})]) {
+      expect(unknown).toEqual({
+        message: 'Delete thread "Auth fix"?\nIt may be deleted permanently: this host has not said whether it keeps deleted threads for 7 days.',
+        variant: "destructive",
+      });
+    }
+  });
+
+  it("names the other machine for a remote thread and promises no recovery this host cannot give", () => {
+    const remote = threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: true, machine: { nodeId: "studio-node", name: "Studio" } });
+    expect(remote.message).toBe(
+      'Delete thread "Auth fix" on Studio?\nIt is deleted on Studio. Only Studio can restore it, from its Recently deleted list if it keeps one.',
+    );
+    expect(remote.message).not.toContain("7 days");
+    // A machine with a blank name is still another machine: its node id is shown, and no local recovery is promised.
+    for (const name of ["", "   "]) {
+      const blank = threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: true, machine: { nodeId: "studio-node", name } });
+      expect(blank.message).toBe(
+        'Delete thread "Auth fix" on studio-node?\nIt is deleted on studio-node. Only studio-node can restore it, from its Recently deleted list if it keeps one.',
+      );
+    }
+    expect(threadConfirmationPrompt("archive", "Auth fix", { machine: { nodeId: "studio-node", name: "Studio" } }).message).toBe('Archive thread "Auth fix" on Studio?');
   });
 
   it("executes immediately without calling confirmDialog when the toggle is false", () => {
@@ -70,6 +101,7 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
       title: "Old thread",
       settings: allOn,
       confirm: confirmDelete,
+      deleteContext: { softDeleteReceipts: true },
       onConfirmed: onDelete,
     });
     expect(confirmDelete).toHaveBeenCalledWith(

@@ -531,7 +531,8 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
     await openContextMenuItem("Delete");
     expect(readConfirmDialogState()).toMatchObject({
       status: "confirming",
-      message: 'Delete thread "Pinned release"?\nYou can restore it from Recently deleted in Settings for 7 days.',
+      // This test host sends no host_status, so its soft delete setting is unknown: no recovery is promised.
+      message: 'Delete thread "Pinned release"?\nIt may be deleted permanently: this host has not said whether it keeps deleted threads for 7 days.',
       variant: "destructive",
     });
     expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);

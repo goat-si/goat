@@ -184,6 +184,9 @@ pub struct HostOptions {
     /// Optional override for `host_status.desktopApps` / `list_desktop_apps` availability
     /// (`None` uses `crate::cua::desktop_apps::serves() || desktop_apps_provider.is_some()`).
     pub serves_desktop_apps: Option<bool>,
+    /// Optional override for 7-day soft-delete receipts on a person's delete and for
+    /// `host_status.softDeleteReceipts` (`None` reads `GOAT2_SOFT_DELETE_RECEIPTS`, default on).
+    pub soft_delete_receipts: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -324,6 +327,7 @@ impl HostOptions {
             skills_home_dir: crate::skills::default_home_dir(),
             desktop_apps_provider: None,
             serves_desktop_apps: None,
+            soft_delete_receipts: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -1341,6 +1345,15 @@ impl Host {
         self.inner.opts.serves_desktop_apps.unwrap_or_else(|| {
             crate::cua::desktop_apps::serves() || self.inner.opts.desktop_apps_provider.is_some()
         })
+    }
+
+    /// True when a person's delete keeps a 7-day recovery receipt (`host_status.softDeleteReceipts`);
+    /// false when this host deletes permanently.
+    pub fn soft_delete_receipts_enabled(&self) -> bool {
+        self.inner
+            .opts
+            .soft_delete_receipts
+            .unwrap_or_else(crate::thread_actions::is_soft_delete_receipts_enabled)
     }
 
     /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,

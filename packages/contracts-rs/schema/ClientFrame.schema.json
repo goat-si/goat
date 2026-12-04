@@ -7842,12 +7842,16 @@
     },
     {
       "additionalProperties": false,
-      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete\nreceipts are enabled (the default), `command_result.value.deleteReceipt` carries the\nrecovery receipt so the UI can offer immediate Undo.",
+      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete\nreceipts are enabled (the default), `command_result.value.deleteReceipt` carries the\nrecovery receipt so the UI can offer immediate Undo.\n\nWith `machine` naming another machine, the host forwards the delete to that machine (a host\nthat sends `host_status.remoteDeleteArchive`; the machine must advertise\n`ui_thread_control.delete_archive/1`, otherwise `remote_outdated`), which deletes under its\nown soft-delete setting. The answer then carries no `deleteReceipt`: the receipt lives on\nthat machine and only that machine can restore it.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the thread; omitted for this host."
         },
         "reqId": {
           "maxLength": 256,
@@ -8349,6 +8353,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s."
         },
         "reqId": {
           "maxLength": 256,

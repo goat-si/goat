@@ -6739,6 +6739,7 @@ impl McpHost for Host {
                             client_request_id: key,
                             thread_id: id.clone(),
                             archived: matches!(other, In::Archive { .. }),
+                            machine: None,
                         }
                     }
                     _ => unreachable!("handled above"),

@@ -201,6 +201,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
             archived: *archived,
+            machine: None,
         },
         Step::Resolve {
             id,

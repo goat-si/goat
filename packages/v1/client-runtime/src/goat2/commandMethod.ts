@@ -884,7 +884,15 @@ export function dispatchGoat2Command(
           Effect.mapError((error) => mapDispatchError(input, error)),
         );
     }
-    if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
+    // Archive and delete run on the thread's machine through a host that forwards them (host_status.remoteDeleteArchive;
+    // GOAT 1 addresses both to the thread's own environment, useThreadActionMenu.ts:346 @ 916b5ccc1b2).
+    const deleteOrArchive = input.type === "thread.archive" || input.type === "thread.unarchive" || input.type === "thread.delete";
+    if (deleteOrArchive && wire.remoteDeleteArchive() !== true) {
+      return Effect.fail(
+        dispatchError(input, "Update the GOAT 2 this phone is paired with to archive or delete threads on other machines.", "unsupported"),
+      );
+    }
+    if (!deleteOrArchive && !["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send

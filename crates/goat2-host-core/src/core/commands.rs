@@ -1340,7 +1340,7 @@ fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
     );
 }
 
-/// A person's send, stop or answer naming another mesh machine (kept out of
+/// A person's send, stop, answer, read mark, delete or archive naming another mesh machine (kept out of
 /// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
 #[inline(never)]
 fn is_remote_control(host: &Host, frame: &Command) -> bool {
@@ -1358,6 +1358,14 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
             ..
         }
         | Command::MarkRead {
+            machine: Some(machine),
+            ..
+        }
+        | Command::DeleteThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ArchiveThread {
             machine: Some(machine),
             ..
         } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
@@ -1384,6 +1392,14 @@ async fn remote_control_command(
             ..
         }
         | Command::MarkRead {
+            machine: Some(machine),
+            ..
+        }
+        | Command::DeleteThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ArchiveThread {
             machine: Some(machine),
             ..
         } => machine.clone(),
@@ -7826,6 +7842,9 @@ impl WsHost for Host {
     }
     fn serves_desktop_apps(&self) -> bool {
         Host::serves_desktop_apps(self)
+    }
+    fn soft_delete_receipts(&self) -> Option<bool> {
+        Some(Host::soft_delete_receipts_enabled(self))
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()

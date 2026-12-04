@@ -100,5 +100,45 @@ describe("HostClient remote thread guard", () => {
     expect(transport.sent.filter((f) => f.type === "rename_thread" || f.type === "stop_thread").map((f) => f.type)).toEqual(["rename_thread", "stop_thread"]);
     client.close();
   });
+
+  function hostStatus(transport: ScriptedTransport, extra: Record<string, unknown>) {
+    const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!sub) throw new Error("expected subscribe_host_status");
+    transport.emit({
+      type: "host_status", subId: sub.subId,
+      pressure: { level: "normal" }, disk: { totalBytes: 1, freeBytes: 1 }, admission: { running: 0, starting: 0 },
+      ...extra,
+    } as unknown as HostFrame);
+  }
+
+  it("sends archive and delete of a thread on another machine to that machine, once the host forwards them", async () => {
+    const { transport, client } = connected();
+    // No host_status yet (or a host before remoteDeleteArchive): an update message, nothing sent.
+    const refused = await client.command({ type: "delete_thread", threadId: "t-remote" });
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_outdated", message: "Update the GOAT 2 host this app is connected to before deleting or archiving threads on jun's MacBook Pro." } });
+    expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);
+    hostStatus(transport, { remoteDeleteArchive: true });
+    void client.command({ type: "delete_thread", threadId: "t-remote" });
+    void client.command({ type: "archive_thread", threadId: "t-remote", archived: true });
+    void client.command({ type: "delete_thread", threadId: "t-local" });
+    const sent = transport.sent.filter((f) => f.type === "delete_thread" || f.type === "archive_thread");
+    expect(sent).toMatchObject([
+      { type: "delete_thread", threadId: "t-remote", machine: { nodeId: "mbp-hub" } },
+      { type: "archive_thread", threadId: "t-remote", archived: true, machine: { nodeId: "mbp-hub" } },
+      { type: "delete_thread", threadId: "t-local" },
+    ]);
+    expect(sent[2]).not.toHaveProperty("machine");
+    client.close();
+  });
+
+  it("reports the host's soft delete setting for the delete dialog", () => {
+    const { transport, client } = connected();
+    expect(client.softDeleteReceipts()).toBeNull();
+    hostStatus(transport, { softDeleteReceipts: false });
+    expect(client.softDeleteReceipts()).toBe(false);
+    hostStatus(transport, { softDeleteReceipts: true });
+    expect(client.softDeleteReceipts()).toBe(true);
+    client.close();
+  });
 });
 

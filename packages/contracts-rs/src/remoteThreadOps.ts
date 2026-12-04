@@ -1,8 +1,9 @@
 // What a client may do with a thread that runs on ANOTHER machine (ThreadCard.machine set on the desktop; a
 // 'goat2-remote:' id on the phone). The client talks to one host; that host forwards a thread-scoped frame to the
 // thread's machine only when the frame names the machine and the host routes that frame type:
-//  - control: send_input, stop_thread, resolve_request, mark_read (crates/goat2-host-core/src/core/commands.rs
-//    is_remote_control -> remote_dispatch.rs ui_thread_control),
+//  - control: send_input, stop_thread, resolve_request, mark_read, and archive_thread / delete_thread from a host that
+//    sends host_status.remoteDeleteArchive (crates/goat2-host-core/src/core/commands.rs is_remote_control ->
+//    remote_dispatch.rs ui_thread_control; the clients refuse them with an update message on an older host),
 //  - thread view: subscribe_thread, read_page (ui_thread_view/1),
 //  - panels: workspace, terminal, git/VCS, pull requests (goat2-host-peer remote_panel.rs panel_thread_id ->
 //    remote_dispatch.rs ui_thread_panel).
@@ -68,7 +69,7 @@ export const REMOTE_THREAD_OPS = {
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
   // thread organization
   fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: no("Renaming"),
-  regenerate_thread_title: no("Regenerating the title of"), archive_thread: no("Archiving"), delete_thread: no("Deleting"),
+  regenerate_thread_title: no("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
   settle_thread: no("Settling"), unsettle_thread: no("Unsettling"), set_auto_settle: no("Changing auto-settle of"),
   snooze_thread: no("Snoozing"), unsnooze_thread: no("Unsnoozing"), pin_thread: no("Pinning"), unpin_thread: no("Unpinning"),
   reorder_pinned_thread: no("Reordering pinned"),

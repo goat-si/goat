@@ -3728,6 +3728,12 @@ pub enum ClientFrame {
     /// `thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete
     /// receipts are enabled (the default), `command_result.value.deleteReceipt` carries the
     /// recovery receipt so the UI can offer immediate Undo.
+    ///
+    /// With `machine` naming another machine, the host forwards the delete to that machine (a host
+    /// that sends `host_status.remoteDeleteArchive`; the machine must advertise
+    /// `ui_thread_control.delete_archive/1`, otherwise `remote_outdated`), which deletes under its
+    /// own soft-delete setting. The answer then carries no `deleteReceipt`: the receipt lives on
+    /// that machine and only that machine can restore it.
     #[serde(deserialize_with = "closed_delete_thread")]
     #[schemars(extend("additionalProperties" = false))]
     DeleteThread {
@@ -3738,6 +3744,11 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// Machine that owns the thread; omitted for this host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// List non-expired, unrestored 7-day soft-delete recovery receipts on this host (owner
     /// scope `orchestration:read` per v1 RpcAuthorization.ts; allowed on local UI and
@@ -4051,6 +4062,15 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         archived: bool,
+        /// Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_regenerate_thread_title")]
     #[schemars(extend("additionalProperties" = false))]
@@ -6184,6 +6204,22 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_mark_read: bool,
+        /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
+        /// machine (a host before this field refuses the `machine` field). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_delete_archive: bool,
+        /// True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
+        /// false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
+        /// which before they ask. Absent from a host before this field (it soft-deletes by default).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        soft_delete_receipts: Option<bool>,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -7854,9 +7890,10 @@ closed_frame!(closed_trust_machine, (String, String, String, String), {
     #[serde(deserialize_with = "crate::machine::read_pen_node")] pen_node_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] device_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.pen_node_id, r.device_id));
-closed_frame!(closed_delete_thread, (String, String, ThreadId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_delete_thread, (String, String, ThreadId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_list_delete_receipts, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));

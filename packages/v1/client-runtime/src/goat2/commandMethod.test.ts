@@ -202,8 +202,10 @@ describe("GOAT 2 command methods", () => {
       yield* dispatchGoat2Command(wire, { type: "thread.stop", threadId: remoteId, commandId: cid("remote-stop") });
       yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-approve"), requestId: reqId(), decision: "acceptForSession" });
       yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-answer"), requestId: reqId(), answers: { q: "yes" } });
+      // No host_status.remoteDeleteArchive yet: archive and delete stay on the phone with an update message.
       const unsupported = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.archive", threadId: remoteId, commandId: cid("remote-archive") }));
-      return { sent: host.sent, unsupported };
+      const unsupportedOther = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.rename", threadId: remoteId, commandId: cid("remote-rename"), title: "x" } as never));
+      return { sent: host.sent, unsupported, unsupportedOther };
     })));
     expect(result.sent).toMatchObject([
       { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" } },
@@ -211,7 +213,30 @@ describe("GOAT 2 command methods", () => {
       { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "acceptForSession" },
       { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "answered" },
     ]);
-    expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "This action is unavailable on a remote thread." });
+    expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "Update the GOAT 2 this phone is paired with to archive or delete threads on other machines." });
+    expect(result.unsupportedOther).toMatchObject({ detail: "unsupported" });
+  });
+
+  it("routes remote archive, unarchive and delete to the thread's machine once the host forwards them", async () => {
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteDeleteArchive: true } as never);
+      yield* dispatchGoat2Command(wire, { type: "thread.archive", threadId: remoteId, commandId: cid("remote-archive") });
+      yield* dispatchGoat2Command(wire, { type: "thread.unarchive", threadId: remoteId, commandId: cid("remote-unarchive") });
+      yield* dispatchGoat2Command(wire, { type: "thread.delete", threadId: remoteId, commandId: cid("remote-delete") });
+      // A host_status without the flag (an older host after a reconnect) refuses again, sending nothing.
+      host.push({ type: "host_status", subId: "sub-hs" } as never);
+      const refused = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.delete", threadId: remoteId, commandId: cid("remote-delete-2") }));
+      return { sent: host.sent, refused };
+    })));
+    expect(result.sent).toMatchObject([
+      { type: "archive_thread", threadId: "thread-1", archived: true, machine: { nodeId: "peer-1" } },
+      { type: "archive_thread", threadId: "thread-1", archived: false, machine: { nodeId: "peer-1" } },
+      { type: "delete_thread", threadId: "thread-1", machine: { nodeId: "peer-1" } },
+    ]);
+    expect(result.sent).toHaveLength(3);
+    expect(result.refused).toMatchObject({ detail: "unsupported" });
   });
 
   it("sends a remote message with its attachments to the paired host, naming the thread's machine", async () => {
