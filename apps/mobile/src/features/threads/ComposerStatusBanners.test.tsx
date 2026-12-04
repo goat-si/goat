@@ -692,7 +692,7 @@ describe("mobile composer status banners", () => {
     expect(view.container.textContent).toContain("1/2");
 
     const agentsBtn = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open agents, 1 of 2 agents working"]',
+      'button[aria-label="1 of 2 agents working"]',
     );
     expect(agentsBtn).not.toBeNull();
     await act(async () => agentsBtn!.click());
@@ -844,7 +844,7 @@ describe("mobile composer status banners", () => {
     expect(onOpenBackground).toHaveBeenCalledOnce();
 
     const agentsBtn = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open agents, 1 of 1 agents working"]',
+      'button[aria-label="1 of 1 agents working"]',
     );
     expect(agentsBtn).not.toBeNull();
     await act(async () => agentsBtn!.click());

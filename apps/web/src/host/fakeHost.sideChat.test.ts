@@ -28,7 +28,7 @@ it("starts a side chat with the main thread's engine settings and refuses one un
   const side = host.world.threads[started.value!.threadId!]!.card;
   expect(side.sideChatOf).toBe(main.id);
   expect(side.title).toBe(`Side chat: ${main.title}`);
-  expect(side.engine).toEqual(main.engine);
+  expect(side.engine).toEqual({ ...main.engine, interactionMode: "default" });
   expect((await command({ type: "start_thread", kind: "user", sideChatOf: side.id })).error?.reason).toBe("not_allowed");
 
   expect((await command({ type: "archive_thread", threadId: main.id, archived: true })).ok).toBe(true);

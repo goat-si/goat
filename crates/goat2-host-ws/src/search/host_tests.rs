@@ -118,8 +118,20 @@ impl World {
         world
     }
 
+    /// Closes the store once its writes are indexed (a host that went quiet before it stopped:
+    /// dropping the store stops the indexer without finishing queued writes).
+    fn close(&mut self) {
+        if let Some(store) = self.store.take() {
+            assert!(
+                store
+                    .index()
+                    .wait_indexed(std::time::Duration::from_secs(10))
+            );
+        }
+    }
+
     fn open(&mut self) -> Arc<SearchIndex> {
-        self.store = None;
+        self.close();
         let (lane, _) = LaneAStore::open(self.dir.path()).unwrap();
         let index = SearchIndex::open(self.dir.path()).unwrap();
         self.store = Some(Arc::new(SearchingStore::new(Arc::new(lane), index.clone())));

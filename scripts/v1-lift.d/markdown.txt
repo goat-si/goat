@@ -17,7 +17,8 @@ apps/web/src/components/chat/markdownSyntaxGates.ts
 apps/web/src/components/chat/markdownSystemBrowserLink.ts
 apps/web/src/components/chat/markdownTableCopyOnCard.ts
 apps/web/src/components/chat/markdownActionFailure.ts
-apps/web/src/components/chat/markdownAlertPresentations.ts
+# GOAT 2 adaptation (P0-03.1, GOAT 1 #3302): null-prototype alert table so data-alert="constructor" finds nothing
+adapted:apps/web/src/components/chat/markdownAlertPresentations.ts cbfaa1a0b481c21e882871a8fbe128aba047403a1a8904310f56b3447b24dc79
 # self-contained closure lifted with it
 apps/web/src/components/RenderErrorBoundary.tsx
 apps/web/src/components/chat/HighlightedCodeLines.tsx

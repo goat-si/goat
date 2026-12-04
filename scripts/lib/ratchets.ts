@@ -33,6 +33,7 @@ export const RATCHET_IDS = [
   "crates-without-layer",
   "crate-layer-violations",
   "production-pre-exec",
+  "unlocked-spawns-and-pipes",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -85,6 +86,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "crate-layer-violations": "Crate dependencies on a higher or unlisted same layer (scripts/check-layers.py)",
   "production-pre-exec":
     "Command::pre_exec in production Rust outside PRE_EXEC_ALLOWLIST (forces fork on macOS; scripts/lib/ratchet-source.ts)",
+  "unlocked-spawns-and-pipes":
+    "Child spawns, pipes and socketpairs in production Rust outside goat2_engine_api::spawn_guard beyond SPAWN_GUARD_ALLOWLIST (macOS CLOEXEC leak)",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -604,6 +607,7 @@ export function measureRepoRatchets(
     "crates-without-layer": [],
     "crate-layer-violations": [],
     "production-pre-exec": [],
+    "unlocked-spawns-and-pipes": [],
   };
 
   for (const file of files) {

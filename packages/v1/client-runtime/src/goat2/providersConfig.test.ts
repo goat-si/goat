@@ -561,3 +561,151 @@ it("keeps each later providers frame's skills on the phone projection, for every
   expect(skillNames("claudeAgent")).toEqual(["goat:team-notes", "claude-only", "common"]);
 });
 
+it("drops blank version with warning and isolates throwing providers state listeners on the phone stream", async () => {
+  const { onGoat2ProvidersStateChange, subscribeGoat2ProviderUpdates } = await import("./providersConfig.ts");
+  const { makeGoat2Wire } = await import("./wire.ts");
+  const origWarn = console.warn;
+  const warnCalls: unknown[][] = [];
+  console.warn = (...args: unknown[]) => {
+    warnCalls.push(args);
+  };
+  try {
+    const piBlank = makeProviderEntry("pi", "pi", {
+      probe: {
+        ...makeProviderEntry("pi", "pi").probe,
+        version: "",
+      },
+    });
+    const codex = makeProviderEntry("codex", "codex");
+    let subId = "";
+    const host = makeHostDouble({
+      onSend(frame, { push }) {
+        if (frame.type === "subscribe_providers") {
+          subId = frame.subId;
+          push({ type: "providers", subId: frame.subId, providers: [piBlank, codex] });
+        }
+      },
+    });
+
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          let goodListenerCalls = 0;
+          const offBad = onGoat2ProvidersStateChange(wire, () => {
+            throw new Error("boom in phone listener");
+          });
+          const offGood = onGoat2ProvidersStateChange(wire, () => {
+            goodListenerCalls += 1;
+          });
+          const collected = Array.from(
+            yield* Stream.runCollect(subscribeGoat2ProviderUpdates(wire).pipe(Stream.take(1))),
+          );
+          offBad();
+          offGood();
+          return { collected, goodListenerCalls };
+        }),
+      ),
+    );
+
+    expect(subId).not.toBe("");
+    expect(result.goodListenerCalls).toBe(1);
+    const providers = result.collected[0]!.event.payload.providers;
+    expect(providers.map((p) => p.instanceId)).toEqual(["pi", "codex"]);
+    expect(providers[0]!.version).toBeNull();
+    const piWarns = warnCalls.filter((args) => {
+      const text = args.map(String).join(" ");
+      return text.includes("pi") && text.includes("version");
+    });
+    expect(piWarns).toHaveLength(1);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+it("warns once on dropped nested optional fields and emits one warning without raw invalid input when skipping a bad entry", async () => {
+  const { subscribeGoat2ProviderUpdates } = await import("./providersConfig.ts");
+  const { makeGoat2Wire } = await import("./wire.ts");
+  const origWarn = console.warn;
+  const warnCalls: unknown[][] = [];
+  console.warn = (...args: unknown[]) => {
+    warnCalls.push(args);
+  };
+  try {
+    const nestedBlank = makeProviderEntry("codex", "codex", {
+      probe: {
+        ...makeProviderEntry("codex", "codex").probe,
+        auth: { status: "authenticated", email: "   " },
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            shortName: "   ",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  type: "select",
+                  id: "effort",
+                  label: "Effort",
+                  description: "  ",
+                  options: [{ id: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    const secretMalformed = makeProviderEntry("pi-bad", "pi", {
+      probe: {
+        ...makeProviderEntry("pi-bad", "pi").probe,
+        status: "sk-secret-bad-status" as unknown as ServerProviderEntry["probe"]["status"],
+      },
+    });
+
+    const host = makeHostDouble({
+      onSend(frame, { push }) {
+        if (frame.type === "subscribe_providers") {
+          push({ type: "providers", subId: frame.subId, providers: [nestedBlank, secretMalformed] });
+        }
+      },
+    });
+
+    const collected = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          return Array.from(
+            yield* Stream.runCollect(subscribeGoat2ProviderUpdates(wire).pipe(Stream.take(1))),
+          );
+        }),
+      ),
+    );
+
+    const providers = collected[0]!.event.payload.providers;
+    expect(providers.map((p) => p.instanceId)).toEqual(["codex"]);
+    expect(providers[0]!.auth.email).toBeUndefined();
+    expect(providers[0]!.models[0]?.shortName).toBeUndefined();
+
+    const nestedWarns = warnCalls.filter((args) => {
+      const text = args.map(String).join(" ");
+      return (
+        text.includes("codex") &&
+        text.includes("auth.email") &&
+        text.includes("models.shortName") &&
+        text.includes("models.capabilities.optionDescriptors.description")
+      );
+    });
+    expect(nestedWarns).toHaveLength(1);
+
+    const skipWarns = warnCalls.filter((args) => args.map(String).join(" ").includes("pi-bad"));
+    expect(skipWarns).toHaveLength(1);
+    const skipText = skipWarns[0]!.map(String).join(" ");
+    expect(skipText).toContain("status");
+    expect(skipText).not.toContain("sk-secret-bad-status");
+  } finally {
+    console.warn = origWarn;
+  }
+});
+

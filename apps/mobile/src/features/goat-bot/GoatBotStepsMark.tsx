@@ -47,7 +47,7 @@ export const GoatBotStepsMark = memo(function GoatBotStepsMark(props: {
         </Text>
       </Pressable>
       {open ? (
-        <View className="border-l border-border" style={{ paddingLeft: 12, gap: 2 }}>
+        <View style={{ paddingLeft: 12, gap: 2 }}>
           {line.earlier ? (
             <Text className="text-foreground-muted" style={caption}>
               Earlier work, not listed

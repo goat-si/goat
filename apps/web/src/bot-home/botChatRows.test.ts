@@ -41,4 +41,8 @@ describe("botChatRows (owner: the bot chat shows messages and decision items onl
     const rows = [row("message", "m1"), row("working", "live")];
     expect(botChatRows(rows)).toBe(rows);
   });
+  it("leaves out provider context handoffs: engine plumbing, not something the person asked for", () => {
+    const rows = [row("message", "m1"), event("handoff", "handoff"), event("asks", "human_handoff"), event("secret", "secret_request")];
+    expect(botChatRows(rows).map((r) => r.id)).toEqual(["m1", "asks", "secret"]);
+  });
 });

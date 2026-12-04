@@ -49,7 +49,16 @@ add_server_pieces() {
   printf '{}\n' > "$1/$helper/node_modules/dep/package.json"
  done
  printf '#!/bin/sh\n' > "$1/hc"; chmod +x "$1/hc"
+ # The bundled Pen 2 node: a verified goat2-pen (identity usage probe) that logs its calls and the node folder.
+ cat > "$1/goat2-pen" <<'PEN'
+#!/bin/sh
+printf 'bundled %s home=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" >> "$HOME/bundled-pen.log"
+if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
+[ "$1" = join ]
+PEN
+ chmod +x "$1/goat2-pen"
  printf 'Apache-2.0\n' > "$1/herdr-core/LICENSE"; printf 'notices\n' > "$1/herdr-core/THIRD-PARTY-NOTICES"
+ printf 'elf\n' > "$1/libonnxruntime.so"
 }
 add_server_pieces "$scratch/fixture"
 tar -czf "$scratch/host.tar.gz" -C "$scratch/fixture" .
@@ -96,7 +105,9 @@ for dir in $PATH; do
 done
 IFS=$old_ifs
 PATH="$scratch/bin:${clean_path:-/usr/bin:/bin}"; export PATH
-install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+# A host installed alone (--binary) has no bundled Pen 2 node, so the join looks on PATH.
+host_sum=$(sum_of "$scratch/fixture/goat2-host")
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 [ ! -e "$HOME/v1-pen.log" ]
 grep -q 'Join skipped:.*This machine is not joined' "$scratch/out"
 grep -q 'goat2-pen join <code>' "$scratch/out"
@@ -107,7 +118,7 @@ printf '%s\n' "$*" >> "$HOME/pen.log"
 exit 2
 PEN
 chmod +x "$scratch/bin/goat2-pen"
-install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 grep -q 'Join skipped:' "$scratch/out"
 if grep -q '^join ' "$HOME/pen.log"; then echo 'unverified goat2-pen received the join code' >&2; exit 1; fi
 # Identity usage is the actual Pen 2 probe; a verified binary gets the join.
@@ -117,8 +128,17 @@ printf '%s\n' "$*" >> "$HOME/pen.log"
 if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
 [ "$1" = join ] && [ "$2" = test-code ]
 PEN
-install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 grep -q '^join test-code$' "$HOME/pen.log"
+[ ! -e "$HOME/v1-pen.log" ]
+[ ! -e "$HOME/bundled-pen.log" ]
+# A server archive's own goat2-pen (beside goat2-host, the one goat2-host runs) gets the join before PATH's, into the
+# node folder goat2-host supervises (<data dir>/pen).
+: > "$HOME/pen.log"
+install --archive "$scratch/host.tar.gz" --version v1 --no-service --data-dir "$scratch/joined-data" --join test-code
+grep -q "^bundled join test-code home=$scratch/joined-data/pen\$" "$HOME/bundled-pen.log" || { echo 'the bundled goat2-pen did not get the join' >&2; exit 1; }
+grep -q "Joining with $HOME/.local/share/goat2-host/versions/v1/goat2-pen" "$scratch/out"
+if grep -q '^join ' "$HOME/pen.log"; then echo 'PATH goat2-pen got the join over the bundled one' >&2; exit 1; fi
 [ ! -e "$HOME/v1-pen.log" ]
 # Exercise both supported service managers independently of the host running the test.
 cat > "$scratch/bin/uname" <<'UNAME'
@@ -275,7 +295,8 @@ else
 fi
 unset FAKE_NO_USER_MANAGER
 rm -f "$HOME/.goat2/served"
-FAKE_OS=Darwin; export FAKE_OS
+# GOAT 2 supports Apple Silicon Macs only: fake arm64 too, or an x86_64 test host is refused as an Intel Mac.
+FAKE_OS=Darwin; FAKE_ARCH=arm64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/service.log" "$HOME/started"
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q '^service install --data-dir ' "$HOME/service.log"
@@ -283,7 +304,7 @@ grep -q 'Service status confirms a running service-owned host' "$scratch/out"
 FAKE_UNSUPPORTED=1; export FAKE_UNSUPPORTED
 if install --archive "$scratch/host.tar.gz" --version v1; then echo 'Darwin unsupported service accepted' >&2; exit 1; fi
 grep -q 'service install failed (exit 2)' "$scratch/out"
-unset FAKE_UNSUPPORTED FAKE_OS
+unset FAKE_UNSUPPORTED FAKE_OS FAKE_ARCH
 rm "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 printf '%064d  host.tar.gz\n' 0 > "$scratch/SHA256SUMS"
 if install --archive "$scratch/host.tar.gz" --version bad; then echo 'bad checksum accepted' >&2; exit 1; fi
@@ -297,6 +318,7 @@ FAKE_OS=Darwin; FAKE_ARCH=arm64; export FAKE_OS FAKE_ARCH
 rel_tag=goat2-v0.1.0
 mkdir -p "$scratch/gh/releases/latest/download" "$scratch/gh/releases/download/$rel_tag" "$scratch/pkg/goat2-host-darwin-arm64"
 cp "$scratch/fixture/goat2-host" "$scratch/pkg/goat2-host-darwin-arm64/goat2-host"
+add_server_pieces "$scratch/pkg/goat2-host-darwin-arm64"
 tar -czf "$scratch/gh/releases/download/$rel_tag/goat2-host-darwin-arm64.tar.gz" -C "$scratch/pkg" goat2-host-darwin-arm64
 if command -v sha256sum >/dev/null 2>&1; then
  (cd "$scratch/gh/releases/download/$rel_tag" && sha256sum goat2-host-darwin-arm64.tar.gz > SHA256SUMS)
@@ -373,6 +395,7 @@ if install --repo ../evil --no-service; then echo 'invalid repo accepted' >&2; e
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 mkdir -p "$scratch/full-a/goat2-host-darwin-arm64" "$scratch/full-b/goat2-host-darwin-arm64"
 cp "$scratch/fixture/goat2-host" "$scratch/full-a/goat2-host-darwin-arm64/goat2-host"
+add_server_pieces "$scratch/full-a/goat2-host-darwin-arm64"
 for sidecar in goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
  printf '#!/bin/sh\necho %s-v1\n' "$sidecar" > "$scratch/full-a/goat2-host-darwin-arm64/$sidecar"
  chmod +x "$scratch/full-a/goat2-host-darwin-arm64/$sidecar"
@@ -392,7 +415,7 @@ done
 # Idempotent reinstall with identical sidecars succeeds.
 install --archive "$scratch/full-a.tar.gz" --sha256 "$full_a_sha" --version full-v1 --no-service
 # Sidecar byte drift on same version fails closed.
-cp "$scratch/full-a/goat2-host-darwin-arm64/"* "$scratch/full-b/goat2-host-darwin-arm64/"
+cp -R "$scratch/full-a/goat2-host-darwin-arm64/." "$scratch/full-b/goat2-host-darwin-arm64/"
 printf '#!/bin/sh\necho goat2-screen-cell-drifted\n' > "$scratch/full-b/goat2-host-darwin-arm64/goat2-screen-cell"
 chmod +x "$scratch/full-b/goat2-host-darwin-arm64/goat2-screen-cell"
 tar -czf "$scratch/full-b.tar.gz" -C "$scratch/full-b" goat2-host-darwin-arm64
@@ -420,6 +443,8 @@ grep -q 'already exists with different contents' "$scratch/out"
 #    and a binary under the version it reports; an explicit --version still wins; a bad or missing version is refused.
 mkdir -p "$scratch/mf/goat2-host-darwin-arm64"
 cp "$scratch/fixture/goat2-host" "$scratch/mf/goat2-host-darwin-arm64/goat2-host"
+# A macOS server archive must be complete too; manifest_archive then replaces the stub runtime-manifest.json.
+add_server_pieces "$scratch/mf/goat2-host-darwin-arm64"
 manifest_archive() {
  printf '%s\n' "$1" > "$scratch/mf/goat2-host-darwin-arm64/runtime-manifest.json"
  tar -czf "$scratch/mf.tar.gz" -C "$scratch/mf" goat2-host-darwin-arm64
@@ -446,7 +471,8 @@ done
 rm "$scratch/mf/goat2-host-darwin-arm64/runtime-manifest.json"
 tar -czf "$scratch/mf.tar.gz" -C "$scratch/mf" goat2-host-darwin-arm64
 if install --archive "$scratch/mf.tar.gz" --sha256 "$(sha_of "$scratch/mf.tar.gz")" --no-service; then echo 'archive without manifest or --version accepted' >&2; exit 1; fi
-grep -q 'archive has no runtime-manifest.json; pass --version' "$scratch/out"
+# The complete-archive check refuses it before version detection; either refusal names the missing manifest.
+grep -Eq 'archive (has no runtime-manifest.json; pass --version|lacks runtime-manifest.json)' "$scratch/out"
 install --binary "$scratch/fixture/goat2-host" --sha256 "$(sha_of "$scratch/fixture/goat2-host")" --no-service
 launcher_version test
 grep -q 'Version test (from goat2-host version)' "$scratch/out"
@@ -467,10 +493,10 @@ done
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
-for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell; do
+for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
  [ -f "$HOME/.local/share/goat2-host/versions/linux-full/$piece" ] || { echo "linux install lacks $piece" >&2; exit 1; }
 done
-[ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ]
+[ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/goat2-pen" ]
 # Reinstalling the same version with a piece removed there is not the same install.
 rm "$HOME/.local/share/goat2-host/versions/linux-full/forge-helper/dist/main.js"
 if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service; then
@@ -484,7 +510,7 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version with a changed helper dependency accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in forge-helper/dist/main.js node/bin/node hc goat2-screen-cell engine-helper/node_modules release-public-key.pem; do
+for missing in forge-helper/dist/main.js node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then
@@ -493,5 +519,9 @@ for missing in forge-helper/dist/main.js node/bin/node hc goat2-screen-cell engi
  grep -q "archive lacks $missing" "$scratch/out" || { echo "no refusal naming $missing" >&2; exit 1; }
  [ ! -e "$HOME/.local/share/goat2-host/versions/partial" ]
 done
+# 9. Intel (x86_64) Macs fail fast before any download.
+FAKE_OS=Darwin; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
+if install --version v1 --no-service; then echo 'darwin-x64 accepted' >&2; exit 1; fi
+grep -q 'Intel (x86_64) Macs are not supported' "$scratch/out"
 unset FAKE_OS FAKE_ARCH GOAT2_RELEASE_FEED_BASE_URL GOAT2_GITHUB_API_BASE
 echo 'installer tests passed'

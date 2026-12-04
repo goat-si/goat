@@ -120,6 +120,9 @@
     "label": {
       "type": "string"
     },
+    "publishAuth": {
+      "$ref": "#/$defs/ProviderAuth"
+    },
     "status": {
       "$ref": "#/$defs/ForgeDiscoveryStatus"
     },

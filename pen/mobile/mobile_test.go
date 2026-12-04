@@ -356,6 +356,20 @@ func TestExplainPreservesCloseCodesAndHandlesOverCap4430(t *testing.T) {
 		}
 	})
 
+	t.Run("busy 4429 keeps its code and is never the 4401 refusal", func(t *testing.T) {
+		raw := &relay.CloseError{Code: wire.CodeCaps}
+		got := explain(raw)
+		if relay.CodeOf(got) != wire.CodeCaps || RelayCloseCode(got) != CloseCodeBusy || CloseCodeBusy != 4429 {
+			t.Fatalf("code mismatch: relay=%d exported=%d", relay.CodeOf(got), RelayCloseCode(got))
+		}
+		if !errors.Is(got, ErrNodeBusy) || errors.Is(got, ErrNotAdmitted) {
+			t.Fatalf("explain(4429) = %v, want ErrNodeBusy and not ErrNotAdmitted", got)
+		}
+		if !strings.HasPrefix(got.Error(), "the node is busy (4429)") {
+			t.Fatalf("unexpected 4429 message: %q", got.Error())
+		}
+	})
+
 	t.Run("offline 4404 preserves code and sentinel", func(t *testing.T) {
 		raw := &relay.CloseError{Code: wire.CodeOffline}
 		got := explain(raw)

@@ -402,6 +402,27 @@ impl HelperFactory {
     }
 }
 
+fn sanitize_opt_string(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+fn sanitize_probe_result(mut probe: ProviderProbeResult) -> ProviderProbeResult {
+    probe.version = sanitize_opt_string(probe.version);
+    probe.installed_version = probe.installed_version.map(sanitize_opt_string);
+    probe.binary_path = sanitize_opt_string(probe.binary_path);
+    probe.message = sanitize_opt_string(probe.message);
+    probe.auth.auth_type = sanitize_opt_string(probe.auth.auth_type);
+    probe.auth.label = sanitize_opt_string(probe.auth.label);
+    probe.auth.email = sanitize_opt_string(probe.auth.email);
+    probe.auth.profile_id = sanitize_opt_string(probe.auth.profile_id);
+    probe.auth.workspace_id = sanitize_opt_string(probe.auth.workspace_id);
+    probe.auth.endpoint = sanitize_opt_string(probe.auth.endpoint);
+    probe
+}
+
 /// Attach optional external-server fields (`serverUrl` and, only when `serverUrl` is present,
 /// `serverPassword`) to helper RPC payloads. Never logs or formats `server_password`.
 fn insert_external_server(
@@ -850,6 +871,7 @@ impl HelperFactory {
                     serde_json::from_value(value).map_err(|error| {
                         EngineError::Transport(format!("invalid probe result: {error}"))
                     })?;
+                let result = sanitize_probe_result(result);
                 let reported = match reported {
                     Some(raw) => Some(
                         serde_json::from_value::<ProviderCapabilities>(raw).map_err(|error| {
@@ -1408,6 +1430,7 @@ fn settings_json(settings: &TurnSettings) -> Value {
     json!({
         "modelSelection": settings.model_selection,
         "runtimeMode": safe_runtime_mode(&settings.runtime_mode),
+        "interactionMode": settings.interaction_mode,
     })
 }
 
@@ -2002,6 +2025,29 @@ impl Translator {
 #[cfg(test)]
 mod auth_tests {
     use super::*;
+
+    #[test]
+    fn settings_serialize_each_interaction_mode() {
+        use goat2_contracts::{ModelSelection, ProviderInteractionMode, RuntimeMode};
+        let mut settings = TurnSettings {
+            model_selection: ModelSelection {
+                instance_id: "cursor".into(),
+                model: "model".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: ProviderInteractionMode::Default,
+            run_id: None,
+        };
+        for (mode, expected) in [
+            (ProviderInteractionMode::Default, "default"),
+            (ProviderInteractionMode::Plan, "plan"),
+            (ProviderInteractionMode::Default, "default"),
+        ] {
+            settings.interaction_mode = mode;
+            assert_eq!(settings_json(&settings)["interactionMode"], expected);
+        }
+    }
 
     #[test]
     fn plan_support_uses_probed_opencode_generation() {

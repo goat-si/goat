@@ -570,6 +570,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       : {}),
     onChannelChanged: (channel) => storage.writeSavedChannel(channel),
     onInstallPolicyChanged: (policy) => storage.writeSavedInstallPolicy(policy),
+    confirmWorkspaceMounted: () => storage.confirmWorkspaceMounted(),
     onDispose: () => options.runningWork.dispose?.(),
     ...(options.log !== undefined ? { log: options.log } : {}),
   });

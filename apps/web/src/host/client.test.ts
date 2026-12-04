@@ -793,7 +793,12 @@ describe("providers feed state (P3-A usage ring)", () => {
     emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
     providersSub() { const f = this.sent.filter((x) => x.type === "subscribe_providers").at(-1); if (!f || f.type !== "subscribe_providers") throw new Error("no subscription"); return f.subId; }
   }
-  const list = (n: string) => [{ instanceId: n }] as unknown as Extract<HostFrame, { type: "providers" }>["providers"];
+  const list = (n: string) => [{
+    instanceId: n,
+    driver: n,
+    enabled: true,
+    probe: { installed: true, version: null, status: "ready", auth: { status: "unknown" }, models: [], checkedAt: "2026-12-01T00:00:00Z" },
+  }] as unknown as Extract<HostFrame, { type: "providers" }>["providers"];
   const make = () => { const t = new Scripted(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); return { t, client }; };
 
   it("moves through connecting, live, refused, recovery and disconnect with one snapshot per transition", () => {

@@ -35,6 +35,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "suppression-without-reason": [],
     "raw-engine-cwd-reads": [],
     "production-pre-exec": [],
+    "unlocked-spawns-and-pipes": [],
   };
 }
 

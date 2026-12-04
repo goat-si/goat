@@ -88,7 +88,11 @@ function remoteCard(): ThreadCard {
   } as ThreadCard;
 }
 
-async function mountRemoteThread(setup: { readonly uploadHttpBase?: string; readonly remoteThreadCommands?: boolean; readonly localTwin?: boolean } = {}) {
+/** This Mac's Codex quota window, used up. */
+const exhaustedHere: ServerProviderEntry["usage"] = { providerInstanceId: "codex", checkedAt: "2026-12-04T00:00:30Z",
+  windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 100, exhausted: true, resetsAt: "2099-01-01T00:00:00Z" }] } as ServerProviderEntry["usage"];
+
+async function mountRemoteThread(setup: { readonly uploadHttpBase?: string; readonly remoteThreadCommands?: boolean; readonly localTwin?: boolean; readonly localUsage?: ServerProviderEntry["usage"]; readonly card?: ThreadCard } = {}) {
   const transport = new ScriptedTransport();
   if (setup.uploadHttpBase) transport.uploadHttpBase = setup.uploadHttpBase;
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -98,12 +102,13 @@ async function mountRemoteThread(setup: { readonly uploadHttpBase?: string; read
   const root = createRoot(host);
   act(() => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-04T00:01:00Z") }}>
-      <ProvidersProvider port={port}><ThreadColumn card={remoteCard()} onStarted={vi.fn()} /></ProvidersProvider>
+      <ProvidersProvider port={port}><ThreadColumn card={setup.card ?? remoteCard()} onStarted={vi.fn()} /></ProvidersProvider>
     </HostProvider>,
   ));
   const providersSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
   if (!providersSub) throw new Error("Expected subscribe_providers frame");
-  act(() => transport.emit({ type: "providers", subId: providersSub.subId, providers: withCodexModel(localModel) }));
+  const localEntries = withCodexModel(localModel).map((e) => e.instanceId === "codex" && setup.localUsage ? { ...e, usage: setup.localUsage } : e);
+  act(() => transport.emit({ type: "providers", subId: providersSub.subId, providers: localEntries }));
   if (setup.localTwin) {
     // This Mac also has a thread with the same id (ids are per machine): a bare id resolves to it first.
     const cardsSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards");
@@ -254,4 +259,17 @@ it("a remote mode change whose answer was lost is retried with the same request 
   const retries = transport.sent.filter((f) => f.type === "change_thread") as unknown as { clientRequestId: string }[];
   expect(retries).toHaveLength(2);
   expect(retries[1]!.clientRequestId).toBe(first.clientRequestId);
+});
+
+it("a remote thread's composer shows no quota from this Mac's usage (its machine has its own account and limits)", async () => {
+  const { host } = await mountRemoteThread({ localUsage: exhaustedHere });
+  expect(host.querySelector("[data-composer-usage-chip]")).toBeNull();
+  expect(host.textContent).not.toContain("Quota reached");
+  expect(host.textContent).not.toContain("Usage limit reached");
+});
+
+it("a thread on this Mac still shows this Mac's quota", async () => {
+  const { machine: _machine, ...local } = remoteCard();
+  const { host } = await mountRemoteThread({ localUsage: exhaustedHere, card: local as ThreadCard });
+  expect(host.textContent).toContain("Usage limit reached");
 });

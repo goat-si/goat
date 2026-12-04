@@ -1045,7 +1045,11 @@ fn account_status(
         ServerProviderAuthStatus::Unknown
     });
     if let Some(a) = &account.account {
-        let kind = a.get("type").and_then(Value::as_str);
+        let kind = a
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
         auth.auth_type = kind.map(str::to_string);
         auth.label = match kind {
             Some("apiKey") => Some("OpenAI API Key".into()),
@@ -1060,6 +1064,7 @@ fn account_status(
             auth.email = a
                 .get("email")
                 .and_then(Value::as_str)
+                .map(str::trim)
                 .filter(|e| !e.is_empty())
                 .map(str::to_string);
         }
@@ -1801,7 +1806,8 @@ async fn cli_version(
     if !summary.status.is_some_and(|s| s.success()) {
         return Ok(None);
     }
-    Ok(version_from_cli_output(&String::from_utf8_lossy(&output)))
+    Ok(version_from_cli_output(&String::from_utf8_lossy(&output))
+        .or_else(|| version_from_cli_output(&child.stderr_tail())))
 }
 
 fn could_not_start(program: &Path) -> String {

@@ -948,6 +948,10 @@ export const makeGoat2RpcSession = (
             goatBotNotes: true,
             goatBotInstructions: true,
             goatBotProfileColor: true,
+            // Isolation is a host memory setting, so only a host that serves memory takes it.
+            ...(hostCapabilities.has(GOAT2_PHONE_CAPABILITY_HOST_MEMORY)
+              ? { goatBotMemoryIsolation: true }
+              : {}),
             hostProviderEnablement: true,
           },
         },

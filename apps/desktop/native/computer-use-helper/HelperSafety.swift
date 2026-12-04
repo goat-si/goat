@@ -85,7 +85,42 @@ enum HelperSafety {
   /// The window server lists kCGWindowIsOnscreen only for windows on screen now; a minimized
   /// window or one on another Space has no such key. The overlay draws only over those.
   static func isOnScreen(_ info: [String: Any]) -> Bool {
-    info[kCGWindowIsOnscreen as String] as? Bool == true
+    windowVisibility(info) == true
+  }
+
+  /// A missing record, missing key, or malformed value cannot confirm visibility.
+  static func windowVisibility(_ info: [String: Any]?) -> Bool? {
+    guard let info, let value = info[kCGWindowIsOnscreen as String] else { return nil }
+    guard let number = value as? NSNumber,
+      CFGetTypeID(number) == CFBooleanGetTypeID()
+    else { return nil }
+    return number.boolValue
+  }
+
+  /// Fail-closed overlay visibility check combining `.optionIncludingWindow` and
+  /// `.optionOnScreenOnly` WindowServer snapshots.
+  ///
+  /// Returns `nil` (unknown -> caller treats as visible) when either snapshot query failed or a
+  /// matching window record has a missing/malformed `kCGWindowIsOnscreen` value. Returns `false`
+  /// only when both queries succeeded, any matching record explicitly reports `false`, and the
+  /// window is absent from the on-screen window list.
+  static func overlayPanelVisible(
+    windowId: CGWindowID,
+    including: [[String: Any]]?,
+    onScreen: [[String: Any]]?
+  ) -> Bool? {
+    guard windowId != kCGNullWindowID, let including, let onScreen else { return nil }
+    if let record = including.first {
+      guard let visible = windowVisibility(record) else { return nil }
+      if visible { return true }
+    }
+    let target = Int64(windowId)
+    if onScreen.contains(where: {
+      ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == target
+    }) {
+      return true
+    }
+    return false
   }
 
   static let sessionSecureInputPidKey = "kCGSSessionSecureInputPID"
