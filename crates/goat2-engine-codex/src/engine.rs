@@ -91,6 +91,10 @@ pub struct CodexEngineOptions {
     pub steer_start_wait: Duration,
     /// Bound on the guard's thread/turns/list call (v1 CodexTurnStartGuard.ts:58-75: 5 s).
     pub guard_list_timeout: Duration,
+    /// How long a run whose turn completed with the thread goal active stays open for the
+    /// continuation turn Codex starts by itself (v1 CODEX_GOAL_CONTINUATION_GRACE,
+    /// CodexAdapterV2.ts:360: 5 s).
+    pub goal_continuation_grace: Duration,
     /// Sees every frame (the session recorder uses it).
     pub tap: Option<Tap>,
     pub transport: TransportConfig,
@@ -118,6 +122,7 @@ impl Default for CodexEngineOptions {
             stop_grace: Duration::from_secs(10),
             steer_start_wait: Duration::from_secs(10),
             guard_list_timeout: Duration::from_secs(5),
+            goal_continuation_grace: Duration::from_secs(5),
             tap: None,
             transport: TransportConfig::default(),
             client_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -504,6 +509,42 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
     }
 }
 
+/// Names the run's turn `to` in an event of its later Codex turn `from` (a goal continuation):
+/// the host matches every event, steer and stop to the run by that one turn id. The item's own
+/// `providerTurnId` and its locator keep the Codex turn, so a later read finds the item.
+/// Exhaustive, so a new event kind needs a decision here.
+fn retarget_turn(event: &mut EngineEvent, from: &str, to: &str) {
+    let fix = |turn: &mut String| {
+        if turn == from {
+            *turn = to.to_string();
+        }
+    };
+    match event {
+        EngineEvent::TextDelta { turn_id, .. }
+        | EngineEvent::ContentDelta { turn_id, .. }
+        | EngineEvent::ItemStarted { turn_id, .. }
+        | EngineEvent::ItemCompleted { turn_id, .. }
+        | EngineEvent::RequestOpened { turn_id, .. }
+        | EngineEvent::SteerUpdated { turn_id, .. }
+        | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
+        EngineEvent::AuthRequired { turn_id, .. }
+        | EngineEvent::TokenUsage { turn_id, .. }
+        | EngineEvent::SubagentUpdate { turn_id, .. } => {
+            if let Some(turn) = turn_id {
+                fix(turn);
+            }
+        }
+        EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
+        EngineEvent::ProviderUsage { .. }
+        | EngineEvent::SessionRequestOpened { .. }
+        | EngineEvent::RequestClosed { .. }
+        | EngineEvent::ContinuationRequested { .. }
+        | EngineEvent::ContinuationWithdrawn { .. }
+        | EngineEvent::NativeCodeModeDetected { .. }
+        | EngineEvent::Exited { .. } => {}
+    }
+}
+
 /// [EngineEvent] with an instance's private home replaced in every text and item. Exhaustive,
 /// so a new event kind needs a decision here.
 fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
@@ -785,6 +826,8 @@ async fn start_launched(
         // A resumed thread can already be running a turn GOAT does not own; the start guard
         // lists turns before sending (v1 CodexTurnStartGuard.ts:58-73,113-116).
         thread_active: opened_active,
+        goal_active: false,
+        goal_pausing: 0,
         allowance_epoch: 0,
         resume_busy: opened_active,
         status_gen: 0,
@@ -1489,6 +1532,14 @@ enum Internal {
         steer: u64,
         result: Result<Value, CallError>,
     },
+    /// turn/steer a start sent into a running turn GOAT did not start, to adopt it.
+    AdoptAnswered {
+        attempt: u64,
+        ticket: u64,
+        result: Result<Value, CallError>,
+    },
+    /// thread/goal/set paused answered (or failed).
+    GoalPaused,
     /// The session's account/rateLimits/read, sent at `generation`; None when it failed.
     UsageRead {
         generation: u64,
@@ -1497,7 +1548,18 @@ enum Internal {
 }
 
 struct Owned {
+    /// The current Codex turn of the run. A run can span several Codex turns: one Codex started
+    /// by itself to continue the thread goal joins the run (v1 goalRuns,
+    /// CodexAdapterV2.ts:4044-4066).
     turn_id: String,
+    /// The turn id the host knows the run by: the run's first Codex turn (or the turn it
+    /// adopted). Every event of a later Codex turn of the run carries it, and a steer or stop
+    /// that names it reaches the current turn.
+    host_turn: String,
+    /// The turn completed while the goal was active: the run waits for Codex's continuation
+    /// turn until then, and otherwise ends with this outcome (v1 goalHolds,
+    /// CodexAdapterV2.ts:5531-5575).
+    hold: Option<(TurnOutcome, Instant)>,
     started: bool,
     interrupting: bool,
     ordinal: u32,
@@ -1523,7 +1585,14 @@ enum DispatchPhase {
     Guarding {
         listed: bool,
         quiet_wait: Option<(String, Instant)>,
+        /// Codex refused this start as a steer into the running turn it names: the start waits
+        /// for that turn to end instead of steering again (owner 2026-12-04; v1 failed,
+        /// CodexTurnStartGuard.ts:196-205).
+        refused_steer: Option<String>,
     },
+    /// turn/steer sent into a running turn GOAT did not start; the start adopts that turn when
+    /// Codex takes the input (v1 CodexTurnStartGuard.ts:163-213).
+    Adopting { turn: String },
     /// The thread is free; reading the reasoning-summary setting. Nothing sent yet.
     Configuring,
     /// turn/start sent.
@@ -1604,6 +1673,12 @@ struct Actor {
     interrupt_pending: bool,
     native_running: Option<String>,
     thread_active: bool,
+    /// Codex reported this thread's goal active (thread/goal/updated): it starts the next turn
+    /// by itself whenever a turn completes, also right after a resume.
+    goal_active: bool,
+    /// thread/goal/set paused requests GOAT sent that have not answered yet: a turn that starts
+    /// meanwhile still continues the goal.
+    goal_pausing: u32,
     /// Bumped on every runtime-mode change, which ends the session allowances.
     allowance_epoch: u64,
     /// thread/start or thread/resume answered with a busy thread. The first start then always
@@ -1746,6 +1821,9 @@ impl Actor {
         for steer in self.steers.values() {
             take(steer.start_deadline);
         }
+        if let Some((_, until)) = self.owned.as_ref().and_then(|o| o.hold.as_ref()) {
+            take(Some(*until));
+        }
         deadline
     }
 
@@ -1763,6 +1841,12 @@ impl Actor {
             && self.owned.as_ref().is_some_and(|o| o.turn_id == turn)
         {
             self.announce();
+        }
+        // A goal continuation turn of the run reaches the host under the run's turn id.
+        if let Some(owned) = &self.owned
+            && owned.turn_id != owned.host_turn
+        {
+            retarget_turn(&mut event, &owned.turn_id, &owned.host_turn);
         }
         let _ = self.events.send(redact_event(&self.redact, event));
     }
@@ -1784,7 +1868,7 @@ impl Actor {
                 run_id: run_id.clone(),
                 turn: EngineTurnRef {
                     driver: EngineDriver::Codex,
-                    id: owned.turn_id.clone(),
+                    id: owned.host_turn.clone(),
                 },
             });
         }
@@ -1912,6 +1996,7 @@ impl Actor {
             phase: DispatchPhase::Guarding {
                 listed: false,
                 quiet_wait: None,
+                refused_steer: None,
             },
         });
         self.advance_dispatch().await;
@@ -1922,7 +2007,12 @@ impl Actor {
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
         };
-        let DispatchPhase::Guarding { listed, quiet_wait } = &mut dispatch.phase else {
+        let DispatchPhase::Guarding {
+            listed,
+            quiet_wait,
+            refused_steer,
+        } = &mut dispatch.phase
+        else {
             return;
         };
         let busy_turn = self.native_running.clone();
@@ -1947,11 +2037,15 @@ impl Actor {
                 *quiet_wait = Some((turn.clone(), Instant::now() + self.options.stop_grace));
                 self.spawn_interrupt(&turn);
             }
+            // Codex refused this start as a steer into that turn: wait for it to end (owner
+            // 2026-12-04: the input waits instead of failing the run). A GOAT stop interrupts it.
+            Some(turn) if refused_steer.as_deref() == Some(turn.as_str()) => {}
+            // A compaction cannot go into a running turn: it waits for the turn to end.
+            Some(turn) if dispatch.compact => *refused_steer = Some(turn),
+            // v1 CodexTurnStartGuard.ts:139-213: an ordinary start onto a turn GOAT never owned is
+            // sent into it as a steer, and the run adopts that turn.
             Some(turn) => {
-                let _ = turn;
-                self.finish_dispatch(TurnStartResult::RefusedUnowned {
-                    reason: "Codex is running a turn on this conversation that GOAT did not start, so this could not start. Try again when that turn ends.".into(),
-                });
+                self.send_adopting_steer(turn);
             }
             None if !*listed => {
                 *listed = true;
@@ -2120,7 +2214,8 @@ impl Actor {
         reply: oneshot::Sender<SteerResult>,
     ) {
         match &self.owned {
-            Some(owned) if owned.turn_id == turn_id => {}
+            // The run's turn id reaches its current Codex turn (a goal continuation included).
+            Some(owned) if owned.turn_id == turn_id || owned.host_turn == turn_id => {}
             Some(_) => {
                 let _ = reply.send(SteerResult::RefusedUnowned {
                     reason: format!("turn {turn_id} is not the turn GOAT is running"),
@@ -2153,7 +2248,10 @@ impl Actor {
         };
         self.next_steer += 1;
         let id = self.next_steer;
-        let started = self.owned.as_ref().is_some_and(|o| o.started);
+        let (started, turn_id) = match self.owned.as_ref() {
+            Some(o) => (o.started, o.host_turn.clone()),
+            None => (false, turn_id),
+        };
         self.steers.insert(
             id,
             WaitingSteer {
@@ -2175,9 +2273,14 @@ impl Actor {
         };
         steer.start_deadline = None;
         let client_id = steer.inputs.first().map(|i| i.input_id.to_string());
+        // Kept by the run's turn id: it goes into the run's current Codex turn.
+        let expected = match &self.owned {
+            Some(o) if o.host_turn == steer.turn_id => o.turn_id.as_str(),
+            _ => steer.turn_id.as_str(),
+        };
         let params = turn_steer_params(
             &self.codex_thread,
-            &steer.turn_id,
+            expected,
             steer.input.clone(),
             client_id.as_deref(),
         );
@@ -2190,18 +2293,53 @@ impl Actor {
     }
 
     fn interrupt(&mut self, turn_id: &str) -> Result<(), EngineError> {
+        // A run held for its goal's next turn has no Codex turn running: it ends interrupted now,
+        // and the goal is paused so Codex does not continue it (v1 resolveGoalStopTarget,
+        // CodexAdapterV2.ts:6365-6435). A continuation turn that starts anyway is an orphan.
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|o| o.hold.is_some() && (o.host_turn == turn_id || o.turn_id == turn_id))
+        {
+            if self.goal_active {
+                self.spawn_goal_pause(Vec::new());
+            }
+            self.settle_hold(Some(TurnOutcome::Interrupted));
+            return Ok(());
+        }
         if let Some(owned) = self.owned.as_mut()
-            && owned.turn_id == turn_id
+            && (owned.turn_id == turn_id || owned.host_turn == turn_id)
         {
             owned.interrupting = true;
-            self.stopped_turns.insert(turn_id.to_string());
+            let turn = owned.turn_id.clone();
+            self.stopped_turns.insert(turn.clone());
             self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
-            let turn = turn_id.to_string();
             // v1 Stop interrupts the turn's descendants too (codexSubagents.ts, #1636).
             let mut targets = vec![(self.codex_thread.clone(), turn.clone())];
             targets.extend(self.subagents.stop(&turn));
-            self.spawn_interrupts(targets);
+            if self.goal_active {
+                // The goal is paused first, so Codex does not continue it after the stop.
+                self.spawn_goal_pause(targets);
+            } else {
+                self.spawn_interrupts(targets);
+            }
             return Ok(());
+        }
+        // A start that waits behind a turn GOAT did not start: the stop interrupts that turn too.
+        if let Some(foreign) = self.native_running.clone()
+            && self.owned.is_none()
+            && matches!(
+                self.dispatch.as_ref().map(|d| &d.phase),
+                Some(DispatchPhase::Guarding { .. })
+            )
+        {
+            self.stopped_turns.insert(foreign.clone());
+            let targets = vec![(self.codex_thread.clone(), foreign)];
+            if self.goal_active {
+                self.spawn_goal_pause(targets);
+            } else {
+                self.spawn_interrupts(targets);
+            }
         }
         match self.dispatch.as_ref().map(|d| &d.phase) {
             // Nothing was sent yet: the stop cancels the start; there is nothing to kill.
@@ -2210,8 +2348,8 @@ impl Actor {
                     reason: "GOAT stopped this before it was sent to Codex".into(),
                 });
             }
-            // turn/start is out: stop the turn once Codex answers, or end the process if it
-            // does not answer within the stop grace (the turn may be running).
+            // turn/start (or the adopting steer) is out: stop the turn once Codex answers, or end
+            // the process if it does not answer within the stop grace (the turn may be running).
             Some(_) => {
                 self.interrupt_pending = true;
                 self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
@@ -2232,21 +2370,46 @@ impl Actor {
     /// turn/interrupt for each (thread, turn), written in this order (a request is written when
     /// first polled, so polling them together keeps the order without waiting for answers).
     fn spawn_interrupts(&self, targets: Vec<(String, String)>) {
+        self.spawn_ordered(None, targets);
+    }
+
+    /// thread/goal/set paused, then turn/interrupt for each target, written in this order
+    /// (v1 pauses the goal before it stops a goal turn, CodexAdapterV2.ts:4068-4095, 6401-6412).
+    /// The pause is bounded at 10 s (v1 CodexAdapterV2.ts:5604-5610); until it answers, a turn
+    /// Codex starts counts as continuing the goal.
+    fn spawn_goal_pause(&mut self, targets: Vec<(String, String)>) {
+        self.goal_pausing += 1;
+        self.spawn_ordered(Some(self.internal.clone()), targets);
+    }
+
+    fn spawn_ordered(
+        &self,
+        pause: Option<mpsc::UnboundedSender<Internal>>,
+        targets: Vec<(String, String)>,
+    ) {
         use std::future::Future;
         use std::pin::Pin;
         use std::task::Poll;
         let conn = self.conn.clone();
+        let thread = self.codex_thread.clone();
         tokio::spawn(async move {
-            let mut calls: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = targets
-                .into_iter()
-                .map(|(thread_id, turn_id)| {
-                    let conn = conn.clone();
-                    Box::pin(async move {
-                        let params = TurnInterruptParams { thread_id, turn_id };
-                        let _ = conn.request_value(methods::TURN_INTERRUPT, &params).await;
-                    }) as Pin<Box<dyn Future<Output = ()> + Send>>
-                })
-                .collect();
+            let mut calls: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = Vec::new();
+            if let Some(internal) = pause {
+                let conn = conn.clone();
+                calls.push(Box::pin(async move {
+                    let params = json!({ "threadId": thread, "status": "paused" });
+                    let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
+                    let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
+                    let _ = internal.send(Internal::GoalPaused);
+                }));
+            }
+            calls.extend(targets.into_iter().map(|(thread_id, turn_id)| {
+                let conn = conn.clone();
+                Box::pin(async move {
+                    let params = TurnInterruptParams { thread_id, turn_id };
+                    let _ = conn.request_value(methods::TURN_INTERRUPT, &params).await;
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }));
             std::future::poll_fn(|cx| {
                 calls.retain_mut(|call| call.as_mut().poll(cx).is_pending());
                 if calls.is_empty() {
@@ -2341,11 +2504,12 @@ impl Actor {
             .await;
             return;
         }
-        // While turn/start is unanswered, frames for turns not yet claimed wait for the answer.
+        // While turn/start (or a steer that adopts a turn) is unanswered, frames for turns not
+        // yet claimed wait for the answer.
         if matches!(
             self.dispatch,
             Some(Dispatch {
-                phase: DispatchPhase::Sending,
+                phase: DispatchPhase::Sending | DispatchPhase::Adopting { .. },
                 ..
             })
         ) && self.is_unclaimed(&inbound)
@@ -2407,6 +2571,25 @@ impl Actor {
     }
 
     async fn on_notification(&mut self, notification: Notification) {
+        match &notification {
+            Notification::GoalUpdated { thread_id, status } if *thread_id == self.codex_thread => {
+                self.goal_active = status == "active";
+                // A goal that is no longer active ends a run held for its next turn (v1
+                // releaseGoalHold, CodexAdapterV2.ts:4106-4118).
+                if !self.goal_active {
+                    self.release_hold();
+                }
+                return;
+            }
+            Notification::GoalCleared { thread_id } if *thread_id == self.codex_thread => {
+                self.goal_active = false;
+                self.release_hold();
+                return;
+            }
+            // A native subagent's goal is its own.
+            Notification::GoalUpdated { .. } | Notification::GoalCleared { .. } => return,
+            _ => {}
+        }
         // Turns, items and status of another Codex thread belong to a native subagent of this
         // one (v1 child turn contexts), never to this thread's own turns or its start guard.
         if notification_thread(&notification).is_some_and(|t| t != self.codex_thread) {
@@ -2445,6 +2628,37 @@ impl Actor {
                             self.send_steer(id);
                         }
                     }
+                    // The goal's next turn, while the run waits for it: it joins the run (v1
+                    // goalHolds, CodexAdapterV2.ts:4044-4066).
+                    Some(owned) if owned.hold.is_some() => {
+                        owned.hold = None;
+                        owned.turn_id = turn;
+                        owned.started = true;
+                        let host_turn = owned.host_turn.clone();
+                        let ready: Vec<u64> = self
+                            .steers
+                            .iter()
+                            .filter(|(_, s)| s.start_deadline.is_some() && s.turn_id == host_turn)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        for id in ready {
+                            self.send_steer(id);
+                        }
+                    }
+                    // A goal turn no run owns (Codex continues an active goal right after a
+                    // resume, or after a run ended): the goal is paused and the turn stopped, so
+                    // it never works unseen and the thread stays free (v1
+                    // CodexAdapterV2.ts:4066-4095).
+                    None if self.goal_active || self.goal_pausing > 0 => {
+                        self.stopped_turns.insert(turn.clone());
+                        self.native_running = Some(turn.clone());
+                        let targets = vec![(self.codex_thread.clone(), turn)];
+                        if self.goal_active {
+                            self.spawn_goal_pause(targets);
+                        } else {
+                            self.spawn_interrupts(targets);
+                        }
+                    }
                     _ => self.native_running = Some(turn),
                 }
             }
@@ -2462,6 +2676,7 @@ impl Actor {
                         self.finish_output(&turn, &item);
                     }
                     let owned = self.owned.take().expect("owned turn");
+                    let host_turn = owned.host_turn.clone();
                     let outcome = match n.turn.status {
                         Some(TurnStatusWire::Completed) if owned.interrupting => {
                             TurnOutcome::Interrupted
@@ -2481,7 +2696,7 @@ impl Actor {
                             if self.rejected.report(&self.instance, owned.ticket, true) {
                                 self.emit(EngineEvent::AuthRequired {
                                     key: None,
-                                    turn_id: Some(n.turn.id.clone()),
+                                    turn_id: Some(host_turn.clone()),
                                     url: None,
                                     message: CREDENTIALS_REJECTED.into(),
                                 });
@@ -2502,22 +2717,11 @@ impl Actor {
                             reason: "Codex ended the turn without a final status".into(),
                         },
                     };
-                    // A steer still waiting on this turn can no longer reach it.
-                    let stale: Vec<u64> = self
-                        .steers
-                        .iter()
-                        .filter(|(_, s)| s.turn_id == turn && s.start_deadline.is_some())
-                        .map(|(id, _)| *id)
-                        .collect();
-                    for id in stale {
-                        if let Some(mut s) = self.steers.remove(&id)
-                            && let Some(reply) = s.reply.take()
-                        {
-                            let _ = reply.send(SteerResult::Declined {
-                                reason: "the turn ended before the steer was sent".into(),
-                            });
-                        }
-                    }
+                    // With the goal active Codex starts the next turn by itself: the run stays
+                    // open for it (v1 holdsForGoal, CodexAdapterV2.ts:5955-5965, 5531-5575).
+                    let holds = matches!(outcome, TurnOutcome::Done)
+                        && self.goal_active
+                        && !owned.interrupting;
                     self.stopped_turns.remove(&turn);
                     self.remember_settled(turn.clone());
                     self.stop_deadline = None;
@@ -2525,10 +2729,21 @@ impl Actor {
                     for emit in self.subagents.sweep(&turn) {
                         self.emit_subagent(emit);
                     }
-                    self.emit(EngineEvent::TurnFinished {
-                        turn_id: turn,
-                        outcome,
-                    });
+                    if holds {
+                        let mut owned = owned;
+                        owned.started = false;
+                        owned.hold = Some((
+                            outcome,
+                            Instant::now() + self.options.goal_continuation_grace,
+                        ));
+                        self.owned = Some(owned);
+                    } else {
+                        self.decline_waiting_steers(&host_turn);
+                        self.emit(EngineEvent::TurnFinished {
+                            turn_id: host_turn,
+                            outcome,
+                        });
+                    }
                 } else {
                     if self.native_running.as_deref() == Some(turn.as_str()) {
                         self.native_running = None;
@@ -3039,6 +3254,9 @@ impl Actor {
                 phase: DispatchPhase::Guarding {
                     quiet_wait: Some(_),
                     ..
+                } | DispatchPhase::Guarding {
+                    refused_steer: Some(_),
+                    ..
                 },
                 ..
             })
@@ -3061,6 +3279,187 @@ impl Actor {
         self.settled.push_back(turn);
         while self.settled.len() > SETTLED_RING {
             self.settled.pop_front();
+        }
+    }
+
+    /// Steers still waiting for the run's next Codex turn: the run ended, so they are declined
+    /// (the host queues them again as a followup).
+    fn decline_waiting_steers(&mut self, host_turn: &str) {
+        let stale: Vec<u64> = self
+            .steers
+            .iter()
+            .filter(|(_, s)| s.turn_id == host_turn && s.start_deadline.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            if let Some(mut s) = self.steers.remove(&id)
+                && let Some(reply) = s.reply.take()
+            {
+                let _ = reply.send(SteerResult::Declined {
+                    reason: "the turn ended before the steer was sent".into(),
+                });
+            }
+        }
+    }
+
+    /// Ends a run held for its goal's next turn, with `outcome` or the outcome its last turn
+    /// ended with (v1 settleGoalHold, CodexAdapterV2.ts:5632-5645).
+    fn settle_hold(&mut self, outcome: Option<TurnOutcome>) {
+        let Some(owned) = self.owned.take_if(|o| o.hold.is_some()) else {
+            return;
+        };
+        let Some((held, _)) = owned.hold else {
+            return;
+        };
+        self.decline_waiting_steers(&owned.host_turn);
+        self.emit(EngineEvent::TurnFinished {
+            turn_id: owned.host_turn,
+            outcome: outcome.unwrap_or(held),
+        });
+    }
+
+    /// The goal stopped being active while the run waited for its next turn: the run ends as its
+    /// last turn did (v1 releaseGoalHold, CodexAdapterV2.ts:5647-5656).
+    fn release_hold(&mut self) {
+        self.settle_hold(None);
+    }
+
+    /// v1 CodexTurnStartGuard.ts:163-213: the start's input goes into the running turn GOAT did
+    /// not start as a steer; the run adopts that turn once Codex takes it. turn/steer has no
+    /// settings or context fields, so the adopted turn keeps its own model, effort, permissions
+    /// and instructions (v1: "the adopted turn keeps its own").
+    fn send_adopting_steer(&mut self, turn: String) {
+        let Some(dispatch) = self.dispatch.as_mut() else {
+            return;
+        };
+        let attempt = dispatch.attempt;
+        let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
+        let params = turn_steer_params(
+            &self.codex_thread,
+            &turn,
+            dispatch.input.clone(),
+            client_id.as_deref(),
+        );
+        dispatch.phase = DispatchPhase::Adopting { turn };
+        let conn = self.conn.clone();
+        let internal = self.internal.clone();
+        let rejected = Arc::clone(&self.rejected);
+        tokio::spawn(async move {
+            let ticket = rejected.ticket();
+            let result = conn.request_value(methods::TURN_STEER, &params).await;
+            let _ = internal.send(Internal::AdoptAnswered {
+                attempt,
+                ticket,
+                result,
+            });
+        });
+    }
+
+    async fn on_adopt_answer(
+        &mut self,
+        attempt: u64,
+        ticket: u64,
+        result: Result<Value, CallError>,
+    ) {
+        let turn = match &self.dispatch {
+            Some(Dispatch {
+                attempt: current,
+                phase: DispatchPhase::Adopting { turn },
+                ..
+            }) if *current == attempt => turn.clone(),
+            _ => return,
+        };
+        // Frames of the turn held while the steer was out (a turn/completed among them) apply
+        // after the answer, to the run that owns the turn by then.
+        let early = std::mem::take(&mut self.early);
+        match result {
+            Ok(value) => match value.get("turnId").and_then(Value::as_str) {
+                Some(taken) => {
+                    let taken = taken.to_string();
+                    if self.native_running.as_deref() == Some(taken.as_str()) {
+                        self.native_running = None;
+                    }
+                    let run_id = self
+                        .dispatch
+                        .as_ref()
+                        .and_then(|d| d.settings.run_id.clone());
+                    let interrupt = std::mem::take(&mut self.interrupt_pending);
+                    self.owned = Some(Owned {
+                        turn_id: taken.clone(),
+                        host_turn: taken.clone(),
+                        hold: None,
+                        started: true,
+                        interrupting: interrupt,
+                        ordinal: 0,
+                        ticket,
+                        run_id,
+                        announced: std::cell::Cell::new(false),
+                        positions: HashMap::new(),
+                        outputs: HashMap::new(),
+                        completed: HashSet::new(),
+                    });
+                    self.announce();
+                    self.finish_dispatch(TurnStartResult::Accepted {
+                        turn_id: taken.clone(),
+                    });
+                    for inbound in early {
+                        Box::pin(self.handle_inbound(inbound)).await;
+                    }
+                    if interrupt && self.owned.as_ref().is_some_and(|o| o.turn_id == taken) {
+                        let _ = self.interrupt(&taken);
+                    }
+                }
+                None => {
+                    self.finish_dispatch(TurnStartResult::Unknown {
+                        reason: "Codex answered the steer with a body GOAT cannot read".into(),
+                    });
+                    for inbound in early {
+                        Box::pin(self.handle_inbound(inbound)).await;
+                    }
+                    self.decode_failure("turn/steer answered without a turnId")
+                        .await;
+                }
+            },
+            // Codex did not take the input (the turn ended, or it cannot be steered): owner
+            // 2026-12-04, the start waits for that turn to end and then starts its own (v1 failed
+            // here, CodexTurnStartGuard.ts:196-205). Nothing reached Codex.
+            Err(CallError::Rpc(_)) => {
+                if std::mem::take(&mut self.interrupt_pending) {
+                    // Stopped while the steer was out: stop that turn too, start nothing.
+                    self.stop_deadline = None;
+                    if self.native_running.as_deref() == Some(turn.as_str()) {
+                        self.stopped_turns.insert(turn.clone());
+                        self.spawn_interrupt(&turn);
+                    }
+                    self.finish_dispatch(TurnStartResult::Declined {
+                        reason: "GOAT stopped this before it was sent to Codex".into(),
+                    });
+                    for inbound in early {
+                        Box::pin(self.handle_inbound(inbound)).await;
+                    }
+                    return;
+                }
+                if let Some(dispatch) = self.dispatch.as_mut() {
+                    dispatch.phase = DispatchPhase::Guarding {
+                        listed: false,
+                        quiet_wait: None,
+                        refused_steer: Some(turn),
+                    };
+                }
+                for inbound in early {
+                    Box::pin(self.handle_inbound(inbound)).await;
+                }
+                self.advance_dispatch().await;
+            }
+            // Codex may have taken it: never sent again.
+            Err(error) => {
+                self.finish_dispatch(TurnStartResult::Unknown {
+                    reason: error.to_string(),
+                });
+                for inbound in early {
+                    Box::pin(self.handle_inbound(inbound)).await;
+                }
+            }
         }
     }
 
@@ -3476,6 +3875,7 @@ impl Actor {
                         dispatch.phase = DispatchPhase::Guarding {
                             listed: false,
                             quiet_wait: None,
+                            refused_steer: None,
                         };
                     }
                     self.advance_dispatch().await;
@@ -3492,6 +3892,14 @@ impl Actor {
                         self.emit(EngineEvent::ProviderUsage { usage });
                     }
                 }
+            }
+            Internal::AdoptAnswered {
+                attempt,
+                ticket,
+                result,
+            } => self.on_adopt_answer(attempt, ticket, result).await,
+            Internal::GoalPaused => {
+                self.goal_pausing = self.goal_pausing.saturating_sub(1);
             }
             Internal::SteerAnswered { steer, result } => {
                 let Some(mut waiting) = self.steers.remove(&steer) else {
@@ -3553,6 +3961,8 @@ impl Actor {
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.owned = Some(Owned {
                         turn_id: turn.to_string(),
+                        host_turn: turn.to_string(),
+                        hold: None,
                         started,
                         interrupting: interrupt,
                         ordinal: 0,
@@ -3622,6 +4032,20 @@ impl Actor {
             .await;
             return;
         }
+        // The goal's next turn did not start within the grace: the goal is paused, so Codex does
+        // not continue it unowned, and the run ends as its last turn did (v1 pauseClaimedGoal,
+        // CodexAdapterV2.ts:5562-5620).
+        if self
+            .owned
+            .as_ref()
+            .and_then(|o| o.hold.as_ref())
+            .is_some_and(|(_, until)| now >= *until)
+        {
+            if self.goal_active {
+                self.spawn_goal_pause(Vec::new());
+            }
+            self.settle_hold(None);
+        }
         if self.idle_deadline.is_some_and(|at| now >= at) {
             self.idle_deadline = None;
             if !self.is_quiet() {
@@ -3684,7 +4108,11 @@ impl Actor {
         // reading its settings sent nothing (host: Declined holds the inputs for a safe retry).
         let sent = matches!(
             self.dispatch.as_ref().map(|d| &d.phase),
-            Some(DispatchPhase::Sending | DispatchPhase::CompactWaiting { .. })
+            Some(
+                DispatchPhase::Sending
+                    | DispatchPhase::CompactWaiting { .. }
+                    | DispatchPhase::Adopting { .. }
+            )
         );
         self.finish_dispatch(if sent {
             TurnStartResult::Unknown {
