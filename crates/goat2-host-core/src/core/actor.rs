@@ -4962,6 +4962,10 @@ impl Actor {
                     })
                     .await
                     .unwrap_or_default();
+                    // P0-01.8: the memory policy this session's memory is gathered under; checked
+                    // again right before the engine starts.
+                    let memory_generation = host.inner.memory.policy_generation();
+                    let memory_ceiling_at_build = host.inner.memory.thread_ceiling(&spec.thread_id);
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
@@ -5010,7 +5014,7 @@ impl Actor {
                         None => None,
                     };
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
-                    let instr_ctx = super::instructions::SessionInstructionsContext {
+                    let mut instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         harness: super::instructions::harness_label(&driver),
                         model: Some(spec.engine.model_selection.model.clone()),
@@ -5099,6 +5103,38 @@ impl Actor {
                         approval_guards.clear();
                         Err("the host is shutting down".to_owned())
                     } else {
+                        #[cfg(test)]
+                        if frozen_l1.is_some() {
+                            super::commands::pause_test_memory(&format!(
+                                "start-memory-pause:{}",
+                                spec.thread_id
+                            ))
+                            .await;
+                        }
+                        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed,
+                        // while the session was being prepared (skills, MCP servers: awaits since
+                        // the L1 block was built): the session starts without that memory.
+                        if frozen_l1.is_some()
+                            && !memory_send_allowed(
+                                &host,
+                                &spec.thread_id,
+                                memory_generation,
+                                memory_ceiling_at_build,
+                            )
+                        {
+                            frozen_l1 = None;
+                            resumed_memory_state = None;
+                            instr_ctx.memory_block = None;
+                            spec.instructions = Some(crate::engine::Instructions {
+                                append_system_prompt: Some(
+                                    super::instructions::compose_session_instructions(
+                                        &instr_ctx,
+                                        crate::mcp::listed,
+                                    ),
+                                ),
+                                first_message_preamble: None,
+                            });
+                        }
                         let started = factory.start(spec).await.map_err(|e| start_failure(&e));
                         if started.is_err() {
                             approval_guards.clear();
@@ -5903,6 +5939,10 @@ impl Actor {
             crate::memory::recall::TurnRecallRequest,
             crate::memory::recall::TurnRecallOutput,
         )> = None;
+        // P0-01.8: what the recalled block was gathered under, and what to restore if memory was
+        // turned off (or the ceiling changed) before the send: (policy generation, ceiling, the
+        // input's text before the block, the session's recalled chunks before this turn).
+        let mut recall_fence = None;
         if portable.is_ok() && continuation.is_none() {
             let (receipt_l1, prior_recalled_chunks, prior_recall_turns, prev_user_msg) =
                 if let Some(live) = self.session.as_ref() {
@@ -5924,6 +5964,7 @@ impl Actor {
 
             if let Some(current_msg) = raw_user_query.as_deref() {
                 let bot_profile = resolve_owning_bot(&self.host, &card);
+                let memory_generation = self.host.inner.memory.policy_generation();
                 let memory_settings = self.host.inner.settings.get();
                 let is_slash = super::handoff::is_deferred_slash_command(&batch)
                     || crate::memory::recall::is_bare_slash_input(current_msg);
@@ -5952,6 +5993,7 @@ impl Actor {
                     prior_recall_turns,
                     brief_included_bot_notes,
                 };
+                let prior_chunks = prior_recalled_chunks.clone();
                 let mut dedup_set = prior_recalled_chunks;
                 if let Some(recalled) = crate::memory::recall::recall_for_turn(
                     &self.host.inner.memory,
@@ -5961,6 +6003,12 @@ impl Actor {
                 .await
                     && let Some(last_input) = inputs.last_mut()
                 {
+                    recall_fence = Some((
+                        memory_generation,
+                        recall_req.ceiling,
+                        last_input.text.clone(),
+                        prior_chunks,
+                    ));
                     if last_input.text.is_empty() {
                         last_input.text = recalled.rendered_block.clone();
                     } else {
@@ -5977,6 +6025,25 @@ impl Actor {
                         live.recalled_chunks = dedup_set;
                     }
                 }
+            }
+        }
+        #[cfg(test)]
+        if recall_fence.is_some() {
+            super::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
+        }
+        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, while the
+        // block was recalled (an await of up to 120 ms): the turn goes without it, and nothing of
+        // it counts as delivered. Nothing awaits between this check and start_turn below.
+        if let Some((generation, ceiling, before, prior_chunks)) = recall_fence.take()
+            && !memory_send_allowed(&self.host, &self.id, generation, ceiling)
+        {
+            if let Some(last_input) = inputs.last_mut() {
+                last_input.text = before;
+            }
+            newly_recalled_keys.clear();
+            pending_recall_receipt = None;
+            if let Some(live) = self.session.as_mut() {
+                live.recalled_chunks = prior_chunks;
             }
         }
         let result = match portable {
@@ -9275,6 +9342,21 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
+/// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
+/// memory-off or ceiling change happened in between (the policy generation did not move).
+fn memory_send_allowed(
+    host: &Host,
+    thread: &ThreadId,
+    generation: u64,
+    ceiling: crate::memory::LaunchMemoryCeiling,
+) -> bool {
+    let memory = &host.inner.memory;
+    memory.policy_generation() == generation
+        && host.inner.settings.get().memory_enabled
+        && memory.thread_ceiling(thread) == ceiling
+}
+
 /// Queued work held by the session's terminal UI looks again this often when no terminal event
 /// arrives (core offline or an event missed); normally a `finished` event wakes it at once.
 const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -11018,6 +11100,149 @@ mod switch_blocker_tests {
         );
 
         host.shutdown().await;
+    }
+
+    /// P0-01.8 (v1 #3973): the user turns memory off while the per-turn recall runs (the await
+    /// before the send) or while the engine session is prepared: that memory is not sent. The
+    /// turn reaches the engine without `<recalled_memories>` and the session starts without the
+    /// `<goat_memory>` block. Holds at the test pause points after each gather.
+    #[tokio::test]
+    async fn memory_turned_off_before_the_send_is_not_sent() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
+        };
+        use std::time::Duration;
+
+        for at_start in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mem_root = dir.path().join("memory");
+            std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+            std::fs::write(
+                mem_root.join("USER.md"),
+                "- Prefers Rust and strict gates.\n",
+            )
+            .unwrap();
+            std::fs::write(
+                mem_root.join("projects/goat2.md"),
+                "---\nid: 01JE9ACTOR0000000000000002\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
+            )
+            .unwrap();
+            let fake = Arc::new(FakeEngine::new(Default::default()));
+            let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+            let host = Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                fake.clone(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            host.inner.memory.rebuild_index().await.unwrap();
+            let created = host
+                .command(ClientFrame::StartThread {
+                    context_records: None,
+                    interaction_mode: None,
+                    attachments: None,
+                    machine: None,
+                    req_id: "r".into(),
+                    client_request_id: "mem-off-create".into(),
+                    kind: ThreadKind::User,
+                    title: Some("Memory off".into()),
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    model_selection: Some(ModelSelection {
+                        instance_id: ProviderInstanceId::new("codex"),
+                        model: "gpt-5".into(),
+                        options: None,
+                    }),
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    cwd: Some("/tmp".into()),
+                    text: None,
+                    mode: None,
+                    workspace_strategy: None,
+                    project_id: None,
+                })
+                .await
+                .unwrap();
+            let tid = created.thread_id.unwrap();
+            let key = if at_start {
+                format!("start-memory-pause:{tid}")
+            } else {
+                format!("recall-pause:{tid}")
+            };
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            super::super::commands::MEMORY_TEST_PAUSE
+                .lock()
+                .unwrap()
+                .insert(
+                    key,
+                    super::super::commands::MergeTestPause {
+                        entered: entered_tx,
+                        release: release_rx,
+                    },
+                );
+            host.command(ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r".into(),
+                client_request_id: "mem-off-in-1".into(),
+                thread_id: tid.clone(),
+                text: "Where does Pen 2 memory sync mount?".into(),
+                mode: InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), entered_rx)
+                .await
+                .expect("the memory was gathered")
+                .unwrap();
+            // The person turns memory off (Settings), after the memory was gathered.
+            let generation = host.inner.memory.policy_generation();
+            host.inner.memory.update_settings(false, false);
+            assert_ne!(host.inner.memory.policy_generation(), generation);
+            release_tx.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fake.active_turn(&tid).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the turn started");
+            let turn = fake.turn_texts(&tid)[0].clone();
+            let instructions = fake.start_instructions()[0]
+                .as_ref()
+                .and_then(|i| i.append_system_prompt.clone())
+                .unwrap_or_default();
+            if at_start {
+                assert!(
+                    !instructions.contains("<goat_memory")
+                        && !instructions.contains("Prefers Rust"),
+                    "session started with memory after it was turned off: {instructions}"
+                );
+            } else {
+                assert!(
+                    instructions.contains("<goat_memory"),
+                    "the session started before the change keeps its block: {instructions}"
+                );
+                assert!(
+                    !turn.contains("<recalled_memories") && !turn.contains("/mesh/memory"),
+                    "turn sent recalled memory after memory was turned off: {turn}"
+                );
+                assert!(
+                    turn.contains("Where does Pen 2 memory sync mount?"),
+                    "{turn}"
+                );
+            }
+            host.shutdown().await;
+        }
     }
 
     /// Memory v2 Invariant #6 + §4.1/§4.2 end-to-end actor proof:
