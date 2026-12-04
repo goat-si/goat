@@ -1247,10 +1247,8 @@ async fn remote_git_pull_fast_forwards_the_owner_checkout() {
             work.to_str().unwrap(),
         ],
     );
-    for repo in [&work] {
-        git(repo, &["config", "user.name", "Test User"]);
-        git(repo, &["config", "user.email", "test@example.com"]);
-    }
+    git(&work, &["config", "user.name", "Test User"]);
+    git(&work, &["config", "user.email", "test@example.com"]);
     std::fs::write(work.join("README.md"), "base\n").unwrap();
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "initial"]);
