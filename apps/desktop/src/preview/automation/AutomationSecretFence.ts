@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
-  deadlineClock,
+  relayDeadlinePassed,
   refusal,
   type AutomationPort,
   type AutomationRefusal,
@@ -558,7 +558,7 @@ export function createSecretFillActions(
         const fingerprint = `fill_secret|${ref.tabId}|${target.origin}|${fillKind}|${target.backendNodeId ?? "active"}|${hashSecret([value])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return reservation.receipt;
-        if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) {
           return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
         }
         const rechecked = ctx.live(ref);
@@ -566,6 +566,8 @@ export function createSecretFillActions(
         const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
         if (recheckOrigin) return ctx.ledger().settle(requestId, recheckOrigin);
         const preDoc = await readDoc(ref.tabId);
+        // A cancel or the deadline can land while the document is read: check again right before filling.
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -619,7 +621,7 @@ export function createSecretFillActions(
         const fingerprint = `fill_login|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([credentials.username ?? "", credentials.password ?? ""])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
-        if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) {
           return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         }
         const rechecked = ctx.live(ref);
@@ -627,6 +629,8 @@ export function createSecretFillActions(
         const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
         if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
         const preDoc = await readDoc(ref.tabId);
+        // A cancel or the deadline can land while the document is read: check again right before filling.
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -692,7 +696,7 @@ export function createSecretFillActions(
         const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
-        if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) {
           return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         }
         const rechecked = ctx.live(ref);
@@ -700,6 +704,8 @@ export function createSecretFillActions(
         const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
         if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
         const preDoc = await readDoc(ref.tabId);
+        // A cancel or the deadline can land while the document is read: check again right before filling.
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({

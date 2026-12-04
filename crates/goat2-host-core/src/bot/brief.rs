@@ -1235,7 +1235,9 @@ mod tests {
         host.inner.memory.update_settings(true, false);
         host.inner
             .memory
-            .set_thread_ceiling(bot.session_thread_id.clone(), MemoryAccessCeiling::None);
+            .set_thread_ceiling(bot.session_thread_id.clone(), MemoryAccessCeiling::None)
+            .await
+            .unwrap();
         let (no_ceiling, _) = build(&host, &bot, "deploy now", &[]);
         assert!(
             !no_ceiling.contains("NOTE_UNDER_MEMORY_SWITCH"),

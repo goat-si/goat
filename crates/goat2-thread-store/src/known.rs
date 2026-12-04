@@ -152,6 +152,9 @@ fn queued(q: &QueuedInput) -> Option<&'static str> {
     attachments(&q.attachments)
 }
 fn checkpoint(c: &Checkpoint) -> Option<&'static str> {
+    if let Some(goal) = &c.card.goal {
+        require_known!(goal.status, "card.goal.status");
+    }
     require_known!(c.card.kind, "card.kind");
     require_known!(c.card.status, "card.status");
     require_known!(c.card.follow_up_mode, "card.followUpMode");
@@ -189,6 +192,11 @@ fn checkpoint(c: &Checkpoint) -> Option<&'static str> {
 }
 pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
     match e {
+        LogEvent::GoalUpdated(e) => {
+            if let Some(goal) = &e.goal {
+                require_known!(goal.status, "goal.status");
+            }
+        }
         LogEvent::ThreadCreated(e) => {
             require_known!(e.kind, "kind");
             require_known!(e.follow_up_mode, "followUpMode");

@@ -196,6 +196,9 @@ pub enum SlackOutboxStatus {
     Delivered,
     Failed,
     DeadLetter,
+    /// The send may or may not have reached Slack (timeout, dropped connection, or a holder that
+    /// stopped mid-send). Never resent automatically, so a reply is never posted twice.
+    Ambiguous,
 }
 
 /// One durable outbound Slack reply record tracked by the host outbox ledger.
@@ -233,6 +236,134 @@ pub struct SlackOutboxEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub slack_message_ts: Option<String>,
+}
+/// Write-only Slack credentials on a `configure` op. Omitted values keep the stored secret;
+/// `clearCredentials` removes all three first. Never returned on any host frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackCredentialsInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_token: Option<crate::secret::SecretPlaintext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_token: Option<crate::secret::SecretPlaintext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signing_secret: Option<crate::secret::SecretPlaintext>,
+    #[serde(default)]
+    pub clear_credentials: bool,
+}
+
+/// One Slack settings operation, carried by the `slack_channel` command (Settings > Channels >
+/// Slack). A host serves it when `host_status.slackChannel` is true.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum SlackChannelOp {
+    /// The saved connection (none before the first save) and its linked Slack users.
+    GetSettings,
+    /// Create or update the connection; enabling it starts the Socket Mode bridge.
+    Configure {
+        /// Absent: this host's one Slack connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        connection_id: Option<String>,
+        enabled: bool,
+        auth_mode: SlackAuthMode,
+        unlinked_runtime_mode_ceiling: RuntimeMode,
+        channel_scope: SlackChannelScope,
+        #[serde(default)]
+        allowed_channel_ids: Vec<String>,
+        #[serde(default)]
+        bot_bindings: Vec<SlackBotBinding>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        credentials: Option<SlackCredentialsInput>,
+    },
+    /// Verify the stored tokens with Slack and report readiness.
+    TestPing { connection_id: String },
+    /// Drop and re-establish the Socket Mode connection.
+    Reconnect { connection_id: String },
+    /// Stop the bridge and disable the connection (credentials stay).
+    Disconnect { connection_id: String },
+    /// A one-time code a Slack user sends the bot in a DM (`link <code>`) to link their account.
+    IssueLinkCode { connection_id: String },
+    UnlinkUser {
+        connection_id: String,
+        slack_user_id: String,
+    },
+}
+
+/// A Slack user linked to this GOAT account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackLinkedUserView {
+    pub slack_user_id: String,
+    pub team_id: String,
+    pub goat_account_id: String,
+    /// RFC 3339 UTC.
+    pub linked_at: String,
+}
+
+/// Result of a `test_ping` op. Never carries a token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackPingView {
+    pub ok: bool,
+    pub ready: bool,
+    pub status: SlackConnectionStatus,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub team_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub lease_seq: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub latency_ms: Option<u64>,
+}
+
+/// Result of an `issue_link_code` op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackLinkCodeView {
+    pub code: String,
+    /// RFC 3339 UTC.
+    pub expires_at: String,
+}
+
+/// Result of a `slack_channel` command: the connection after the op, plus what the op asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackChannelResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config: Option<SlackConnectionConfig>,
+    #[serde(default)]
+    pub linked_users: Vec<SlackLinkedUserView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ping: Option<SlackPingView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub link_code: Option<SlackLinkCodeView>,
 }
 
 #[cfg(test)]

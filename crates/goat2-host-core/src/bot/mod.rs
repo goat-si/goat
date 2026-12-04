@@ -14,6 +14,8 @@ pub mod guards;
 pub mod mcp;
 pub mod models;
 pub mod notes;
+pub mod pool;
+pub mod pool_brain;
 pub mod registry;
 pub mod routing;
 
@@ -43,6 +45,18 @@ pub struct BotState {
     pub(crate) seen: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<guards::Seen>>>>,
     /// Batches sent on `seen` ([guards::seen_batches]).
     pub(crate) seen_batches: std::sync::atomic::AtomicU64,
+    /// One Pool join run at a time ([pool::reconcile]).
+    pub(crate) pool_join: tokio::sync::Mutex<()>,
+    /// The Pool switch as host start read it ([pool::start_with]).
+    pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    /// The brain lease this machine holds ([pool_brain]).
+    pub(crate) brain: Mutex<Option<pool_brain::HeldBrain>>,
+    /// A pending takeover: the lapsed lease's fence and when (monotonic) the record first showed
+    /// it pending ([pool_brain::keep_once]).
+    pub(crate) brain_takeover: Mutex<Option<(u64, std::time::Instant)>>,
+    /// Per bot thread, what the last write fence decided ([pool_brain::output_allowed]).
+    pub(crate) brain_permits:
+        Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
 }
 
 impl Default for BotState {
@@ -58,6 +72,11 @@ impl Default for BotState {
             inbox_gen: tokio::sync::watch::channel(0).0,
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),
+            pool_join: tokio::sync::Mutex::new(()),
+            pool_on: std::sync::atomic::AtomicBool::new(false),
+            brain: Mutex::default(),
+            brain_takeover: Mutex::default(),
+            brain_permits: Mutex::default(),
         }
     }
 }
@@ -78,6 +97,7 @@ pub(crate) fn start(host: &Host) {
     expiry::start(host);
     models::start(host);
     routing::reconcile(host);
+    pool::start(host);
     guards::start(host);
 }
 
@@ -120,6 +140,21 @@ pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, fr
     if card.kind == ThreadKind::Bot && from.is_human() {
         guards::watch(host, &card.id, input);
     }
+}
+
+/// Hook (the MCP write fence of a bot run): the Pool's main bot replies or dispatches only while
+/// this machine holds the Pool's brain under a fence a quorum confirmed ([pool_brain]). Always
+/// allowed with the Pool off or outside a Pool.
+pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
+    pool_brain::output_allowed(host, thread)
+        .await
+        .map_err(|refusal| refusal.to_string())
+}
+
+/// Hook (right before a reply of a bot run is written, under the same fence): the brain
+/// confirmation [output_allowed] got is still good now (the machine did not pause or sleep).
+pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
+    pool_brain::output_still_valid(host, thread).map_err(|refusal| refusal.to_string())
 }
 
 /// Hook (before a start or a steer goes to the engine, so a goat_send_to_user in the start
