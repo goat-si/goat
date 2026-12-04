@@ -12,9 +12,9 @@ Rows from `docs/prd/catchup/P0.md`: line 43 (P0-03.2, GOAT 1 #3444), line 44 (P0
 | P0-03.3 | #3595 | DONE 2b40bee6a for the panic case (fix 1a9b0b290); the live orphan watchdog is DEFERRED: it depends on how core/mcp_ops.rs admits and replays a child (not this lane's file); built and reviewed on goat2_p0_run_lifecycle_orphan@a761bb7ab, root cause routed to goat2_p1_delegation_delivery |
 | P0-01.8 | #3973 | DEFERRED: the engine-side send fence (and restarting a live session whose frozen memory was withdrawn) is the providers lane's (cc-09: goat2_p0_send_gate, goat2_p0_send_gate_withdraw), per the coordinator. The actor half landed in 2b40bee6a (fix commits 202989edf, 9f316230b, f9ef5604d, 022672d26): memory turned off or a ceiling changed after gathering is not sent, and bot standing notes follow the memory switch |
 
-Landed: 2b40bee6a on goat2 (Desk A train 24, 2026-12-04), carrying both review-approved slices. Owner decisions left
-open: whether a delegated child's failed preparation should report to its parent (GOAT 2 holds its input for Retry;
-GOAT 1 fails the run). Known follow-up handled by the providers lane: the host-wide policy generation also moved on
+Landed: 2b40bee6a on goat2 (Desk A train 24, 2026-12-04), carrying both review-approved slices. Reporting a delegated child's
+failed preparation to its parent (Failed) is being added by goat2_p1_delegation_delivery (P1-01.7, a hook in
+on_prepared; GOAT 1 fails the run). Known follow-up handled by the providers lane: the host-wide policy generation also moved on
 another thread's ceiling (child launches); their slice adds a per-thread ceiling version (policy_generation_for).
 
 ## P0-03.2: a Codex turn that starts late after GOAT settled it
@@ -49,11 +49,16 @@ fails them with Retry). While the host runs, two cases leave a card `preparing` 
   (a shutdown abort still drops it) and settles it as a failed preparation with Retry, like any failed preparation.
   Test `a_panicking_preparation_settles_failed_with_retry` (red without the fix). A failed preparation keeps its
   accepted input for a person's Retry and notifies no parent; that is GOAT 2's design for every failed preparation
-  (GOAT 1 terminalizes the run instead, RunExecutionService.ts:707-731); whether a delegated child's failed
-  preparation should report to its parent is an owner decision.
-- A delegated child whose first input never reached it: `core/mcp_ops.rs` `thread.start` returns for an archived bot
-  after it created the child, recorded `ChildStarted` and registered the wait. The root fix (check the bot first)
-  is routed to goat2_p1_delegation_delivery, which owns mcp_ops.rs. A live watchdog that settles such a child (failed
+  (GOAT 1 terminalizes the run instead, RunExecutionService.ts:707-731). A report of a delegated child's failed
+  preparation to its parent is being added by goat2_p1_delegation_delivery (P1-01.7): it reports Failed
+  to the parent from on_prepared, which the panic path goes through.
+- A delegated child whose first input never reached it: `core/mcp_ops.rs` `thread_start` (18f046018 ~4531) creates the
+  child (workspace Preparing with isolation=worktree), records `ChildStarted` and registers the wait, then returns
+  `internal(..)` when the child's first `ask(.., Msg::Input)` is refused, leaving a child with no input that its
+  parent counts as running. Corrected: the archived-bot return there checks `bot_of_thread(child)`, which only matches
+  a bot's session thread (bot/registry.rs:402-410), so it never fires for a new child. The root fix (refuse before
+  creating where knowable; on a refused first input report the child to its parent as not_started and drop the
+  waiter) is goat2_p1_delegation_delivery's, which owns mcp_ops.rs. A live watchdog that settles such a child (failed
   with Retry, child.reported not_started to the parent) was built (branch goat2_p0_run_lifecycle_orphan, a761bb7ab:
   only MCP-delegated worker children that never accepted an input, after the parent's child reservation is released)
   and is DEFERRED: its review found that the settlement races an idempotent thread.start retry taking the reservation
