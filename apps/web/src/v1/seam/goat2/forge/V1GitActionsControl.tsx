@@ -266,12 +266,13 @@ export function V1GitActionsControl({
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     void port
       .getGitStatus({
         cwd: gitCwd,
         ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
         includePr: true,
-      })
+      }, controller.signal)
       .then((next) => {
         if (cancelled) return;
         setStatusEntry({ scope: currentScope, status: next, error: null });
@@ -286,6 +287,7 @@ export function V1GitActionsControl({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [
     enabled,

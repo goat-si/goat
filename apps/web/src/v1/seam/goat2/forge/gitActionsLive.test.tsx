@@ -111,7 +111,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       {...(draft ? { draftId: "goat2-new-thread" } : {})}
       gitCwd="/repo" displayMode="panel" /> </V1Boundary>));
     await flush();
-    expect(read).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", ...(draft ? {} : { threadId: "real-thread" }) }));
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", ...(draft ? {} : { threadId: "real-thread" }) }), expect.any(AbortSignal));
     if (draft) expect(read.mock.calls[0]?.[0].threadId).toBeUndefined();
     const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
     expect(button).toBeDefined();
@@ -166,6 +166,83 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(container.textContent).toContain("Version control unavailable");
     await act(async () => root.render(<V1Boundary><V1GitActionsControl gitCwd="/plain" displayMode="toolbar" /></V1Boundary>));
     expect(container.textContent).toBe("");
+  });
+
+  it("keeps a timed-out startup read pending and recovers automatically", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed", send(frame) { sent.push(frame); },
+      onFrame(cb) { frameCb = cb; return () => {}; },
+      onState(cb) { stateCb = cb; return () => {}; }, close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    client.commandTimeoutMs = 100;
+    const onStatusChange = vi.fn();
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl gitCwd="/repo" displayMode="panel" onStatusChange={onStatusChange} /></V1Boundary></HostProvider>));
+    await act(async () => { stateCb?.("open"); });
+    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") await act(async () => { frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame); });
+    expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(container.textContent).not.toContain("may still apply");
+    expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ pending: true, error: null }));
+    const requests = sent.filter((frame) => frame.type === "git_status");
+    expect(requests.length).toBeGreaterThan(1);
+    const latest = requests.at(-1)!;
+    await act(async () => { frameCb?.({ type: "command_result", reqId: latest.reqId, ok: true, value: { gitStatus: baseGitStatus() } } as HostFrame); });
+    expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: expect.objectContaining({ isRepo: true }), pending: false }));
+  });
+
+  it("cancels old scope retries and settles a non-repository read", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed", send(frame) { sent.push(frame); },
+      onFrame(cb) { frameCb = cb; return () => {}; },
+      onState(cb) { stateCb = cb; return () => {}; }, close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    client.commandTimeoutMs = 100;
+    const render = (cwd: string) => <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl gitCwd={cwd} displayMode="panel" /></V1Boundary></HostProvider>;
+    await act(async () => root.render(render("/old")));
+    await act(async () => { stateCb?.("open"); });
+    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") await act(async () => { frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await act(async () => root.render(render("/plain")));
+    const plain = sent.find((frame) => frame.type === "git_status" && frame.cwd === "/plain");
+    expect(plain).toBeDefined();
+    await act(async () => { frameCb?.({ type: "command_result", reqId: plain!.reqId, ok: true, value: { gitStatus: { ...baseGitStatus(), isRepo: false } } } as HostFrame); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(sent.filter((frame) => frame.type === "git_status" && frame.cwd === "/old")).toHaveLength(1);
+    expect(container.textContent).toContain("No Git repository");
+  });
+
+  it("reports a read error after bounded timeouts", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed", send(frame) { sent.push(frame); },
+      onFrame(cb) { frameCb = cb; return () => {}; },
+      onState(cb) { stateCb = cb; return () => {}; }, close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    client.commandTimeoutMs = 100;
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
+    await act(async () => { stateCb?.("open"); });
+    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") await act(async () => { frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(3);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not load Git status: the host did not answer.");
+    expect(container.textContent).not.toContain("may still apply");
   });
 
   it("shows an invalid host response through the real forge port", async () => {

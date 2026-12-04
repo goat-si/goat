@@ -1318,7 +1318,9 @@ export class HostClient {
       // Forks stay pending while connected; other commands report an unknown outcome after a bound.
       const timer = body.type === "fork_thread" ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
-        resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false } });
+        resolve(body.type === "git_status"
+          ? { type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "no_answer", message: "Could not load Git status: the host did not answer.", retryable: true } }
+          : { type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false } });
       }, this.commandTimeoutMs);
       this.pending.set(reqId, (r) => { if (timer !== null) clearTimeout(timer); resolve(r); });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);

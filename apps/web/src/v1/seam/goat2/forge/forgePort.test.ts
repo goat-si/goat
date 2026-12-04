@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ClientFrame,
   GitActionResult,
@@ -92,6 +92,22 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("keeps write timeouts as unknown outcomes", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness();
+      h.open();
+      h.client.commandTimeoutMs = 100;
+      const pending = h.client.gitRunAction({ cwd: "/repo", action: "commit" });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ ok: false, error: { code: "unknown_outcome", reason: "no_answer", retryable: false } });
+      expect(h.sent.filter((frame) => frame.type === "git_run_action")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
   it("tracks host_status.forge natively and resets on disconnect", () => {
     const sent: ClientFrame[] = [];
     const feed = new HostCapabilityFeed((frame) => sent.push(frame), () => "sub-forge");

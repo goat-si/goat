@@ -217,7 +217,7 @@ export interface ForgePort {
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
   getVersion(): number;
-  getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
+  getGitStatus(input: ForgeGitStatusInput, signal?: AbortSignal): Promise<GitStatusResult>;
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
@@ -429,20 +429,29 @@ export function createHostForgePort(client: HostClient): ForgePort {
         if (listeners.size === 0) stopWatching();
       };
     },
-    async getGitStatus(input) {
+    async getGitStatus(input, signal) {
       if (!enabled) throw unavailableError();
-      const key = `git_status:${input.cwd}:${input.threadId ?? ""}:${input.includePr ? "1" : "0"}`;
-      return coalesced(key, async () => {
+      // A status read is safe to repeat; never retry a Git action here. Limit retries and
+      // stop scheduling them when the requesting view changes scope or unmounts.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const result = await client.gitStatus(input);
-        if (!result.ok) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (result.ok) {
+          const status = result.value?.gitStatus;
+          if (!status) throw new Error("Invalid git_status response from host.");
+          return status;
+        }
+        if (result.error?.reason !== "no_answer" || attempt === 2) {
           throw new Error(result.error?.message ?? "Could not load Git status.");
         }
-        const status = result.value?.gitStatus;
-        if (!status) {
-          throw new Error("Invalid git_status response from host.");
-        }
-        return status;
-      });
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, 250);
+          function abort() { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); }
+          signal?.addEventListener("abort", abort, { once: true });
+        });
+      }
+      throw new Error("Could not load Git status.");
     },
     async runGitAction(input) {
       if (!enabled) throw unavailableError();
