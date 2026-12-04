@@ -25,6 +25,108 @@ use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::{Value, json};
 use support::fake::{load, write_temp};
 
+struct HeldGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    allow: bool,
+}
+
+#[async_trait::async_trait]
+impl goat2_engine_api::SendGate for HeldGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        if self.allow {
+            Ok(goat2_engine_api::SendPermit::new(()))
+        } else {
+            Err(goat2_engine_api::SendRefused)
+        }
+    }
+}
+
+#[tokio::test]
+async fn gated_turn_waits_for_permission_and_refuses_without_a_write() {
+    let recording = load("codex-0.167.0/basic.json");
+    let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&frames);
+    let h = start(&recording, RuntimeMode::ApprovalRequired, None, |o| {
+        o.tap = Some(Arc::new(move |direction, frame| {
+            if direction == goat2_engine_codex::transport::Direction::Outbound {
+                observed.lock().unwrap().push(frame.clone());
+            }
+        }));
+    })
+    .await;
+    let gate = Arc::new(HeldGate {
+        entered: Default::default(),
+        release: Default::default(),
+        allow: false,
+    });
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    {
+        let turn = h.session.start_turn_gated(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings,
+            Some(gate.clone()),
+        );
+        tokio::pin!(turn);
+        tokio::select! {
+            result = &mut turn => panic!("turn completed without acquiring gate: {result:?}"),
+            _ = gate.entered.notified() => {}
+        }
+        assert!(
+            !frames
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|f| f["method"] == "turn/start")
+        );
+        gate.release.notify_one();
+        assert_eq!(
+            turn.await,
+            TurnStartResult::Declined {
+                reason: goat2_engine_api::SEND_REFUSED_MEMORY_WITHDRAWN.into()
+            }
+        );
+    }
+    assert!(
+        !frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["method"] == "turn/start")
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn gated_turn_writes_after_permission() {
+    let recording = load("codex-0.167.0/basic.json");
+    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let gate = Arc::new(HeldGate {
+        entered: Default::default(),
+        release: Default::default(),
+        allow: true,
+    });
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    {
+        let turn = h.session.start_turn_gated(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings,
+            Some(gate.clone()),
+        );
+        tokio::pin!(turn);
+        tokio::select! {
+            result = &mut turn => panic!("turn completed without acquiring gate: {result:?}"),
+            _ = gate.entered.notified() => {}
+        }
+        gate.release.notify_one();
+        accepted(turn.await);
+    }
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
 const MODEL: &str = "gpt-6-luna";
 
 fn selection() -> ModelSelection {
