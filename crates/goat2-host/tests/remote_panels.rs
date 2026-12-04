@@ -2192,3 +2192,121 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
 
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn peer_linked_pr_read_only_discloses_authorized_thread() {
+    let mesh = Mesh::new(false).await;
+    let project_a = tempfile::tempdir().unwrap();
+    let project_b = tempfile::tempdir().unwrap();
+    for path in [project_a.path(), project_b.path()] {
+        git(path, &["init", "-q"]);
+    }
+    let mut threads: Vec<(ThreadId, goat2_contracts::ProjectId)> = Vec::new();
+    for (index, cwd) in [project_a.path(), project_b.path(), project_b.path()]
+        .into_iter()
+        .enumerate()
+    {
+        let project_id = if index == 2 {
+            threads[1].1.clone()
+        } else {
+            mesh.b
+                .host
+                .command(ClientFrame::CreateProject {
+                    req_id: format!("project-{index}"),
+                    client_request_id: format!("project-{index}"),
+                    title: goat2_contracts::ProjectText::parse(&format!("Project {index}"))
+                        .unwrap(),
+                    workspace_root: Some(
+                        goat2_contracts::ProjectText::parse(&cwd.to_string_lossy()).unwrap(),
+                    ),
+                    create_workspace_root_if_missing: None,
+                    default_model_selection: None,
+                    scripts: None,
+                })
+                .await
+                .unwrap()
+                .project_created
+                .unwrap()
+                .project
+                .id
+        };
+        let thread_id = mesh
+            .b
+            .host
+            .command(ClientFrame::StartThread {
+                req_id: format!("start-{index}"),
+                client_request_id: format!("start-{index}"),
+                kind: ThreadKind::User,
+                title: Some(format!("Thread {index}")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some(cwd.to_string_lossy().into_owned()),
+                project_id: Some(project_id.clone()),
+                workspace_strategy: None,
+                text: None,
+                mode: None,
+                attachments: None,
+                context_records: None,
+                machine: None,
+                interaction_mode: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        let summary = serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/pull/42","state":"open","title":"PR","headBranch":"head","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"2026-12-01T08:00:00Z"})).unwrap();
+        mesh.b
+            .host
+            .forge()
+            .link_thread_pr(thread_id.clone(), cwd.to_path_buf(), summary);
+        threads.push((thread_id, project_id));
+    }
+    mesh.b
+        .host
+        .command(ClientFrame::ArchiveThread {
+            req_id: "archive".into(),
+            client_request_id: "archive".into(),
+            thread_id: threads[2].0.clone(),
+            archived: true,
+        })
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let local_app = router(Arc::new(mesh.b.host.clone()));
+    let local_server = tokio::spawn(async move {
+        axum::serve(listener, local_app).await.unwrap();
+    });
+    let (mut local, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=ui-token"))
+            .await
+            .unwrap();
+    send_json(&mut local, json!({"type":"pull_request_linked_threads","reqId":"local-links","clientRequestId":"local-links","cwd":project_a.path(),"threadId":threads[0].0,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let local_reply = read_until(&mut local, |v| v["reqId"] == "local-links").await;
+    assert_eq!(
+        local_reply["value"]["pullRequestLinkedThreads"]["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{local_reply}"
+    );
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":project_a.path(),"threadId":threads[0].0,"machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let reply = read_until(&mut ws, |v| v["reqId"] == "links").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let rows = reply["value"]["pullRequestLinkedThreads"]["threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{reply}");
+    assert_eq!(rows[0]["id"], threads[0].0.as_str());
+    local_server.abort();
+    mesh.close().await;
+}

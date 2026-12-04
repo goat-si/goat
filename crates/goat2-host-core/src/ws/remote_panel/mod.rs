@@ -681,8 +681,13 @@ async fn execute_forge_panel(
             let forge = WsHost::forge(host).ok_or_else(|| {
                 command_error(Reason::NotAvailable, "forge is not available on this host")
             })?;
-            let value =
-                Box::pin(crate::forge::ws::execute_read(host, &forge, taken.request)).await?;
+            let value = Box::pin(crate::forge::ws::execute_read_scoped(
+                host,
+                &forge,
+                taken.request,
+                Some(thread_id),
+            ))
+            .await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         mut frame @ (ClientFrame::GitRunAction { .. }

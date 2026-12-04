@@ -455,12 +455,22 @@ pub async fn execute_read(
     forge: &ForgeHost,
     request: ForgeReadRequest,
 ) -> Result<CommandValue, CommandError> {
+    execute_read_scoped(host, forge, request, None).await
+}
+
+/// A peer panel read is scoped to the thread authorized by the receiving host.
+pub async fn execute_read_scoped(
+    host: &dyn WsHost,
+    forge: &ForgeHost,
+    request: ForgeReadRequest,
+    visible_thread: Option<&ThreadId>,
+) -> Result<CommandValue, CommandError> {
     match request {
         ForgeReadRequest::PrRead {
             cwd,
             thread_id,
             read,
-        } => pr_reads::execute(host, forge, cwd, thread_id, read).await,
+        } => pr_reads::execute(host, forge, cwd, thread_id, read, visible_thread).await,
         ForgeReadRequest::PullRequestList {
             cwd,
             host: requested_host,

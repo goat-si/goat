@@ -107,6 +107,7 @@ pub async fn execute(
     cwd: PathBuf,
     thread_id: Option<ThreadId>,
     read: PrRead,
+    visible_thread: Option<&ThreadId>,
 ) -> Result<CommandValue, CommandError> {
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
@@ -139,6 +140,7 @@ pub async fn execute(
             let threads = forge
                 .pull_request_linked_threads(&reference)
                 .into_iter()
+                .filter(|id| visible_thread.is_none_or(|visible| visible == id))
                 .filter_map(|id| {
                     let card = host.store().card(&id)?;
                     let project_id = card.project_id?;
