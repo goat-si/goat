@@ -2217,7 +2217,16 @@ async fn handle_merge_back_inner(
             | Command::RestoreThreadWorkspace { .. }
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
-            | Command::GitRunAction { .. }
+            | Command::GitRunAction { .. }            | Command::PullRequestRunAction { .. }
+            | Command::PullRequestUpdate { .. }
+            | Command::PullRequestComment { .. }
+            | Command::PullRequestUpdateComment { .. }
+            | Command::PullRequestSubmitReview { .. }
+            | Command::PullRequestReplyThread { .. }
+            | Command::PullRequestSetThreadResolution { .. }
+            | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestRequestReviewers { .. }
+            | Command::PullRequestSetLabels { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitInit { .. }
@@ -2267,6 +2276,16 @@ async fn handle_merge_back_inner(
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
+                    | Command::PullRequestRunAction { .. }
+                    | Command::PullRequestUpdate { .. }
+                    | Command::PullRequestComment { .. }
+                    | Command::PullRequestUpdateComment { .. }
+                    | Command::PullRequestSubmitReview { .. }
+                    | Command::PullRequestReplyThread { .. }
+                    | Command::PullRequestSetThreadResolution { .. }
+                    | Command::PullRequestSetReaction { .. }
+                    | Command::PullRequestRequestReviewers { .. }
+                    | Command::PullRequestSetLabels { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
                     | Command::GitInit { .. }
@@ -3483,6 +3502,16 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
         Command::GitRunAction { .. } => 14,
+        Command::PullRequestRunAction { .. }
+        | Command::PullRequestUpdate { .. }
+        | Command::PullRequestComment { .. }
+        | Command::PullRequestUpdateComment { .. }
+        | Command::PullRequestSubmitReview { .. }
+        | Command::PullRequestReplyThread { .. }
+        | Command::PullRequestSetThreadResolution { .. }
+        | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
         | Command::SubscribeFleetSummary { .. }
@@ -3527,6 +3556,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
+        | Command::PullRequestCapabilities { .. }
+        | Command::PullRequestReviewerCandidates { .. }
+        | Command::PullRequestLabelCandidates { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestDiff { .. }
         | Command::PullRequestDiffFileContents { .. }
@@ -3612,6 +3644,11 @@ fn execute_boxed<'a>(
         12 => Box::pin(execute_12(host, frame)),
         13 => Box::pin(execute_13(host, frame)),
         14 => Box::pin(execute_14(host, frame)),
+        15 => Box::pin(async move {
+            crate::forge::ws::pr_writes::execute_write(host, &host.inner.forge, frame)
+                .await
+                .map_err(Into::into)
+        }),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
