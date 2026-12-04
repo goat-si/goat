@@ -31,19 +31,23 @@ impl Cache {
             .find(|(key, _, _)| key == id)
             .map(|(_, _, value)| value.clone())
     }
+    fn discard(&self, id: &ThreadId) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(key, _, _)| key != id);
+    }
     fn put(&self, value: &ThreadLocation) {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|(key, expiry, _)| *key != value.thread_id && *expiry > Instant::now());
         if value.unreachable.is_some() {
             return;
         }
         let ttl = match value.outcome {
             ThreadLocationOutcome::Remote => Duration::from_secs(60),
-            ThreadLocationOutcome::NotFound if value.unreachable.is_none() => {
-                Duration::from_secs(30)
-            }
+            ThreadLocationOutcome::NotFound => Duration::from_secs(30),
             _ => return,
         };
-        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|(key, expiry, _)| *key != value.thread_id && *expiry > Instant::now());
         if entries.len() == CACHE_CAP {
             entries.pop_front();
         }
@@ -181,6 +185,9 @@ async fn locate(
         && let Some(found) = cache.get(&id)
     {
         return Ok(found);
+    }
+    if !owners.is_empty() {
+        cache.discard(&id);
     }
     for owner in &owners {
         candidates.remove(&owner.node_id);
@@ -341,6 +348,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn incomplete_remote_is_not_cached_and_complete_remote_expires_after_a_minute() {
         let cache = Cache::default();
+        cache.put(&fold(id("partial"), vec![machine("a")], vec![]));
         cache.put(&fold(id("partial"), vec![machine("a")], vec![machine("b")]));
         assert!(cache.get(&id("partial")).is_none());
         cache.put(&fold(id("complete"), vec![machine("a")], vec![]));
