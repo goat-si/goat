@@ -10395,6 +10395,7 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
                 .await
                 .unwrap();
             eventually("first stopped", || run_finishes(&t, &id).len() == 1).await;
+            eventually("held queue is not busy", || t.host.busy_threads() == 0).await;
             assert_eq!(
                 t.host.store().fold(&id).unwrap().queued_inputs.len(),
                 1,
@@ -10417,6 +10418,11 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
         "held thread must stay idle across restart"
     );
     assert_eq!(t.host.store().fold(&id).unwrap().queued_inputs.len(), 1);
+    assert_eq!(
+        t.host.busy_threads(),
+        0,
+        "held queue remains idle after restart"
+    );
     assert!(
         !t.fake
             .calls()
