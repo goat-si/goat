@@ -10,10 +10,10 @@ pub fn make_staging_private(dir: &Path) -> std::io::Result<()> {
     // macOS ACLs sit beside the mode: drop entries the new folder inherited.
     #[cfg(target_os = "macos")]
     {
-        let stripped = std::process::Command::new("/bin/chmod")
-            .arg("-N")
-            .arg(dir)
-            .status()?;
+        // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard); the wait runs outside it.
+        let mut chmod = std::process::Command::new("/bin/chmod");
+        chmod.arg("-N").arg(dir);
+        let stripped = goat2_engine_api::spawn_guard::spawn_locked(|| chmod.spawn())?.wait()?;
         if !stripped.success() {
             return Err(std::io::Error::other(
                 "chmod -N on the staging folder failed",
@@ -33,10 +33,16 @@ pub fn make_staging_private(dir: &Path) -> std::io::Result<()> {
                 ));
             }
         };
-        let acl = std::process::Command::new("icacls")
+        // std output()'s stdio, spawned under the host's spawn lock; the wait runs outside it.
+        let mut icacls = std::process::Command::new("icacls");
+        icacls
             .arg(dir)
             .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
-            .output()?;
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let acl =
+            goat2_engine_api::spawn_guard::spawn_locked(|| icacls.spawn())?.wait_with_output()?;
         if !acl.status.success() {
             return Err(std::io::Error::other(format!(
                 "icacls on the staging folder failed: {}",
