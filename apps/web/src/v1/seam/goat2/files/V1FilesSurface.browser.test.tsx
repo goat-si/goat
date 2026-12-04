@@ -148,6 +148,7 @@ class ScriptedHost implements Transport {
   failRoot = false;
   refuseWatch = false;
   threadScope = true;
+  bindingToken = "test-binding";
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
   files = new Map<string, string>();
@@ -196,7 +197,7 @@ class ScriptedHost implements Transport {
               value: {
                 workspaceFile: {
                   relativePath: frame.relativePath,
-                  ...(this.threadScope && frame.threadId ? { workspaceBindingToken: "test-binding" } : {}),
+                  ...(this.threadScope && frame.threadId ? { workspaceBindingToken: this.bindingToken } : {}),
                   contents: file,
                   byteLength: file.length,
                   truncated: false,
@@ -208,6 +209,10 @@ class ScriptedHost implements Transport {
       );
     } else if (frame.type === "workspace_write_file") {
       this.writeFrames.push(frame);
+      if (frame.workspaceBindingToken !== this.bindingToken) {
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "invalid_request", reason: "workspace_binding_invalid", message: "Workspace binding changed", retryable: false } });
+        return;
+      }
       this.writes.push({ path: frame.relativePath, contents: frame.contents });
       this.files.set(frame.relativePath, frame.contents);
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) } } });
@@ -490,8 +495,9 @@ it.each([false, true])("saves a thread file with capability %s", async (supporte
   const { userEvent } = await import("vitest/browser");
   const host = new ScriptedHost();
   host.threadScope = supported;
-  host.files.set("a.txt", "Original\n");
-  const box = mountScripted(host, { initialPath: "a.txt" });
+  const path = supported ? "supported.txt" : "unsupported.txt";
+  host.files.set(path, "Original\n");
+  const box = mountScripted(host, { initialPath: path });
   const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
   await userEvent.click(findEditor(viewer())!);
@@ -502,9 +508,43 @@ it.each([false, true])("saves a thread file with capability %s", async (supporte
     expect(host.writeFrames[0]?.workspaceBindingToken).toBe("test-binding");
     expect(host.writeFrames[0]).not.toHaveProperty("machine");
   } else {
-    await expect.poll(() => box.textContent?.includes("Save failed. Your unsaved edits are kept."), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => box.textContent?.includes("Workspace changed or was restarted."), { timeout: 10_000 }).toBe(true);
     expect(host.writeFrames).toHaveLength(0);
   }
+});
+
+it("keeps a draft after the workspace binding changes until an explicit successful discard and reload", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  host.files.set("binding-recovery.txt", "Old workspace\n");
+  const box = mountScripted(host, { initialPath: "binding-recovery.txt" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
+  host.bindingToken = "new-binding";
+  host.files.set("binding-recovery.txt", "New workspace\n");
+  await userEvent.click(findEditor(viewer())!);
+  await userEvent.keyboard("{End} draft");
+  await expect.poll(() => box.textContent?.includes("Workspace changed or was restarted."), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => deepText(viewer()).includes("draft"), { timeout: 10_000 }).toBe(true);
+  expect(host.files.get("binding-recovery.txt")).toBe("New workspace\n");
+  expect([...box.querySelectorAll("button")].some((button) => button.textContent === "Overwrite")).toBe(false);
+  const discard = () => [...box.querySelectorAll("button")].find((button) => button.textContent === "Discard edits and reload")!;
+  host.files.delete("binding-recovery.txt");
+  discard().click();
+  await expect.poll(() => box.textContent?.includes("Could not reload the current workspace."), { timeout: 10_000 }).toBe(true);
+  const { getUnsavedProjectFileQueryData } = await import("../../../components/files/projectFilesQueryState");
+  expect(getUnsavedProjectFileQueryData(GOAT2_ENVIRONMENT_ID, "/w", "binding-recovery.txt", threadRef.threadId)?.contents).toContain("draft");
+  await expect.poll(() => deepText(viewer()).includes("draft"), { timeout: 10_000 }).toBe(true);
+  expect([...box.querySelectorAll("button")].some((button) => button.textContent === "Overwrite")).toBe(false);
+  host.files.set("binding-recovery.txt", "New workspace\n");
+  discard().click();
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("New workspace");
+  expect(deepText(viewer())).not.toContain("draft");
+  await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
+  await userEvent.click(findEditor(viewer())!);
+  await userEvent.keyboard("{End} updated");
+  await expect.poll(() => host.files.get("binding-recovery.txt"), { timeout: 10_000 }).toContain("updated");
+  expect(host.writeFrames.at(-1)?.workspaceBindingToken).toBe("new-binding");
 });
 
 it("keeps typing in the viewer: an edit stays focused through autosave and every key is saved (S14 f1)", async () => {
