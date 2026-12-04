@@ -79,7 +79,8 @@ export const createBitbucketAdapter: ProviderAdapterFactory = async (runtime) =>
   const reads = prReaders(api, execute);
   return {
     kind: "bitbucket",
-    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    getCheckoutInfo: reads.checkout,
+      getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async pauseUpdates(snapshot, signal) {

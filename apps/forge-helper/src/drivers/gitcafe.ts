@@ -36,7 +36,8 @@ export const createGitCafeAdapter: ProviderAdapterFactory = async (runtime: Prov
   const reads = prReaders(provider, (effect, key, credential, signal) => { input(key, credential); return invoke(effect, credential, signal); });
   return {
     kind: "gitcafe",
-    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    getCheckoutInfo: reads.checkout,
+      getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async status(request, signal) {

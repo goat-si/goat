@@ -180,7 +180,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   }
   return {
     kind: "github",
-    getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
+    getCheckoutInfo: reads.checkout,
+      getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
     quotaState,
