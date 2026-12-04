@@ -256,6 +256,60 @@ fn ensure_mode_0600(path: &Path) -> Result<(), DeviceError> {
     Ok(())
 }
 
+/// Publish `bytes` at `path` with `mode` (unix) by writing a temp file in the same directory,
+/// syncing and closing it, then renaming it over `path`. The published inode is never truncated
+/// or written in place, so an agent that runs the shim while `device.open` refreshes it gets the
+/// old or the new file, never a half-written script and never ETXTBSY from this write. A file that
+/// already holds `bytes` with `mode` is left alone, so repeated opens do not churn the inode.
+fn publish_file_atomically(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) && has_mode(path, mode) {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("path has no parent directory"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = parent.join(format!(".{name}-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let written = (|| {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(mode);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+#[cfg(unix)]
+fn has_mode(path: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o7777 == mode)
+}
+
+#[cfg(not(unix))]
+fn has_mode(_path: &Path, _mode: u32) -> bool {
+    true
+}
+
 fn posix_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
@@ -354,16 +408,14 @@ child.on("exit", code => {{ process.exitCode = code ?? 1; }});
 "#
     );
 
-    tokio::fs::write(&launcher_path, launcher_script)
-        .await
-        .map_err(|err| {
-            DeviceError::operation_failed(
-                "prepare agent shim",
-                "command_failed",
-                format!("Could not write agent-device launcher: {err}"),
-                true,
-            )
-        })?;
+    publish_file_atomically(&launcher_path, launcher_script.as_bytes(), 0o644).map_err(|err| {
+        DeviceError::operation_failed(
+            "prepare agent shim",
+            "command_failed",
+            format!("Could not write agent-device launcher: {err}"),
+            true,
+        )
+    })?;
 
     #[cfg(windows)]
     {
@@ -372,7 +424,7 @@ child.on("exit", code => {{ process.exitCode = code ?? 1; }});
         let script = format!(
             "@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\nset \"ELECTRON_RUN_AS_NODE=1\"\r\n\"{node_str}\" \"{launcher_str}\" %*\r\n"
         );
-        tokio::fs::write(&shim_path, script).await.map_err(|err| {
+        publish_file_atomically(&shim_path, script.as_bytes(), 0o644).map_err(|err| {
             DeviceError::operation_failed(
                 "prepare agent shim",
                 "command_failed",
@@ -393,7 +445,7 @@ child.on("exit", code => {{ process.exitCode = code ?? 1; }});
             posix_single_quote(&launcher_str)
         );
         let script = format!("#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec {command} \"$@\"\n");
-        tokio::fs::write(&shim_path, script).await.map_err(|err| {
+        publish_file_atomically(&shim_path, script.as_bytes(), 0o755).map_err(|err| {
             DeviceError::operation_failed(
                 "prepare agent shim",
                 "command_failed",
@@ -401,20 +453,6 @@ child.on("exit", code => {{ process.exitCode = code ?? 1; }});
                 true,
             )
         })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755)).map_err(
-                |err| {
-                    DeviceError::operation_failed(
-                        "prepare agent shim",
-                        "command_failed",
-                        format!("Could not chmod agent-device shim: {err}"),
-                        false,
-                    )
-                },
-            )?;
-        }
         Ok(shim_path)
     }
 }
