@@ -67,7 +67,8 @@ import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
 import { loadNativeAgentDetail } from "../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../agents/model.ts";
-import { INITIAL_COMPUTER_USE_STATE, newId, type HostClient } from "../host/client.ts";
+import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
+import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
 import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
@@ -1050,7 +1051,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
-  const uncertainStop = useRef<{ body: string; key: string } | null>(null);
   // Every thread command of this view names the card's machine: a bare id resolves to a local thread with the same
   // id first (HostClient), and with the machine an older host refuses instead of acting here.
   const threadMachine = card?.machine ? { machine: card.machine } : {};
@@ -1058,11 +1058,9 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     setError(null);
     // A write forwarded to a remote thread's machine whose outcome is unknown is retried with the same request key, so
     // the owner's dedupe answers it instead of applying it twice (remote_dispatch ui_thread_control).
-    const fingerprint = clientRequestId === undefined && card?.machine && REMOTE_FORWARDED_WRITES.has(body.type) ? JSON.stringify(body) : null;
-    const key = clientRequestId ?? (fingerprint ? (uncertainStop.current?.body === fingerprint ? uncertainStop.current.key : newId()) : undefined);
-    if (fingerprint && key) uncertainStop.current = { body: fingerprint, key };
-    const r = await client.command(body, key);
-    if (fingerprint && key) uncertainStop.current = !r.ok && r.error?.code === "unknown_outcome" ? { body: fingerprint, key } : null;
+    const r = clientRequestId === undefined && card?.machine && REMOTE_FORWARDED_WRITES.has(body.type)
+      ? await commandKeepingUncertainKey(client, body)
+      : await client.command(body, clientRequestId);
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
@@ -1601,7 +1599,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (!card || stoppingBackgroundWork || running || fenced) return;
     setStoppingBackgroundWork(true);
     try {
-      const targets = deriveStopAgentsTargetsForChildren(card.id, effectiveCards);
+      const targets = deriveStopAgentsTargetsForChildren(card.id, effectiveCards, card.machine);
       if (targets.length > 0) {
         await run({
           type: "stop_agents",
