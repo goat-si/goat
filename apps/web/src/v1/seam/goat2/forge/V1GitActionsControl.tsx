@@ -867,13 +867,7 @@ function LocalGitActionsControl({
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-medium">Description (optional)</p>
-                  <Textarea
-                    aria-label="Pull request description"
-                    value={prBody}
-                    onChange={(event) => setPrBody(event.target.value)}
-                    placeholder="Summarize your changes"
-                    size="sm"
-                  />
+                  <Textarea aria-label="Pull request description" value={prBody} onChange={(event) => setPrBody(event.target.value)} placeholder="Summarize your changes" size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox
