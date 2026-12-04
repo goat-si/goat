@@ -22,7 +22,12 @@ test("socket mutation transport never replays a redirected write", async () => {
   await mkdir(scratch, { recursive: true });
   const socket = path.join(scratch, `github-write-redirect-${process.pid}.sock`);
   let calls = 0;
-  const server = createServer((_req, res) => { calls++; res.writeHead(307, { location: "/redirect-target" }); res.end(); });
+  const server = createServer((req, res) => {
+    calls++;
+    if (req.url === "/safe") res.writeHead(302, { location: "/ok" });
+    else if (req.url !== "/ok") res.writeHead(307, { location: "/redirect-target" });
+    res.end("ok");
+  });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
   const host = SourceControlHost.of({ process: { run: () => Effect.succeed({ stdout: socket } as any) } } as any);
   const scope = Scope.makeUnsafe();
@@ -31,6 +36,10 @@ test("socket mutation transport never replays a redirected write", async () => {
       Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, makeHttpClient()),
     )))));
     const client = Context.get(await Effect.runPromise(built), HttpClient.HttpClient);
+    const read = await Effect.runPromise(client.execute(HttpClientRequest.get("https://api.github.com/safe")));
+    assert.equal(await Effect.runPromise(read.text), "ok");
+    assert.equal(calls, 2);
+    calls = 0;
     const request = HttpClientRequest.post("https://api.github.com/start").pipe(HttpClientRequest.bodyText("payload"));
     const result = await Effect.runPromise(Effect.result(client.execute(request).pipe(Effect.provideService(HostRequestContext, { noWriteReplay: true }))));
     assert.equal(result._tag, "Failure");
