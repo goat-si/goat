@@ -36,11 +36,14 @@ would keep sending memory after the person turned it off. That rule is replaced 
   carried through `Msg::Started`). `Actor::session_memory_withdrawn` is `memory_send_allowed` on that policy.
 - Before a turn is dispatched (`on_permit`), a withdrawn session is stopped like a bot rotation and a fresh session
   starts, resuming the same conversation, with memory built afresh under the current policy (none when memory is off).
-- A persisted frozen block is reused for a resumed session only when it was built under the current policy: it records
-  the durable withdrawal epoch (`<data_dir>/memory_withdrawal_epoch`, moved by every turn-off) and the effective
-  ceiling (`FrozenL1Context::policy`); `load_resumed_session_memory_state` rejects any other (and older sidecars
-  without it). This also holds when no session was live at the change (idle stop, crash, host restart, a failed
-  replacement start).
+- A persisted frozen block is reused for a resumed session only when it was built under the current policy
+  (`FrozenL1Context::policy`: the turn-off stamp, the thread's ceiling stamp, the effective ceiling);
+  `load_resumed_session_memory_state` rejects any other (and older sidecars without it). The stamps are random and
+  durable (`<data_dir>/memory_policy_stamps.json`): a turn-off replaces the global one, a thread's ceiling change
+  that thread's one (so Read -> None -> Read and a late write by the old session never revive a block). Fail closed:
+  a revocation removes the old record before anything else, a missing or unreadable record reads as fresh stamps,
+  and when the old record cannot be removed the memory-off or ceiling change is refused. This holds when no session
+  was live at the change (idle stop, crash, host restart, a failed replacement start).
 - In the send window (`begin_run`, after `run.started`): the actor checks the turn's memory, then the session's (a
   change between the two is seen by the second), and for supporting engines passes a gate over every policy still in
   play (the turn's if its memory is still in, the session's always). A withdrawn session never takes the turn: the run ends unsent

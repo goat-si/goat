@@ -66,8 +66,12 @@ pub struct FrozenL1Context {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrozenL1Policy {
-    /// [MemoryService::withdrawal_epoch] when the block was built.
+    /// The turn-off stamp when the block was built ([MemoryService::frozen_policy_stamps]).
     pub withdrawal_epoch: u64,
+    /// The thread's ceiling stamp when the block was built (0 for a block built without a
+    /// thread, which a thread whose ceiling changed never matches).
+    #[serde(default)]
+    pub thread_epoch: u64,
     /// The thread's effective memory ceiling when the block was built.
     pub ceiling: MemoryAccessCeiling,
 }
@@ -103,6 +107,8 @@ pub struct SessionMemoryOptions {
     /// Bidirectional shared-memory isolation resolved from the owning `BotProfile`.
     pub exclude_shared_memory: bool,
     pub incognito: bool,
+    /// The thread the block is for (P0-01.8: its ceiling stamp goes into [FrozenL1Policy]).
+    pub thread_id: Option<ThreadId>,
 }
 
 impl SessionMemoryOptions {
@@ -118,6 +124,7 @@ impl SessionMemoryOptions {
             bot_id: None,
             exclude_shared_memory: false,
             incognito: false,
+            thread_id: None,
         }
     }
 }
@@ -247,7 +254,7 @@ pub async fn build_frozen_session_l1(
         return None;
     }
     // Read before the block is built: a turn-off during the build leaves it on the older epoch.
-    let withdrawal_epoch = service.withdrawal_epoch();
+    let (withdrawal_epoch, thread_epoch) = service.frozen_policy_stamps(opts.thread_id.as_ref());
     let effective = opts.ceiling.resolve(opts.memory_enabled, &opts.thread_kind);
     if effective == MemoryAccessCeiling::None {
         return None;
@@ -270,6 +277,7 @@ pub async fn build_frozen_session_l1(
         Ok(Ok(ctx)) => ctx.map(|mut ctx| {
             ctx.policy = Some(FrozenL1Policy {
                 withdrawal_epoch,
+                thread_epoch,
                 ceiling: effective,
             });
             ctx
@@ -299,8 +307,10 @@ pub async fn load_resumed_session_memory_state(
     let root = service.memory_root().to_path_buf();
     let tid = thread_id.clone();
     let expected_ref = resume_ref.clone();
+    let (withdrawal_epoch, thread_epoch) = service.frozen_policy_stamps(Some(thread_id));
     let expected_policy = FrozenL1Policy {
-        withdrawal_epoch: service.withdrawal_epoch(),
+        withdrawal_epoch,
+        thread_epoch,
         ceiling: expected_ceiling,
     };
     tokio::task::spawn_blocking(move || {
