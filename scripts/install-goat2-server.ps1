@@ -17,7 +17,7 @@ function Fail([string]$message) { throw "goat2 install: $message" }
 # Every piece a Windows server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host.exe finds
 # each one beside itself, so the whole archive folder becomes the version folder.
-$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/')
+$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/')
 function Test-ServerPiece([string]$dir, [string]$piece) {
   $path = Join-Path $dir ($piece.TrimEnd('/').Replace('/', '\'))
   if ($piece.EndsWith('/')) { return Test-Path -LiteralPath $path -PathType Container }

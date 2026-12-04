@@ -9,7 +9,7 @@ archive= binary= sha= join=; base=${GOAT2_RELEASE_BASE_URL:-}; version=latest
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host finds
 # each one beside itself, so the whole archive folder becomes the version folder: the helpers run SDK engines (engine),
 # PR list/detail/watch (forge) and browser tabs (browser) on the bundled Node; hc keeps terminals.
-linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
+linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
 while [ "$#" -gt 0 ]; do

@@ -42,7 +42,15 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
         .iter()
         .map(|name| format!("{name}{exe}"))
         .collect();
-    entries.extend(["LICENSE", "NOTICE", "runtime-manifest.json"].map(str::to_owned));
+    entries.extend(
+        [
+            "LICENSE",
+            "NOTICE",
+            "runtime-manifest.json",
+            "release-public-key.pem",
+        ]
+        .map(str::to_owned),
+    );
     entries.push(
         if windows {
             "node/node.exe"
