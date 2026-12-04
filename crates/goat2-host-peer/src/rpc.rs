@@ -613,13 +613,8 @@ mod tests {
         }
         // Still closed: fork is not forwarded by this surface (delete and archive are, under
         // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1).
-        for kind in ["fork_thread"] {
-            let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
-            assert!(
-                serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-                "{kind}"
-            );
-        }
+        let fork = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(fork).is_err());
     }
 
     #[test]
