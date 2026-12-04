@@ -613,6 +613,7 @@ impl ScopedForgeBackend for HelperBackend {
                 json!({"cwd":cwd, "credential":credential}),
             ),
             ForgeOperation::PullRequestList
+            | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
             | ForgeOperation::PullRequestDiff
             | ForgeOperation::PullRequestDiffFileContents => {
@@ -651,6 +652,7 @@ impl ScopedForgeBackend for HelperBackend {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
                     ForgeOperation::PullRequestList
+                    | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
                     | ForgeOperation::PullRequestDiff
                     | ForgeOperation::PullRequestDiffFileContents => Err(ForgeError::Transport),

@@ -3,6 +3,21 @@ use super::*;
 use crate::forge::PrReadParams;
 
 impl ForgeHost {
+    pub(super) async fn pull_request_checkout_info(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+    ) -> Result<crate::forge::checkout_info::CheckoutInfo, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::CheckoutInfo)
+            .await?
+        {
+            ForgeRead::CheckoutInfo(info) => Ok(info),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected checkout info response".into(),
+            )),
+        }
+    }
     async fn pr_read(
         &self,
         cwd: PathBuf,
