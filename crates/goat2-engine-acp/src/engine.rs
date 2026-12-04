@@ -549,8 +549,7 @@ struct State {
 
 struct HeldWake {
     key: String,
-    frames: Vec<Value>,
-    bytes: usize,
+    buffer: crate::wake::WakeBuffer,
     offered: bool,
 }
 
@@ -1214,85 +1213,72 @@ impl Shared {
                     .filter(|child_session| !child_session.eq_ignore_ascii_case(own))
             });
         // v1 adapter.ts:3880-3899: the wake belongs to a new provider turn.
-        let continuation = self
-            .state
-            .lock()
-            .expect("state")
-            .turn
-            .as_ref()
-            .is_some_and(|turn| turn.continuation);
+        let (continuation, held, idle, quarantined, finish) = {
+            let state = self.state.lock().expect("state");
+            let finish = match state.turn.as_ref() {
+                Some(_) if state.wake.as_ref().is_some_and(|wake| wake.offered) => None,
+                Some(turn) if turn.prompt_settled.is_some() => Some((
+                    turn.turn_id.clone(),
+                    turn.prompt_seq,
+                    (!deferred_work(&state, turn))
+                        .then(|| turn.prompt_settled.clone())
+                        .flatten(),
+                )),
+                _ => None,
+            };
+            (
+                state.turn.as_ref().is_some_and(|turn| turn.continuation),
+                state.wake.is_some(),
+                state.turn.is_none(),
+                state.stopped_wake_quarantine,
+                finish,
+            )
+        };
         let is_wake = self.flavor.is_wake_notification(params);
-        let held = self.state.lock().expect("state").wake.is_some();
-        if !replay && is_wake && self.state.lock().expect("state").stopped_wake_quarantine {
+        if !replay && is_wake && quarantined {
             return false;
         }
         if !replay
             && !continuation
             && child.is_none()
-            && (is_wake || held && self.state.lock().expect("state").turn.is_none())
+            && (is_wake || held && idle)
             && session.as_deref() == self.session_id.get().map(String::as_str)
         {
-            let finish = {
-                let state = self.state.lock().expect("state");
-                match state.turn.as_ref() {
-                    Some(_) if held => None,
-                    Some(turn) if turn.prompt_settled.is_some() => Some((
-                        turn.turn_id.clone(),
-                        turn.prompt_seq,
-                        (!deferred_work(&state, turn))
-                            .then(|| turn.prompt_settled.clone())
-                            .flatten(),
-                    )),
-                    _ => None,
-                }
-            };
-            if let Some((turn_id, seq, result)) = finish {
-                if let Some(result) = result {
-                    self.finalize(&turn_id, seq, result);
-                } else {
-                    return false;
-                }
+            if let Some((turn_id, seq, Some(result))) = finish {
+                self.finalize(&turn_id, seq, result);
             }
             let mut state = self.state.lock().expect("state");
-            if state.turn.is_none() || held && is_wake {
+            let background_running = state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.prompt_settled.is_some() && deferred_work(&state, turn));
+            if state.turn.is_none() || held && is_wake || background_running {
+                let (evidence, result) = crate::wake::evidence(params, self.flavor.as_ref());
+                if !evidence || !crate::wake::should_buffer(params, background_running) {
+                    return false;
+                }
                 if state.wake.is_none() {
                     let key = format!("wake:{}", uuid::Uuid::new_v4());
                     state.wake = Some(HeldWake {
                         key,
-                        frames: Vec::new(),
-                        bytes: 0,
+                        buffer: Default::default(),
                         offered: false,
                     });
                 }
                 let wake = state.wake.as_mut().expect("wake");
-                let kind = update
-                    .get("sessionUpdate")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let content = user_message_text(update.get("content"));
-                let text = content.as_deref().unwrap_or("").trim();
-                let chatter = text.starts_with("<monitor-event ")
-                    || text.starts_with("Monitor ") && text.contains(" ended");
-                let result = kind == "agent_message_chunk" && !text.is_empty() && !chatter
-                    || matches!(kind, "tool_call" | "tool_call_update")
-                        && matches!(
-                            update.get("status").and_then(Value::as_str),
-                            Some("completed" | "failed")
-                        );
-                let size = params.to_string().len();
-                if !chatter && wake.frames.len() < 128 && size <= 4 * 1024 * 1024 - wake.bytes {
-                    wake.bytes += size;
-                    wake.frames.push(params.clone());
-                    if result && !wake.offered {
-                        wake.offered = true;
-                        emit(
-                            self,
-                            EngineEvent::ContinuationRequested {
-                                key: wake.key.clone(),
-                                text: "The agent continued after background work finished.".into(),
-                            },
-                        );
-                    }
+                if wake.buffer.append(params.clone(), result)
+                    && result
+                    && !background_running
+                    && !wake.offered
+                {
+                    wake.offered = true;
+                    emit(
+                        self,
+                        EngineEvent::ContinuationRequested {
+                            key: wake.key.clone(),
+                            text: "The agent continued after background work finished.".into(),
+                        },
+                    );
                 }
                 return false;
             }
@@ -3974,7 +3960,7 @@ impl EngineSession for AcpSession {
                 },
             );
         }
-        for frame in wake.frames {
+        for frame in wake.buffer.into_frames() {
             shared.on_session_update_inner(&frame, true);
         }
         shared.rearm_deferred_finalize();
