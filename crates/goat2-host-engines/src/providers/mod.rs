@@ -966,9 +966,16 @@ impl Providers {
                             // First, so an ACP waiting_row lands as its sign-in is published.
                             let skills = host.host_skills(&i.driver, None).await;
                             let (probe, usage_update) = probe(factory, &target, options).await;
-                            // The model route the probe read, checked now (2 s at most).
-                            self.note_route(&id, factory.model_route(&target).as_deref())
-                                .await;
+                            // The model route the probe read: recorded now, checked in the
+                            // background (2 s at most), so it never holds the probe result back.
+                            if self.set_route(&id, factory.model_route(&target).as_deref()) {
+                                let checker = host.clone_host();
+                                let instance = id.clone();
+                                let task = tokio::spawn(async move {
+                                    checker.providers().check_route(&instance).await;
+                                });
+                                host.track(&task);
+                            }
                             (probe, usage_update, Some(target), skills)
                         }
                         Err(why) => (
@@ -2632,16 +2639,27 @@ impl Providers {
         valid_instance_id(&instance.instance_id) && self.factory_of(instance).is_some()
     }
 
-    /// Record the model route `instance`'s driver named after its probe and check it at once.
-    pub async fn note_route(&self, instance: &str, route: Option<&str>) {
-        let target = {
+    /// Record the model route `instance`'s driver named after its probe. True when it names an
+    /// endpoint to check ([Providers::check_route]).
+    pub fn set_route(&self, instance: &str, route: Option<&str>) -> bool {
+        let checkable = {
             let mut table = self.routes.lock().expect("routes");
             table.set(instance, route, &crate::util::now_rfc3339());
-            table
-                .targets()
-                .into_iter()
-                .find(|(id, _, _)| id == instance)
+            table.targets().iter().any(|(id, _, _)| id == instance)
         };
+        self.publish_routes();
+        checkable
+    }
+
+    /// Check `instance`'s route now (2 s at most).
+    pub async fn check_route(&self, instance: &str) {
+        let target = self
+            .routes
+            .lock()
+            .expect("routes")
+            .targets()
+            .into_iter()
+            .find(|(id, _, _)| id == instance);
         if let Some((_, host, port)) = target {
             let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
             self.routes.lock().expect("routes").record(
