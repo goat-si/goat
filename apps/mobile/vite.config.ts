@@ -6,6 +6,9 @@ import "vite-plus/test/config";
 const reactTests = [
   "src/features/threads/DraftThreadHeader.test.tsx",
   "src/features/threads/ThreadGitControls.draft.test.tsx",
+  "src/features/threads/ThreadGitControls.terminalClose.test.tsx",
+  "src/features/terminal/TerminalHeader.close.test.tsx",
+  "src/features/threads/useSideChatHeader.test.tsx",
   "src/features/workspace/LibraryTabScreen.test.tsx",
   "src/features/review/useReviewDiffData.test.tsx",
   "src/components/ui/ListToggleRow.test.tsx",
@@ -258,6 +261,7 @@ const devCompiledSources = [
   "/features/goat-bot/MobileBotRowMenu.tsx",
   "/features/goat-bot/MobileBotRosterPanel.tsx",
   "/features/threads/useThreadHistoryControls.ts",
+  "/features/terminal/TerminalHeader.tsx",
 ];
 const require = NodeModule.createRequire(import.meta.url);
 const babel: {

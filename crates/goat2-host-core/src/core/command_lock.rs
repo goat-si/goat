@@ -59,6 +59,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
     match frame {
         crate::api::Command::GetMachineNewThreadOptions { .. } => "GetMachineNewThreadOptions",
         crate::api::Command::OpenMachine { .. } => "OpenMachine",
+        crate::api::Command::LocateThread { .. } => "LocateThread",
         crate::api::Command::SetMachineInterest { .. } => "SetMachineInterest",
         crate::api::Command::SubscribeFleet { .. } => "SubscribeFleet",
         crate::api::Command::SubscribeFleetSummary { .. } => "SubscribeFleetSummary",
@@ -99,6 +100,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::CreateSecret { .. } => "CreateSecret",
         crate::api::Command::RotateSecret { .. } => "RotateSecret",
         crate::api::Command::RevokeSecret { .. } => "RevokeSecret",
+        crate::api::Command::SlackChannel { .. } => "SlackChannel",
         crate::api::Command::UpdateBot { .. } => "UpdateBot",
         crate::api::Command::ArchiveBot { .. } => "ArchiveBot",
         crate::api::Command::RestoreBot { .. } => "RestoreBot",
@@ -142,6 +144,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::GitCreateBranch { .. } => "GitCreateBranch",
         crate::api::Command::GitCheckoutBranch { .. } => "GitCheckoutBranch",
         crate::api::Command::GitInit { .. } => "GitInit",
+        crate::api::Command::PublishRepository { .. } => "PublishRepository",
         crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",

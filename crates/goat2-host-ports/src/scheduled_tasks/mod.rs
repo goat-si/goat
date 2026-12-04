@@ -10,6 +10,7 @@
 
 pub mod store;
 pub mod time;
+pub mod timing;
 
 use std::sync::Arc;
 
@@ -17,8 +18,12 @@ use goat2_contracts::{ModelSelection, RuntimeMode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use store::ScheduleStore;
+pub use store::{RunSettlement, ScheduleStore};
 pub use time::{compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
+pub use timing::{
+    STAGGER_WINDOW_MS, StoredActiveHours, StoredTiming, compute_next_run_for,
+    defer_into_active_hours, stagger_offset_ms,
+};
 
 /// SQLite filename inside `<dataDir>`.
 pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
@@ -325,6 +330,10 @@ pub struct LastRunRecord {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification_suppressed: Option<bool>,
+    /// The run ended with a silent marker (`[SILENT]` / `nothing_to_do`): a normal, quiet
+    /// completion with nothing to report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nothing_to_do: Option<bool>,
 }
 
 /// Full persisted scheduled task record.
@@ -352,6 +361,8 @@ pub struct TaskRecord {
     pub creator_model_selection: Option<ModelSelection>,
     pub creator_runtime_mode: Option<RuntimeMode>,
     pub creator_cwd: Option<String>,
+    /// Stagger opt-out and `activeHours` window for automatic firings.
+    pub timing: StoredTiming,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -368,6 +379,7 @@ impl std::fmt::Debug for TaskRecord {
             .field("schedule", &self.schedule)
             .field("notification_policy", &self.notification_policy)
             .field("next_run_at_ms", &self.next_run_at_ms)
+            .field("timing", &self.timing)
             .field("last_run_status", &self.last_run_status)
             .field("run_count", &self.run_count)
             .field(
@@ -432,6 +444,7 @@ impl TaskRecord {
             webhook_url_unavailable_reason,
             webhook_signature,
             webhook_signature_secret_ref: secret_ref,
+            timing: (self.timing != StoredTiming::default()).then(|| self.timing.clone()),
         }
     }
 }
@@ -463,6 +476,9 @@ pub struct TaskView {
     /// `"none"` | `"set"` for webhook tasks; `None` for non-webhook tasks (GOAT 1 parity).
     pub webhook_signature: Option<String>,
     pub webhook_signature_secret_ref: Option<String>,
+    /// Stagger opt-out and `activeHours`, present only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<StoredTiming>,
 }
 
 /// Immediate outcome returned by `ScheduledTaskService::run_now`.

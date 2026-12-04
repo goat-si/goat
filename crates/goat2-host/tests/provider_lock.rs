@@ -141,6 +141,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     })
     .await
     .unwrap();
@@ -225,6 +226,7 @@ async fn an_empty_thread_does_not_move_to_a_turned_off_instance() {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     })
     .await
     .unwrap();
@@ -326,6 +328,7 @@ async fn two_drivers(
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     })
     .await
     .unwrap();

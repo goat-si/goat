@@ -10,7 +10,7 @@ Rows are listed in the order the lane works them (rows outside the bot coordinat
 | R2 | `docs/prd/catchup/P0.md:29` P0-02.1, GOAT 1 #3585 | N/A | see R2 |
 | R3 | `docs/prd/catchup/P0.md:30` P0-02.2, GOAT 1 #3633 | FIXED on mobile, LANDED goat2 `13ba2b11709`; web N/A | see R3 |
 | R4 | `docs/backlog/P1.md:116` composer banners: goal, interrupt, start hold | TS part FIXED, LANDED goat2 `6d0c6dd1f85`; goal feed, start hold and Stop hold state need host + contract work | see R4 |
-| R5 | `docs/prd/catchup/P1.md:61` P1-04.3 desktop updater UX | FIXED (4 items), lands after `goat2_update_auto` | see R5 |
+| R5 | `docs/prd/catchup/P1.md:61` P1-04.3 desktop updater UX | FIXED (4 items), LANDED goat2 `b04e0e5d841` | see R5 |
 | R6 | `docs/prd/catchup/P1.md:62` P1-04.4 item 4 | Already on GOAT 2 / N/A | see R6 |
 
 ## R1 · chat markdown `data-alert="constructor"` crash (P0-03.1)
@@ -104,7 +104,7 @@ Split by what GOAT 2 can show today.
 
 ## R5 · desktop updater UX (P1-04.3)
 
-FIXED (stacked on `goat2_update_auto` @ `aee0f18ef9e` with the coordinator's OK; lands after it). GOAT 1 never shipped
+FIXED, LANDED goat2 `b04e0e5d841` (built stacked on `goat2_update_auto` @ `aee0f18ef9e` with the coordinator's OK, rebased onto goat2 after it landed as `e35f2c94d`). GOAT 1 never shipped
 this UX (PRs #3989, #3991, #3992 and #3993 were closed unmerged), so each item was proven missing on GOAT 2 first:
 
 1. Manual check feedback (#3989): the app menu's "Check for Updates…" ran a check and threw the result away
@@ -130,8 +130,11 @@ this UX (PRs #3989, #3991, #3992 and #3993 were closed unmerged), so each item w
    `.github/workflows/goat2-release.yml`), also after a failed download. Tests `DesktopUpdates.test.ts` (4 new),
    `desktopUpdates.test.ts` (3 new), `AboutSettingsScreen.test.tsx` manual download.
 
-Every test above was red before its fix. Gates on the stacked tip: apps/desktop and apps/web typecheck,
-`pnpm check:ratchets`, desktop suite 817 tests (812 pass, 0 fail).
+Every test above was red before its fix. Gates on the rebased branch: `pnpm -r typecheck`, `pnpm check:ratchets`,
+desktop suite 817 tests (812 pass, 0 fail, 5 skipped), full apps/web unit suite 3,500 of 3,504 tests with 4 failures in
+`ShortcutsSettingsScreen.test.tsx` and `checkpointRollback.guards.test.tsx` at load average ~12 on 4 cores; neither file
+is touched, both pass 17/17 alone. Light check: terra round 1 found one P1 (the workspace confirmation sat outside the
+screen's error boundary), fixed red-first with `ConfirmUpdateWorkspace.app.test.tsx`; round 2 APPROVE.
 
 ## R6 · mobile tail, anchoring, Pen batching, Swift self-capture (P1-04.4 item 4)
 

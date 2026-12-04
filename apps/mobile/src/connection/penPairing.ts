@@ -21,6 +21,23 @@ const REFUSED_INVITE = "the machine refused this invite: it was used, expired or
 // "declined" (the person said no), "expired" (invite or pairing timed out, or a newer QR replaced it), "full" (8 phones).
 const KNOWN_REFUSALS: ReadonlySet<string> = new Set(["mismatch", "declined", "expired", "full"]);
 const REFUSED_PAIRING = "the machine refused this pairing";
+/** v1 pairingFlow's reason for a pairing dial that reached nobody. */
+const UNREACHABLE = "could not reach the server for pairing";
+// A QR that names no relay (pairing QR v2, CONTRACT v1.7) was dialled on its addresses alone, so "unreachable" says
+// which network to check (GOAT 1 apps/mobile/src/features/connection/pairingDiagnosticsCopy.ts:20-22 @ 916b5ccc1b2).
+const UNREACHABLE_TAILNET =
+  "Can't reach the machine over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the machine. If it is on, check the machine is awake.";
+const UNREACHABLE_NETWORK =
+  "Can't reach this machine. Check the phone is on the same network as the machine, or turn on Tailscale on both and pair again.";
+/** 100.64.0.0/10 or fd7a:115c:a1e0::/48 (canonical ip:port, as decodePairQr writes it). */
+const isTailnetAddress = (address: string) => {
+  if (address.startsWith("[fd7a:115c:a1e0:")) return true;
+  const second = /^100\.(\d{1,3})\./.exec(address)?.[1];
+  return second !== undefined && Number(second) >= 64 && Number(second) <= 127;
+};
+export function relaylessUnreachableReason(direct: readonly string[]): string {
+  return direct.length > 0 && direct.every(isTailnetAddress) ? UNREACHABLE_TAILNET : UNREACHABLE_NETWORK;
+}
 
 /** A pairing, recovery or identity completion is already running on this storage; retry after it ends. */
 export class PenPairingBusyError extends Error {
@@ -125,7 +142,7 @@ function createPairingKeys(storage: SecureItems, phoneKeys: SecureItems, machine
   return { store, ids: () => items.ids(), sweep: (candidates) => write(() => sweep(candidates)) };
 }
 
-export interface PenIdentityTarget { nodeId: string; noisePub: string; relays: readonly string[]; phoneKeyRef: string }
+export interface PenIdentityTarget { nodeId: string; noisePub: string; relays: readonly string[]; direct?: readonly string[]; phoneKeyRef: string }
 export interface PenMachineIdentity { environmentId: string; label: string; phoneId: string }
 
 export interface PenPairingOptions {
@@ -151,7 +168,9 @@ export interface PenPairingOptions {
 
 /** The native pairing bridge supplies the handshake hash; the v1 flow owns all transitions. */
 export function createPenPairing(options: PenPairingOptions) {
-  const filter = async (relays: readonly string[]) => allowedPenRelays(await (options.relays ?? loadPenRelays)(), relays);
+  const filter = async (relays: readonly string[], direct?: readonly string[]) =>
+    allowedPenRelays(await (options.relays ?? loadPenRelays)(), relays, direct);
+  const directOf = (direct?: readonly string[]) => (direct !== undefined && direct.length > 0 ? { direct: [...direct] } : {});
   const machines = createPenMachines(options.storage, options.register, filter);
   let keys = pairingStores.get(options.storage);
   if (!keys) {
@@ -163,10 +182,14 @@ export function createPenPairing(options: PenPairingOptions) {
   let identity: Identity | undefined;
   let probedKey: Uint8Array | undefined;
   let refusedAtDial = false;
+  let unreachableReason: string | undefined;
   let closing: Promise<void> = Promise.resolve();
   let closeFailed = false;
-  const explain = (view: PairingView): PairingView =>
-    view.tag === "not-paired" && refusedAtDial ? { tag: "not-paired", reason: REFUSED_INVITE } : view;
+  const explain = (view: PairingView): PairingView => {
+    if (view.tag !== "not-paired") return view;
+    if (refusedAtDial) return { tag: "not-paired", reason: REFUSED_INVITE };
+    return view.reason === UNREACHABLE && unreachableReason !== undefined ? { tag: "not-paired", reason: unreachableReason } : view;
+  };
   const deps: PairingDeps = {
     store: pairingStore, random: options.random, clock: options.clock, device: pairingDevice(options.device),
     show: (view) => { if (view.tag !== "paired") options.show(explain(view)); },
@@ -176,6 +199,7 @@ export function createPenPairing(options: PenPairingOptions) {
       try {
         opened = await options.native.pair({
           nodeId: qr.nodeId, noisePub: toBase64Url(qr.serverNoisePub), relays: [...qr.relays],
+          ...directOf(qr.direct),
           noiseKey: toBase64Url(key.privateKey), inviteSecret: toBase64Url(qr.secret),
           service: "goat2", timeoutMs: 120000, requestId: options.requestId(),
         });
@@ -220,7 +244,8 @@ export function createPenPairing(options: PenPairingOptions) {
       let socket: string;
       try {
         socket = await options.native.openSocket({ nodeId: server.nodeId, noisePub: server.noisePub,
-          relays: await filter(server.relays), noiseKey: toBase64Url(key.privateKey), service: "goat2",
+          relays: await filter(server.relays, server.direct), ...directOf(server.direct),
+          noiseKey: toBase64Url(key.privateKey), service: "goat2",
           path: "/ws", timeoutMs: 30000, requestId: options.requestId(), purpose: "pairing" });
       } catch (error) {
         if (refusedByNode(error)) return { issued: false };
@@ -237,7 +262,7 @@ export function createPenPairing(options: PenPairingOptions) {
     if (!current) throw new Error("paired Pen key is unavailable");
     // The pairing store already holds the key under this item: load() just read it from there.
     const phoneKeyRef = keyRef(current.key.publicKey);
-    const relays = await filter(current.server.relays);
+    const relays = await filter(current.server.relays, current.server.direct);
     const existing = await machines.load(nodeId);
     const retained = existing?.phoneKeyRef === phoneKeyRef ? existing : undefined;
     await machines.put({ ...retained, ...current.server, relays, phoneKeyRef, pairedAt: retained?.pairedAt ?? options.clock.now(),
@@ -257,7 +282,7 @@ export function createPenPairing(options: PenPairingOptions) {
     // from the host's phone_hello afterwards, outside the pairing's busy flag (the write queues serialize it).
     options.show(view);
     const issued = probedKey;
-    identifying = identify({ nodeId, noisePub: current.server.noisePub, relays, phoneKeyRef }, issued);
+    identifying = identify({ nodeId, noisePub: current.server.noisePub, relays, ...directOf(current.server.direct), phoneKeyRef }, issued);
     return view;
   };
   type IdentityOutcome = "completed" | "pending" | "refused";
@@ -325,6 +350,7 @@ export function createPenPairing(options: PenPairingOptions) {
         identity = undefined;
         probedKey = undefined;
         refusedAtDial = false;
+        unreachableReason = qr.relays.length === 0 ? relaylessUnreachableReason(qr.direct) : undefined;
         closeFailed = false;
         closing = Promise.resolve();
         const view = await runPairing(deps, qr);
@@ -344,6 +370,7 @@ export function createPenPairing(options: PenPairingOptions) {
         identity = undefined;
         probedKey = undefined;
         refusedAtDial = false;
+        unreachableReason = undefined;
         const view = await resumePairing(deps, nodeId);
         return view === undefined ? undefined : await persistPaired(nodeId, explain(view));
       } catch { throw new Error("Pen pairing recovery failed"); } finally { pairingBusy.delete(options.storage); }

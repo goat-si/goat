@@ -102,6 +102,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. } => {
@@ -124,7 +125,7 @@ pub(crate) async fn execute_peer_panel_frame(
                 cwd: None,
                 include_built_in: *include_built_in,
             };
-            let value = WsHost::command(host, frame).await?;
+            let value = Box::pin(WsHost::command(host, frame)).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(
@@ -779,12 +780,14 @@ async fn execute_forge_panel(
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
                 ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
+                | ClientFrame::PublishRepository { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => cwd.as_str(),
                 _ => unreachable!(),
             };
@@ -801,6 +804,7 @@ async fn execute_forge_panel(
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
+                | ClientFrame::PublishRepository { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,
                 _ => unreachable!(),
             }

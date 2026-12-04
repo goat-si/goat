@@ -97,7 +97,8 @@ fn spawn(program: &str, args: &[String]) -> std::io::Result<Inhibitor> {
     cmd.creation_flags(0x00000200); // CREATE_NEW_PROCESS_GROUP
     #[cfg(windows)]
     let job = windows_job()?;
-    let child = cmd.spawn()?;
+    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;

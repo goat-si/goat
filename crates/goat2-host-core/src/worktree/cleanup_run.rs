@@ -32,7 +32,8 @@ use serde::{Deserialize, Serialize};
 
 use super::git::Git;
 use super::inventory::{
-    InventoryContext, WorktreeFacts, contains_project, host_context, saved_by, scan, threads_within,
+    InventoryContext, WorktreeFacts, contains_project, host_context, saved_by, scan_with,
+    threads_within, with_ahead,
 };
 use super::removal::{RemovalInput, RemovalOutcome, remove};
 
@@ -525,8 +526,9 @@ pub(crate) async fn plan_facts(
             out.push(keep(&why));
             continue;
         };
-        // Only commits held elsewhere may go (v1: proof that the commits shipped).
-        if saved_by(git, facts).await.is_none() {
+        // Only commits held elsewhere may go (v1: proof that the commits shipped). An unprobed
+        // plan reads the commits on no remote here, for this worktree only (#3757).
+        if saved_by(git, &with_ahead(git, facts).await).await.is_none() {
             out.push(keep("has commits on no remote or other branch"));
             continue;
         }
@@ -549,6 +551,8 @@ pub(crate) async fn plan_facts(
 
 /// Plans every managed linked worktree of the projects' repositories (v1 `cleanWorktrees`'s
 /// decision part): which would be removed now and why, and why the others stay.
+/// The scan reads no worktree's status (GOAT 1 #3757 / PR #4032): the rules decide from the
+/// threads and folder ages, and only a worktree they reach reads its commits and local changes.
 pub async fn plan(
     host: &crate::core::Host,
     rules: &WorktreeCleanupRules,
@@ -556,7 +560,9 @@ pub async fn plan(
 ) -> Result<Vec<Decision>, String> {
     let git = Git::default();
     let ctx = host_context(host).map_err(|e| e.to_string())?;
-    let facts = scan(&git, &ctx, None).await.map_err(|e| e.to_string())?;
+    let facts = scan_with(&git, &ctx, None, false)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(plan_facts(host, &git, &ctx, &facts, rules, now).await)
 }
 

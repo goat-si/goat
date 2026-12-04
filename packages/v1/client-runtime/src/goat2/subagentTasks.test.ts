@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { beforeEach, describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -19,6 +19,7 @@ import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection
 import { pendingSubagentRequestsByThread, subagentRequest } from "../state/threadShell.ts";
 import { deriveThreadTurnSubagents, resolveSubagentPillSegment } from "../state/threadSubagents.ts";
 import { makeGoat2RpcSession } from "./session.ts";
+import { clearDefaultGoat2ShellCursorStoreForTests } from "./shellMethod.ts";
 import { projectShellSnapshot } from "./shellProjection.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import {
@@ -111,6 +112,11 @@ const makeConnection = (): PreparedConnection => ({
 });
 
 describe("GOAT 2 mobile subagent & task projection and control", () => {
+  // Each test is a fresh process: a shell subscribe resumes from the cards the default cursor store holds.
+  beforeEach(() => {
+    clearDefaultGoat2ShellCursorStoreForTests();
+  });
+
   it("projects child.started/child.reported into grouped app_owned subagent items, projection.subagents, and quiet wake notices", () => {
     const childCard1 = makeCard("child-1", {
       kind: "worker",

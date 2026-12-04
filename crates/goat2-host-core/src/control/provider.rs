@@ -1,4 +1,5 @@
-//! Control-plane handlers for `provider.set_enabled`, `provider.set_default`, and `provider.check`.
+//! Control-plane handlers for `provider.set_enabled`, `provider.update`, `provider.set_default`,
+//! and `provider.check` (local or routed over Pen 2 `PeerRpcBody::UiSettings`).
 
 use goat2_contracts::{
     ClientFrame, ModelSelection, ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry,
@@ -32,17 +33,10 @@ fn provider_summary(host: &Host, entry: &ServerProviderEntry) -> Value {
 }
 
 #[allow(clippy::result_large_err)]
-/// Callers wait for the first list with providers_ready BEFORE taking the write fence (the
-/// thread's actor takes the same fence to end a run or stop a screen cell), then look up here.
-fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry, SurfaceResult> {
-    let Some(entries) = host.inner.providers.current() else {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "providers_unavailable",
-            "Provider checks are still running; call again in a minute.",
-            true,
-        ));
-    };
+fn find_provider_entry(
+    entries: Vec<ServerProviderEntry>,
+    instance_id: &str,
+) -> Result<ServerProviderEntry, SurfaceResult> {
     entries
         .into_iter()
         .find(|entry| entry.instance_id.as_str() == instance_id)
@@ -54,6 +48,21 @@ fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry
                 false,
             )
         })
+}
+
+#[allow(clippy::result_large_err)]
+/// Callers wait for the first list with providers_ready BEFORE taking the write fence (the
+/// thread's actor takes the same fence to end a run or stop a screen cell), then look up here.
+fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry, SurfaceResult> {
+    let Some(entries) = host.inner.providers.current() else {
+        return Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "providers_unavailable",
+            "Provider checks are still running; call again in a minute.",
+            true,
+        ));
+    };
+    find_provider_entry(entries, instance_id)
 }
 
 /// `provider.set_enabled`: enable or disable an existing provider instance while preserving
@@ -72,6 +81,45 @@ pub(crate) async fn set_enabled(
             "instanceId must start with a letter and use only letters, digits, '_' or '-' (1 to 64 characters).",
             false,
         );
+    }
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
+
+    if let Some(remote) = target {
+        let gate_target = super::remote_settings::gate_target(&remote);
+        let _fenced = match crate::control::gate::fence_and_authorize_write(
+            host,
+            caller,
+            PATH,
+            Some(&gate_target),
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+        let (enabled, _, machine) = match super::remote_settings::patch_remote_provider_instance(
+            host,
+            &remote,
+            crate::control::command_key(caller, PATH, &args.client_request_id),
+            ProviderInstanceId::new(args.instance_id.clone()),
+            Some(args.enabled),
+            None,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(res) => return res,
+        };
+        let mut out = json!({
+            "machine": machine,
+            "instanceId": args.instance_id,
+            "enabled": enabled,
+        });
+        crate::control::redact_host_value(host, &mut out);
+        return SurfaceResult::ok(out);
     }
 
     // A headless host starts its first probes here; never wait under the fence.
@@ -99,6 +147,7 @@ pub(crate) async fn set_enabled(
         display_name: entry.display_name.clone(),
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -137,6 +186,62 @@ pub(crate) async fn update(
             false,
         );
     }
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
+
+    let build_config = || {
+        let mut config = ProviderConfigPatch::default();
+        if let Some(mode) = args.code_mode {
+            let val = match mode {
+                goat2_contracts::ProviderCodeMode::Auto => "auto",
+                goat2_contracts::ProviderCodeMode::Off => "off",
+            };
+            config.0.insert(
+                crate::providers::settings::CODE_MODE.to_owned(),
+                Some(val.to_owned()),
+            );
+        }
+        config
+    };
+
+    if let Some(remote) = target {
+        let gate_target = super::remote_settings::gate_target(&remote);
+        let _fenced = match crate::control::gate::fence_and_authorize_write(
+            host,
+            caller,
+            PATH,
+            Some(&gate_target),
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+        let (next_enabled, effective_code_mode, machine) =
+            match super::remote_settings::patch_remote_provider_instance(
+                host,
+                &remote,
+                crate::control::command_key(caller, PATH, &args.client_request_id),
+                ProviderInstanceId::new(args.instance_id.clone()),
+                args.enabled,
+                args.code_mode,
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let mut out = json!({
+            "machine": machine,
+            "instanceId": args.instance_id,
+            "enabled": next_enabled,
+            "codeMode": effective_code_mode,
+        });
+        crate::control::redact_host_value(host, &mut out);
+        return SurfaceResult::ok(out);
+    }
 
     // A headless host starts its first probes here; never wait under the fence.
     let _ = host
@@ -154,18 +259,6 @@ pub(crate) async fn update(
     };
 
     let next_enabled = args.enabled.unwrap_or(entry.enabled);
-    let mut config = ProviderConfigPatch::default();
-    if let Some(mode) = args.code_mode {
-        let val = match mode {
-            goat2_contracts::ProviderCodeMode::Auto => "auto",
-            goat2_contracts::ProviderCodeMode::Off => "off",
-        };
-        config.0.insert(
-            crate::providers::settings::CODE_MODE.to_owned(),
-            Some(val.to_owned()),
-        );
-    }
-
     let frame = ClientFrame::SetProviderInstance {
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
@@ -174,8 +267,9 @@ pub(crate) async fn update(
         acp_agent_id: entry.acp_agent_id.clone(),
         enabled: next_enabled,
         display_name: entry.display_name.clone(),
-        config,
+        config: build_config(),
         environment: Vec::new(),
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -192,6 +286,53 @@ pub(crate) async fn update(
     });
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
+}
+
+fn pick_default_model(e: &ServerProviderEntry) -> Option<String> {
+    e.probe
+        .models
+        .iter()
+        .find(|m| m.is_default == Some(true) && m.is_legacy != Some(true))
+        .or_else(|| e.probe.models.iter().find(|m| m.is_legacy != Some(true)))
+        .or_else(|| e.probe.models.first())
+        .map(|m| m.slug.clone())
+}
+
+fn default_selection_update_frame(
+    client_request_id: String,
+    selection: ModelSelection,
+) -> ClientFrame {
+    ClientFrame::UpdateSettings {
+        req_id: "mcp".to_owned(),
+        client_request_id,
+        goat_bot_alerts: None,
+        storage_cleanup: None,
+        worktree_cleanup: None,
+        snooze_presets: None,
+        snooze_limited_threads: None,
+        auto_resume_limited_threads: None,
+        keep_awake_while_agents_work: None,
+        automatic_runtime_updates: None,
+        automatic_server_updates: None,
+        computer_use_enabled: None,
+        show_agent_cursor: None,
+        cursor_name_label: None,
+        cursor_window_border: None,
+        new_worktrees_start_from_origin: None,
+        text_generation_model_selection: Some(selection),
+        thread_title_instructions: None,
+        disabled_global_skills: None,
+        agent_tool_listing: None,
+        enable_agent_theme_writes: None,
+        disabled_built_in_skills: None,
+        memory_enabled: None,
+        memory_sync_enabled: None,
+        memory_episodic_retention: None,
+        memory_dream_enabled: None,
+        memory_dream_require_l1_approval: None,
+        memory_semantic_enabled: None,
+        machine: None,
+    }
 }
 
 /// `provider.set_default`: enable a provider instance and update `textGenerationModelSelection`.
@@ -225,6 +366,206 @@ pub(crate) async fn set_default(
         }
         None => None,
     };
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
+
+    if let Some(remote) = target {
+        let (entries, actual_machine) =
+            match super::remote_settings::fetch_remote_providers(host, &remote).await {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let entry = match find_provider_entry(entries, &args.instance_id) {
+            Ok(entry) => entry,
+            Err(res) => return res,
+        };
+        let gate_target = super::remote_settings::gate_target(&actual_machine);
+        let _fenced = match crate::control::gate::fence_and_authorize_write(
+            host,
+            caller,
+            PATH,
+            Some(&gate_target),
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+        let wrap_after_partial_enable = |res: SurfaceResult,
+                                         default_write_attempted: bool|
+         -> SurfaceResult {
+            let SurfaceResult::Error { mut error } = res else {
+                return res;
+            };
+            let label = super::remote_settings::safe_machine_label(&actual_machine);
+            let cause_reason = error.reason.clone();
+            let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
+            let default_outcome_unknown = default_write_attempted
+                && (error.code == ErrorCode::UnknownOutcome
+                    || error.reason == "unknown_outcome"
+                    || error.code == ErrorCode::Timeout);
+            // Enable has already succeeded on the remote machine; never return a nothing-ran or
+            // key-releasing failure class that would let MCP release the caller's clientRequestId.
+            if let Some(fc) = class
+                && (fc.nothing_ran || fc.releases_key)
+            {
+                let transient = matches!(
+                    fc.code,
+                    ErrorCode::Unavailable
+                        | ErrorCode::Timeout
+                        | ErrorCode::ResourceExhausted
+                        | ErrorCode::Internal
+                );
+                if transient {
+                    error.code = ErrorCode::Unavailable;
+                    error.reason = "host_unavailable".to_owned();
+                    error.retryable = false;
+                } else {
+                    error.code = ErrorCode::FailedPrecondition;
+                    error.reason = "remote_refused".to_owned();
+                    error.retryable = false;
+                }
+            }
+            error.message = if default_outcome_unknown {
+                format!(
+                    "Provider '{}' was enabled on {label}, and setting it as the default has an unknown outcome: {}",
+                    entry.instance_id.as_str(),
+                    error.message
+                )
+            } else {
+                format!(
+                    "Provider '{}' was enabled on {label}, but setting it as the default did not complete: {}",
+                    entry.instance_id.as_str(),
+                    error.message
+                )
+            };
+            let default_updated: Value = if default_outcome_unknown {
+                json!("unknown")
+            } else {
+                json!(false)
+            };
+            let mut details = json!({
+                "partialSideEffect": true,
+                "enabledApplied": true,
+                "defaultUpdated": default_updated,
+                "instanceId": entry.instance_id.as_str(),
+                "machine": actual_machine,
+                "cause": cause_reason,
+            });
+            crate::control::redact_host_value(host, &mut details);
+            error.details = Some(details);
+            SurfaceResult::Error { error }
+        };
+
+        let mut enabled_applied = false;
+        if !entry.enabled {
+            if let Err(res) = super::remote_settings::patch_remote_provider_instance(
+                host,
+                &actual_machine,
+                crate::control::command_key(
+                    caller,
+                    PATH,
+                    &format!("{}:enable", args.client_request_id),
+                ),
+                entry.instance_id.clone(),
+                Some(true),
+                None,
+            )
+            .await
+            {
+                return res;
+            }
+            enabled_applied = true;
+        }
+        let maybe_wrap = |res: SurfaceResult, default_write_attempted: bool| {
+            if enabled_applied {
+                wrap_after_partial_enable(res, default_write_attempted)
+            } else {
+                res
+            }
+        };
+        let model = match explicit_model {
+            Some(model) => model,
+            None => {
+                let candidate = match pick_default_model(&entry) {
+                    Some(slug) => Some(slug),
+                    None => {
+                        let refresh_frame = ClientFrame::RefreshProviders {
+                            cwd: None,
+                            req_id: "mcp".to_owned(),
+                            client_request_id: crate::control::command_key(
+                                caller,
+                                PATH,
+                                &format!("{}:refresh", args.client_request_id),
+                            ),
+                            instance_id: Some(entry.instance_id.clone()),
+                            refresh_models: Some(false),
+                            machine: None,
+                        };
+                        let (refreshed, _) = match super::remote_settings::refresh_remote_providers(
+                            host,
+                            &actual_machine,
+                            refresh_frame,
+                        )
+                        .await
+                        {
+                            Ok(res) => res,
+                            Err(res) => return maybe_wrap(res, false),
+                        };
+                        match find_provider_entry(refreshed, &args.instance_id) {
+                            Ok(refreshed_entry) => pick_default_model(&refreshed_entry),
+                            Err(res) => return maybe_wrap(res, false),
+                        }
+                    }
+                };
+                match candidate {
+                    Some(slug) => slug,
+                    None => {
+                        return maybe_wrap(
+                            SurfaceResult::err(
+                                ErrorCode::InvalidRequest,
+                                "model_required",
+                                format!(
+                                    "Provider '{}' has no discovered models; specify a model explicitly.",
+                                    args.instance_id
+                                ),
+                                false,
+                            ),
+                            false,
+                        );
+                    }
+                }
+            }
+        };
+        let selection = ModelSelection {
+            instance_id: entry.instance_id.clone(),
+            model: model.clone(),
+            options: None,
+        };
+        let update_frame = default_selection_update_frame(
+            crate::control::command_key(
+                caller,
+                PATH,
+                &format!("{}:default", args.client_request_id),
+            ),
+            selection.clone(),
+        );
+        let (_, machine) =
+            match super::remote_settings::call_remote(host, &actual_machine, update_frame).await {
+                Ok(res) => res,
+                Err(res) => return maybe_wrap(res, true),
+            };
+        let mut out = json!({
+            "machine": machine,
+            "instanceId": selection.instance_id,
+            "model": selection.model,
+            "textGenerationModelSelection": selection,
+        });
+        crate::control::redact_host_value(host, &mut out);
+        return SurfaceResult::ok(out);
+    }
 
     // A headless host starts its first probes here; never wait under the fence.
     let _ = host
@@ -255,6 +596,7 @@ pub(crate) async fn set_default(
         display_name: entry.display_name.clone(),
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, enable_frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -263,18 +605,8 @@ pub(crate) async fn set_default(
     let model = match explicit_model {
         Some(model) => model,
         None => {
-            let pick = |e: &ServerProviderEntry| {
-                e.probe
-                    .models
-                    .iter()
-                    .find(|m| m.is_default == Some(true) && m.is_legacy != Some(true))
-                    .or_else(|| e.probe.models.iter().find(|m| m.is_legacy != Some(true)))
-                    .or_else(|| e.probe.models.first())
-                    .map(|m| m.slug.clone())
-            };
-            let candidate = pick(&entry);
-            let candidate = if candidate.is_some() {
-                candidate
+            let candidate = if let Some(slug) = pick_default_model(&entry) {
+                Some(slug)
             } else {
                 // Re-enabled providers have an empty probe until refreshed.
                 let refresh_frame = ClientFrame::RefreshProviders {
@@ -287,12 +619,13 @@ pub(crate) async fn set_default(
                     ),
                     instance_id: Some(entry.instance_id.clone()),
                     refresh_models: Some(false),
+                    machine: None,
                 };
                 if let Err(error) = WsHost::command(host, refresh_frame).await {
                     return crate::control::command_error_to_surface(host, error);
                 }
                 match lookup_provider(host, &args.instance_id) {
-                    Ok(refreshed) => pick(&refreshed),
+                    Ok(refreshed) => pick_default_model(&refreshed),
                     Err(res) => return res,
                 }
             };
@@ -318,40 +651,10 @@ pub(crate) async fn set_default(
         model: model.clone(),
         options: None,
     };
-    let update_frame = ClientFrame::UpdateSettings {
-        req_id: "mcp".to_owned(),
-        client_request_id: crate::control::command_key(
-            caller,
-            PATH,
-            &format!("{}:default", args.client_request_id),
-        ),
-        goat_bot_alerts: None,
-        storage_cleanup: None,
-        worktree_cleanup: None,
-        snooze_presets: None,
-        snooze_limited_threads: None,
-        auto_resume_limited_threads: None,
-        keep_awake_while_agents_work: None,
-        automatic_runtime_updates: None,
-        automatic_server_updates: None,
-        computer_use_enabled: None,
-        show_agent_cursor: None,
-        cursor_name_label: None,
-        cursor_window_border: None,
-        new_worktrees_start_from_origin: None,
-        text_generation_model_selection: Some(selection.clone()),
-        thread_title_instructions: None,
-        disabled_global_skills: None,
-        agent_tool_listing: None,
-        enable_agent_theme_writes: None,
-        disabled_built_in_skills: None,
-        memory_enabled: None,
-        memory_sync_enabled: None,
-        memory_episodic_retention: None,
-        memory_dream_enabled: None,
-        memory_dream_require_l1_approval: None,
-        memory_semantic_enabled: None,
-    };
+    let update_frame = default_selection_update_frame(
+        crate::control::command_key(caller, PATH, &format!("{}:default", args.client_request_id)),
+        selection.clone(),
+    );
     if let Err(error) = WsHost::command(host, update_frame).await {
         return crate::control::command_error_to_surface(host, error);
     }
@@ -379,12 +682,23 @@ pub(crate) async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs)
             false,
         );
     }
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
 
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
+    let gate_target = target.as_ref().map(super::remote_settings::gate_target);
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        gate_target.as_deref(),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(res) => return res,
+    };
 
     let frame = ClientFrame::RefreshProviders {
         cwd: None,
@@ -392,7 +706,30 @@ pub(crate) async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs)
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         instance_id: args.instance_id.as_deref().map(ProviderInstanceId::from),
         refresh_models: args.refresh_models,
+        machine: None,
     };
+
+    if let Some(remote) = target {
+        let (entries, actual_machine) =
+            match super::remote_settings::refresh_remote_providers(host, &remote, frame).await {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let providers: Vec<Value> = entries
+            .iter()
+            .filter(|entry| {
+                args.instance_id
+                    .as_deref()
+                    .is_none_or(|id| entry.instance_id.as_str() == id)
+            })
+            .map(|entry| provider_summary(host, entry))
+            .collect();
+        return SurfaceResult::ok(json!({
+            "machine": actual_machine,
+            "providers": providers,
+        }));
+    }
+
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);
     }

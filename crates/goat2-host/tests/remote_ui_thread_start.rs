@@ -311,6 +311,7 @@ async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
             instance_id: None,
             refresh_models: Some(true),
             cwd: None,
+            machine: None,
         })
         .await
         .unwrap();

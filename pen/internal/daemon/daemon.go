@@ -130,6 +130,8 @@ type Options struct {
 	// ZeroRelayAnonymous gates relay uplinks so anonymous nodes (no active local account or
 	// entitlement) open zero relay uplinks at boot and after logout or account deletion.
 	ZeroRelayAnonymous bool
+	// ReachEvery is how often a signed-out node rechecks whether it is meant to be reached (reach.go); 0 is 30 s.
+	ReachEvery time.Duration
 	// MDNSDisabled turns off LAN mDNS advertising and browsing (tests).
 	MDNSDisabled bool
 	// MDNSTransport, when set, replaces the default IPv4 multicast UDP socket for mDNS (tests).
@@ -264,8 +266,19 @@ type Daemon struct {
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
-	exitErr  error
-	wg       sync.WaitGroup
+	// reach wakes reachLoop when something that decides a signed-out node's reachability changed (pokeReach).
+	reach chan struct{}
+	// deletionHold keeps a gated node's uplinks down after its account deletion until a sign-in (account.go).
+	deletionHold atomic.Bool
+	// testHooks pause the daemon at points tests interleave with (nil outside tests).
+	testHooks struct {
+		holdLift            atomic.Pointer[func()] // a sign-in's reconcile is about to lift the deletion hold
+		deleteBeforeUplinks atomic.Pointer[func()] // a deletion cleared local state and is about to disconnect
+	}
+	// reachChecks counts reachLoop's rechecks (tests wait on it instead of sleeping).
+	reachChecks atomic.Int64
+	exitErr     error
+	wg          sync.WaitGroup
 }
 
 // spawn runs f in a goroutine that Run waits for before it returns.
@@ -390,7 +403,7 @@ func New(opt Options) (*Daemon, error) {
 		opt: opt, st: st, id: id, nodeID: id.NodeID(), cfg: cfg, store: store, invites: invites, pending: pending, forgets: forgets,
 		sessions: map[uint64]*live{}, watchers: map[chan []byte]struct{}{}, snapWatchers: map[chan []byte]struct{}{}, snapGen: 1,
 		seen:     map[string]seenInfo{},
-		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}),
+		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
 	}
 	d.svc.onPhones = opt.PhoneSlots
 	switch opt.SSHUser {
@@ -410,6 +423,13 @@ func New(opt Options) (*Daemon, error) {
 	d.tokenSessions = map[uint64]TokenSession{}
 	d.revSubs = map[chan RevocationEvent]struct{}{}
 	d.lastView = store.View()
+	// Fail closed: a hold file this cannot rule out (present, or unreadable) holds.
+	if _, err := os.Stat(st.Path(accountDeletedHoldFile)); !errors.Is(err, os.ErrNotExist) {
+		d.deletionHold.Store(true)
+		if err != nil {
+			opt.Logf("%s: %v (holding the relay uplinks)", accountDeletedHoldFile, err)
+		}
+	}
 	d.loadLocalAccountState()
 	_, _, _ = d.ownerGuard.ReconcileView(d.lastView)
 	return d, nil
@@ -502,6 +522,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.hostKeysLoop(ctx) })
 	d.spawn(func() { d.forgetLoop(ctx) })
 	d.spawn(func() { d.wakeLoop(ctx) })
+	d.spawn(func() { d.reachLoop(ctx) })
 	d.writeKnownHosts()
 	if d.opt.Ready != nil {
 		d.opt.Ready()
@@ -583,6 +604,7 @@ func (d *Daemon) startUplinks() {
 		d.upMu.Unlock()
 		return
 	}
+
 	for _, sl := range d.slots {
 		sl.cancel()
 	}
@@ -591,6 +613,15 @@ func (d *Daemon) startUplinks() {
 		if d.halted == "" {
 			d.halted = "anonymous"
 		}
+		d.upMu.Unlock()
+		d.publishRelaysLocked()
+		return
+	}
+	// Under relaysMu, like the deletion's disconnect: a recheck that decided before a deletion cannot reopen behind it,
+	// and after one only a sign-in reopens (deletionHolds reads no halt label).
+	if d.deletionHolds() {
+		d.slots = nil
+		d.halted = "account-deleted"
 		d.upMu.Unlock()
 		d.publishRelaysLocked()
 		return
@@ -631,6 +662,9 @@ func (d *Daemon) reconcileAccountUplinks(entChanged bool) {
 		return
 	}
 	if !allowed {
+		if halted != "" {
+			return // already halted (stopUplinks keeps the cancelled slots); its reason stays what set it
+		}
 		d.relaysMu.Lock()
 		d.stopUplinks("anonymous")
 		d.publishRelaysLocked()
@@ -908,6 +942,7 @@ func (d *Daemon) viewChanged() {
 	}
 	d.forgetRevoked(old, v)
 	d.writeKnownHosts()
+	d.pokeReach() // membership decides a signed-out node's relay uplinks (reach.go)
 }
 
 // register records a live session unless its peer is no longer a member. The check runs under d.mu,

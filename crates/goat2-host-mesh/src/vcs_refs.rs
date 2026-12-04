@@ -167,7 +167,10 @@ fn git<S: AsRef<OsStr>>(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let child = command.spawn().map_err(ListRefsError::Spawn)?;
+    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdio pipes are made
+    // there, so no guarded spawn on another thread inherits them. The wait runs outside the lock.
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        .map_err(ListRefsError::Spawn)?;
     wait_child_in_group(child, timeout, operation)
 }
 

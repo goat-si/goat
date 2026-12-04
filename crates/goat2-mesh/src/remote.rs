@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason};
+use goat2_contracts::{
+    Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadId,
+};
 use tokio::sync::broadcast;
 
 pub use crate::cards::MAX_HOT_CARDS;
@@ -90,6 +92,7 @@ pub enum AttachError {
 struct Entry {
     machine: Arc<MachineRef>,
     cards: MachineCards,
+    replay_wake: Arc<tokio::sync::Notify>,
     synced: bool,
     reachable: bool,
 }
@@ -209,10 +212,12 @@ impl RemoteCards {
         }
         let cards = MachineCards::new((*machine).clone(), self.cap);
         let generation = cards.generation().clone();
+        let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
             Entry {
                 cards,
+                replay_wake: replay_wake.clone(),
                 machine: machine.clone(),
                 synced: false,
                 reachable: true,
@@ -222,7 +227,30 @@ impl RemoteCards {
             hub: self.clone(),
             machine,
             generation,
+            replay_wake,
         })
+    }
+
+    /// Pin a thread on an attached machine and wake its card link if replay is needed.
+    pub fn pin_thread(&self, node_id: &str, id: ThreadId) -> bool {
+        let mut machines = self.lock();
+        let Some(entry) = machines.get_mut(node_id) else {
+            return false;
+        };
+        entry.cards.pin(id);
+        if entry.cards.needs_replay() {
+            entry.replay_wake.notify_one();
+        }
+        true
+    }
+
+    /// Machines in this hub and whether each currently holds the requested thread card.
+    /// This reads the per-machine indexes without copying the cards themselves.
+    pub fn thread_machines(&self, id: &ThreadId) -> Vec<(Arc<MachineRef>, bool)> {
+        self.lock()
+            .values()
+            .map(|entry| (entry.machine.clone(), entry.cards.contains_thread(id)))
+            .collect()
     }
 
     /// Synchronously detach `node_id` (used when stopping a link so an immediate reattach never
@@ -382,9 +410,14 @@ pub struct Feed {
     hub: Arc<RemoteCards>,
     machine: Arc<MachineRef>,
     generation: Epoch,
+    replay_wake: Arc<tokio::sync::Notify>,
 }
 
 impl Feed {
+    pub(crate) fn replay_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.replay_wake.clone()
+    }
+
     pub fn machine(&self) -> &MachineRef {
         &self.machine
     }

@@ -140,7 +140,13 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
         : ui.settingsPath === SETTINGS_SOURCE_CONTROL_PATH
           ? <SettingsPage main={<SourceControlSettingsMain />} />
         : ui.settingsPath === SETTINGS_CHANNELS_PATH
-          ? <SettingsPage main={<ChannelsSettingsMain />} />
+          ? <SettingsPage main={
+              <ChannelsSettingsMain
+                channel={ui.settingsSearch?.channel ?? null}
+                onOpenChannel={(channel) => setUi({ settingsSearch: channel ? { channel } : {} })}
+                availableBots={rows.map((row) => ({ id: row.botId, name: row.name }))}
+              />
+            } />
         : ui.settingsPath === SETTINGS_ROUTINES_PATH
           ? <SettingsPage main={<RoutinesGlobalSettingsMain onOpenRoutines={() => setUi({ mode: "routines" })} />} />
         : ui.settingsPath === SETTINGS_SECRETS_PATH
