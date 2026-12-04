@@ -83,16 +83,20 @@ main_repo="$(git -C "$common/.." rev-parse --show-toplevel 2>/dev/null)" || refu
 # branch looked unpushed (owner 2026-12-04). origin's heads come from ls-remote (no objects; origin has ~470 heads,
 # fetching them all took minutes). HEAD is pushed when a head is HEAD, or a head already here contains it, or the
 # origin branch of the same name, fetched alone into a private ref that is dropped right after, contains it.
+# The heads already here are found with one cat-file and checked with one rev-list (HEAD minus every such head is
+# empty), so the cost does not grow with the number of origin branches: two git calls per head took over 20 minutes
+# for 549 heads on a loaded lane VM (coordinator 2026-12-04).
 heads="$(git -C "$path" ls-remote --heads origin 2>/dev/null)" || refuse "cannot reach origin to check that its commits are pushed"
 head_sha="$(git -C "$path" rev-parse HEAD)"
 pushed=""
-while read -r sha _; do
-  [ -n "$sha" ] || continue
-  if [ "$sha" = "$head_sha" ]; then pushed=1; break; fi
-  if git -C "$path" cat-file -e "$sha^{commit}" 2>/dev/null && git -C "$path" merge-base --is-ancestor HEAD "$sha"; then
-    pushed=1; break
+if grep -q "^$head_sha	" <<<"$heads"; then pushed=1; fi
+if [ -z "$pushed" ]; then
+  here="$(cut -f1 <<<"$heads" | git -C "$path" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null |
+    awk '$2 == "commit" { print "^" $1 }')" || here=""
+  if [ -n "$here" ] && left="$(git -C "$path" rev-list -n 1 --stdin "$head_sha" <<<"$here")" && [ -z "$left" ]; then
+    pushed=1
   fi
-done <<<"$heads"
+fi
 branch="$(git -C "$path" symbolic-ref -q --short HEAD 2>/dev/null || true)"
 if [ -z "$pushed" ] && [ -n "$branch" ] && grep -q "	refs/heads/$branch$" <<<"$heads"; then
   ns="refs/goat2-sweep/$$"
