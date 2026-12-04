@@ -210,7 +210,8 @@ unsafe fn errno_location() -> *mut libc::c_int {
 /// A file holding `payload`, close-on-exec from the moment it exists and with no name left, to
 /// hand to one child as its stdin through spawn file actions (goat2-host `sandbox.rs`).
 /// Linux: a memfd at offset 0, sealed against writes, resizing and further seals, so even a reopen
-/// through `/proc/<pid>/fd` cannot write. Elsewhere: [private_payload_file].
+/// through `/proc/<pid>/fd` cannot write. Elsewhere: [private_payload_file], which a reader maps
+/// (`goat2_sandbox::read_policy_from_fd`), as macOS has no read(2) on it.
 #[cfg(unix)]
 pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "linux")]
@@ -252,53 +253,98 @@ pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// [sealed_payload_file] off Linux (macOS has no memfd, and a pipe would exist for a moment
-/// without CLOEXEC, since std sets it in a second call there). A file created with
-/// O_CREAT|O_EXCL|O_CLOEXEC (CLOEXEC from the start) and mode 0 (nobody may open it, the owner
-/// included; only root) inside a fresh 0700 directory with a random name, both unlinked at once,
-/// then written through the creating descriptor. It is checked (owner, no links left, mode 0, size)
-/// before it is handed over, and refused if anything changed. Residual: a process of the same user
-/// that finds the random directory, chmods the file and opens it within the microseconds before the
-/// unlink could keep a copy; the mode and link checks catch it unless it also restores the mode.
-/// The child gets the creating (read-write) descriptor: it is the trusted launcher, nobody else.
+/// [sealed_payload_file] off Linux (macOS has no memfd, and std's pipe gets CLOEXEC in a second
+/// call there): a POSIX shared-memory object, created O_CREAT|O_EXCL with mode 0, unlinked at once,
+/// sized and filled through a mapping of the creating descriptor. Why nobody else gets it, from
+/// XNU `bsd/kern/posix_shm.c`: shm_open sets close-on-exec before the descriptor enters the table,
+/// so no child spawned meanwhile inherits it; `pshm_access` applies the mode bits to every caller
+/// but root, the owner included, so while the name exists any other shm_open of it fails EACCES;
+/// and a shm object has no chmod, so (unlike a mode-0 file) nobody can open it up first. After the
+/// unlink no name is left. A process of the same user can only learn the name (proc_pidfdinfo) or
+/// unlink it early, which changes nothing for this descriptor. Holders: this process until the
+/// spawn, then the child, which is the trusted launcher (it gets this read-write descriptor; it maps
+/// it read-only and closes it before exec). The size is rounded up to a page with zero bytes.
 #[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn private_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
-    use std::io::{Read, Seek, Write};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-    let mut random = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let dir = std::env::temp_dir().join(format!(".goat2-payload-{name}"));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let path = dir.join("p");
-    let created = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o000)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path);
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir(&dir);
-    let mut file = created?;
+    private_payload_shm(payload, |_| {})
+}
+
+/// [private_payload_file], calling `while_named` with the name between the creation and the
+/// unlink (tests probe the window with it).
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+fn private_payload_shm(
+    payload: &[u8],
+    while_named: impl FnOnce(&std::ffi::CStr),
+) -> std::io::Result<std::fs::File> {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::MetadataExt;
+    if payload.is_empty() {
+        return Err(std::io::Error::other("an empty payload"));
+    }
+    let mode: libc::c_uint = 0;
+    let mut attempts = 0;
+    let (file, name) = loop {
+        let mut random = [0u8; 12];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        // 29 bytes: macOS allows 31 (PSHMNAMLEN).
+        let name = std::ffi::CString::new(format!("/g2p-{hex}"))
+            .map_err(|_| std::io::Error::other("a payload name with NUL"))?;
+        // SAFETY: a valid C string; the descriptor returned (or -1) is owned below.
+        let fd = unsafe {
+            libc::shm_open(
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                mode,
+            )
+        };
+        if fd >= 0 {
+            // SAFETY: `fd` is fresh and owned here.
+            break (unsafe { std::fs::File::from_raw_fd(fd) }, name);
+        }
+        let error = std::io::Error::last_os_error();
+        attempts += 1;
+        if error.raw_os_error() != Some(libc::EEXIST) || attempts == 8 {
+            return Err(error);
+        }
+    };
+    while_named(&name);
+    // SAFETY: a valid C string. ENOENT: someone of this user unlinked it first; this descriptor
+    // still holds the object.
+    if unsafe { libc::shm_unlink(name.as_ptr()) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOENT) {
+            return Err(error);
+        }
+    }
+    // SAFETY: reads the flags of the live descriptor owned above.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
     // SAFETY: plain syscall without arguments.
     let uid = unsafe { libc::geteuid() };
-    let untouched = |file: &std::fs::File, size: u64| {
-        file.metadata().is_ok_and(|m| {
-            m.uid() == uid && m.nlink() == 0 && m.mode() & 0o7777 == 0 && m.len() == size
-        })
-    };
-    if !untouched(&file, 0) {
+    let meta = file.metadata()?;
+    if flags & libc::FD_CLOEXEC == 0 || meta.uid() != uid || meta.mode() & 0o7777 != 0 {
         return Err(std::io::Error::other(
-            "the payload file changed before it was written",
+            "the payload object is not private (close-on-exec, owner, mode 0)",
         ));
     }
-    file.write_all(payload)?;
-    file.rewind()?;
-    if !untouched(&file, payload.len() as u64) {
-        return Err(std::io::Error::other(
-            "the payload file changed while it was written",
-        ));
+    file.set_len(payload.len() as u64)?;
+    // SAFETY: maps `payload.len()` bytes of the object just sized to that length, writes them and
+    // unmaps; the mapping is not used after munmap.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            payload.len(),
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        );
+        if map == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        std::ptr::copy_nonoverlapping(payload.as_ptr(), map.cast::<u8>(), payload.len());
+        libc::munmap(map, payload.len());
     }
     Ok(file)
 }
@@ -344,73 +390,105 @@ mod tests {
         assert_eq!(guard.pgid, None);
     }
 
-    /// The handed-over file is CLOEXEC; a holder reads the payload but cannot write, resize, or
-    /// (Linux) reopen it writable through /proc.
+    /// The handed-over file is CLOEXEC and maps to the payload (macOS: zero padding after it); on
+    /// Linux a holder also reads it but cannot write, resize, or reopen it writable through /proc.
     #[cfg(unix)]
     #[test]
     fn sealed_payload_file_reads_back_and_refuses_changes() {
-        use std::io::Read;
-        #[cfg(target_os = "linux")]
-        use std::io::Write;
         use std::os::fd::AsRawFd;
-        let file = sealed_payload_file(b"{\"policy\":1}").unwrap();
-        let mut copy = file;
+        let copy = sealed_payload_file(b"{\"policy\":1}").unwrap();
         // SAFETY: reads the flags of a live descriptor.
         let flags = unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFD) };
         assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        let mut text = mapped(&copy);
+        while text.last() == Some(&0) {
+            text.pop();
+        }
+        assert_eq!(text, b"{\"policy\":1}");
         #[cfg(target_os = "linux")]
         {
-            assert!(copy.write(b"x").is_err());
+            use std::io::{Read, Write};
+            assert!((&copy).write(b"x").is_err());
             assert!(copy.set_len(0).is_err());
+            if let Ok(mut reopened) = std::fs::OpenOptions::new()
+                .write(true)
+                .open(format!("/proc/self/fd/{}", copy.as_raw_fd()))
+            {
+                assert!(reopened.write(b"x").is_err());
+            }
+            let mut read = String::new();
+            (&copy).read_to_string(&mut read).unwrap();
+            assert_eq!(read, "{\"policy\":1}");
         }
-        #[cfg(target_os = "linux")]
-        if let Ok(mut reopened) = std::fs::OpenOptions::new()
-            .write(true)
-            .open(format!("/proc/self/fd/{}", copy.as_raw_fd()))
-        {
-            assert!(reopened.write(b"x").is_err());
-        }
-        let mut text = String::new();
-        copy.read_to_string(&mut text).unwrap();
-        assert_eq!(text, "{\"policy\":1}");
     }
 
-    /// The macOS form: small and large payloads arrive whole, from a CLOEXEC file with no name left,
-    /// mode 0, no directory left behind.
+    /// The whole object as the launcher sees it (a mapping: macOS has no read(2) on shm).
+    #[cfg(unix)]
+    fn mapped(file: &std::fs::File) -> Vec<u8> {
+        use std::os::fd::AsRawFd;
+        let len = file.metadata().unwrap().len() as usize;
+        // SAFETY: maps `len` bytes of a live descriptor read-only, copies them and unmaps.
+        unsafe {
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED, "{}", std::io::Error::last_os_error());
+            let bytes = std::slice::from_raw_parts(map.cast::<u8>(), len).to_vec();
+            libc::munmap(map, len);
+            bytes
+        }
+    }
+
+    /// The macOS form: small and large payloads arrive whole (zero padding after), CLOEXEC, mode 0,
+    /// no name left; while the name exists, nobody (this user included) can open it by name, for
+    /// writing, reading or with O_CREAT. A mode-0 file failed this: the same user could chmod it
+    /// and open it before the unlink (review round 2).
     #[cfg(unix)]
     #[test]
     fn private_payload_file_delivers_whole_payloads_without_a_name() {
-        use std::io::Read;
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
-        let leftovers = || {
-            std::fs::read_dir(std::env::temp_dir())
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .starts_with(".goat2-payload-")
-                })
-                .count()
+        // SAFETY: plain syscall without arguments.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root may open anything
+        }
+        let open = |name: &std::ffi::CStr, flags: libc::c_int| {
+            let mode: libc::c_uint = 0o600;
+            // SAFETY: a valid C string; a descriptor returned is closed at once.
+            let fd = unsafe { libc::shm_open(name.as_ptr(), flags, mode) };
+            if fd >= 0 {
+                // SAFETY: closes the descriptor just opened.
+                unsafe { libc::close(fd) };
+                return Ok(());
+            }
+            Err(std::io::Error::last_os_error().raw_os_error())
         };
-        let before = leftovers();
         for size in [10, 16 * 1024, 300 * 1024] {
-            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-            let mut file = private_payload_file(&payload).unwrap();
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8 + 1).collect();
+            let mut seen = None;
+            let file = private_payload_shm(&payload, |name| {
+                for flags in [libc::O_RDWR, libc::O_RDONLY, libc::O_RDWR | libc::O_CREAT] {
+                    assert_eq!(open(name, flags), Err(Some(libc::EACCES)), "{flags:#x}");
+                }
+                seen = Some(name.to_owned());
+            })
+            .unwrap();
+            let name = seen.expect("the name was offered while it existed");
+            assert_eq!(open(&name, libc::O_RDONLY), Err(Some(libc::ENOENT)));
             // SAFETY: reads the flags of a live descriptor.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
             assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
-            let meta = file.metadata().unwrap();
-            assert_eq!((meta.nlink(), meta.mode() & 0o7777), (0, 0));
-            let mut read = Vec::new();
-            file.read_to_end(&mut read).unwrap();
-            assert_eq!(read, payload);
+            assert_eq!(file.metadata().unwrap().mode() & 0o7777, 0);
+            let read = mapped(&file);
+            assert_eq!(read[..size], payload[..]);
+            assert!(read[size..].iter().all(|b| *b == 0));
         }
-        assert!(
-            leftovers() <= before,
-            "a payload directory was left in the temp dir"
-        );
+        assert!(private_payload_file(b"").is_err());
     }
 
     #[test]
