@@ -33,23 +33,64 @@ Both channels share one workflow because they differ only in version, manifest p
 
 ## Manual-only operation on `dev`
 
-`goat2` is now the repository's default branch while `dev` is the GOAT 1 maintenance branch. Daily `schedule` triggers have been removed from `.github/workflows/goat-nightly.yml` on `dev`, so GOAT 1 builds and releases run only when manually dispatched against `--ref dev` (GitHub Actions keeps the workflow registered via a minimal `workflow_dispatch`-only stub on `goat2` that refuses accidental runs on non-`dev` refs).
+`goat2` is now the repository's default branch while `dev` is the GOAT 1 maintenance branch. Daily `schedule` triggers have been removed from `.github/workflows/goat-nightly.yml` on `dev`, so GOAT 1 builds and releases run only when manually dispatched via `workflow_dispatch` against `--ref dev`.
 
-Use the one-command helper script for ongoing GOAT 1 releases:
+### Default-branch `goat2` stub registration
+
+GitHub Actions marks any workflow absent from the default branch as `deleted`, which prevents both the Actions UI and `gh workflow run goat-nightly.yml --ref dev` from dispatching it. To keep GOAT 1 dispatchable without affecting GOAT 2 CI or releases:
+
+- The `goat2` default branch carries a minimal `.github/workflows/goat-nightly.yml` registration stub with `on: workflow_dispatch` only (matching the exact 4 inputs `sha`, `channel`, `highlights`, `publish`, `permissions: { contents: read }`, and zero `push`/`pull_request`/`schedule`/`tags` triggers).
+- If accidentally dispatched against `goat2` (or any ref without the full workflow), the stub's `require-dev-ref` job fails fast with an error instructing the caller to pass `--ref dev`.
+- All staging drafts created during a `dev` run (`scripts/lib/github-releases.ts` `createStagingDraft`) omit `target_commitish` so GitHub defaults to `goat2`. Because `GITHUB_TOKEN` lacks `workflows: write`, specifying a `dev` commit whose `.github/workflows/` differ from the default branch returns HTTP 403; omitting `target_commitish` on private `draft: true` staging hand-offs avoids that restriction without creating tags.
+
+### Triggering releases (`scripts/release-goat1-manual.sh`)
+
+Use the one-command helper script for ongoing GOAT 1 releases. It checks `gh` authentication, confirms `.github/workflows/goat-nightly.yml` is `active`, resolves the target commit (defaulting to `origin/dev` HEAD for `nightly`), verifies the commit is on `dev`, and dispatches `--ref dev`:
 
 ```bash
-# Nightly from latest origin/dev HEAD (dry-run by default; add --publish to ship)
+# Dry-run nightly from latest origin/dev HEAD (builds, signs, verifies; stages draft assets for 72h)
+bash scripts/release-goat1-manual.sh --channel nightly
+
+# Publish a Nightly release from latest origin/dev HEAD and watch until completion
 bash scripts/release-goat1-manual.sh --channel nightly --publish --watch
 
-# Promote a published nightly commit to stable (bypasses soak/hold when --sha is given)
+# Promote a published nightly commit to Stable (bypasses GOAT_STABLE_HOLD=true and 24h soak)
 bash scripts/release-goat1-manual.sh --channel stable --sha <commit> --publish --watch
+
+# Optional: inspect the exact gh command without dispatching
+bash scripts/release-goat1-manual.sh --channel stable --sha <commit> --publish --print-only
 ```
 
-Equivalent raw `gh` command:
+Equivalent raw `gh` commands:
 
 ```bash
+# Nightly
+gh workflow run goat-nightly.yml -R goat-si/goat --ref dev \
+  -f channel=nightly -f sha=<commit> -f publish=true
+
+# Stable promotion (optional -f highlights=$'Change 1\nChange 2')
 gh workflow run goat-nightly.yml -R goat-si/goat --ref dev \
   -f channel=stable -f sha=<commit> -f publish=true
+```
+
+### Runner topology rationale
+
+`goat-nightly.yml` intentionally keeps its hybrid runner layout (~40 minutes total wall-clock for all 31 verified assets):
+
+- **Self-hosted `goat-mac-studio`** (`[self-hosted, macOS, ARM64, goat, mac-studio]`): runs `CLI darwin-arm64`, `Desktop macOS arm64`, and `Desktop macOS x64` serially with the local Developer ID keychain (`U9ATA49N28`) and Apple notarization profile (`goat-notary`). This ~22-minute chain is the build critical path.
+- **GitHub-hosted** (`ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-2025`, `windows-11-arm`): runs `prepare`, `js_bundle`, Linux/Windows CLI and Desktop builds, `assemble`, `publish` (required to stay hosted so only disposable hosted runners ever touch the `goat-releases` App credentials), and `cleanup`. All hosted jobs complete before the macOS serial chain finishes, so routing `goat-nightly.yml` to the self-hosted `lidge` pool would not reduce wall-clock time while contending with `goat2` CI and breaking Linux `sudo apt-get` packaging steps (and `.vite-hooks/goat-workflow-guard.mjs` forbids `lidge` in `goat-nightly.yml`; the legacy `epyc` pool is offline).
+
+### Pushing `dev` commits (`.vite-hooks/pre-push` caveat)
+
+`.vite-hooks/pre-push` queries GitHub Actions for `state == "disabled_manually"` workflows to confirm `release.yml` and `release-desktop.yml` are disabled. Because those legacy upstream files do not exist on the `goat2` default branch, GitHub returns 404 for them and the disabled-workflow list is empty, causing the automatic hook query to refuse pushes to `dev`.
+
+Do **not** weaken `.vite-hooks/pre-push`. Instead, validate the workflow guard explicitly against your local `dev` commit first, then push with `GOAT_SKIP_WORKFLOW_GUARD=1`:
+
+```bash
+GOAT_DISABLED_WORKFLOWS=$'.github/workflows/release.yml\n.github/workflows/release-desktop.yml' \
+  node .vite-hooks/goat-workflow-guard.mjs HEAD refs/heads/dev
+
+GOAT_SKIP_WORKFLOW_GUARD=1 git push origin dev
 ```
 
 ## Stable promotion
@@ -59,11 +100,11 @@ Because `dev` is no longer the default branch, manual runs always pass `--ref de
 - was published at least 24 hours ago,
 - is newer than the current stable and its commit has not shipped as stable,
 
-while no open issue carries the `release-blocker` label and the repository variable `GOAT_STABLE_HOLD` is not `true`. Otherwise it publishes nothing that day. `.github/scripts/release-train.cjs` makes the decision; the workflow runs it from its own commit, so an older nightly commit is promoted under the current rules. The build takes hours, so the serialized publish job checks again right before it creates the publishing token: a blocker opened or a hold set during the build still stops a scheduled promotion, and every release rechecks its version against goat-releases, so a nightly and a stable that ran side by side cannot publish a version that sorts below the other. When the recheck stops a release, the failed publish job keeps the run's hand-offs, so “Re-run failed jobs” after the blocker closes or the hold lifts publishes the same build without rebuilding it.
+while no open issue carries the `release-blocker` label and the repository variable `GOAT_STABLE_HOLD` is not `true`. Otherwise it skips promotion without building. `.github/scripts/release-train.cjs` makes the decision; the workflow runs it from its own commit, so an older nightly commit is promoted under the current rules. The build takes around 40 minutes, so the serialized publish job checks again right before it creates the publishing token: a blocker opened or a hold set during the build still stops a rule-based promotion, and every release rechecks its version against goat-releases, so a nightly and a stable that ran side by side cannot publish a version that sorts below the other. When the recheck stops a release, the failed publish job keeps the run's hand-offs, so “Re-run failed jobs” after the blocker closes or the hold lifts publishes the same build without rebuilding it.
 
 A promotion rebuilds exactly the nightly's commit with the plain version `X.Y.Z` of that nightly's base, signed and verified like every build. It never builds anything the nightly did not. The next nightly is then a prerelease of `X.Y.(Z+1)`, so no manifest bump is needed after a release.
 
-To stop stable releases, label an issue `release-blocker` (and close it to resume), or set `GOAT_STABLE_HOLD=true` for a longer freeze. A manual run with `channel=stable` applies the same rules; with `sha` set to a published nightly's commit it promotes that nightly at once, without the soak, blocker or hold rules (`gh workflow run goat-nightly.yml --ref dev -f channel=stable -f sha=<commit> -f publish=true`). A hotfix therefore merges to dev, ships as a manual nightly of its commit, and is promoted by `sha`; it carries whatever else dev holds by then.
+`GOAT_STABLE_HOLD=true` is currently set on `goat-si/goat` to keep GOAT 1 stable promotions strictly opt-in during maintenance mode. To promote a published nightly to stable (for example `v0.1.20` from `9a305e95e5b9`), pass its commit explicitly with `--sha <commit>` (`bash scripts/release-goat1-manual.sh --channel stable --sha <commit> --publish --watch` or `gh workflow run goat-nightly.yml -R goat-si/goat --ref dev -f channel=stable -f sha=<commit> -f publish=true`), which promotes that nightly immediately without the soak, `release-blocker`, or `GOAT_STABLE_HOLD` gates. A hotfix therefore merges to `dev`, ships as a manual nightly of its commit, and is promoted by `sha`; it carries whatever else `dev` holds by then.
 
 ## Side-by-side desktop state
 
@@ -118,10 +159,10 @@ Three checks hold the rule:
 
 Building and publishing are separate decisions:
 
-goat-ci does not run when commits land on dev. A maintainer starts it by hand (`gh workflow run goat-ci.yml --ref dev`, lane `all` by default); a run named `goat-ci all on dev` that succeeds marks its commit green. The nightly's daily schedule builds the newest green dev commit, so merges that land while goat-ci runs no longer cost the day's nightly. It does nothing when that commit is already a published nightly, or when it is an ancestor of the newest published nightly's commit: a manual run may have shipped a newer commit than the newest green one, and a later nightly must never carry older code than the one before it. When the two commits have diverged, neither is newer, so the run fails instead of guessing. `release-train.cjs nightly` makes this decision with GitHub's compare API. A manual run builds the newest green commit under the same rules, or any dev commit given as `sha` (`gh workflow run goat-nightly.yml --ref dev -f sha=<commit> -f publish=true`), older or not, which is how to ship a fix before its full run finishes. A run that loses that race during the build stops at publishing, because its version no longer sorts above the newest nightly.
+goat-ci does not run when commits land on dev. A maintainer starts it by hand (`gh workflow run goat-ci.yml --ref dev`, lane `all` by default); a run named `goat-ci all on dev` that succeeds marks its commit green. A manual nightly run with `sha` omitted builds the newest green dev commit, and skips it when that commit is already a published nightly or is an ancestor of the newest published nightly's commit: a manual run may have shipped a newer commit than the newest green one, and a later nightly must never carry older code than the one before it. When the two commits have diverged, neither is newer, so the run fails instead of guessing. `release-train.cjs nightly` makes this decision with GitHub's compare API. Passing `sha` (`bash scripts/release-goat1-manual.sh --channel nightly --sha <commit> --publish` or `gh workflow run goat-nightly.yml -R goat-si/goat --ref dev -f sha=<commit> -f publish=true`) builds any dev commit directly, green or not, older or not (as long as it is not already a published nightly); `scripts/release-goat1-manual.sh --channel nightly` defaults `--sha` to `origin/dev` HEAD. A run that loses a race during the build stops at publishing, because its version no longer sorts above the newest nightly.
 
-- With the repository variable `GOAT_RELEASES_PUBLISH` unset, the schedule starts nothing, and a manual run of the nightly workflow builds, signs and verifies everything, then stops. The verified files stay for 72 hours in the run's draft release `goat-nightly-staging-<run id>--release-assets` in goat-si/goat (`node scripts/nightly-staging.ts get --repo goat-si/goat --tag goat-nightly-staging-<run id> --names release-assets --dir release` with `GOAT_RELEASES_TOKEN` set to a token with push access), which is how to dry-run a channel.
-- With `GOAT_RELEASES_PUBLISH=true`, the nightly schedule publishes a nightly of each new green dev commit, the stable schedule publishes each promotion, and a manual run publishes when its `publish` input is checked.
+- With the repository variable `GOAT_RELEASES_PUBLISH` unset (or with `publish=false`, the default on manual runs), the workflow builds, signs and verifies everything, then stops. The verified files stay for 72 hours in the run's draft release `goat-nightly-staging-<run id>--release-assets` in goat-si/goat (`node scripts/nightly-staging.ts get --repo goat-si/goat --tag goat-nightly-staging-<run id> --names release-assets --dir release` with `GOAT_RELEASES_TOKEN` set to a token with push access), which is how to dry-run a channel.
+- With `GOAT_RELEASES_PUBLISH=true` and `publish=true` (`--publish` in `scripts/release-goat1-manual.sh`), the run publishes to `goat-si/goat-releases` (and mirrors to `goat-si/goat` while `GOAT_SOURCE_RELEASES_PUBLISH=true`).
 
 The nightly's jobs pass their outputs to each other through such drafts, one per hand-off so parallel jobs never upload into the same release, not through Actions artifacts. goat-si is on the free plan, whose 0.5 GB Actions and Packages storage fills quickly and then fails every artifact upload; release assets do not count toward it. Each hand-off is a tar stream split into 256 MiB parts with a manifest of their sizes and SHA-256 hashes, the producer reads back what GitHub stored, and a consumer refuses any part that does not match. The cleanup job deletes the drafts when the run ends. When a job failed or was cancelled it keeps them, so "Re-run failed jobs" re-runs the failed jobs and the jobs that depend on them, reusing the hand-offs the passing jobs staged. A later run deletes kept drafts 72 hours after they were created. The pre-push guard refuses `actions/upload-artifact` and `actions/download-artifact` in both GOAT workflows.
 
