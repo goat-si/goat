@@ -1062,7 +1062,9 @@ impl Host {
         // a duplicate/racy async `set_agent_cursor_enabled` task from the `overlay_only` sink.
         let cursor_phases = cursor.phases();
         if let Some(engine) = &app_engine {
-            engine.set_cursor_phases(cursor_phases.clone());
+            engine
+                .clone()
+                .attach_cursor_hub(&cursor, cursor_phases.clone());
         }
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
         let forge = crate::forge::host::ForgeHost::open(
@@ -3850,6 +3852,7 @@ impl Host {
     /// publication or the thread fence lock).
     pub fn finish_cursor_run(&self, run_id: &str) {
         self.inner.cursor_phases.finish_run(run_id);
+        self.inner.screen.finish_cursor_run(run_id);
         let host = self.clone();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
