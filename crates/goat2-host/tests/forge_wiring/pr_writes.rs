@@ -279,3 +279,115 @@ async fn ws_pr_capabilities_and_candidates_dispatch_as_reads() {
     host.shutdown().await;
     server.abort();
 }
+
+fn comment_frame(work: &Path, thread: &str, key: &str, body: &str) -> ClientFrame {
+    serde_json::from_value(json!({"type":"pull_request_comment","reqId":"r","clientRequestId":key,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":body}})).unwrap()
+}
+
+async fn open_durable_host(data: &Path, backend: Arc<WriteBackend>) -> Host {
+    let (store, _) = LaneAStore::open(data).unwrap();
+    let mut opts = HostOptions::new(
+        data.to_path_buf(),
+        1,
+        "ui-secret".into(),
+        data.to_string_lossy().into_owned(),
+    );
+    opts.forge = Some(ForgeHostConfig {
+        service: Some(ForgeService::with_credentials(backend)),
+        ..Default::default()
+    });
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    host
+}
+async fn durable_setup() -> (TempDir, TempDir, PathBuf, Arc<WriteBackend>, Host) {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
+    store
+        .create(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("octocat".into()),
+                secret_kind: None,
+            },
+            CredentialMaterial::Value(SecretValue::new("fake")),
+        )
+        .unwrap();
+    let backend = Arc::new(WriteBackend {
+        calls: Mutex::new(vec![]),
+        permission: true,
+        started: Arc::new(tokio::sync::Notify::new()),
+    });
+    let host = open_durable_host(data.path(), backend.clone()).await;
+    (repo, data, work, backend, host)
+}
+
+#[tokio::test]
+async fn pr_write_receipt_replays_and_conflicts_after_restart() {
+    let (_repo, data, work, backend, host) = durable_setup().await;
+    let thread = start_thread(&host, &work).await;
+    let frame = comment_frame(&work, &thread, "restart-key", "hello");
+    host.command(frame.clone()).await.unwrap();
+    host.shutdown().await;
+    drop(host);
+    let host = open_durable_host(data.path(), backend.clone()).await;
+    let conflict = host
+        .command(comment_frame(&work, &thread, "restart-key", "different"))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
+    host.command(frame).await.unwrap();
+    assert_eq!(backend.calls.lock().unwrap().len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn pr_write_receipt_survives_memory_cache_eviction() {
+    let (_repo, _data, work, backend, host) = durable_setup().await;
+    let thread = start_thread(&host, &work).await;
+    let frame = comment_frame(&work, &thread, "eviction-key", "hello");
+    host.command(frame.clone()).await.unwrap();
+    for i in 0..4100 {
+        let invalid = comment_frame(
+            Path::new("/does-not-exist"),
+            &thread,
+            &format!("evict-{i}"),
+            "hello",
+        );
+        let _ = host.command(invalid).await;
+    }
+    host.command(frame).await.unwrap();
+    assert_eq!(backend.calls.lock().unwrap().len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn pr_write_crash_after_dispatch_replays_unknown_after_restart() {
+    let (_repo, data, work, backend, host) = durable_setup().await;
+    let thread = start_thread(&host, &work).await;
+    let frame = comment_frame(&work, &thread, "crash-key", "block");
+    let owned = host.clone();
+    let copy = frame.clone();
+    let task = tokio::spawn(async move { owned.command(copy).await });
+    tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
+        .await
+        .expect("backend started");
+    task.abort();
+    let _ = task.await;
+    host.shutdown().await;
+    drop(host);
+    let host = open_durable_host(data.path(), backend.clone()).await;
+    let err = host.command(frame).await.unwrap_err();
+    assert_eq!(err.reason, "unknown_outcome");
+    assert!(!err.retryable);
+    assert_eq!(backend.calls.lock().unwrap().len(), 1);
+    host.shutdown().await;
+}

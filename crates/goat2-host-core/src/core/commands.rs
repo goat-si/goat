@@ -1766,6 +1766,7 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
@@ -1775,6 +1776,13 @@ async fn handle_merge_back_inner(
         _ => None,
     };
     if durable
+        && !(pr_write
+            && host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .contains_key(&key))
         && let Some(reply) =
             box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
@@ -2197,6 +2205,32 @@ async fn handle_merge_back_inner(
         drop(guard);
         return reply;
     }
+    // Reserve the key durably before a forge mutation can reach its transport. Identical
+    // in-flight retries have already joined above; a receipt here is from a previous execution.
+    if pr_write {
+        let key_host = host.clone();
+        let keys = tokio::task::spawn_blocking(move || key_host.keys())
+            .await
+            .map_err(|_| {
+                command_error(Reason::NotAvailable, "command receipt store unavailable")
+            })?;
+        match super::command_receipts::reserve_pr_write(&keys, &key, &args).await {
+            Ok(None) => {}
+            Ok(Some(super::command_receipts::Found::Conflict)) => {
+                return Err(command_error(
+                    Reason::IdempotencyConflict,
+                    "clientRequestId was already used with different arguments",
+                ));
+            }
+            Ok(Some(super::command_receipts::Found::Replay(reply))) => return *reply,
+            Err(()) => {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "command receipt store unavailable",
+                ));
+            }
+        }
+    }
     // External work runs outside the lock so other commands can proceed.
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
@@ -2354,13 +2388,25 @@ async fn handle_merge_back_inner(
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
         };
-        if box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
-            .await
-            .is_err()
-        {
+        let recorded = if pr_write {
+            let key_host = host.clone();
+            match tokio::task::spawn_blocking(move || key_host.keys()).await {
+                Ok(keys) => {
+                    super::command_receipts::finish_pr_write(&keys, &key, &args, reply_ref).await
+                }
+                Err(_) => Err(()),
+            }
+        } else {
+            box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort).await
+        };
+        if recorded.is_err() {
             Err(command_error(
                 Reason::UnknownOutcome,
-                "command completed but its receipt could not be stored",
+                if pr_write {
+                    "The change may have been applied. Check the pull request before trying again."
+                } else {
+                    "command completed but its receipt could not be stored"
+                },
             )
             .into())
         } else {
