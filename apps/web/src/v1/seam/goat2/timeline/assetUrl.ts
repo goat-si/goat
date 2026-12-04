@@ -6,7 +6,7 @@ import type { AssetResource } from "@goat/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
-import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
 export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
@@ -246,6 +246,7 @@ export async function mintAssetResourceUrl(
     if (!cwd) return null;
     const cards = client.getSnapshot().state.cards;
     const contextualCard = findThreadCard(cards, ctx.threadId ?? resource.threadId);
+    if (ctx.threadId && threadKeyParts(ctx.threadId) && !contextualCard) return null;
     const card = contextualCard?.id === resource.threadId ? contextualCard : findThreadCard(cards, resource.threadId);
     return mintWorkspaceAssetUrl(client, cwd, resource.path, {
       threadId: card?.id ?? resource.threadId,

@@ -17,6 +17,7 @@ import { assetEnvironment } from "./assets.ts";
 import { filesystemEnvironment } from "./filesystem.ts";
 import { projectEnvironment } from "./projects.ts";
 import { useAtomQueryRunner } from "./use-atom-query-runner.ts";
+import { threadKey } from "../../../host/threadIdentity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -110,11 +111,12 @@ describe("useAtomQueryRunner seam", () => {
     }));
     const fakeClient = {
       command,
-      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
+      workspaceAssetUrl: (cwd: string, relativePath: string, scope?: unknown) => command({ type: "workspace_asset_url", cwd, relativePath, ...(scope ? { scope } : {}) }),
       getSnapshot: () => ({
         state: {
           cards: {
-            "t-asset": { engine: { cwd: "/repo/assets" } },
+            "t-asset": { id: "t-asset", engine: { cwd: "/repo/assets" } },
+            [threadKey("t-asset", { nodeId: "peer" })]: { id: "t-asset", machine: { nodeId: "peer", name: "Peer" }, engine: { cwd: "/remote/assets" } },
           },
         },
       }),
@@ -156,7 +158,14 @@ describe("useAtomQueryRunner seam", () => {
         type: "workspace_asset_url",
         cwd: "/repo/assets",
         relativePath: "images/diagram.png",
+        scope: { threadId: "t-asset" },
       });
+      await createUrl?.({ environmentId: EnvironmentId.make("peer"), input: { resource: { _tag: "media-file", threadId: ThreadId.make("t-asset"), path: "images/diagram.png" } } });
+      expect(command).toHaveBeenCalledWith({ type: "workspace_asset_url", cwd: "/remote/assets", relativePath: "images/diagram.png", scope: { threadId: "t-asset", machine: { nodeId: "peer", name: "Peer" } } });
+      command.mockClear();
+      const missing = await createUrl?.({ environmentId: EnvironmentId.make("missing-peer"), input: { cwd: "/remote/assets", resource: { _tag: "media-file", threadId: ThreadId.make("t-asset"), path: "images/diagram.png" } } });
+      expect(missing?._tag).toBe("Failure");
+      expect(command).not.toHaveBeenCalled();
     } finally {
       uninstallHost();
     }

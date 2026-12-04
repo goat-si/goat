@@ -654,13 +654,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           section={isSnoozed ? "snoozed" : section}
           reorderable={reorderablePin}
           dropPending={pinDrop !== null}
-          openSubagent={openedChild?.ownerId === card.id ? openChildShell : null}
+          openSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) ? openChildShell : null}
           childAttention={childAttentionOf(key)}
           launchGroup={children === undefined ? undefined : <Goat2SidebarLaunchGroup parentKey={key} threads={children} stateByKey={fold.stateByKey} dotStateByKey={dotStateByKey} shownChildren={shownChildrenOf(key)} expanded={expanded} onToggle={groups.toggle} onShowAll={groups.showAll} keyOf={keyOf} renderRow={(child) => renderRow(child, foldedSectionOf(child), key, rowVariant)} />}
           onOpenDelegatedChild={handleOpenThreadRef}
           onStopDelegatedChild={delegatedHandlers.stop}
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
-          isStoppingOpenSubagent={openedChild?.ownerId === card.id && openChildShell !== null && stoppingDelegatedChildKey === keyOf(openChildShell)}
+          isStoppingOpenSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) && openChildShell !== null && stoppingDelegatedChildKey === keyOf(openChildShell)}
           variant={rowVariant}
           navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
           variantAction={variantAction}
@@ -843,7 +843,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         onContextMenu={(_ref, position) => openMenu(key, position, true)}
         onFileDropThreads={noop}
       />
-      {!searchResults.some((t) => t.id === openedChild?.child.id) && openedChild?.ownerId === card.id && openChildShell ? <SidebarOpenSubagent thread={openChildShell} onOpen={handleOpenThreadRef} onStop={delegatedHandlers.stop} onContextMenu={delegatedHandlers.contextMenu} isStopping={stoppingDelegatedChildKey === keyOf(openChildShell)} /> : null}
+      {!searchResults.some((t) => keyOf(t) === (openChildShell && keyOf(openChildShell))) && openedChild?.ownerId === threadKey(card.id, card.machine) && openChildShell ? <SidebarOpenSubagent thread={openChildShell} onOpen={handleOpenThreadRef} onStop={delegatedHandlers.stop} onContextMenu={delegatedHandlers.contextMenu} isStopping={stoppingDelegatedChildKey === keyOf(openChildShell)} /> : null}
       </Fragment>
     );
   };
