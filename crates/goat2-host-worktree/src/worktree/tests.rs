@@ -80,6 +80,98 @@ fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
     (log, sink)
 }
 
+/// A stop while git makes the checkout lets creation finish: the checkout is recorded and
+/// unlocked, and the stopped attempt fails with Retry carrying it.
+#[tokio::test]
+#[cfg(unix)]
+async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
+    use super::prepare::{PrepareExtras, PrepareProgress, PrepareRequest, prepare_cancellable};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "cancel-fence");
+    let branch = "cancel-during-add-fence";
+    let ready = dir.path().join("hook-ready");
+    let gate = dir.path().join("hook-gate");
+    // git runs post-checkout inside `worktree add`, with the creation lock still held.
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
+            ready.display(),
+            gate.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let request = PrepareRequest {
+        project_title: "cancel-fence".into(),
+        project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": branch, "startFromOrigin": false
+        }))
+        .unwrap(),
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    };
+    let events = Mutex::new(Vec::new());
+    let progress = |event| {
+        events.lock().unwrap().push(event);
+        Ok(())
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let git = Git::default();
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut preparation => panic!("preparation finished before the hook: {result:?}"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(25)) => {
+                    if ready.exists() { break; }
+                }
+            }
+        }
+    })
+    .await
+    .expect("git never reached the post-checkout hook");
+    cancel.send_replace(true);
+    std::fs::write(&gate, "").unwrap();
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(30), &mut preparation)
+        .await
+        .expect("the stopped preparation did not settle")
+        .unwrap_err();
+    assert!(failure.can_retry);
+    assert_eq!(failure.error, "Workspace preparation stopped.");
+    let checkout = *failure.created.expect("the created checkout is carried");
+    assert_eq!(checkout.branch, branch);
+    {
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+        );
+    }
+    assert!(Path::new(&checkout.path).join("README.md").exists());
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let record = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some(branch))
+        .unwrap();
+    assert!(
+        record.locked.is_none(),
+        "the checkout is unlocked after the stop"
+    );
+}
+
 #[test]
 fn folder_names_follow_v1() {
     assert_eq!(folder_name_for("feature/login", false), "feature-login");
