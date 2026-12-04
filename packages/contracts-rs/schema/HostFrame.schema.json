@@ -21438,6 +21438,13 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "pullRequestMethods": {
+          "description": "PR wire commands served by this host; omitted when forge is disabled.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "remoteMarkRead": {
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"

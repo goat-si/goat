@@ -6455,6 +6455,10 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::DevImportStatus")]
         dev_import: Option<crate::DevImportStatus>,
+        /// PR wire commands served by this host; omitted when forge is disabled.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        pull_request_methods: Vec<String>,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.

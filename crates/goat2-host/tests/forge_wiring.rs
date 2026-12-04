@@ -1841,6 +1841,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         hs_off.get("forge").is_none(),
         "forge flag should be omitted when unconfigured: {hs_off}"
     );
+    assert!(hs_off.get("pullRequestMethods").is_none(), "{hs_off}");
     host_off.shutdown().await;
     server_off.abort();
 
@@ -1869,6 +1870,19 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     })
     .await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
+    for method in [
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_diff_file_contents",
+        "pull_request_linked_threads",
+    ] {
+        assert!(
+            hs_on["pullRequestMethods"]
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|value| value == method)),
+            "{hs_on}"
+        );
+    }
 
     std::fs::write(work.join("dirty.txt"), "change\n").unwrap();
     let head_before = run_git(&work, &["rev-parse", "HEAD"]);

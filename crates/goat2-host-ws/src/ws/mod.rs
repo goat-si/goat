@@ -2444,6 +2444,25 @@ async fn host_status(
                         remote_thread_context: host.serves_remote_thread_context(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
+                        pull_request_methods: if host.serves_forge() {
+                            [
+                                "pull_request_list",
+                                "pull_request_get",
+                                "thread_pull_request",
+                                "link_thread_pull_request",
+                                "unlink_thread_pull_request",
+                                "subscribe_pull_request",
+                                "pull_request_timeline",
+                                "pull_request_diff",
+                                "pull_request_diff_file_contents",
+                                "pull_request_linked_threads",
+                            ]
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect()
+                        } else {
+                            Vec::new()
+                        },
                     },
                 );
                 last = Some(current);
