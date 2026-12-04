@@ -2454,8 +2454,8 @@ async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
-                        // P1 backlog 2026-12-03 provider route health: contract first; the host probe follows.
-                        provider_routes: Vec::new(),
+                        // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
+                        provider_routes: value.provider_routes.clone(),
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),

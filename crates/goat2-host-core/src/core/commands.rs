@@ -8427,6 +8427,7 @@ impl WsHost for Host {
             },
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
+            provider_routes: self.inner.providers.routes(),
         })
     }
 
