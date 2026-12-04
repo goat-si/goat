@@ -787,15 +787,13 @@ impl AcpFlavor for Antigravity {
         antigravity_protocol::ended_background_command_tasks(text)
     }
     /// v1 #3823 (GOAT 1 #3822): a `run_command` handed to a native background task keeps the
-    /// run open after `end_turn` until the task reports.
+    /// run open after `end_turn` until the task reports (the driver holds it for background
+    /// work on every flavor; subagents keep their own end, so finalize is not deferred for them).
     fn background_task_id(&self, tool: &ToolState) -> Option<String> {
         antigravity_protocol::background_task_id(tool)
     }
     fn background_task_completions(&self, tool: &ToolState) -> Vec<BackgroundMutation> {
         antigravity_protocol::background_task_completions(tool)
-    }
-    fn defers_finalize_for_background_work(&self) -> bool {
-        true
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
         antigravity_auth::stderr_line(line)

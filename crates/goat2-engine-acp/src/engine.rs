@@ -410,6 +410,9 @@ struct ActiveTurn {
     /// non-empty, short schedule idle settlement waits for matching `Task id "<id>" finished`
     /// notices or `manage_task(kill)`.
     background_command_tasks: HashSet<String>,
+    /// The finished prompt was held open only for native background commands (a flavor that does
+    /// not defer for subagents, GOAT 1 #3822): running subagents do not hold it further.
+    background_only_deferral: bool,
     /// `manage_task(kill)` tool call ids already applied to `background_command_tasks`, so
     /// repeated terminal updates for the same call cannot pop an unrelated task.
     processed_task_kills: HashSet<String>,
@@ -759,8 +762,8 @@ fn meta_of(map: Option<Map<String, Value>>) -> Option<agent_client_protocol::v1:
 /// reported yet (GOAT 1 #3822).
 fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
     turn.projector.has_deferred_background_work()
-        || state.subagents.blocks_turn(&turn.turn_id)
         || !turn.background_command_tasks.is_empty()
+        || (!turn.background_only_deferral && state.subagents.blocks_turn(&turn.turn_id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2484,16 +2487,23 @@ impl Shared {
                 }
                 Err(_) => false,
             };
-            if finished
-                && !turn.interrupted
-                && self
+            if finished && !turn.interrupted {
+                let defers = self
                     .init
                     .get()
-                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init))
-                && deferred_work(state, turn)
-            {
-                state.turn.as_mut().expect("turn").prompt_settled = Some(result);
-                return true;
+                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init));
+                // GOAT 1 #3822: a command the agent handed to a native background task holds the
+                // run open after `end_turn` until the task reports, on every flavor; running
+                // subagents hold it only where the flavor defers.
+                let background_only = !defers
+                    && (turn.projector.has_deferred_background_work()
+                        || !turn.background_command_tasks.is_empty());
+                if background_only || (defers && deferred_work(state, turn)) {
+                    let turn = state.turn.as_mut().expect("turn");
+                    turn.background_only_deferral = background_only;
+                    turn.prompt_settled = Some(result);
+                    return true;
+                }
             }
         }
         self.finalize(turn_id, prompt_seq, result)
@@ -3951,6 +3961,7 @@ impl EngineSession for AcpSession {
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
                 idle_generation: 0,
                 idle_timer: None,
                 transcript_baseline,
@@ -4040,6 +4051,7 @@ impl EngineSession for AcpSession {
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
                 idle_generation: 0,
                 idle_timer: None,
                 transcript_baseline: None,
@@ -6817,6 +6829,7 @@ mod protocol_v2_tests {
             schedule_settle_ready: false,
             background_command_tasks: HashSet::new(),
             processed_task_kills: HashSet::new(),
+            background_only_deferral: false,
             idle_generation: 0,
             idle_timer: None,
             transcript_baseline: None,
