@@ -1832,18 +1832,42 @@ pub(crate) use windows::pen_identity_command as windows_pen_identity_command;
 mod tests {
 
     /// The join of an already-installed host targets the Pen node goat2-host supervises (<data dir>/pen), as the
-    /// installer does, so a non-default data dir never joins ~/.goat2/pen.
+    /// installer does, so a non-default data dir never joins ~/.goat2/pen or an inherited GOAT2_PEN_HOME. Runs the
+    /// built command in a local shell against a fake goat2-pen that records what it was given.
+    #[cfg(unix)]
     #[test]
-    fn pen_join_uses_the_data_dirs_pen_home() {
-        let cmd = super::build_pen_join_command("code", "/srv/goat2 data");
-        assert!(
-            cmd.contains(r#"GOAT2_PEN_HOME='/srv/goat2 data/pen' "$pen" join 'code'"#),
-            "{cmd}"
-        );
-        let cmd = super::build_pen_join_command("code", "~/.goat2");
-        assert!(
-            cmd.contains(r#"GOAT2_PEN_HOME="$HOME"/'.goat2/pen' "$pen" join"#),
-            "{cmd}"
+    fn pen_join_runs_goat2_pen_with_the_data_dirs_pen_home() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let pen = bin.join("goat2-pen");
+        std::fs::write(
+            &pen,
+            "#!/bin/sh\nif [ \"$1\" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$GOAT2_PEN_HOME\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&pen, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |data_dir: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &super::build_pen_join_command("code-1", data_dir)])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("GOAT2_PEN_HOME", "/elsewhere/pen")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        assert_eq!(run("/srv/goat2 data"), "join|code-1|/srv/goat2 data/pen");
+        assert_eq!(
+            run("~/.goat2"),
+            format!("join|code-1|{}/.goat2/pen", home.path().display())
         );
     }
     use super::*;

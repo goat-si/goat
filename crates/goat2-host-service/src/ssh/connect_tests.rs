@@ -769,9 +769,58 @@ async fn a_windows_host_is_found_by_its_pen_identity_read_through_powershell() {
     );
 }
 
+/// Runs the remote command GOAT builds in a local shell: HOME is a temp folder, the login inherits a different
+/// GOAT2_PEN_HOME, and a fake goat2-pen on ~/.local/bin answers with the Pen home it was given.
+struct LocalShell {
+    home: std::path::PathBuf,
+}
+
+#[async_trait]
+impl SshRunner for LocalShell {
+    async fn ssh(
+        &self,
+        args: Vec<String>,
+        _t: Duration,
+    ) -> Result<SshExecOutput, SshTransportError> {
+        let command = args.last().cloned().unwrap_or_default();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &command])
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GOAT2_PEN_HOME", "/elsewhere/pen")
+            .output()
+            .map_err(|e| SshTransportError::Io(e.to_string()))?;
+        Ok(SshExecOutput {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}
+
 /// The POSIX Pen identity read names the node at the default data dir, whatever GOAT2_PEN_HOME the login inherits.
-#[test]
-fn the_posix_identity_read_sets_the_default_pen_home() {
-    let src = include_str!("connect.rs");
-    assert!(src.contains(r#"GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#));
+#[cfg(unix)]
+#[tokio::test]
+async fn the_posix_identity_read_runs_goat2_pen_with_the_data_dirs_pen_home() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pen = bin.join("goat2-pen");
+    // Answers with a node id made from the Pen home it received (only [A-Za-z0-9._-] survives GOAT's check).
+    std::fs::write(
+        &pen,
+        "#!/bin/sh\n[ \"$1\" = identity ] || exit 9\nid=$(printf %s \"$GOAT2_PEN_HOME\" | tr '/' '.')\nprintf '{\"nodeId\":\"%s\"}\\n' \"$id\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&pen, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runner = LocalShell {
+        home: home.path().to_path_buf(),
+    };
+    let node = super::remote_pen_node(&runner, &[], "devbox", false)
+        .await
+        .expect("identity read");
+    let expected = format!("{}/.goat2/pen", home.path().display()).replace('/', ".");
+    assert_eq!(node, expected, "goat2-pen got another Pen home");
 }
