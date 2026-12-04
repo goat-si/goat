@@ -285,7 +285,7 @@ export interface ForgeDriver {
 }
 
 export type ErrorCode = "bad_request" | "unavailable" | "not_found" | "transport" | "cancelled" | "busy" |
-  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited" | "unauthenticated" | "forbidden";
+  "payload_too_large" | "origin_viewer_unavailable" | "checkout_unsupported" | "rate_limited" | "unauthenticated" | "forbidden";
 
 const MESSAGES: Record<ErrorCode, string> = {
   bad_request: "Invalid request",
@@ -299,6 +299,7 @@ const MESSAGES: Record<ErrorCode, string> = {
   rate_limited: "Forge rate limit reached",
   payload_too_large: "This GitLab list is too large to load at once; narrow it with filters",
   origin_viewer_unavailable: "Cursor Origin pull request lists are unavailable until the account can be verified.",
+  checkout_unsupported: "This forge does not publish a supported pull request head ref for checkout.",
 };
 
 export class ForgeError extends Error {

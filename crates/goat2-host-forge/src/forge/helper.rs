@@ -1456,6 +1456,7 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             Some("forbidden") => Err(ForgeError::Forbidden),
             Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
             Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
+            Some("checkout_unsupported") => Err(ForgeError::CheckoutUnsupported),
             Some("transport" | "bad_request") => Err(ForgeError::Transport),
             _ => return false,
         }

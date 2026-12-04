@@ -42,7 +42,7 @@ interface WriteItem {
 }
 
 function safeCode(cause: unknown): ErrorCode {
-  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable"].includes(cause.code)) return cause.code;
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "checkout_unsupported"].includes(cause.code)) return cause.code;
   return "transport";
 }
 

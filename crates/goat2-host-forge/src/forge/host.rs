@@ -273,6 +273,7 @@ impl From<ForgeError> for ForgeHostError {
         match value {
             ForgeError::NotFound => Self::NotFound(value.to_string()),
             ForgeError::Unavailable => Self::Unavailable(value.to_string()),
+            ForgeError::CheckoutUnsupported => Self::Unavailable(value.to_string()),
             ForgeError::Unauthenticated | ForgeError::Forbidden => {
                 Self::Unavailable(value.to_string())
             }

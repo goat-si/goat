@@ -83,6 +83,10 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
 
+`pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
+PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or
+an unavailable driver.
+
 All parameter and result objects below, including nested objects, are closed. A `?` field may be
 omitted but may not be null unless specifically declared nullable. The `fake` seed is valid only
 for driver `fake`; `settings` is accepted only for driver `v1` and is validated by that driver.

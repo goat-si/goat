@@ -13,7 +13,7 @@ export function prReaders(api: PullRequestProviderApi, execute: Execute) {
   const checkout = async (key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) => {
     const ref = credential.provider === "gitlab" ? `refs/merge-requests/${key.number}/head`
       : credential.provider === "github" || credential.provider === "forgejo" ? `refs/pull/${key.number}/head` : null;
-    if (ref === null) throw new ForgeError("unavailable");
+    if (ref === null) throw new ForgeError("checkout_unsupported");
     return checkoutInfo(key, await execute(api.getChangeRequest(key), key, credential, signal), ref);
   };
   const timeline = async (key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) => {

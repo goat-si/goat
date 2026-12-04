@@ -287,6 +287,8 @@ pub enum ForgeError {
     PayloadTooLarge,
     #[error("Cursor Origin pull request lists are unavailable until the account can be verified.")]
     OriginViewerUnavailable,
+    #[error("This forge does not publish a supported pull request head ref for checkout.")]
+    CheckoutUnsupported,
     #[error("forge transport failed")]
     Transport,
     #[error("forge is busy")]
