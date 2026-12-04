@@ -32,8 +32,11 @@ impl Cache {
             .map(|(_, _, value)| value.clone())
     }
     fn put(&self, value: &ThreadLocation) {
+        if value.unreachable.is_some() {
+            return;
+        }
         let ttl = match value.outcome {
-            ThreadLocationOutcome::Remote => Duration::from_secs(600),
+            ThreadLocationOutcome::Remote => Duration::from_secs(60),
             ThreadLocationOutcome::NotFound if value.unreachable.is_none() => {
                 Duration::from_secs(30)
             }
@@ -81,6 +84,35 @@ fn fold(
     }
 }
 
+/// Reserve the read key before returning an admission refusal.
+pub(super) async fn busy(host: &dyn WsHost, frame: &ClientFrame) -> HostFrame {
+    let ClientFrame::LocateThread {
+        req_id,
+        client_request_id,
+        ..
+    } = frame
+    else {
+        unreachable!()
+    };
+    let mut args = serde_json::to_value(frame).expect("client frame serializes");
+    if let Some(object) = args.as_object_mut() {
+        object.remove("reqId");
+    }
+    if let Err(error) = host.reserve_read(client_request_id, args).await {
+        return HostFrame::command_err(req_id.clone(), error);
+    }
+    HostFrame::command_err(
+        req_id.clone(),
+        goat2_contracts::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::ResourceExhausted,
+            reason: "busy".into(),
+            message: "Too many thread locations are running; try again".into(),
+            retryable: true,
+            details: None,
+        },
+    )
+}
+
 pub(super) async fn serve(
     host: Arc<dyn WsHost>,
     cache: Arc<Cache>,
@@ -101,7 +133,10 @@ pub(super) async fn serve(
     if let Err(error) = host.reserve_read(&client_request_id, args).await {
         return HostFrame::command_err(req_id, error);
     }
-    let location = locate(&*host, &cache, thread_id).await;
+    let location = match locate(&*host, &cache, thread_id).await {
+        Ok(location) => location,
+        Err(error) => return HostFrame::command_err(req_id, error),
+    };
     HostFrame::command_ok(
         req_id,
         CommandValue {
@@ -111,15 +146,19 @@ pub(super) async fn serve(
     )
 }
 
-async fn locate(host: &dyn WsHost, cache: &Cache, id: ThreadId) -> ThreadLocation {
+async fn locate(
+    host: &dyn WsHost,
+    cache: &Cache,
+    id: ThreadId,
+) -> Result<ThreadLocation, goat2_contracts::CommandError> {
     if host.store().card(&id).is_some() {
-        return ThreadLocation {
+        return Ok(ThreadLocation {
             thread_id: id,
             outcome: ThreadLocationOutcome::Local,
             machine: None,
             owners: None,
             unreachable: None,
-        };
+        });
     }
     let mut candidates = BTreeMap::new();
     if let Some(Ok(fleet)) = host.fleet() {
@@ -138,16 +177,32 @@ async fn locate(host: &dyn WsHost, cache: &Cache, id: ThreadId) -> ThreadLocatio
             candidates.insert(machine.node_id.clone(), machine);
         }
     }
-    if !owners.is_empty() {
-        return fold(id, owners, Vec::new());
+    if owners.is_empty()
+        && let Some(found) = cache.get(&id)
+    {
+        return Ok(found);
     }
-    if let Some(found) = cache.get(&id) {
-        return found;
+    for owner in &owners {
+        candidates.remove(&owner.node_id);
     }
     if let Some(local) = host.this_machine() {
         candidates.remove(&local.node_id);
     }
-    let candidates: Vec<_> = candidates.into_values().take(MAX_PEERS).collect();
+    let mut candidates: Vec<_> = candidates.into_values().collect();
+    let unasked = if candidates.len() > MAX_PEERS {
+        candidates.split_off(MAX_PEERS)
+    } else {
+        Vec::new()
+    };
+    if unasked.len() > MAX_PEERS {
+        return Err(goat2_contracts::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::ResourceExhausted,
+            reason: "too_many_machines".into(),
+            message: "Too many linked machines to locate this thread safely".into(),
+            retryable: true,
+            details: None,
+        });
+    }
     let mut pending: BTreeMap<_, _> = candidates
         .iter()
         .map(|m| (m.node_id.clone(), m.clone()))
@@ -169,7 +224,7 @@ async fn locate(host: &dyn WsHost, cache: &Cache, id: ThreadId) -> ThreadLocatio
     }))
     .buffer_unordered(4);
     let deadline = Instant::now() + Duration::from_secs(8);
-    let mut unreachable = Vec::new();
+    let mut unreachable = unasked;
     while let Ok(Some((machine, held))) = timeout_at(deadline, results.next()).await {
         pending.remove(&machine.node_id);
         match held {
@@ -180,9 +235,10 @@ async fn locate(host: &dyn WsHost, cache: &Cache, id: ThreadId) -> ThreadLocatio
     }
     drop(results);
     unreachable.extend(pending.into_values());
+    unreachable.truncate(MAX_PEERS);
     let result = fold(id, owners, unreachable);
     cache.put(&result);
-    result
+    Ok(result)
 }
 
 async fn probe(
@@ -283,6 +339,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn incomplete_remote_is_not_cached_and_complete_remote_expires_after_a_minute() {
+        let cache = Cache::default();
+        cache.put(&fold(id("partial"), vec![machine("a")], vec![machine("b")]));
+        assert!(cache.get(&id("partial")).is_none());
+        cache.put(&fold(id("complete"), vec![machine("a")], vec![]));
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(cache.get(&id("complete")).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn cache_expires_and_only_keeps_allowed_results_with_a_fixed_cap() {
         let cache = Cache::default();
         let remote = fold(id("remote"), vec![machine("a")], vec![]);
@@ -298,7 +364,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(31)).await;
         assert!(cache.get(&id("missing")).is_none());
         assert!(cache.get(&id("remote")).is_some());
-        tokio::time::advance(Duration::from_secs(570)).await;
+        tokio::time::advance(Duration::from_secs(30)).await;
         assert!(cache.get(&id("remote")).is_none());
         for n in 0..=CACHE_CAP {
             cache.put(&fold(id(&format!("t{n}")), vec![], vec![]));
