@@ -775,13 +775,16 @@ impl ForgeHost {
         pr: &goat2_contracts::PullRequestRef,
     ) -> Vec<ThreadId> {
         let target = pr_identity_key(&pr.host, &pr.repository, pr.number);
-        self.thread_prs
+        let mut threads: Vec<_> = self
+            .thread_prs
             .lock()
             .expect("thread prs")
             .iter()
             .filter(|(_, links)| links.iter().any(|link| link.identity_key() == target))
             .map(|(thread, _)| thread.clone())
-            .collect()
+            .collect();
+        threads.sort();
+        threads
     }
 
     /// Backward-compatible primary PR accessor (prefers the most recently linked open PR, else

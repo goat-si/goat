@@ -24,9 +24,19 @@ fn reverse_links_match_identity_and_follow_unlink() {
         repository: "OWNER/REPO".into(),
         number: NonZeroU32::new(1).unwrap(),
     };
-    let found = forge.pull_request_linked_threads(&query);
-    assert_eq!(found.len(), 2);
-    assert!(found.contains(&a) && found.contains(&b));
+    let mut expected = vec![a.clone(), b.clone()];
+    for i in (0..32).rev() {
+        let thread = ThreadId::new(format!("thread-{i:02}"));
+        forge.link_thread_pr(
+            thread.clone(),
+            data.path().into(),
+            make_pr_summary(1, "feature", PullRequestState::Open, "One"),
+        );
+        expected.push(thread);
+    }
+    expected.sort();
+    assert_eq!(forge.pull_request_linked_threads(&query), expected);
     assert!(forge.unlink_thread_pr(&a, &query));
-    assert_eq!(forge.pull_request_linked_threads(&query), vec![b]);
+    expected.retain(|thread| thread != &a);
+    assert_eq!(forge.pull_request_linked_threads(&query), expected);
 }
