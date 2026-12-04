@@ -129,6 +129,9 @@ struct LoopbackDialer {
     dials: std::sync::atomic::AtomicUsize,
     /// When non-zero, fail any dial once the 1-based dial counter reaches this number.
     fail_from_dial: std::sync::atomic::AtomicUsize,
+    /// When non-zero, accept the stream on this exact 1-based dial, read one RPC frame,
+    /// and drop the socket without replying (simulating mid-flight drop -> unknown_outcome).
+    drop_after_receive_dial: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait]
@@ -167,6 +170,44 @@ impl PeerDialer for LoopbackDialer {
             || !self.online.load(std::sync::atomic::Ordering::SeqCst)
         {
             return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let drop_on = self
+            .drop_after_receive_dial
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if drop_on != 0 && count == drop_on {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let server_hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_UI_REMOTE_SETTINGS.into(),
+                        ],
+                        host_version: "0.1.0".into(),
+                    },
+                    machine: MachineRef {
+                        node_id: "device-b".into(),
+                        name: "Mac B".into(),
+                    },
+                };
+                ws.send(Message::Text(
+                    serde_json::to_string(&server_hello).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+                // Receive the mutating RPC request, then drop without replying.
+                let _ = ws.next().await;
+                drop(ws);
+            });
+            return Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: self.peer_name.clone(),
+                expect_device: Some("device-b".into()),
+            });
         }
         let (client, server) = tokio::io::duplex(1 << 16);
         self.streams
@@ -307,6 +348,7 @@ impl McpMesh {
             peer_name: name_b.to_owned(),
             dials: std::sync::atomic::AtomicUsize::new(0),
             fail_from_dial: std::sync::atomic::AtomicUsize::new(0),
+            drop_after_receive_dial: std::sync::atomic::AtomicUsize::new(0),
         });
         a.host.set_peer_dialer(dialer.clone());
 
@@ -1123,6 +1165,13 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     }))
     .unwrap();
     mesh.b.codex.set_probe_for("codex-b", Ok(leaky_probe));
+    // Also inject the remote-only secret into capabilities.sessions.followUp.reason (returned by provider.list).
+    let mut leaky_caps = mesh.b.codex.capabilities();
+    leaky_caps.sessions.follow_up = goat2_contracts::FollowUpSupport {
+        supported: false,
+        reason: Some(format!("Follow-up disabled ({REMOTE_ONLY_SECRET})")),
+    };
+    mesh.b.codex.set_capabilities(leaky_caps);
 
     // Store REMOTE_ONLY_SECRET ONLY on Mac B's provider secrets and embed it in displayName.
     mesh.b
@@ -1238,6 +1287,81 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     let models = codex_b["models"].as_array().unwrap();
     assert_eq!(models.len(), 1, "secret-slug model must be dropped: {models:?}");
     assert_eq!(models[0]["id"], "gpt-b-safe");
+
+    // Verify provider writes (set_enabled, update, set_default) NEVER overwrite Mac B's
+    // authoritative displayName with the redacted snapshot value!
+    let expected_display = Some(format!("Remote Display {REMOTE_ONLY_SECRET}"));
+    let set_en = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.set_enabled",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "enabled": false,
+            "clientRequestId": "preserve-disp-1"
+        }),
+    )
+    .await;
+    assert_eq!(set_en["status"], "ok", "{set_en}");
+    assert_eq!(
+        WsHost::current_providers(&mesh.b.host)
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|p| p.instance_id.as_str() == "codex-b")
+            .and_then(|p| p.display_name.clone()),
+        expected_display,
+        "provider.set_enabled must preserve Mac B's original displayName"
+    );
+
+    let upd = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.update",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "codeMode": "off",
+            "clientRequestId": "preserve-disp-2"
+        }),
+    )
+    .await;
+    assert_eq!(upd["status"], "ok", "{upd}");
+    assert_eq!(
+        WsHost::current_providers(&mesh.b.host)
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|p| p.instance_id.as_str() == "codex-b")
+            .and_then(|p| p.display_name.clone()),
+        expected_display,
+        "provider.update must preserve Mac B's original displayName"
+    );
+
+    let set_def = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.set_default",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "model": "gpt-b-safe",
+            "clientRequestId": "preserve-disp-3"
+        }),
+    )
+    .await;
+    assert_eq!(set_def["status"], "ok", "{set_def}");
+    assert_eq!(
+        WsHost::current_providers(&mesh.b.host)
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|p| p.instance_id.as_str() == "codex-b")
+            .and_then(|p| p.display_name.clone()),
+        expected_display,
+        "provider.set_default must preserve Mac B's original displayName"
+    );
 
     mesh.close().await;
 }
@@ -1467,6 +1591,73 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
     assert!(
         no_model_already_enabled["error"]["details"].is_null(),
         "already-enabled provider should fail before any mutation: {no_model_already_enabled}"
+    );
+
+    // 4. Disabled provider where enable succeeds (dial #2) and final UpdateSettings drops
+    // mid-flight (dial #3 -> unknown_outcome): defaultUpdated MUST be "unknown" (not false).
+    mesh.b
+        .codex
+        .set_probe_for("codex-drop-upd", Ok(sample_probe("2.5.0", "gpt-drop-upd")));
+    mesh.b
+        .host
+        .command(ClientFrame::SetProviderInstance {
+            req_id: "add-drop-upd".into(),
+            client_request_id: "add-drop-upd".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-drop-upd"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: false,
+            display_name: None,
+            config: Default::default(),
+            environment: Vec::new(),
+        })
+        .await
+        .unwrap();
+    mesh.dialer
+        .dials
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    mesh.dialer
+        .drop_after_receive_dial
+        .store(3, std::sync::atomic::Ordering::SeqCst);
+    let drop_upd = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.set_default",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-drop-upd",
+            "model": "gpt-drop-upd",
+            "clientRequestId": "partial-unknown-default-key"
+        }),
+    )
+    .await;
+    mesh.dialer
+        .drop_after_receive_dial
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(drop_upd["status"], "error", "{drop_upd}");
+    assert_eq!(drop_upd["error"]["reason"], "unknown_outcome", "{drop_upd}");
+    assert_eq!(drop_upd["error"]["details"]["partialSideEffect"], true);
+    assert_eq!(drop_upd["error"]["details"]["enabledApplied"], true);
+    assert_eq!(
+        drop_upd["error"]["details"]["defaultUpdated"], "unknown",
+        "mid-flight drop on final UpdateSettings must report defaultUpdated=\"unknown\": {drop_upd}"
+    );
+    let reuse_unknown_key = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.set_default",
+        json!({
+            "host": "local",
+            "instanceId": "codex",
+            "model": "gpt-a-model",
+            "clientRequestId": "partial-unknown-default-key"
+        }),
+    )
+    .await;
+    assert_eq!(
+        reuse_unknown_key["error"]["reason"], "idempotency_mismatch",
+        "key must stay locked after unknown_outcome on final UpdateSettings: {reuse_unknown_key}"
     );
 
     mesh.close().await;

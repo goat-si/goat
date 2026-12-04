@@ -4094,6 +4094,42 @@ pub async fn handle_peer_rpc_with_access(
                 ),
             };
         }
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to manage settings on this machine",
+                    false,
+                );
+            }
+            let reply = Box::pin(
+                crate::ws::remote_settings::execute_peer_patch_provider_instance(
+                    host,
+                    client_request_id,
+                    instance_id,
+                    enabled,
+                    code_mode,
+                ),
+            )
+            .await;
+            return match serde_json::to_value(reply) {
+                Ok(value) => PeerRpcResponse::ok(req_id, value),
+                Err(_) => PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "The provider patch result could not be encoded",
+                    true,
+                ),
+            };
+        }
         PeerRpcBody::LaunchThread {
             caller_thread_id,
             caller_runtime_mode,
@@ -4728,6 +4764,54 @@ pub(crate) async fn ui_remote_settings(
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
+    if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote settings request",
+        ));
+    }
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiSettings {
+            frame: Box::new(frame),
+        },
+        mutating,
+    )
+    .await
+}
+
+/// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound
+/// peer so target-authoritative `driver`, `acpAgentId`, `displayName`, and secrets are preserved.
+pub(crate) async fn ui_remote_patch_provider_instance(
+    host: &Host,
+    machine: &MachineRef,
+    client_request_id: String,
+    instance_id: goat2_contracts::ProviderInstanceId,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        },
+        true,
+    )
+    .await
+}
+
+async fn ui_remote_settings_rpc(
+    host: &Host,
+    machine: &MachineRef,
+    body: PeerRpcBody,
+    mutating: bool,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
     let label = if machine.name.trim().is_empty() {
         machine.node_id.as_str()
     } else {
@@ -4778,42 +4862,29 @@ pub(crate) async fn ui_remote_settings(
         });
     }
     let actual_machine = client.peer_machine.clone();
-    let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(crate::api::command_error(
-            crate::api::Reason::InvalidRequest,
-            "Unsupported remote settings request",
-        ));
-    }
-    let (response, _, _) = Box::pin(send_peer_rpc(
-        client,
-        PeerRpcBody::UiSettings {
-            frame: Box::new(frame),
-        },
-    ))
-    .await
-    .map_err(|result| {
-        if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
-            return surface_error(result);
-        }
-        if mutating {
-            let mut error = crate::api::command_error(
-                crate::api::Reason::UnknownOutcome,
-                "The remote machine may have applied this command; retry with the same request key",
-            );
-            error.retryable = true;
-            error
-        } else {
-            goat2_contracts::CommandError {
-                code: ErrorCode::Unavailable,
-                reason: "remote_unreachable".into(),
-                message: format!("{label} is offline or unreachable"),
-                retryable: true,
-                details: None,
+    let (response, _, _) = Box::pin(send_peer_rpc(client, body))
+        .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
             }
-        }
-    })?;
+            if mutating {
+                let mut error = crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    "The remote machine may have applied this command; retry with the same request key",
+                );
+                error.retryable = true;
+                error
+            } else {
+                goat2_contracts::CommandError {
+                    code: ErrorCode::Unavailable,
+                    reason: "remote_unreachable".into(),
+                    message: format!("{label} is offline or unreachable"),
+                    retryable: true,
+                    details: None,
+                }
+            }
+        })?;
     if !response.ok {
         let error = response.error.ok_or_else(|| {
             crate::api::command_error(

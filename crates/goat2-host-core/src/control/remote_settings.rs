@@ -1,7 +1,10 @@
 //! Shared Pen 2 target resolution and peer RPC helpers for MCP `environment.settings_*` and
 //! `provider.*` tools (`MESH_CAP_UI_REMOTE_SETTINGS`, `PeerCapability::ManageSettings`).
 
-use goat2_contracts::{ClientFrame, HostSettings, MachineRef, ServerProviderEntry};
+use goat2_contracts::{
+    ClientFrame, HostSettings, MachineRef, ProviderCodeMode, ProviderInstanceId,
+    ServerProviderEntry,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -218,6 +221,48 @@ fn map_remote_error(host: &Host, mut error: goat2_contracts::CommandError) -> Su
         error.reason = "peer_unreachable".to_owned();
     }
     crate::control::command_error_to_surface(host, error)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteProviderPatchReply {
+    enabled: bool,
+    code_mode: ProviderCodeMode,
+}
+
+/// Applies a target-side partial patch (`enabled` and/or `code_mode`) to an existing provider
+/// instance on `target`, preserving target-authoritative `driver`, `acp_agent_id`, `display_name`,
+/// secrets, and unrelated config keys.
+pub(crate) async fn patch_remote_provider_instance(
+    host: &Host,
+    target: &MachineRef,
+    client_request_id: String,
+    instance_id: ProviderInstanceId,
+    enabled: Option<bool>,
+    code_mode: Option<ProviderCodeMode>,
+) -> Result<(bool, ProviderCodeMode, MachineRef), SurfaceResult> {
+    let (value, machine) = crate::mcp::remote_dispatch::ui_remote_patch_provider_instance(
+        host,
+        target,
+        client_request_id,
+        instance_id,
+        enabled,
+        code_mode,
+    )
+    .await
+    .map_err(|err| map_remote_error(host, err))?;
+    let reply: RemoteProviderPatchReply = serde_json::from_value(value).map_err(|_| {
+        SurfaceResult::err(
+            ErrorCode::Internal,
+            "invalid_remote_response",
+            format!(
+                "{} returned an invalid provider patch response",
+                safe_machine_label(&machine)
+            ),
+            false,
+        )
+    })?;
+    Ok((reply.enabled, reply.code_mode, machine))
 }
 
 /// Executes one allowlisted `PeerRpcBody::UiSettings` frame against `target`.

@@ -10,7 +10,8 @@
 use std::cmp::Reverse;
 
 use goat2_contracts::{
-    ClientFrame, CommandError, HostSettings, ProviderInstanceId, ProviderOptionDescriptor,
+    ClientFrame, CommandError, HostSettings, ProviderAuthInteraction, ProviderCodeMode,
+    ProviderConfigPatch, ProviderInstanceId, ProviderOptionDescriptor,
     ProviderOptionSelectionValue, ServerProviderEntry, ServerProviderSkill,
     ServerProviderSlashCommand,
 };
@@ -155,6 +156,7 @@ impl<'a> PeerSecretFilter<'a> {
             if let Some(setup) = entry.setup.as_mut() {
                 self.redact_opt(&mut setup.documentation_url);
             }
+            self.redact_opt(&mut entry.capabilities.sessions.follow_up.reason);
             if let Some(auth_flow) = entry.auth_flow.as_mut() {
                 self.redact_opt(&mut auth_flow.flow_id);
                 self.redact_opt(&mut auth_flow.message);
@@ -162,6 +164,58 @@ impl<'a> PeerSecretFilter<'a> {
                     && !self.is_identifier_safe(url)
                 {
                     auth_flow.authorization_url = None;
+                }
+                if let Some(methods) = auth_flow.methods.as_mut() {
+                    methods.retain_mut(|m| {
+                        if !self.is_identifier_safe(&m.id) {
+                            return false;
+                        }
+                        self.redact_opt(&mut m.account_email);
+                        m.name = self.redact_str(&m.name);
+                        self.redact_opt(&mut m.description);
+                        true
+                    });
+                }
+                if let Some(Some(interaction)) = auth_flow.interaction.as_mut() {
+                    let drop_interaction = match interaction {
+                        ProviderAuthInteraction::Browser { id, url, .. } => {
+                            *id = self.redact_str(id);
+                            !self.is_identifier_safe(url)
+                        }
+                        ProviderAuthInteraction::DeviceCode {
+                            id, url, user_code, ..
+                        } => {
+                            *id = self.redact_str(id);
+                            *user_code = self.redact_str(user_code);
+                            !self.is_identifier_safe(url)
+                        }
+                        ProviderAuthInteraction::Terminal { id, output, .. } => {
+                            *id = self.redact_str(id);
+                            *output = self.redact_str(output);
+                            false
+                        }
+                        ProviderAuthInteraction::Credentials { id, fields } => {
+                            *id = self.redact_str(id);
+                            for field in fields {
+                                field.name = self.redact_str(&field.name);
+                                field.label = self.redact_str(&field.label);
+                            }
+                            false
+                        }
+                    };
+                    if drop_interaction {
+                        auth_flow.interaction = None;
+                    }
+                }
+            }
+            if let Some(usage) = entry.usage.as_mut() {
+                self.redact_opt(&mut usage.status_detail);
+                for window in &mut usage.windows {
+                    window.id = self.redact_str(&window.id);
+                    window.label = self.redact_str(&window.label);
+                    if let Some(model_ids) = window.model_ids.as_mut() {
+                        model_ids.retain(|id| self.is_identifier_safe(id));
+                    }
                 }
             }
             if let Some(install) = entry.install.as_mut() {
@@ -393,6 +447,82 @@ pub(crate) async fn execute_peer_settings_frame(
                 "unsupported remote settings frame",
             )),
         }
+    }
+    .await;
+    result.map_err(|err| filter.redact_error(err))
+}
+
+/// Target-side partial patch of an existing provider instance (`enabled` and/or `code_mode`),
+/// reading the target host's authoritative `ProviderInstance` locally so `driver`,
+/// `acp_agent_id`, `display_name`, secrets, and unrelated config keys are never overwritten by
+/// sanitized peer snapshots.
+pub(crate) async fn execute_peer_patch_provider_instance(
+    host: &Host,
+    client_request_id: String,
+    instance_id: ProviderInstanceId,
+    enabled: Option<bool>,
+    code_mode: Option<ProviderCodeMode>,
+) -> Result<Value, CommandError> {
+    let filter = PeerSecretFilter::new(host);
+    let result: Result<Value, CommandError> = async {
+        if enabled.is_none() && code_mode.is_none() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "at least one of enabled or codeMode must be provided",
+            ));
+        }
+        let id = instance_id.as_str();
+        let existing = match host.inner.providers.instance(id) {
+            Some(inst) => inst,
+            None => {
+                let _ = host
+                    .providers_ready(crate::providers::FIRST_LIST_WAIT)
+                    .await;
+                host.inner.providers.instance(id).ok_or_else(|| {
+                    goat2_contracts::CommandError {
+                        code: goat2_contracts::AgentSurfaceErrorCode::NotFound,
+                        reason: "provider_not_found".into(),
+                        message: format!("No provider instance named '{id}'."),
+                        retryable: false,
+                        details: None,
+                    }
+                })?
+            }
+        };
+        let next_enabled = enabled.unwrap_or(existing.enabled);
+        let mut config = ProviderConfigPatch::default();
+        if let Some(mode) = code_mode {
+            let val = match mode {
+                ProviderCodeMode::Auto => "auto",
+                ProviderCodeMode::Off => "off",
+            };
+            config.0.insert(
+                crate::providers::settings::CODE_MODE.to_owned(),
+                Some(val.to_owned()),
+            );
+        }
+        let frame = ClientFrame::SetProviderInstance {
+            req_id: "mcp".to_owned(),
+            client_request_id,
+            instance_id: ProviderInstanceId::new(existing.instance_id.clone()),
+            driver: existing.driver.clone(),
+            acp_agent_id: existing.acp_agent_id.clone(),
+            enabled: next_enabled,
+            display_name: existing.display_name.clone(),
+            config,
+            environment: Vec::new(),
+            machine: None,
+        };
+        WsHost::command(host, frame).await?;
+        let effective_code_mode =
+            code_mode.unwrap_or_else(|| crate::providers::settings::code_mode_of(&existing.config));
+        let mut out = json!({
+            "instanceId": existing.instance_id,
+            "enabled": next_enabled,
+            "codeMode": effective_code_mode,
+        });
+        crate::control::redact_host_value(host, &mut out);
+        Ok(out)
     }
     .await;
     result.map_err(|err| filter.redact_error(err))

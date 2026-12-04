@@ -88,16 +88,7 @@ pub(crate) async fn set_enabled(
     };
 
     if let Some(remote) = target {
-        let (entries, actual_machine) =
-            match super::remote_settings::fetch_remote_providers(host, &remote).await {
-                Ok(res) => res,
-                Err(res) => return res,
-            };
-        let entry = match find_provider_entry(entries, &args.instance_id) {
-            Ok(entry) => entry,
-            Err(res) => return res,
-        };
-        let gate_target = super::remote_settings::gate_target(&actual_machine);
+        let gate_target = super::remote_settings::gate_target(&remote);
         let _fenced = match crate::control::gate::fence_and_authorize_write(
             host,
             caller,
@@ -109,27 +100,23 @@ pub(crate) async fn set_enabled(
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let frame = ClientFrame::SetProviderInstance {
-            req_id: "mcp".to_owned(),
-            client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
-            instance_id: entry.instance_id.clone(),
-            driver: entry.driver.clone(),
-            acp_agent_id: entry.acp_agent_id.clone(),
-            enabled: args.enabled,
-            display_name: entry.display_name.clone(),
-            config: ProviderConfigPatch::default(),
-            environment: Vec::new(),
-            machine: None,
+        let (enabled, _, machine) = match super::remote_settings::patch_remote_provider_instance(
+            host,
+            &remote,
+            crate::control::command_key(caller, PATH, &args.client_request_id),
+            ProviderInstanceId::new(args.instance_id.clone()),
+            Some(args.enabled),
+            None,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(res) => return res,
         };
-        let (_, machine) =
-            match super::remote_settings::call_remote(host, &actual_machine, frame).await {
-                Ok(res) => res,
-                Err(res) => return res,
-            };
         let mut out = json!({
             "machine": machine,
             "instanceId": args.instance_id,
-            "enabled": args.enabled,
+            "enabled": enabled,
         });
         crate::control::redact_host_value(host, &mut out);
         return SurfaceResult::ok(out);
@@ -220,16 +207,7 @@ pub(crate) async fn update(
     };
 
     if let Some(remote) = target {
-        let (entries, actual_machine) =
-            match super::remote_settings::fetch_remote_providers(host, &remote).await {
-                Ok(res) => res,
-                Err(res) => return res,
-            };
-        let entry = match find_provider_entry(entries, &args.instance_id) {
-            Ok(entry) => entry,
-            Err(res) => return res,
-        };
-        let gate_target = super::remote_settings::gate_target(&actual_machine);
+        let gate_target = super::remote_settings::gate_target(&remote);
         let _fenced = match crate::control::gate::fence_and_authorize_write(
             host,
             caller,
@@ -241,28 +219,20 @@ pub(crate) async fn update(
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let next_enabled = args.enabled.unwrap_or(entry.enabled);
-        let frame = ClientFrame::SetProviderInstance {
-            req_id: "mcp".to_owned(),
-            client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
-            instance_id: entry.instance_id.clone(),
-            driver: entry.driver.clone(),
-            acp_agent_id: entry.acp_agent_id.clone(),
-            enabled: next_enabled,
-            display_name: entry.display_name.clone(),
-            config: build_config(),
-            environment: Vec::new(),
-            machine: None,
-        };
-        let (_, machine) =
-            match super::remote_settings::call_remote(host, &actual_machine, frame).await {
+        let (next_enabled, effective_code_mode, machine) =
+            match super::remote_settings::patch_remote_provider_instance(
+                host,
+                &remote,
+                crate::control::command_key(caller, PATH, &args.client_request_id),
+                ProviderInstanceId::new(args.instance_id.clone()),
+                args.enabled,
+                args.code_mode,
+            )
+            .await
+            {
                 Ok(res) => res,
                 Err(res) => return res,
             };
-        let effective_code_mode = args
-            .code_mode
-            .or(entry.code_mode)
-            .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
         let mut out = json!({
             "machine": machine,
             "instanceId": args.instance_id,
@@ -421,81 +391,94 @@ pub(crate) async fn set_default(
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let wrap_after_partial_enable = |res: SurfaceResult| -> SurfaceResult {
-            let SurfaceResult::Error { mut error } = res else {
-                return res;
-            };
-            let label = super::remote_settings::safe_machine_label(&actual_machine);
-            let cause_reason = error.reason.clone();
-            let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
-            // Enable has already succeeded on the remote machine; never return a nothing-ran or
-            // key-releasing failure class that would let MCP release the caller's clientRequestId.
-            if let Some(fc) = class
-                && (fc.nothing_ran || fc.releases_key)
-            {
-                let transient = matches!(
-                    fc.code,
-                    ErrorCode::Unavailable
-                        | ErrorCode::Timeout
-                        | ErrorCode::ResourceExhausted
-                        | ErrorCode::Internal
-                );
-                if transient {
-                    error.code = ErrorCode::Unavailable;
-                    error.reason = "host_unavailable".to_owned();
-                    error.retryable = false;
-                } else {
-                    error.code = ErrorCode::FailedPrecondition;
-                    error.reason = "remote_refused".to_owned();
-                    error.retryable = false;
+        let wrap_after_partial_enable =
+            |res: SurfaceResult, default_write_attempted: bool| -> SurfaceResult {
+                let SurfaceResult::Error { mut error } = res else {
+                    return res;
+                };
+                let label = super::remote_settings::safe_machine_label(&actual_machine);
+                let cause_reason = error.reason.clone();
+                let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
+                let default_outcome_unknown = default_write_attempted
+                    && (error.code == ErrorCode::UnknownOutcome
+                        || error.reason == "unknown_outcome"
+                        || error.code == ErrorCode::Timeout);
+                // Enable has already succeeded on the remote machine; never return a nothing-ran or
+                // key-releasing failure class that would let MCP release the caller's clientRequestId.
+                if let Some(fc) = class
+                    && (fc.nothing_ran || fc.releases_key)
+                {
+                    let transient = matches!(
+                        fc.code,
+                        ErrorCode::Unavailable
+                            | ErrorCode::Timeout
+                            | ErrorCode::ResourceExhausted
+                            | ErrorCode::Internal
+                    );
+                    if transient {
+                        error.code = ErrorCode::Unavailable;
+                        error.reason = "host_unavailable".to_owned();
+                        error.retryable = false;
+                    } else {
+                        error.code = ErrorCode::FailedPrecondition;
+                        error.reason = "remote_refused".to_owned();
+                        error.retryable = false;
+                    }
                 }
-            }
-            error.message = format!(
-                "Provider '{}' was enabled on {label}, but setting it as the default did not complete: {}",
-                entry.instance_id.as_str(),
-                error.message
-            );
-            let mut details = json!({
-                "partialSideEffect": true,
-                "enabledApplied": true,
-                "defaultUpdated": false,
-                "instanceId": entry.instance_id.as_str(),
-                "machine": actual_machine,
-                "cause": cause_reason,
-            });
-            crate::control::redact_host_value(host, &mut details);
-            error.details = Some(details);
-            SurfaceResult::Error { error }
-        };
+                error.message = if default_outcome_unknown {
+                    format!(
+                        "Provider '{}' was enabled on {label}, and setting it as the default has an unknown outcome: {}",
+                        entry.instance_id.as_str(),
+                        error.message
+                    )
+                } else {
+                    format!(
+                        "Provider '{}' was enabled on {label}, but setting it as the default did not complete: {}",
+                        entry.instance_id.as_str(),
+                        error.message
+                    )
+                };
+                let default_updated: Value = if default_outcome_unknown {
+                    json!("unknown")
+                } else {
+                    json!(false)
+                };
+                let mut details = json!({
+                    "partialSideEffect": true,
+                    "enabledApplied": true,
+                    "defaultUpdated": default_updated,
+                    "instanceId": entry.instance_id.as_str(),
+                    "machine": actual_machine,
+                    "cause": cause_reason,
+                });
+                crate::control::redact_host_value(host, &mut details);
+                error.details = Some(details);
+                SurfaceResult::Error { error }
+            };
 
         let mut enabled_applied = false;
         if !entry.enabled {
-            let enable_frame = ClientFrame::SetProviderInstance {
-                req_id: "mcp".to_owned(),
-                client_request_id: crate::control::command_key(
+            if let Err(res) = super::remote_settings::patch_remote_provider_instance(
+                host,
+                &actual_machine,
+                crate::control::command_key(
                     caller,
                     PATH,
                     &format!("{}:enable", args.client_request_id),
                 ),
-                instance_id: entry.instance_id.clone(),
-                driver: entry.driver.clone(),
-                acp_agent_id: entry.acp_agent_id.clone(),
-                enabled: true,
-                display_name: entry.display_name.clone(),
-                config: ProviderConfigPatch::default(),
-                environment: Vec::new(),
-                machine: None,
-            };
-            if let Err(res) =
-                super::remote_settings::call_remote(host, &actual_machine, enable_frame).await
+                entry.instance_id.clone(),
+                Some(true),
+                None,
+            )
+            .await
             {
                 return res;
             }
             enabled_applied = true;
         }
-        let maybe_wrap = |res: SurfaceResult| {
+        let maybe_wrap = |res: SurfaceResult, default_write_attempted: bool| {
             if enabled_applied {
-                wrap_after_partial_enable(res)
+                wrap_after_partial_enable(res, default_write_attempted)
             } else {
                 res
             }
@@ -526,26 +509,29 @@ pub(crate) async fn set_default(
                         .await
                         {
                             Ok(res) => res,
-                            Err(res) => return maybe_wrap(res),
+                            Err(res) => return maybe_wrap(res, false),
                         };
                         match find_provider_entry(refreshed, &args.instance_id) {
                             Ok(refreshed_entry) => pick_default_model(&refreshed_entry),
-                            Err(res) => return maybe_wrap(res),
+                            Err(res) => return maybe_wrap(res, false),
                         }
                     }
                 };
                 match candidate {
                     Some(slug) => slug,
                     None => {
-                        return maybe_wrap(SurfaceResult::err(
-                            ErrorCode::InvalidRequest,
-                            "model_required",
-                            format!(
-                                "Provider '{}' has no discovered models; specify a model explicitly.",
-                                args.instance_id
+                        return maybe_wrap(
+                            SurfaceResult::err(
+                                ErrorCode::InvalidRequest,
+                                "model_required",
+                                format!(
+                                    "Provider '{}' has no discovered models; specify a model explicitly.",
+                                    args.instance_id
+                                ),
+                                false,
                             ),
                             false,
-                        ));
+                        );
                     }
                 }
             }
@@ -566,7 +552,7 @@ pub(crate) async fn set_default(
         let (_, machine) =
             match super::remote_settings::call_remote(host, &actual_machine, update_frame).await {
                 Ok(res) => res,
-                Err(res) => return maybe_wrap(res),
+                Err(res) => return maybe_wrap(res, true),
             };
         let mut out = json!({
             "machine": machine,
