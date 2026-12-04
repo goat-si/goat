@@ -20,7 +20,13 @@ import {
   type TurnItem,
 } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
-import { threadKey } from "../../../../host/threadIdentity.ts";
+import {
+  collectKnownRemoteNodeIds,
+  matchesThreadParent,
+  resolveParentScope,
+  threadKey,
+  threadKeyParts,
+} from "../../../../host/threadIdentity.ts";
 import type {
   ComposerTaskStep,
   ComposerTasksProgress,
@@ -56,42 +62,178 @@ function mapTodoSteps(steps: ReadonlyArray<PlanStep>): ComposerTaskStep[] {
   return mapped;
 }
 
+export type BannerProviderDriver = string | { readonly acpRegistry: { readonly agentId: string } };
+
+export interface DeriveComposerTasksOptions {
+  readonly activeRunId?: string | null | undefined;
+  readonly providerDriver?: BannerProviderDriver | null | undefined;
+  readonly currentProviderInstanceId?: string | null | undefined;
+  readonly currentProviderThreadId?: string | null | undefined;
+  readonly providers?:
+    | ReadonlyArray<{ readonly instanceId: string; readonly driver: BannerProviderDriver }>
+    | null
+    | undefined;
+}
+
+function normalizeDriverKey(driver: BannerProviderDriver | null | undefined): string | null {
+  if (typeof driver === "string") return driver;
+  if (driver && typeof driver === "object" && "acpRegistry" in driver) {
+    return driver.acpRegistry.agentId;
+  }
+  return null;
+}
+
+function resolveProviderDriverFromInstance(
+  instanceId: string | null | undefined,
+  providers?: ReadonlyArray<{ readonly instanceId: string; readonly driver: BannerProviderDriver }> | null,
+): string | null {
+  if (!instanceId) return null;
+  const hit = normalizeDriverKey(providers?.find((p) => p.instanceId === instanceId)?.driver);
+  if (hit) return hit;
+  if (instanceId === "claudeAgent" || instanceId === "claude") return "claudeAgent";
+  if (instanceId === "codex" || instanceId === "gemini") return instanceId;
+  return null;
+}
+
 /**
  * Derives GOAT 1 ComposerTasksProgress + ComposerTaskStep[] strictly from todo_list items
- * (matching GOAT 1 session-logic.ts:265-322 and ChatView.tsx:1027-1052).
+ * (matching GOAT 1 session-logic.ts:265-332 and ChatView.tsx:1027-1052).
+ * Settled unfinished todo_lists only persist on claudeAgent until superseded by a newer session/run or provider switch.
  */
 export function deriveComposerTasksPresentation(
   lines: ReadonlyArray<LogLine> | null | undefined,
   running: Readonly<Record<string, TurnItem>> | null | undefined,
   isRunning: boolean,
+  options?: DeriveComposerTasksOptions,
 ): DerivedComposerTasks | null {
-  let latestSteps: ReadonlyArray<ComposerTaskStep> = [];
-
   const extractSteps = (item: TurnItem): ReadonlyArray<ComposerTaskStep> | null => {
     if (!isKnownTurnItem(item) || item.type !== "todo_list") return null;
     const mapped = mapTodoSteps(item.steps);
     return mapped.length > 0 ? mapped : null;
   };
 
+  interface RunMeta {
+    readonly instanceId: string | null;
+    readonly driver: string | null;
+    readonly providerThreadId: string | null;
+  }
+
+  let currentInstanceId: string | null = null;
+  let lastSwitchIndex = -1;
+  const runMetaByRunId = new Map<string, RunMeta>();
+  let latestStartedRunId: string | null = null;
+  let latestTodo: {
+    readonly runId: string | null;
+    readonly lineIndex: number;
+    readonly steps: ReadonlyArray<ComposerTaskStep>;
+  } | null = null;
+
   if (lines) {
-    for (const line of lines) {
-      if (line.type === "item.completed") {
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (!line) continue;
+      if (line.type === "thread.created") {
+        currentInstanceId = line.engine.providerInstanceId;
+      } else if (line.type === "checkpoint") {
+        currentInstanceId = line.card.engine.providerInstanceId;
+      } else if (line.type === "thread.changed") {
+        const nextInst = line.providerInstanceId ?? line.modelSelection?.instanceId ?? null;
+        if (nextInst && nextInst !== currentInstanceId) {
+          currentInstanceId = nextInst;
+          lastSwitchIndex = i;
+        }
+      } else if (line.type === "provider.switched") {
+        if (line.providerInstanceId !== currentInstanceId || line.fromProviderInstanceId !== line.providerInstanceId) {
+          lastSwitchIndex = i;
+        }
+        currentInstanceId = line.providerInstanceId;
+      } else if (line.type === "run.started") {
+        const inst = currentInstanceId ?? options?.currentProviderInstanceId ?? null;
+        const driver =
+          normalizeDriverKey(line.engineRef?.driver) ??
+          resolveProviderDriverFromInstance(inst, options?.providers) ??
+          (options?.currentProviderInstanceId && options.currentProviderInstanceId === inst
+            ? normalizeDriverKey(options.providerDriver)
+            : null);
+        const providerThreadId = line.engineRef?.id ?? null;
+        runMetaByRunId.set(line.runId, { instanceId: inst, driver, providerThreadId });
+        latestStartedRunId = line.runId;
+      } else if (line.type === "item.completed") {
+        if (
+          isKnownTurnItem(line.item) &&
+          line.item.type === "handoff" &&
+          line.item.toProviderInstanceId &&
+          line.item.toProviderInstanceId !== currentInstanceId
+        ) {
+          currentInstanceId = line.item.toProviderInstanceId;
+          lastSwitchIndex = i;
+        }
         const next = extractSteps(line.item);
-        if (next) latestSteps = next;
+        if (next) latestTodo = { runId: line.runId, lineIndex: i, steps: next };
       }
     }
   }
+
   if (running) {
     const runningItems = Object.values(running).sort((a, b) => a.ordinal - b.ordinal);
     for (const item of runningItems) {
       const next = extractSteps(item);
-      if (next) latestSteps = next;
+      if (next) {
+        latestTodo = {
+          runId: options?.activeRunId ?? latestStartedRunId,
+          lineIndex: Number.POSITIVE_INFINITY,
+          steps: next,
+        };
+      }
     }
   }
 
-  if (latestSteps.length === 0) return null;
+  if (!latestTodo || latestTodo.steps.length === 0) return null;
+  const latestSteps = latestTodo.steps;
   const completedSteps = latestSteps.filter((step) => step.status === "completed").length;
-  if (!isRunning && completedSteps === latestSteps.length) return null;
+
+  const effectiveActiveRunId = options?.activeRunId ?? (isRunning ? latestStartedRunId : null);
+  const isActiveRunTodo =
+    isRunning &&
+    (latestTodo.lineIndex === Number.POSITIVE_INFINITY ||
+      (effectiveActiveRunId !== null
+        ? latestTodo.runId === effectiveActiveRunId
+        : latestTodo.runId === latestStartedRunId || latestTodo.runId !== null));
+
+  if (!isActiveRunTodo) {
+    if (completedSteps === latestSteps.length) return null;
+    const currentDriver =
+      normalizeDriverKey(options?.providerDriver) ??
+      resolveProviderDriverFromInstance(options?.currentProviderInstanceId ?? currentInstanceId, options?.providers);
+    if (currentDriver !== "claudeAgent") return null;
+    if (lastSwitchIndex > latestTodo.lineIndex) return null;
+
+    const emittingRun = latestTodo.runId ? runMetaByRunId.get(latestTodo.runId) : undefined;
+    if (emittingRun?.driver && emittingRun.driver !== "claudeAgent") return null;
+    if (
+      emittingRun?.instanceId &&
+      options?.currentProviderInstanceId &&
+      emittingRun.instanceId !== options.currentProviderInstanceId
+    ) {
+      return null;
+    }
+    if (latestStartedRunId && latestTodo.runId && latestStartedRunId !== latestTodo.runId) {
+      const latestRun = runMetaByRunId.get(latestStartedRunId);
+      if (latestRun?.driver && latestRun.driver !== "claudeAgent") return null;
+      if (emittingRun?.providerThreadId && latestRun?.providerThreadId) {
+        if (emittingRun.providerThreadId !== latestRun.providerThreadId) return null;
+      } else {
+        return null;
+      }
+    }
+    if (
+      emittingRun?.providerThreadId &&
+      options?.currentProviderThreadId &&
+      emittingRun.providerThreadId !== options.currentProviderThreadId
+    ) {
+      return null;
+    }
+  }
 
   const active =
     latestSteps.find((step) => step.status === "inProgress") ??
@@ -120,13 +262,18 @@ function isActiveBackgroundChildCard(child: ThreadCard): boolean {
   );
 }
 
-function isDirectOrDelegatedChild(child: ThreadCard, parentThreadId: string): boolean {
-  if (child.id === parentThreadId) return false;
-  if (child.parent?.threadId === parentThreadId) return true;
-  return (
-    child.launchedBy?.threadId === parentThreadId &&
-    child.launchedBy.via === "delegate_task"
-  );
+export function isDirectOrDelegatedChild(
+  child: ThreadCard,
+  parentThreadId: string,
+  cards: Readonly<Record<string, ThreadCard>>,
+  parentCard?: ThreadCard | null,
+  knownRemoteNodes?: ReadonlySet<string>,
+): boolean {
+  return matchesThreadParent(child, parentThreadId, cards, {
+    parentCard,
+    knownRemoteNodes,
+    matchMode: "direct_or_delegated",
+  });
 }
 
 /**
@@ -138,6 +285,7 @@ function isDirectOrDelegatedChild(child: ThreadCard, parentThreadId: string): bo
 export function derivePendingBackgroundWorkTasks(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly parentCard?: ThreadCard | null | undefined;
   readonly agents?: ReadonlyArray<AgentEntry>;
   readonly runningItems?: Readonly<Record<string, TurnItem>> | null;
   readonly isParentRunning: boolean;
@@ -147,12 +295,18 @@ export function derivePendingBackgroundWorkTasks(input: {
 
   const tasks: OrchestrationV2PendingBackgroundTask[] = [];
   const seenChildIds = new Set<string>();
+  const knownRemoteNodes = collectKnownRemoteNodeIds(input.cards);
 
   const childCards = Object.values(input.cards)
     .filter(
       (candidate) =>
-        isDirectOrDelegatedChild(candidate, input.parentThreadId) &&
-        isActiveBackgroundChildCard(candidate),
+        isDirectOrDelegatedChild(
+          candidate,
+          input.parentThreadId,
+          input.cards,
+          input.parentCard,
+          knownRemoteNodes,
+        ) && isActiveBackgroundChildCard(candidate),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
 
@@ -226,18 +380,22 @@ export function pendingBackgroundWorkHoldsTurn(input: Parameters<typeof derivePe
 
 /**
  * Builds StopAgentTarget[] for stopping active direct child threads from the background-work banner. Ids are per
- * machine: a child counts only on its parent's machine (parentMachine for a thread on another machine, none for a
- * local one), and stop_agents then goes to that machine with the children's own ids.
+ * machine: a child counts only on its parent's machine (`parentScope` card or machine ref, none for a local parent),
+ * and `stop_agents` then goes to that machine with the children's own ids.
  */
 export function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
-  parentMachine?: { readonly nodeId: string } | null,
+  parentScopeInput?: ThreadCard | { readonly nodeId: string } | null,
 ): ReadonlyArray<StopAgentTarget> {
+  const parentScope =
+    parentScopeInput != null && "nodeId" in parentScopeInput
+      ? { rawId: threadKeyParts(parentThreadId)?.threadId ?? parentThreadId, nodeId: parentScopeInput.nodeId }
+      : resolveParentScope(parentThreadId, cards, parentScopeInput);
   const targets: StopAgentTarget[] = [];
   for (const child of Object.values(cards)) {
-    if (child.parent?.threadId !== parentThreadId) continue;
-    if ((child.machine?.nodeId ?? null) !== (parentMachine?.nodeId ?? null)) continue;
+    if (child.parent?.threadId !== parentScope.rawId) continue;
+    if ((child.machine?.nodeId ?? null) !== parentScope.nodeId) continue;
     if (!isActiveBackgroundChildCard(child)) continue;
     if (!child.activeRunId) continue;
     targets.push({
@@ -249,6 +407,64 @@ export function deriveStopAgentsTargetsForChildren(
   return targets;
 }
 
+/** Collects active pending child cards not covered by same-machine `stop_agents` (cross-machine delegated children or children without an activeRunId). */
+export function deriveRemoteBackgroundStopCards(
+  parentThreadId: string,
+  cards: Readonly<Record<string, ThreadCard>>,
+  parentCard?: ThreadCard | null,
+): ReadonlyArray<ThreadCard> {
+  const parentScope = resolveParentScope(parentThreadId, cards, parentCard);
+  const knownRemoteNodes = collectKnownRemoteNodeIds(cards);
+  return Object.values(cards)
+    .filter((child) => {
+      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard, knownRemoteNodes)) return false;
+      if (!isActiveBackgroundChildCard(child)) return false;
+      const sameMachineDirectWithRun =
+        child.parent?.threadId === parentScope.rawId &&
+        (child.machine?.nodeId ?? null) === parentScope.nodeId &&
+        Boolean(child.activeRunId);
+      return !sameMachineDirectWithRun;
+    })
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+}
+
+export async function stopParentBackgroundWork(input: {
+  readonly parentCard: ThreadCard;
+  readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly run: (
+    frame:
+      | { readonly type: "stop_agents"; readonly threadId: string; readonly targets: StopAgentTarget[]; readonly machine?: import("@goat2/contracts-rs").MachineRef }
+      | { readonly type: "stop_thread"; readonly threadId: string; readonly machine?: import("@goat2/contracts-rs").MachineRef },
+  ) => Promise<unknown>;
+}): Promise<void> {
+  const parentKey = threadKey(input.parentCard.id, input.parentCard.machine);
+  const sameMachineTargets = deriveStopAgentsTargetsForChildren(parentKey, input.cards, input.parentCard);
+  const otherChildren = deriveRemoteBackgroundStopCards(parentKey, input.cards, input.parentCard);
+  if (sameMachineTargets.length === 0 && otherChildren.length === 0) {
+    await input.run({
+      type: "stop_thread",
+      threadId: input.parentCard.id,
+      ...(input.parentCard.machine ? { machine: input.parentCard.machine } : {}),
+    });
+    return;
+  }
+  if (sameMachineTargets.length > 0) {
+    await input.run({
+      type: "stop_agents",
+      threadId: input.parentCard.id,
+      targets: [...sameMachineTargets],
+      ...(input.parentCard.machine ? { machine: input.parentCard.machine } : {}),
+    });
+  }
+  for (const child of otherChildren) {
+    await input.run({
+      type: "stop_thread",
+      threadId: child.id,
+      ...(child.machine ? { machine: child.machine } : {}),
+    });
+  }
+}
+
 function cardNeedsUserInput(card: ThreadCard): boolean {
   if (card.archivedAt !== null || card.fenced !== undefined) return false;
   return (
@@ -258,9 +474,18 @@ function cardNeedsUserInput(card: ThreadCard): boolean {
   );
 }
 
-function isChildOrLaunchedThread(card: ThreadCard, parentThreadId: string): boolean {
-  if (card.id === parentThreadId) return false;
-  return card.parent?.threadId === parentThreadId || card.launchedBy?.threadId === parentThreadId;
+function isChildOrLaunchedThread(
+  card: ThreadCard,
+  parentThreadId: string,
+  cards: Readonly<Record<string, ThreadCard>>,
+  parentCard?: ThreadCard | null,
+  knownRemoteNodes?: ReadonlySet<string>,
+): boolean {
+  return matchesThreadParent(card, parentThreadId, cards, {
+    parentCard,
+    knownRemoteNodes,
+    matchMode: "any",
+  });
 }
 
 function isApprovalKind(kind: string | undefined): boolean {
@@ -279,13 +504,19 @@ export type ChildInputShellEntry = Pick<
 export function deriveChildInputShells(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly parentCard?: ThreadCard | null | undefined;
   readonly agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "viewThreadId" | "title" | "needsYou">>;
 }): ReadonlyArray<ChildInputShellEntry> {
   const entriesByKey = new Map<string, ChildInputShellEntry>();
   const envId = EnvironmentId.make(GOAT2_ENVIRONMENT_ID);
+  const knownRemoteNodes = collectKnownRemoteNodeIds(input.cards);
 
   const matchingCards = Object.values(input.cards)
-    .filter((card) => isChildOrLaunchedThread(card, input.parentThreadId) && cardNeedsUserInput(card))
+    .filter(
+      (card) =>
+        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard, knownRemoteNodes) &&
+        cardNeedsUserInput(card),
+    )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
 
   for (const card of matchingCards) {

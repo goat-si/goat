@@ -133,7 +133,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
 export function AgentTranscript({ agent, data, onOpenThread }: { agent: AgentEntry; data: Extract<AgentDetailData, { kind: 'available' }>; onOpenThread: (threadId: string) => void }) {
   const native = useMemo(() => nativeLines(agent, data), [agent, data])
   const thread = data.thread
-  const timelineThreadId = agent.childThreadId ?? agent.parentThreadId
+  const timelineThreadId = agent.viewThreadId ?? agent.childThreadId ?? agent.parentThreadId
   return (
     <V1Boundary data-timeline={timelineThreadId} style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">

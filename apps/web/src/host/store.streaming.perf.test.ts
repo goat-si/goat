@@ -54,7 +54,18 @@ describe("micro-benchmark: 30 machines / 1,200 threads + streaming + card bursts
       cards[`t-${i}`] = makeCard(`t-${i}`, 10 + i, {
         status: i % 4 === 0 ? "running" : "idle",
         machine: { nodeId: `machine-${i % MACHINES}`, name: `Machine ${i % MACHINES}` },
-        ...(i < 60 ? { parent: { threadId: `t-bot-${i % 6}`, byItemId: `sub-${i}` } } : {}),
+        ...(i < 60
+          ? {
+              launchedBy: {
+                kind: "launch",
+                threadId: `t-bot-${i % 6}`,
+                environmentId: "env-local",
+                environmentLabel: null,
+                threadTitle: null,
+                via: "delegate_task",
+              },
+            }
+          : {}),
       });
     }
 

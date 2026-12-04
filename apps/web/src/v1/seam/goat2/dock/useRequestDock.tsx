@@ -121,6 +121,8 @@ export interface V1RequestDockInput {
 export interface V1RequestDock {
   /** What the dock holds now. */
   readonly active: "approval" | "question" | null;
+  /** The active request id driving live-region re-announcements when sequential requests arrive. */
+  readonly activeRequestId: string | null;
   /** The top drawer (render it inside the composer frame, above the input), or null. */
   readonly drawer: ReactNode;
   /** The composer placeholder while a request is open, else null. */
@@ -950,6 +952,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
 
   return {
     active: permissionRequest || resumeRequest || approval ? "approval" : userInput ? "question" : null,
+    activeRequestId,
     drawer,
     placeholder,
     inputDisabled: isSpecialDrawer || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),

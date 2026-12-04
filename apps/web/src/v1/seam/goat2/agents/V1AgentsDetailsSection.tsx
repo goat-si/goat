@@ -9,7 +9,7 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
-import { threadKey } from "../../../../host/threadIdentity.ts";
+import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
@@ -77,6 +77,7 @@ interface CardLaunchedBy {
   readonly threadTitle?: string | null | undefined;
   readonly kind?: string | null | undefined;
   readonly via?: string | null | undefined;
+  readonly environmentId?: string | null | undefined;
   readonly environmentLabel?: string | null | undefined;
 }
 
@@ -113,10 +114,8 @@ function readDelegatedFrom(card: ThreadCard): CardLaunchedBy | null {
   return raw;
 }
 
-function isRemoteDelegatedChildOf(candidate: ThreadCard, parentThreadId: string): boolean {
-  if (!candidate.machine && candidate.id === parentThreadId) return false;
-  const delegatedFrom = readDelegatedFrom(candidate);
-  return delegatedFrom !== null && delegatedFrom.threadId === parentThreadId;
+function isChildOfCard(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): boolean {
+  return matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "direct_or_delegated" });
 }
 
 function peerLabelOf(card: ThreadCard): string | null {
@@ -128,14 +127,8 @@ function peerLabelOf(card: ThreadCard): string | null {
 
 // GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
 // thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
-function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string): boolean {
-  if (candidate.id === parentThreadId || candidate.archivedAt !== null || candidate.parent !== null) return false;
-  const launchedBy = readLaunchedBy(candidate);
-  if (launchedBy === null) return false;
-  return (
-    launchedBy.threadId === parentThreadId &&
-    (launchedBy.kind === undefined || launchedBy.kind === null || launchedBy.kind === "launch")
-  );
+function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): boolean {
+  return candidate.archivedAt === null && matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "launched_non_delegated" });
 }
 
 function cardLineageStatus(card: ThreadCard): string {
@@ -641,7 +634,7 @@ export function V1AgentsDetailsSection({
   }
 
   const launchedRows: LaunchedRow[] = Object.values(cards)
-    .filter((candidate) => isLaunchedThreadOf(candidate, threadId))
+    .filter((candidate) => isLaunchedThreadOf(candidate, threadId, card, cards))
     .map((candidate) => ({
       threadId: threadKey(candidate.id, candidate.machine),
       title: candidate.title || candidate.id,
@@ -654,18 +647,23 @@ export function V1AgentsDetailsSection({
   const launchedIds = new Set(launchedRows.map((row) => row.threadId));
 
   const subagentEntries: AgentEntry[] = client
-    ? projection.entries.filter(
-        (entry) => !(entry.childThreadId !== null && launchedIds.has(entry.childThreadId)),
-      )
+    ? projection.entries.filter((entry) => {
+        const key = entry.viewThreadId ?? entry.childThreadId;
+        return !(key !== null && launchedIds.has(key));
+      })
     : [];
-  const projectedChildIds = new Set(subagentEntries.map((entry) => entry.childThreadId));
+  const projectedChildIds = new Set(
+    subagentEntries.map((entry) => entry.viewThreadId ?? entry.childThreadId).filter(Boolean),
+  );
   for (const child of Object.values(cards)) {
+    const childKey = threadKey(child.id, child.machine);
     if (
-      (child.parent?.threadId === threadId || isRemoteDelegatedChildOf(child, threadId)) &&
-      !launchedIds.has(child.id) && !projectedChildIds.has(child.id)
+      isChildOfCard(child, threadId, card, cards) &&
+      !launchedIds.has(childKey) &&
+      !projectedChildIds.has(childKey)
     ) {
       subagentEntries.push(cardToFallbackAgentEntry(child, threadId));
-      projectedChildIds.add(child.id);
+      projectedChildIds.add(childKey);
     }
   }
 
@@ -688,11 +686,11 @@ export function V1AgentsDetailsSection({
   const needsYouCount = previousAgents.filter((entry) => entry.needsYou).length;
 
   const parentRef = card.parent;
-  const parentCard = parentRef ? cards[threadKey(parentRef.threadId, card.machine)] : undefined;
-  const launcherMachine = card.launchedBy?.environmentId ? { nodeId: card.launchedBy.environmentId } : card.machine;
-  const launcherCardOf = (id: string) => cards[threadKey(id, launcherMachine)] ?? (launcherMachine ? cards[id] : undefined);
+  const parentCardKey = parentRef ? threadKey(parentRef.threadId, card.machine) : null;
+  const parentCard = parentCardKey ? cards[parentCardKey] : undefined;
   const delegatedFrom = readDelegatedFrom(card);
-  const delegatedFromCard = delegatedFrom ? launcherCardOf(delegatedFrom.threadId) : undefined;
+  const delegatedFromKey = delegatedFrom ? resolveLauncherOwnerKey(card, delegatedFrom, cards) : null;
+  const delegatedFromCard = delegatedFromKey ? cards[delegatedFromKey] : undefined;
   const delegatedFromTitle =
     delegatedFromCard?.title ??
     delegatedFrom?.title ??
@@ -700,8 +698,9 @@ export function V1AgentsDetailsSection({
     delegatedFrom?.threadId ??
     "";
   const launchedBy = readLaunchedBy(card);
-  const showLaunchedBy = launchedBy !== null && launchedBy.threadId !== parentRef?.threadId;
-  const launcherCard = launchedBy ? launcherCardOf(launchedBy.threadId) : undefined;
+  const launchedByKey = launchedBy ? resolveLauncherOwnerKey(card, launchedBy, cards) : null;
+  const showLaunchedBy = launchedByKey !== null && launchedByKey !== parentCardKey;
+  const launcherCard = launchedByKey ? cards[launchedByKey] : undefined;
   const launcherTitle =
     launcherCard?.title ?? launchedBy?.title ?? launchedBy?.threadTitle ?? launchedBy?.threadId ?? "";
   const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : RocketIcon;
@@ -824,7 +823,7 @@ export function V1AgentsDetailsSection({
               disabled={!parentCard}
               title={!parentCard ? "This related thread is unavailable" : undefined}
               aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}${!parentCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(threadKey(parentRef.threadId, card.machine))}
+              onClick={() => parentCardKey && openThreadAndClose(parentCardKey)}
             >
               <StatusBadgedIcon
                 icon={CornerLeftUpIcon}

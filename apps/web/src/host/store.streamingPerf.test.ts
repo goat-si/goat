@@ -370,8 +370,23 @@ describe("WeakMap card indexing for workerThreads & botRows across 30 machines /
       cards[`t-${i}`] = makeCard(`t-${i}`, 10 + i, {
         status: i % 5 === 0 ? "running" : "idle",
         updatedAt: `2026-12-01T12:${String(Math.floor(i / 60) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
-        machine: { nodeId: `m-${i % 30}`, name: `Machine ${i % 30}` },
-        ...(parentId ? { parent: { threadId: parentId, byItemId: `sub-${i}` } } : {}),
+        ...(parentId && i % 2 === 0
+          ? { parent: { threadId: parentId, byItemId: `sub-${i}` } }
+          : {
+              machine: { nodeId: `m-${i % 30}`, name: `Machine ${i % 30}` },
+              ...(parentId
+                ? {
+                    launchedBy: {
+                      kind: "launch",
+                      threadId: parentId,
+                      environmentId: "env-local",
+                      environmentLabel: null,
+                      threadTitle: null,
+                      via: "delegate_task",
+                    },
+                  }
+                : {}),
+            }),
       });
     }
     let state: HostState = {

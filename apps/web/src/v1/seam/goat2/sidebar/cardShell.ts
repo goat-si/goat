@@ -32,11 +32,18 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { effectiveSnoozed, threadWokeAt, type ThreadSnoozeShell } from "@goat/client-runtime/state/thread-settled";
+import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { extractThreadGoal } from "../composer/threadComposerBanners.ts";
 import { assignSidebarHostHues, sidebarHostHueClassName } from "../../../components/Sidebar.logic.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
+
+export type Goat2EnvironmentThreadShell = EnvironmentThreadShell & {
+  readonly lastSnoozeWakeAt?: string | null | undefined;
+};
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
 export interface Goat2SidebarCard {
@@ -102,6 +109,8 @@ export interface Goat2SidebarCard {
   readonly unsettledAt?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
   readonly snoozedAt?: string | null | undefined;
+  readonly lastSnoozeWakeAt?: string | null | undefined;
+  readonly goal?: unknown;
   /** What can wake a snooze early (host ThreadCard; the snooze rule in host/cardSnooze.ts reads them). */
   readonly needsYouAt?: string | null | undefined;
   readonly openAsks?: number | null | undefined;
@@ -315,7 +324,7 @@ function wireShellWith(
   const request =
     kind === undefined
       ? null
-      : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.updatedAt, blocking: true };
+      : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.needsYouAt ?? card.updatedAt, blocking: true };
   const opens = readLocalThreadOpens(card.id);
   const isSubagent = card.parent !== null;
   const launchedBy = wireLaunchedBy(card, cards);
@@ -341,14 +350,33 @@ function wireShellWith(
   const createdAt = explicitCreatedAt ?? nonEmptyTrimmed(card.lastActivityAt) ?? card.updatedAt;
   const explicitPromptAt = nonEmptyTrimmed(card.latestUserMessageAt);
   const latestUserMessageAt = explicitPromptAt ?? (explicitCreatedAt !== null ? null : card.updatedAt);
-  const completedAt = nonEmptyTrimmed(card.latestRunCompletedAt) ?? card.updatedAt;
+  const explicitCompleted = nonEmptyTrimmed(card.latestRunCompletedAt);
+  const completedAt = explicitCompleted ?? card.updatedAt;
   const completedMs = Date.parse(completedAt);
   const updatedMs = Date.parse(card.updatedAt);
-  const readVisitedAt =
+  const wakeHint = nonEmptyTrimmed(card.lastSnoozeWakeAt) ?? nonEmptyTrimmed(card.snoozedUntil);
+  const wakeMs = wakeHint !== null ? Date.parse(wakeHint) : Number.NaN;
+  const snoozedAtMs = card.snoozedAt ? Date.parse(card.snoozedAt) : Number.NaN;
+  const explicitCompletedMs = explicitCompleted !== null ? Date.parse(explicitCompleted) : Number.NaN;
+  const unacknowledgeWakePending =
+    Number.isFinite(wakeMs) &&
+    (!Number.isFinite(snoozedAtMs) || snoozedAtMs <= wakeMs) &&
+    (!Number.isFinite(explicitCompletedMs) || explicitCompletedMs < wakeMs);
+  const readMsBase =
     Number.isFinite(completedMs) && Number.isFinite(updatedMs) && completedMs > updatedMs
-      ? completedAt
-      : card.updatedAt;
+      ? completedMs
+      : updatedMs;
+  const cappedReadMs =
+    unacknowledgeWakePending && Number.isFinite(readMsBase) && readMsBase >= wakeMs
+      ? wakeMs - 1
+      : readMsBase;
+  const effectiveCompletedAt =
+    unacknowledgeWakePending && explicitCompleted === null && Number.isFinite(cappedReadMs)
+      ? new Date(cappedReadMs).toISOString()
+      : completedAt;
+  const readVisitedAt = Number.isFinite(cappedReadMs) ? new Date(cappedReadMs).toISOString() : card.updatedAt;
   const unreadVisitedMs = (Number.isFinite(completedMs) ? completedMs : updatedMs) - 1;
+  const parsedGoal = extractThreadGoal(card as never);
   return {
     createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
     creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
@@ -385,7 +413,7 @@ function wireShellWith(
     latestRunId,
     latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? createdAt,
     // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
-    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: completedAt }),
+    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: effectiveCompletedAt }),
     activeRunId: live ? latestRunId : null,
     // v1's working duration counts from here (resolveThreadWorkingStartedAt): the run's own start, or none (plain
     // "Working") while the host has not said; never the card's last update, which restarted the count on every change.
@@ -408,6 +436,7 @@ function wireShellWith(
     ...(card.snoozedUntil !== undefined ? { snoozedUntil: card.snoozedUntil } : {}),
     ...(card.snoozedAt !== undefined ? { snoozedAt: card.snoozedAt } : {}),
     ...(card.autoSettleDisabledAt !== undefined ? { autoSettleDisabledAt: card.autoSettleDisabledAt } : {}),
+    ...(parsedGoal ? { goal: parsedGoal } : {}),
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).
@@ -437,13 +466,48 @@ const shellCache = new WeakMap<
  * shell when its environmentId and wire shell are unchanged, so only changed threads go through v1's schema decode
  * (about 13 µs each with presentThreadShell; 10,000 threads made a reset ~140 ms, mesh-30). Bounded: the oldest half
  * goes past BY_ID_LIMIT threads. */
-const byId = new Map<string, { readonly envId: EnvironmentId; readonly wire: string; readonly shell: EnvironmentThreadShell | null }>();
+const byId = new Map<string, { readonly envId: EnvironmentId; readonly wire: string; readonly lastSnoozeWakeAt: string | null; readonly shell: Goat2EnvironmentThreadShell | null }>();
 const BY_ID_LIMIT = 40_000;
 const reported = new Set<string>();
 
+/** Computes effective wake timestamp across GOAT 1's snooze timer (`threadWokeAt`) and GOAT 2's host `lastSnoozeWakeAt`. */
+export function resolveCardWokeAt(
+  shell: ThreadSnoozeShell & { readonly lastSnoozeWakeAt?: string | null | undefined },
+  now: string,
+): string | null {
+  const baseWoke = threadWokeAt(shell, { now });
+  if (baseWoke !== null) return baseWoke;
+  if (effectiveSnoozed(shell, { now })) return null;
+  const wakeAt = nonEmptyTrimmed(shell.lastSnoozeWakeAt);
+  if (wakeAt === null) return null;
+  const wakeMs = Date.parse(wakeAt);
+  if (!Number.isFinite(wakeMs)) return null;
+  if (shell.snoozedAt) {
+    const snoozedAtMs = Date.parse(shell.snoozedAt);
+    if (Number.isFinite(snoozedAtMs) && snoozedAtMs > wakeMs) return null;
+  }
+  return wakeAt;
+}
+
+/** Returns unacknowledged wake timestamp for a sidebar/timeline shell, null once acknowledged at or after wake. */
+export function effectiveWokeAt(
+  shell: Goat2EnvironmentThreadShell,
+  now: string,
+  threadLastVisitedAtById: Readonly<Record<string, string>>,
+): string | null {
+  const raw = resolveCardWokeAt(shell, now);
+  if (raw === null) return null;
+  const key = scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
+  const localVisited = threadLastVisitedAtById[key];
+  if (localVisited && Number.isFinite(Date.parse(localVisited)) && Date.parse(localVisited) >= Date.parse(raw)) {
+    return null;
+  }
+  return raw;
+}
+
 /** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object, and per thread by
  * its environmentId and the exact wire shell v1's schema would decode. */
-export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): EnvironmentThreadShell | null {
+export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Goat2EnvironmentThreadShell | null {
   const envId = cardEnvironmentId(card);
   const resolved = resolveLauncher(card, cards);
   const launcherEnvId = resolved?.environmentId;
@@ -466,21 +530,24 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   }
   const wireShell = wireShellWith(card, cards, backgroundTasks);
   const wire = JSON.stringify(wireShell);
+  const lastSnoozeWakeAt = nonEmptyTrimmed(card.lastSnoozeWakeAt);
   const same = byId.get(card.id);
-  if (same !== undefined && same.envId === envId && same.wire === wire) {
+  if (same !== undefined && same.envId === envId && same.wire === wire && same.lastSnoozeWakeAt === lastSnoozeWakeAt) {
     shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell: same.shell });
     return same.shell;
   }
   const exit = decode(wireShell);
-  let shell: EnvironmentThreadShell | null = null;
-  if (exit._tag === "Success") shell = presentThreadShell(envId, exit.value);
-  else if (!reported.has(card.id)) {
+  let shell: Goat2EnvironmentThreadShell | null = null;
+  if (exit._tag === "Success") {
+    const presented = presentThreadShell(envId, exit.value);
+    shell = lastSnoozeWakeAt !== null ? { ...presented, lastSnoozeWakeAt } : presented;
+  } else if (!reported.has(card.id)) {
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
   shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell });
   byId.delete(card.id);
-  byId.set(card.id, { envId, wire, shell });
+  byId.set(card.id, { envId, wire, lastSnoozeWakeAt, shell });
   if (byId.size > BY_ID_LIMIT) {
     let drop = byId.size - BY_ID_LIMIT / 2;
     for (const id of byId.keys()) {

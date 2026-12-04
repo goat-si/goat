@@ -16,8 +16,9 @@ import { setupSkipCommand } from "./setupRetry.ts";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { resolveLauncherOwnerKey, threadKey, threadKeyParts } from "../host/threadIdentity.ts";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -135,7 +136,8 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     const card = client.getSnapshot().state.cards[child];
     if (card?.fenced) throw new Error(FENCED_TEXT);
     if (modelChangePending(child)) throw new Error("A model change is pending");
-    client.sendMessage({ threadId: child }, text, followUpModeOf(card));
+    const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
+    client.sendMessage(target, text, followUpModeOf(card));
   }, [client]);
   return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
 }
@@ -697,7 +699,29 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
-      header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: threadKey(selected.id, selected.machine), title: selected.title } : selected.parent ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: snap.cards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
+      header={selected ? (() => {
+        const breadcrumbParent = nativePlace
+          ? { threadId: threadKey(selected.id, selected.machine), title: selected.title }
+          : selected.parent
+            ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: snap.cards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" }
+            : selected.launchedBy?.threadId
+              ? (() => {
+                  const launcherKey = resolveLauncherOwnerKey(selected, selected.launchedBy, snap.cards);
+                  return {
+                    threadId: launcherKey,
+                    title: snap.cards[launcherKey]?.title ?? selected.launchedBy.threadTitle ?? "Parent thread",
+                  };
+                })()
+              : null;
+        return (
+          <ThreadHeaderBreadcrumb
+            project={threadProjectLabel(selected, hostProjects.projects)}
+            title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title}
+            parent={breadcrumbParent}
+            onOpenThread={open}
+          />
+        );
+      })() : null}
       main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
@@ -955,7 +979,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (sideChatOf && cardId !== null && sideChat.takeComposerFocus(cardId)) inputRef.current?.focus();
   }, [sideChatOf, cardId]);
   const [error, setError] = useState<string | null>(null);
-  const [pendingStop, setPendingStop] = useState<{ readonly threadId: string; readonly runId: string; readonly requestedAt: string } | null>(null);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const [checkoutBranchState, setCheckoutBranchState] = useState<{ readonly cwd: string; readonly branch: string | null } | null>(null);
   const [restoringBranch, setRestoringBranch] = useState(false);
@@ -972,13 +995,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const cardRun = fenced || prepFailed ? null : cardActiveRun(card, view?.lines ?? []);
   const activeRunId = thread.activeRunId ?? cardRun?.runId ?? null;
   const running = !fenced && !prepFailed && (thread.activeRunId !== null || cardRun !== null);
-  const backgroundWork = card ? pendingBackgroundWorkHoldsTurn({ parentThreadId: card.id, cards: effectiveCards, agents: agents.entries, runningItems: fenced ? NO_RUNNING : (view?.running ?? null), isParentRunning: running, fenced }) : false;
-  if (
-    pendingStop !== null &&
-    (!card || !running || pendingStop.threadId !== card.id || pendingStop.runId !== activeRunId)
-  ) {
-    setPendingStop(null);
-  }
+  const backgroundWork = card ? pendingBackgroundWorkHoldsTurn({ parentThreadId: threadKey(card.id, card.machine), parentCard: card, cards: effectiveCards, agents: agents.entries, runningItems: fenced ? NO_RUNNING : (view?.running ?? null), isParentRunning: running, fenced }) : false;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHostSelector((s) => ({
@@ -1593,29 +1610,23 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);
   };
-  const handleStopActiveRun = async () => {
-    if (!card) return;
-    if (activeRunId) {
-      setPendingStop({ threadId: card.id, runId: activeRunId, requestedAt: new Date().toISOString() });
-    }
-    const r = await run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
-    if (!r.ok && mounted.current) setPendingStop(null);
-  };
+  const stopState = usePersistentComposerStop({
+    threadKey: viewId,
+    rawThreadId: card?.id ?? null,
+    activeRunId,
+    running: runningPrimary,
+    fenced,
+    onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
+  });
   const handleStopBackgroundWork = async () => {
     if (!card || stoppingBackgroundWork || running || fenced) return;
     setStoppingBackgroundWork(true);
     try {
-      const targets = deriveStopAgentsTargetsForChildren(card.id, effectiveCards, card.machine);
-      if (targets.length > 0) {
-        await run({
-          type: "stop_agents",
-          threadId: card.id,
-          targets: [...targets],
-          ...(card.machine ? { machine: card.machine } : {}),
-        });
-      } else {
-        await run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
-      }
+      await stopParentBackgroundWork({
+        parentCard: card,
+        cards: effectiveCards,
+        run,
+      });
     } finally {
       if (mounted.current) setStoppingBackgroundWork(false);
     }
@@ -1643,20 +1654,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         if (mounted.current) setRestoringBranch(false);
       });
   };
-  const activeRunStop =
-    pendingStop !== null && card && running && pendingStop.threadId === card.id && pendingStop.runId === activeRunId
-      ? {
-          state: "stopping" as const,
-          runId: pendingStop.runId,
-          requestedAt: pendingStop.requestedAt,
-          background: false,
-          cloud: false,
-          forceStopSupported: false,
-        }
-      : null;
+  const activeRunStop = stopState.runStop;
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void handleStopActiveRun())} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(stopState)} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>
@@ -1680,7 +1681,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
-            cwd={effectiveThreadCwd(card) ?? undefined} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+            cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)} backgroundWork={backgroundWork}
@@ -1743,6 +1744,9 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent}
                 runStop={activeRunStop}
+                providerDriver={engineProvider?.driver ?? card.engineRef?.driver ?? null}
+                activeRunId={activeRunId}
+                providers={providerEntries}
                 stoppingBackgroundWork={stoppingBackgroundWork}
                 currentCheckoutBranch={currentCheckoutBranch}
                 restoringBranch={restoringBranch}

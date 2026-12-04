@@ -357,13 +357,18 @@ export function startSidebarThreadOnBranch(
 export async function stopDelegatedChildThread(input: {
   readonly client: Pick<HostClient, "command"> | null;
   readonly threadId: string;
+  readonly machine?: import("@goat2/contracts-rs").MachineRef | null | undefined;
 }): Promise<boolean> {
   if (!input.client) {
     toastManager.add({ type: "error", title: "Could not stop task", description: "Not connected to GOAT host." });
     return false;
   }
   try {
-    const result = await input.client.command({ type: "stop_thread", threadId: input.threadId });
+    const result = await input.client.command({
+      type: "stop_thread",
+      threadId: input.threadId,
+      ...(input.machine ? { machine: input.machine } : {}),
+    });
     if (!result.ok) {
       toastManager.add({
         type: "error",

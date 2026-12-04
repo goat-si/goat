@@ -45,7 +45,9 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, pendingBackgroundWorkHoldsTurn, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { useAgents } from "./agents/useAgents.ts";
+import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
@@ -1013,7 +1015,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
   const machineProviders = useMachineProviders(machine);
   const handleSwitchNow = change === null || machine ? null : (next: Selection) => {
     if (bot.threadId && running) {
-      void client.command({ type: "stop_thread", threadId: bot.threadId }).finally(() => {
+      void client.command({ type: "stop_thread", threadId: bot.threadId, ...(machine ? { machine } : {}) }).finally(() => {
         change(next);
       });
       return;
@@ -1039,18 +1041,23 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
 
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
+const BOT_NOOP_RESTORE = () => {};
 
 export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurnDiff }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const snap = useHostSelector((s) => ({
     outbox: s.outbox,
+    cards: s.state.cards,
     connection: s.connection,
     everConnected: s.everConnected,
     disconnectCount: s.disconnectCount,
     intentionallyClosed: s.intentionallyClosed,
     demo: s.demo,
   }));
+  const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
+  const agents = useAgents(client, botAgentThreadKey);
+  const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
@@ -1138,7 +1145,56 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
   // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
   // as in the bot's timeline, so Stop shows whenever the timeline says Working.
-  const running = !fenced && (thread.activeRunId !== null || cardActiveRun(bot.card, view?.lines ?? []) !== null);
+  const cardRun = fenced ? null : cardActiveRun(bot.card, view?.lines ?? []);
+  const activeRunId = thread.activeRunId ?? cardRun?.runId ?? null;
+  const running = !fenced && (thread.activeRunId !== null || cardRun !== null);
+  const effectiveBotCards = bot.card && botAgentThreadKey && !snap.cards[botAgentThreadKey]
+    ? { ...snap.cards, [botAgentThreadKey]: bot.card }
+    : snap.cards;
+  const backgroundWork = bot.card && botAgentThreadKey
+    ? pendingBackgroundWorkHoldsTurn({
+        parentThreadId: botAgentThreadKey,
+        parentCard: bot.card,
+        cards: effectiveBotCards,
+        agents: agents.entries,
+        runningItems: fenced ? BOT_NO_RUNNING : (view?.running ?? null),
+        isParentRunning: running,
+        fenced,
+      })
+    : false;
+  const stopState = usePersistentComposerStop({
+    threadKey: botAgentThreadKey,
+    rawThreadId: bot.card?.id ?? bot.threadId,
+    activeRunId,
+    running,
+    fenced,
+    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
+  });
+  const handleStopBackgroundWork = async () => {
+    if (!bot.card || stoppingBackgroundWork || running || fenced) return;
+    setStoppingBackgroundWork(true);
+    try {
+      await stopParentBackgroundWork({
+        parentCard: bot.card,
+        cards: effectiveBotCards,
+        run: runCommand as Parameters<typeof stopParentBackgroundWork>[0]["run"],
+      });
+    } finally {
+      setStoppingBackgroundWork(false);
+    }
+  };
+  const handleSendGoalCommand = async (text: string, failureMessage: string) => {
+    if (!bot.card || !bot.threadId) return;
+    if (modelChangePending(bot.threadId)) {
+      setError(failureMessage);
+      return;
+    }
+    client.sendMessage(
+      { threadId: bot.threadId, botId: bot.botId, ...(bot.card.machine ? { machine: bot.card.machine } : {}) },
+      text,
+      followUpModeOf(bot.card, { followUpBehavior, running }),
+    );
+  };
   // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
   // (host/steerHandoff.ts).
   const handoff = useSteerHandoff({
@@ -1315,10 +1371,13 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           stopped={fenced}
           cwd={effectiveThreadCwd(bot.card) ?? undefined}
           onOpenThread={onOpenTask}
+          isCompacting={compaction.compacting}
           awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+          awaitingRequestId={dock.activeRequestId}
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
           starting={!fenced && (thread.starting.length > 0 || hasActiveOutbox)}
+          backgroundWork={backgroundWork}
           locale={locale}
           rowsFilter={botChatRows}
         />
@@ -1407,7 +1466,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
         {(composer.hasContent || editing !== null || uploads.attachments.length > 0) && sendBtn}
         <P.ComposerStop
-          button={btn("Stop", () => bot.threadId && void runCommand({ type: "stop_thread", threadId: bot.threadId }), { "data-bot-stop": "" })}
+          button={composerStopButtonProps(stopState, { "data-bot-stop": "" })}
         />
       </div>
     ) : (
@@ -1428,6 +1487,34 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
         {queueBanner}
         <V1ThreadComposer
           variant="bot"
+          bannerDock={
+            bot.card && botAgentThreadKey && view ? (
+              <V1ThreadComposerBannerStack
+                threadId={botAgentThreadKey}
+                card={bot.card}
+                cards={effectiveBotCards}
+                lines={view.lines}
+                runningItems={fenced ? BOT_NO_RUNNING : view.running}
+                agents={agents.entries}
+                isRunning={running}
+                fenced={fenced}
+                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.length > 0}
+                hasBlockingTopDrawer={dock.active !== null}
+                composerHasContent={composer.hasContent || editing !== null || uploads.attachments.length > 0}
+                runStop={stopState.runStop}
+                providerDriver={engineProvider?.driver ?? bot.card.engineRef?.driver ?? null}
+                activeRunId={activeRunId}
+                providers={providerEntries}
+                stoppingBackgroundWork={stoppingBackgroundWork}
+                currentCheckoutBranch={null}
+                restoringBranch={false}
+                onOpenThread={onOpenTask}
+                onStopBackgroundWork={handleStopBackgroundWork}
+                onSendGoalCommand={handleSendGoalCommand}
+                onRestoreBranch={BOT_NOOP_RESTORE}
+              />
+            ) : null
+          }
           drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
@@ -1479,7 +1566,11 @@ function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRo
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   const { now } = useHostContext();
   const parent = useThread(bot.threadId);
-  const workers = bot.threadId ? workerThreads(hostState, bot.threadId) : [];
+  const workers = bot.card
+    ? workerThreads(hostState, threadKey(bot.card.id, bot.card.machine))
+    : bot.threadId
+      ? workerThreads(hostState, bot.threadId)
+      : [];
   const childTimes = new Map<string, string>();
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
   return (

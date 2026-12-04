@@ -62,6 +62,9 @@ export interface ThreadComposerBannerStackProps {
   readonly hasBlockingTopDrawer: boolean;
   readonly composerHasContent: boolean;
   readonly runStop?: ComposerRunStopBannerInput | null;
+  readonly providerDriver?: string | { readonly acpRegistry: { readonly agentId: string } } | null | undefined;
+  readonly activeRunId?: string | null | undefined;
+  readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
   readonly goal?: OrchestrationV2ProviderGoal | null;
@@ -88,7 +91,19 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
   const [shownBranchMismatchKey, setShownBranchMismatchKey] = useState<string | null>(null);
 
-  const tasks = deriveComposerTasksPresentation(props.lines, props.runningItems, props.isRunning);
+  const tasks = deriveComposerTasksPresentation(props.lines, props.runningItems, props.isRunning, {
+    activeRunId: props.activeRunId ?? props.card.activeRunId ?? null,
+    providerDriver:
+      props.providerDriver ??
+      props.card.engineRef?.driver ??
+      props.providers?.find((p) => p.instanceId === props.card.engine.providerInstanceId)?.driver ??
+      (props.card.engine.providerInstanceId === "claudeAgent" || props.card.engine.providerInstanceId === "claude"
+        ? "claudeAgent"
+        : props.card.engine.providerInstanceId),
+    currentProviderInstanceId: props.card.engine.providerInstanceId,
+    currentProviderThreadId: props.card.engineRef?.id ?? null,
+    providers: props.providers,
+  });
   if (
     tasksOpen &&
     (tasks === null || props.hasBlockingTopDrawer || tasksThreadId !== props.threadId)
@@ -164,8 +179,9 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   }
 
   const childInputs = deriveChildInputShells({
-    parentThreadId: props.card.id,
+    parentThreadId: props.threadId,
     cards: props.cards,
+    parentCard: props.card,
     agents: props.agents,
   });
   const childInputBanner = childInputBannerItem({
@@ -188,8 +204,9 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   }
 
   const backgroundTasks = derivePendingBackgroundWorkTasks({
-    parentThreadId: props.card.id,
+    parentThreadId: props.threadId,
     cards: props.cards,
+    parentCard: props.card,
     agents: props.agents,
     runningItems: props.runningItems,
     isParentRunning: props.isRunning,
