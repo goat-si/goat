@@ -14,6 +14,7 @@ pub mod guards;
 pub mod mcp;
 pub mod models;
 pub mod notes;
+pub mod pool;
 pub mod registry;
 pub mod routing;
 
@@ -43,6 +44,8 @@ pub struct BotState {
     pub(crate) seen: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<guards::Seen>>>>,
     /// Batches sent on `seen` ([guards::seen_batches]).
     pub(crate) seen_batches: std::sync::atomic::AtomicU64,
+    /// One Pool join run at a time ([pool::reconcile]).
+    pub(crate) pool_join: tokio::sync::Mutex<()>,
 }
 
 impl Default for BotState {
@@ -58,6 +61,7 @@ impl Default for BotState {
             inbox_gen: tokio::sync::watch::channel(0).0,
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),
+            pool_join: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -78,6 +82,7 @@ pub(crate) fn start(host: &Host) {
     expiry::start(host);
     models::start(host);
     routing::reconcile(host);
+    pool::start(host);
     guards::start(host);
 }
 

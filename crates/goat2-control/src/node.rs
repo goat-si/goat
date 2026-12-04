@@ -629,6 +629,17 @@ impl ControlNode {
                     actual_bytes: decided_by.len(),
                 });
             }
+            Command::PoolMainClaim { bot_id, machine } => {
+                pool_fields_fit(&[bot_id, machine])?;
+            }
+            Command::PoolMemberImport {
+                machine,
+                machine_label,
+                bot_id,
+                name,
+            } => {
+                pool_fields_fit(&[machine, machine_label, bot_id, name])?;
+            }
             _ => {}
         }
         let entry = ControlEntry::new((self.clock)(), &cmd).from_lineage(origin);
@@ -945,6 +956,19 @@ impl Drop for ControlNode {
         for task in [&self.witness, &self.pause_task].into_iter().flatten() {
             task.abort();
         }
+    }
+}
+
+/// Pre-commit cap on the Pool commands' ids and names (as the placement metadata fields).
+fn pool_fields_fit(fields: &[&String]) -> Result<(), ProposeError> {
+    match fields.iter().map(|f| f.len()).max() {
+        Some(actual_bytes) if actual_bytes > MAX_METADATA_STRING_BYTES => {
+            Err(ProposeError::EntryTooLarge {
+                max_bytes: MAX_METADATA_STRING_BYTES,
+                actual_bytes,
+            })
+        }
+        _ => Ok(()),
     }
 }
 

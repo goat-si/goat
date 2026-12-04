@@ -22,7 +22,16 @@ pub type MachineId = String;
 /// the record (host wiring, Part 4 stage D). Until then no record exists anywhere, so apply rules
 /// may still change under version 1; after it, any change to how an entry is applied needs a new
 /// version, with the old version's rules kept for replay.
-pub const ENTRY_VERSION: u16 = 1;
+///
+/// Version 2 adds the Pool commands ([`pool`]) and nothing else: every other command is still
+/// written and applied as version 1, so a version-1 build keeps reading them.
+pub const ENTRY_VERSION: u16 = 2;
+
+mod pool;
+pub use pool::{
+    POOL_ENTRY_VERSION, PoolBots, PoolMain, PoolMember, PoolRefusal, pool_display_name,
+    pool_member_key,
+};
 
 /// Snapshot format written by this build (v2 = `G2CS` binary zstd); a node reads snapshots up to
 /// this version (including legacy JSON v1) and refuses newer ones.
@@ -91,9 +100,10 @@ pub struct ControlEntry {
 
 impl ControlEntry {
     pub fn new(at_ms: u64, cmd: &Command) -> Self {
+        let v = cmd.entry_version();
         let cmd = serde_json::to_value(cmd).expect("commands serialize");
         Self {
-            v: ENTRY_VERSION,
+            v,
             at_ms,
             cmd,
             origin: None,
@@ -111,7 +121,10 @@ impl ControlEntry {
         if self.v > ENTRY_VERSION {
             return None;
         }
-        serde_json::from_value(self.cmd.clone()).ok()
+        let cmd: Command = serde_json::from_value(self.cmd.clone()).ok()?;
+        // A command newer than the format its entry claims is not applied: a version-1 build
+        // would not have applied it either, and every voter must agree.
+        (cmd.entry_version() <= self.v).then_some(cmd)
     }
 }
 
@@ -224,9 +237,34 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holder: Option<MachineId>,
     },
+    /// Make `bot_id` on `machine` the Pool's main bot unless one is set (compare-and-set on an
+    /// empty slot). Answered [`Response::PoolMain`] with the main that holds the slot afterwards.
+    PoolMainClaim {
+        bot_id: String,
+        machine: MachineId,
+    },
+    /// Add `machine`'s member bot `bot_id` to the Pool once; a repeat gets the first entry back.
+    /// `name` is its name on the machine, `machine_label` the machine's name for a suffix.
+    PoolMemberImport {
+        machine: MachineId,
+        machine_label: String,
+        bot_id: String,
+        name: String,
+    },
     /// A command this build does not know (written by a newer node).
     #[serde(other)]
     Unknown,
+}
+
+impl Command {
+    /// The entry format this command needs: [`POOL_ENTRY_VERSION`] for the Pool commands, 1 for
+    /// the rest (so a version-1 voter keeps applying them).
+    pub fn entry_version(&self) -> u16 {
+        match self {
+            Self::PoolMainClaim { .. } | Self::PoolMemberImport { .. } => POOL_ENTRY_VERSION,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -306,6 +344,23 @@ pub enum Response {
     StateFull {
         max_bytes: usize,
         estimated_bytes: usize,
+    },
+    /// The Pool's main bot after a claim; `won` when it is the claimant's (also on its retry).
+    PoolMain {
+        bot_id: String,
+        machine: MachineId,
+        fence: u64,
+        won: bool,
+    },
+    /// A member bot's Pool entry; `created` when this command made it.
+    PoolMember {
+        key: String,
+        name: String,
+        created: bool,
+    },
+    /// Refused, nothing applied.
+    PoolRefused {
+        reason: PoolRefusal,
     },
 }
 
@@ -544,6 +599,10 @@ pub struct ControlState {
     /// (the person confirmed the old Home is gone); the host shows it.
     #[serde(default)]
     pub recovered_from: Option<RecoveredFrom>,
+    /// The Pool's main bot and imported member bots ([`pool`]). Absent while empty, so records
+    /// and snapshots written before it existed read as empty and empty ones encode as before.
+    #[serde(default, skip_serializing_if = "PoolBots::is_empty")]
+    pub pool: PoolBots,
     #[serde(skip)]
     pub(crate) cached_bytes: BudgetCache,
 }
@@ -700,6 +759,12 @@ impl ControlState {
         total = total.saturating_add(json_str_len(&self.lineage.id));
         if let Some(rec) = &self.recovered_from {
             total = total.saturating_add(json_str_len(&rec.lineage.id).saturating_add(64));
+        }
+        if let Some(main) = &self.pool.main {
+            total = total.saturating_add(pool::pool_main_bytes(main));
+        }
+        for (k, m) in &self.pool.members {
+            total = total.saturating_add(pool::pool_member_bytes(k, m));
         }
         total
     }
@@ -1143,7 +1208,109 @@ impl ControlState {
                 self.adjust_budget(new_len, old_len);
                 Response::HomeSet
             }
+            Command::PoolMainClaim { bot_id, machine } => {
+                self.pool_main_claim(index, now, bot_id, machine)
+            }
+            Command::PoolMemberImport {
+                machine,
+                machine_label,
+                bot_id,
+                name,
+            } => self.pool_member_import(index, now, machine, machine_label, bot_id, name),
             Command::Unknown => Response::Unsupported,
+        }
+    }
+
+    /// Compare-and-set on the empty main slot ([`pool`]).
+    fn pool_main_claim(&mut self, index: u64, now: u64, bot_id: &str, machine: &str) -> Response {
+        if let Some(actual_bytes) = pool::over_cap(&[bot_id, machine]) {
+            return Response::PayloadTooLarge {
+                max_bytes: MAX_METADATA_STRING_BYTES,
+                actual_bytes,
+            };
+        }
+        if !pool::fields_ok(&[bot_id, machine], bot_id) {
+            return Response::PoolRefused {
+                reason: PoolRefusal::BadField,
+            };
+        }
+        if let Some(main) = &self.pool.main {
+            return Response::PoolMain {
+                bot_id: main.bot_id.clone(),
+                machine: main.machine.clone(),
+                fence: main.fence,
+                won: main.bot_id == bot_id && main.machine == machine,
+            };
+        }
+        let main = PoolMain {
+            bot_id: bot_id.to_owned(),
+            machine: machine.to_owned(),
+            fence: index,
+            claimed_at_ms: now,
+        };
+        let added = pool::pool_main_bytes(&main);
+        if let Some(full) = self.check_budget(added) {
+            return full;
+        }
+        self.pool.main = Some(main);
+        self.adjust_budget(added, 0);
+        Response::PoolMain {
+            bot_id: bot_id.to_owned(),
+            machine: machine.to_owned(),
+            fence: index,
+            won: true,
+        }
+    }
+
+    /// Imports a member bot once per (machine, bot id) under a name unique in the Pool ([`pool`]).
+    fn pool_member_import(
+        &mut self,
+        index: u64,
+        now: u64,
+        machine: &str,
+        machine_label: &str,
+        bot_id: &str,
+        name: &str,
+    ) -> Response {
+        if let Some(actual_bytes) = pool::over_cap(&[machine, machine_label, bot_id, name]) {
+            return Response::PayloadTooLarge {
+                max_bytes: MAX_METADATA_STRING_BYTES,
+                actual_bytes,
+            };
+        }
+        if !pool::fields_ok(&[machine, machine_label, bot_id, name], bot_id) {
+            return Response::PoolRefused {
+                reason: PoolRefusal::BadField,
+            };
+        }
+        let key = pool_member_key(machine, bot_id);
+        if let Some(existing) = self.pool.members.get(&key) {
+            return Response::PoolMember {
+                key,
+                name: existing.name.clone(),
+                created: false,
+            };
+        }
+        let member = PoolMember {
+            bot_id: bot_id.to_owned(),
+            machine: machine.to_owned(),
+            machine_label: machine_label.trim().to_owned(),
+            source_name: name.to_owned(),
+            name: pool_display_name(&self.pool.members, name, machine_label),
+            fence: index,
+            imported_at_ms: now,
+        };
+        let added = pool::pool_member_bytes(&key, &member);
+        if let Some(full) = self.check_budget(added) {
+            return full;
+        }
+        let name = member.name.clone();
+        self.pool.members.insert(key.clone(), member);
+        self.adjust_budget(added, 0);
+        Response::PoolMember {
+            key,
+            name,
+            created: true,
         }
     }
 
@@ -1542,3 +1709,6 @@ pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pool_tests;
