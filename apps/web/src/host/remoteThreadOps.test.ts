@@ -93,6 +93,20 @@ describe("HostClient remote thread guard", () => {
     stopRemote(); stopLocal(); client.close();
   });
 
+  it("with a host that forwards thread commands, sends a remote rename with the thread's own id and machine", () => {
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
+    expect(client.remoteThreadCommands()).toBe(true);
+    void client.command({ type: "rename_thread", threadId: "t-remote", title: "New name" });
+    void client.command({ type: "rename_thread", threadId: "t-local", title: "Local name" });
+    const renames = transport.sent.filter((f) => f.type === "rename_thread");
+    expect(renames[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" }, title: "New name" });
+    expect(renames[1]).not.toHaveProperty("machine");
+    client.close();
+  });
+
   it("still sends the same action for a local thread, and a forwarded one for the remote thread", () => {
     const { transport, client } = connected();
     void client.command({ type: "rename_thread", threadId: "t-local", title: "New name" });

@@ -15,6 +15,7 @@ pub mod peer;
 pub mod pen;
 pub mod remote_panel;
 pub mod rpc;
+pub mod thread_commands;
 
 // Alias so the moved code keeps its `crate::ws::remote_panel::...` and `crate::ws::peer::...` paths
 // unchanged.

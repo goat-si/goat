@@ -1008,6 +1008,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
   );
   // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
   // would reach this host, not the bot's machine).
+  // update_bot is not thread-scoped and no host forwards it, so this stays read-only even with remoteThreadCommands.
   const machine = bot.card?.machine;
   const machineProviders = useMachineProviders(machine);
   const handleSwitchNow = change === null || machine ? null : (next: Selection) => {

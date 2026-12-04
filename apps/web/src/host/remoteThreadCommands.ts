@@ -1,0 +1,15 @@
+// Whether this host forwards the thread commands of REMOTE_THREAD_OPS that need host status remoteThreadCommands
+// (model/mode changes, queue edits, rename, settle/snooze/pin, ...) to a remote thread's machine. Controls of a thread
+// on another machine work when this is true and say why when it is false (an older host).
+import { useSyncExternalStore } from "react";
+import { useClient } from "./HostProvider.tsx";
+
+export function useRemoteThreadCommands(): boolean {
+  const client = useClient();
+  return useSyncExternalStore(
+    (onChange) => client.watchHostStatus(() => onChange()),
+    () => client.remoteThreadCommands() === true,
+    () => false,
+  );
+}
+
