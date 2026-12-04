@@ -977,3 +977,112 @@ pub fn run_import(
         approved_setup_scripts_imported,
     })
 }
+
+#[cfg(test)]
+mod memory_turn_off_path_tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The production part of a source file: up to its first inline top-level
+    /// `#[cfg(test)] mod name {` (a `mod name;` declaration does not end it).
+    fn production(source: &str) -> &str {
+        let mut at = 0;
+        let mut lines = source.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            if line.trim_end() == "#[cfg(test)]"
+                && lines
+                    .peek()
+                    .is_some_and(|next| next.starts_with("mod ") && next.trim_end().ends_with('{'))
+            {
+                return &source[..at];
+            }
+            at += line.len();
+        }
+        source
+    }
+
+    /// P0-01.8 (coordinator P2): every production path that sets the memory service's settings
+    /// is listed here. One that can turn memory off revokes the frozen session memory durably
+    /// first (`revoke_frozen_memory`) and refuses the change when that cannot be recorded; the
+    /// startup call applies the settings the service was opened with, so it turns nothing off. A
+    /// new caller fails this test until it is added here, with its revocation.
+    #[test]
+    fn every_memory_turn_off_path_revokes_first() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates dir");
+        let mut sources = Vec::new();
+        for krate in std::fs::read_dir(crates).expect("crates").flatten() {
+            rust_sources(&krate.path().join("src"), &mut sources);
+        }
+        let mut callers: BTreeMap<String, usize> = BTreeMap::new();
+        let mut revoking: Vec<String> = Vec::new();
+        for path in sources {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if name == "tests.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let code: String = production(&source)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let calls = code.matches("memory.update_settings(").count()
+                + code.matches("memory.update_settings_v2(").count()
+                + code.matches("memory().update_settings(").count()
+                + code.matches("memory().update_settings_v2(").count();
+            if calls == 0 {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(crates)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if code.contains(".revoke_frozen_memory()") {
+                revoking.push(rel.clone());
+            }
+            callers.insert(rel, calls);
+        }
+        assert_eq!(
+            callers,
+            BTreeMap::from([
+                // Settings change (execute_9): revokes under the memory send fence, or refuses.
+                ("goat2-host-core/src/core/commands.rs".to_owned(), 1),
+                // Host startup: the settings the service was opened with (no turn-off).
+                ("goat2-host-core/src/core/mod.rs".to_owned(), 1),
+                // Dev import: revokes before it writes, or refuses the import.
+                ("goat2-host-core/src/dev_import.rs".to_owned(), 1),
+            ]),
+            "a production path sets the memory settings: list it, and revoke first if it can turn memory off"
+        );
+        for path in [
+            "goat2-host-core/src/core/commands.rs",
+            "goat2-host-core/src/dev_import.rs",
+        ] {
+            assert!(
+                revoking.iter().any(|p| p == path),
+                "{path} can turn memory off but does not revoke the frozen session memory first"
+            );
+        }
+    }
+}
