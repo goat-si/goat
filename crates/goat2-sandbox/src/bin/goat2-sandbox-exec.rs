@@ -3,6 +3,9 @@
 //! Usage:
 //!   `goat2-sandbox-exec --policy-fd <N> -- <program> [args...]`
 //!   `goat2-sandbox-exec --policy-fd <N> --check-only`
+//!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
+//!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
+//!   reader that gets exactly `exec\n` and then EOF knows the program started.
 //!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
@@ -17,6 +20,7 @@ use std::process::ExitCode;
 #[derive(Debug, PartialEq, Eq)]
 struct CliArgs {
     policy_fd: i32,
+    status_fd: Option<i32>,
     check_only: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
@@ -41,6 +45,7 @@ where
 {
     let mut iter = args.into_iter().map(Into::into);
     let mut policy_fd: Option<i32> = None;
+    let mut status_fd: Option<i32> = None;
     let mut check_only = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
@@ -72,6 +77,12 @@ where
                 return Err("duplicate --policy-fd flag".to_string());
             }
             policy_fd = Some(parse_fd_value(rest)?);
+        } else if text == "--status-fd" {
+            let Some(val) = iter.next().filter(|_| status_fd.is_none()) else {
+                return Err("missing or duplicate --status-fd".to_string());
+            };
+            let fd = val.to_str().map(parse_fd_value).transpose()?;
+            status_fd = Some(fd.ok_or_else(|| "non-UTF-8 value for --status-fd".to_string())?);
         } else if text == "--check-only" {
             if check_only {
                 return Err("duplicate --check-only flag".to_string());
@@ -101,8 +112,13 @@ where
         }
     }
 
+    if status_fd == Some(policy_fd) {
+        return Err("--status-fd must differ from --policy-fd".to_string());
+    }
+
     Ok(CliArgs {
         policy_fd,
+        status_fd,
         check_only,
         program,
         program_args,
@@ -119,12 +135,22 @@ fn run(args: CliArgs) -> Result<(), String> {
         read_policy_from_fd,
     };
 
+    // 0. The status descriptor must not reach the program: close-on-exec.
+    if let Some(fd) = args.status_fd
+        && unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
+    {
+        return Err(format!(
+            "status fd {fd}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
     // 1. Read & validate policy from --policy-fd (closes the fd immediately).
     let policy =
         read_policy_from_fd(args.policy_fd).map_err(|e| format!("policy load failed: {e}"))?;
 
     // 2. Close all remaining descriptors >= 3.
-    close_extra_fds(None).map_err(|e| format!("fd hygiene failed: {e}"))?;
+    close_extra_fds(args.status_fd).map_err(|e| format!("fd hygiene failed: {e}"))?;
 
     // 3. Preflight check mode exits cleanly after policy verification.
     if args.check_only {
@@ -159,6 +185,9 @@ fn run(args: CliArgs) -> Result<(), String> {
     apply_os_sandbox(&policy).map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
 
     // 9. Replace process image with target program and scrubbed environment.
+    if let Some(fd) = args.status_fd {
+        write_status(fd, "exec\n");
+    }
     let err = Command::new(&program)
         .args(&args.program_args)
         .env_clear()
@@ -182,6 +211,14 @@ fn run(_args: CliArgs) -> Result<(), String> {
     Err("goat2-sandbox-exec is unsupported on this operating system".to_string())
 }
 
+/// Best effort: the reader treats anything but `exec\n` then EOF as a failed launch.
+#[cfg(unix)]
+fn write_status(fd: i32, text: &str) {
+    let bytes = text.as_bytes();
+    // SAFETY: writes a borrowed buffer to a descriptor this process was handed; errors are ignored.
+    let _ = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
@@ -191,7 +228,14 @@ fn main() -> ExitCode {
         }
     };
 
+    let status_fd = args.status_fd;
     if let Err(msg) = run(args) {
+        #[cfg(unix)]
+        if let Some(fd) = status_fd {
+            write_status(fd, &format!("goat2-sandbox-exec: {msg}\n"));
+        }
+        #[cfg(not(unix))]
+        let _ = status_fd;
         eprintln!("goat2-sandbox-exec: {msg}");
         return ExitCode::from(1);
     }

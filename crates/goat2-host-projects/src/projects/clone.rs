@@ -801,7 +801,13 @@ fn resolve_git(program: &Path, path_var: Option<std::ffi::OsString>) -> std::io:
     if program.components().count() > 1 || program.is_absolute() {
         return std::path::absolute(program);
     }
-    std::env::split_paths(&path_var.unwrap_or_default())
+    // With PATH unset, execvp searches confstr(_CS_PATH): /bin:/usr/bin (glibc), /usr/bin:/bin (macOS).
+    let default = if cfg!(target_os = "macos") {
+        "/usr/bin:/bin"
+    } else {
+        "/bin:/usr/bin"
+    };
+    std::env::split_paths(&path_var.unwrap_or_else(|| default.into()))
         .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
         .find(|path| {
             std::fs::metadata(path)
@@ -1841,5 +1847,11 @@ mod spawn_tests {
         assert_eq!(resolve_git(Path::new("git"), Some(path_var)).unwrap(), git);
         let missing = resolve_git(Path::new("git"), Some("/nonexistent-dir".into()));
         assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let sh = resolve_git(Path::new("sh"), None).unwrap();
+        assert!(
+            sh == Path::new("/bin/sh") || sh == Path::new("/usr/bin/sh"),
+            "{}",
+            sh.display()
+        );
     }
 }

@@ -207,32 +207,11 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-/// A copy of `fd` that children inherit, numbered 3 or above, to hand to a child of ours by
-/// number (`--policy-fd <n>`, `--overlay-fd <n>`) instead of moving it with dup2 in a
-/// `pre_exec` hook (see [lower_spawned_priority] for why there is none).
-///
-/// The copy is created without `FD_CLOEXEC`, so every child the host starts on any thread while
-/// it is open inherits it as well: keep it only until the spawn returns, then drop it. Each caller
-/// says why such a stray copy is harmless for its descriptor.
-#[cfg(unix)]
-pub fn inheritable_copy(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    // SAFETY: F_DUPFD duplicates a live descriptor into a new one that only this function owns.
-    let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD, 3) };
-    if copy < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `copy` is a fresh descriptor owned by nobody else.
-    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(copy) })
-}
-
-/// A file holding `payload` that never has a name and that nobody can change, for handing data to a
-/// child with [inheritable_copy], where a host child started on another thread may inherit the copy
-/// too. Linux: a memfd at offset 0, sealed against writes, resizing and further seals, so even a
-/// reopen through `/proc/<pid>/fd` cannot write. Elsewhere: the read end of a pipe whose write end
-/// only this process ever holds (CLOEXEC, closed once the payload is written), so a stray holder can
-/// at most consume bytes, and a reader then gets a truncated document and fails. Readers should read
-/// at explicit offsets where they can (the memfd offset is shared with every copy).
+/// A file holding `payload` that never has a name and that nobody can change, to hand to one child
+/// as its stdin through spawn file actions (the descriptor is CLOEXEC; goat2-host `sandbox.rs`).
+/// Linux: a memfd at offset 0, sealed against writes, resizing and further seals, so even a reopen
+/// through `/proc/<pid>/fd` cannot write. Elsewhere: the read end of a pipe whose write end only this
+/// process holds (CLOEXEC, closed once the payload is written).
 #[cfg(unix)]
 pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "linux")]
@@ -335,16 +314,18 @@ mod tests {
         assert_eq!(guard.pgid, None);
     }
 
-    /// A holder of the handed-over file (or of an inheritable copy) reads the payload but cannot
-    /// write, resize, or (Linux) reopen it writable through /proc.
+    /// The handed-over file is CLOEXEC; a holder reads the payload but cannot write, resize, or
+    /// (Linux) reopen it writable through /proc.
     #[cfg(unix)]
     #[test]
     fn sealed_payload_file_reads_back_and_refuses_changes() {
         use std::io::{Read, Write};
-        use std::os::fd::{AsFd, AsRawFd};
+        use std::os::fd::AsRawFd;
         let file = sealed_payload_file(b"{\"policy\":1}").unwrap();
-        let mut copy = std::fs::File::from(inheritable_copy(file.as_fd()).unwrap());
-        assert!(copy.as_raw_fd() >= 3);
+        let mut copy = file;
+        // SAFETY: reads the flags of a live descriptor.
+        let flags = unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
         assert!(copy.write(b"x").is_err());
         assert!(copy.set_len(0).is_err());
         #[cfg(target_os = "linux")]

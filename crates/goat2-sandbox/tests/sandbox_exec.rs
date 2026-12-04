@@ -601,3 +601,53 @@ fn fork_policy_and_rlimits_are_enforced_by_kernel() {
         "core=0 nofile=64 sub=ok"
     );
 }
+
+/// `--status-fd`: the launcher says `exec` just before it runs the program (then the descriptor
+/// closes on exec), and its error text when it stops first (goat2-host LaunchStatus reads this).
+#[test]
+fn status_fd_reports_exec_or_the_failure() {
+    use std::io::Read;
+    for (payload, expected) in [
+        (serde_json::to_vec(&base_shell_policy()).unwrap(), "exec\n"),
+        (
+            b"{not json".to_vec(),
+            "goat2-sandbox-exec: policy load failed",
+        ),
+    ] {
+        let mut policy_file = tempfile::tempfile().expect("create policy tempfile");
+        policy_file.write_all(&payload).unwrap();
+        let (mut status, writer) = std::io::pipe().unwrap();
+        // SAFETY: F_DUPFD makes new inheritable descriptors (>= 10) owned by this test.
+        let (policy_fd, status_fd) = unsafe {
+            (
+                libc::fcntl(policy_file.as_raw_fd(), libc::F_DUPFD, 10),
+                libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, 10),
+            )
+        };
+        let mut child = Command::new(sandbox_exec_bin())
+            .args([
+                "--policy-fd",
+                &policy_fd.to_string(),
+                "--status-fd",
+                &status_fd.to_string(),
+            ])
+            .args(["--", "/bin/sh", "-c", "printf ok"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn goat2-sandbox-exec");
+        // SAFETY: closes the descriptors made above, once each.
+        unsafe {
+            libc::close(policy_fd);
+            libc::close(status_fd);
+        }
+        drop(writer);
+        let mut said = String::new();
+        status.read_to_string(&mut said).unwrap();
+        child.wait().unwrap();
+        assert!(said.starts_with(expected), "{said:?}");
+        if expected == "exec\n" {
+            assert_eq!(said, "exec\n");
+        }
+    }
+}
