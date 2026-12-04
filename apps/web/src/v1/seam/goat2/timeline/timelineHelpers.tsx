@@ -21,6 +21,24 @@ export const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
 
 export const latestRunCache = new WeakMap<ReadonlyArray<Goat2RunSummary>, TimelineLatestRun | null>();
 
+/** The run a thread's card says is active (P0 "A running thread looks finished"). The card and the timeline fold the
+ * same log, but they arrive on separate subscriptions, so the card can be ahead of the loaded lines (its run.started
+ * not here yet) while the sidebar already says running. The card counts only when it has folded at least as far as the
+ * newest loaded line (`appliedSeq`); a log that is newer than the card decides alone, so a finished run never turns
+ * back into a working one. GOAT 1 drew the working row from the same thread state its list used
+ * (ChatView.tsx:1458 isWorking from derivePhase(runtime), session-logic.ts:965 @ 916b5ccc1b2). A card with
+ * `status: "running"` and no `activeRunId` (an older or relayed card) is running with an unknown run. */
+export function cardActiveRun(
+  card: Pick<ThreadCard, "status" | "activeRunId" | "activeRunStartedAt" | "appliedSeq" | "fenced"> | null | undefined,
+  lines: ReadonlyArray<{ readonly seq: number }>,
+): { readonly runId: string | null; readonly startedAt: string | null } | null {
+  if (!card || (card.fenced !== undefined && card.fenced !== null)) return null;
+  const newestSeq = lines.at(-1)?.seq ?? 0;
+  if (newestSeq > card.appliedSeq) return null;
+  if (card.activeRunId) return { runId: card.activeRunId, startedAt: card.activeRunStartedAt ?? null };
+  return card.status === "running" ? { runId: null, startedAt: null } : null;
+}
+
 export function latestRunOf(runs: ReadonlyArray<Goat2RunSummary>): TimelineLatestRun | null {
   if (latestRunCache.has(runs)) return latestRunCache.get(runs) ?? null;
   const run = runs.at(-1);

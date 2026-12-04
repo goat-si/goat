@@ -163,12 +163,13 @@ public class GoatPenModule: Module {
       let service = options["service"] as? String else { throw failed("missing Pen node option") }
     let timeout = try intOption(options, "timeoutMs")
     let identity = try makeIdentity(decodeKey(secret))
-    // Direct candidates come from LAN discovery (the first call starts it); Go drops any that cannot be dialed and the
-    // relays stay in the race.
+    // Direct candidates come from LAN discovery (the first call starts it) and from what the node itself told this
+    // phone on an earlier session (penbridge's cache, contract "Direct addresses"); Go drops any that cannot be dialed
+    // and the relays stay in the race.
     lanDiscovery.start()
     let hints = lanDiscovery.candidates(for: nodeId)
     var error: NSError?
-    guard let target = MobileNodeFromHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
+    guard let target = PenbridgeNodeWithDirectHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
     return (identity, target, service, timeout)
   }
 
@@ -176,10 +177,20 @@ public class GoatPenModule: Module {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
     OnCreate {
+      // Caches is not backed up and may be purged by the system: the entries are only hints.
+      if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+        PenbridgeSetDirectAddrCacheFile(caches.appendingPathComponent("goat-pen-direct-addrs.json").path)
+      }
       self.lanDiscovery.startIfUsedBefore()
     }
     AsyncFunction("allowedRelays") { () -> [String] in
       MobileAllowedRelays().split(separator: "\n").map(String.init)
+    }
+    AsyncFunction("forgetDirectAddrs") { (nodeId: String) in
+      PenbridgeForgetDirectAddrs(nodeId)
+    }
+    AsyncFunction("clearDirectAddrs") { () in
+      PenbridgeClearDirectAddrs()
     }
     AsyncFunction("newIdentity") { () throws -> [String: String] in
       var error: NSError?

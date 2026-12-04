@@ -660,6 +660,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&t1),
             t1.clone(),
             wt_dir.display().to_string(),
             "dev-server",
@@ -668,11 +669,13 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
             &repo_dir,
             true,
         )
+        .await
         .unwrap();
     let keep_handle = host
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&t1),
             t1.clone(),
             wt_dir.display().to_string(),
             "keep-alive",
@@ -681,6 +684,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
             &repo_dir,
             false,
         )
+        .await
         .unwrap();
     wait_ready(&ready_stop);
     wait_ready(&ready_keep);
@@ -743,6 +747,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&t2),
             t2.clone(),
             wt_dir.display().to_string(),
             "short-lived",
@@ -751,6 +756,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
             &repo_dir,
             true,
         )
+        .await
         .unwrap();
     wait_ready(&exited_ready);
     // Wait (bounded, cross-platform POSIX WNOWAIT) until the short-lived child has exited
@@ -1005,7 +1011,7 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
     .unwrap();
 
     // Production path: Host::run_project_script spawns and tracks with stop_on_settle=true.
-    let handle = host.run_project_script(&tid, "dev").unwrap();
+    let handle = host.run_project_script(&tid, "dev").await.unwrap();
 
     // Follow AGENTS.md fake-child rule: wait for the child to prove it started via ready_file.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1126,6 +1132,7 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
         .inner
         .project_scripts
         .spawn_tracked_script(
+            host.inner.project_scripts.script_epochs(&tid),
             tid.clone(),
             wt_dir.display().to_string(),
             "dev-server",
@@ -1134,6 +1141,7 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
             &repo_dir,
             true,
         )
+        .await
         .unwrap();
     let waiter_handle = handle.clone();
     let waiter = tokio::spawn(async move {

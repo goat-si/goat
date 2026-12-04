@@ -12,6 +12,7 @@ import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
+import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "./host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
@@ -44,7 +45,7 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
@@ -56,6 +57,7 @@ import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
+import { useMachineProviders } from "./providers/machineProviders.ts";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
@@ -1004,7 +1006,11 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
     bot.threadId,
     bot.card?.engine.modelSelection ?? profileSelection,
   );
-  const handleSwitchNow = change === null ? null : (next: Selection) => {
+  // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
+  // would reach this host, not the bot's machine).
+  const machine = bot.card?.machine;
+  const machineProviders = useMachineProviders(machine);
+  const handleSwitchNow = change === null || machine ? null : (next: Selection) => {
     if (bot.threadId && running) {
       void client.command({ type: "stop_thread", threadId: bot.threadId }).finally(() => {
         change(next);
@@ -1016,7 +1022,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
   return (
     <ModelChip
       selection={selection ?? DEFAULT_SELECTION}
-      onChange={change}
+      onChange={machine ? null : change}
       onSwitchNow={handleSwitchNow}
       label={bot.name}
       error={error}
@@ -1024,6 +1030,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
       switchingStopsTurn={running}
       scopeKey={bot.threadId ?? bot.botId}
       locked={null}
+      {...(machine ? { entriesOverride: machineProviders.entries, lockedReason: [webTForLocale("modelChip.remoteLocked", { machine: machine.name || machine.nodeId }), machineProviders.error].filter(Boolean).join(" ") } : {})}
       {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
     />
   );
@@ -1080,7 +1087,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       ),
     [snap.outbox, bot.botId, bot.threadId, thread.acceptedClientRequestIds],
   );
-  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId });
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null });
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
@@ -1128,8 +1135,18 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (triggers.open) composer.setStashMenuOpen(false);
   }, [triggers.open, composer.setStashMenuOpen]);
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
-  const running = !fenced && thread.activeRunId !== null;
-  const queued = bot.threadId && !fenced ? thread.queued : [];
+  // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
+  // as in the bot's timeline, so Stop shows whenever the timeline says Working.
+  const running = !fenced && (thread.activeRunId !== null || cardActiveRun(bot.card, view?.lines ?? []) !== null);
+  // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
+  // (host/steerHandoff.ts).
+  const handoff = useSteerHandoff({
+    threadKey: bot.threadId,
+    queued: bot.threadId && !fenced ? thread.queued : NO_QUEUED,
+    steering: bot.threadId && !fenced ? thread.steering : NO_STEERING,
+    caughtUp: view?.caughtUp === true,
+  });
+  const queued = handoff.queued;
   const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
   copyOutboxToComposerRef.current = (rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
@@ -1146,6 +1163,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     () =>
       buildPendingTimelineMessages({
         starting: thread.starting,
+        steering: handoff.steering,
+        running,
         outbox,
         fenced,
         connection: snap.connection,
@@ -1153,7 +1172,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
         onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
         onDiscard: (id) => client.discard(id),
       }),
-    [outbox, thread.starting, fenced, snap.connection, client],
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const providerUsage = useProviderUsage(modelSelection);
@@ -1418,7 +1437,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               value={activeDraft}
               placeholder={dock.placeholder ?? `Message ${bot.name}`}
               ariaLabel={`Message ${bot.name}`}
-              title={bot.card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
@@ -1429,7 +1447,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
+              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(uploads.unavailableReason); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
             />
           }

@@ -1,0 +1,68 @@
+//! The command check the WebSocket router and core share (moved from goat2-host `core/commands.rs`,
+//! PART_HOT Wave 2 W2-ports).
+
+use crate::api::{Command, CommandError, Reason, WsHost, command_error};
+
+/// Refuse filesystem and process operations addressed to a thread owned by another host.
+/// Cwd-only requests deliberately remain local project operations.
+#[allow(clippy::result_large_err)]
+pub fn require_local_thread_for_command(
+    host: &dyn WsHost,
+    frame: &Command,
+) -> Result<(), CommandError> {
+    let machine = crate::ws::remote_panel::panel_machine(frame);
+    let thread_id = match frame {
+        Command::WorkspaceListEntries { thread_id, .. }
+        | Command::WorkspaceReadFile { thread_id, .. }
+        | Command::WorkspaceAssetUrl { thread_id, .. }
+        | Command::WorkspaceGitStatus { thread_id, .. }
+        | Command::WorkspaceSearchEntries { thread_id, .. }
+        | Command::WorkspaceSearchContents { thread_id, .. }
+        | Command::SubscribeWorkspace { thread_id, .. }
+        | Command::TerminalClose { thread_id, .. }
+        | Command::TerminalClear { thread_id, .. }
+        | Command::TerminalRestart { thread_id, .. }
+        | Command::SubscribeTerminal { thread_id, .. }
+        | Command::TerminalInput { thread_id, .. }
+        | Command::TerminalResize { thread_id, .. }
+        | Command::ListRefs { thread_id, .. }
+        | Command::ForgeProviders { thread_id, .. }
+        | Command::PullRequestList { thread_id, .. }
+        | Command::PullRequestGet { thread_id, .. } => thread_id.as_ref(),
+        Command::GitStatus { thread_id, .. }
+        | Command::GitRunAction { thread_id, .. }
+        | Command::GitCreateBranch { thread_id, .. }
+        | Command::GitCheckoutBranch { thread_id, .. }
+        | Command::GitDeleteBranch { thread_id, .. }
+        | Command::RemoveWorktree { thread_id, .. }
+        | Command::SubscribePullRequest { thread_id, .. }
+        | Command::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
+        Command::WorkspaceWriteFile { thread_id, .. }
+        | Command::TerminalOpen { thread_id, .. }
+        | Command::TerminalOpenTui { thread_id, .. }
+        | Command::TerminalList { thread_id, .. }
+        | Command::VcsDiff { thread_id, .. }
+        | Command::VcsPatch { thread_id, .. }
+        | Command::RestoreThreadWorkspace { thread_id, .. }
+        | Command::RevertCheckpoint { thread_id, .. }
+        | Command::ChangeThreadWorkspace { thread_id, .. }
+        | Command::HandoffWorktree { thread_id, .. }
+        | Command::ThreadPullRequest { thread_id, .. }
+        | Command::LinkThreadPullRequest { thread_id, .. }
+        | Command::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        _ => None,
+    };
+    if thread_id.is_some_and(|id| host.store().card(id).is_none())
+        || machine.is_some_and(|target| {
+            host.this_machine()
+                .is_none_or(|local| local.node_id != target.node_id)
+        })
+    {
+        // thread_not_found keeps the existing contract for an unknown thread; the message says why it matters.
+        return Err(command_error(
+            Reason::ThreadNotFound,
+            "This thread is not on this machine (it may run on another one); open it there to use files, terminal and Git",
+        ));
+    }
+    Ok(())
+}

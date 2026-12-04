@@ -217,6 +217,12 @@ impl BrowserHelperConfig {
                 && let Some(electron_bin) = resolve_packaged_electron_program(current_exe)
             {
                 (electron_bin, true)
+            } else if let Some(bundled) = current_exe
+                .and_then(Path::parent)
+                .and_then(goat2_engine_api::process::bundled_node)
+            {
+                // A headless install: the Node the server archive ships beside goat2-host.
+                (bundled, run_as_node.as_deref() == Some(OsStr::new("1")))
             } else {
                 (
                     resolve_node_in_path(path_var.as_deref())?,
@@ -2970,6 +2976,49 @@ rl.on("line", (line) => {
             other => panic!("unexpected env check outcome: {other:?}"),
         }
         client.shutdown().await;
+    }
+
+    // goat2_server_full_archive: a headless install (no variables, no Node on PATH) runs the browser helper on the
+    // Node the server archive ships beside goat2-host.
+    #[test]
+    fn a_headless_install_runs_the_browser_helper_on_the_node_beside_the_host() {
+        let dir = TempDir::new().unwrap();
+        let exe = dir.path().join("goat2-host");
+        fs::write(&exe, "host").unwrap();
+        let entry = dir
+            .path()
+            .join("browser-helper")
+            .join("dist")
+            .join("main.js");
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::write(&entry, "// helper").unwrap();
+        let no_path = Some(OsString::new());
+        assert!(
+            BrowserHelperConfig::discover_with(
+                None,
+                None,
+                None,
+                None,
+                None,
+                no_path.clone(),
+                Some(&exe)
+            )
+            .is_none(),
+            "no Node beside the host and none on PATH"
+        );
+        let node = if cfg!(windows) {
+            dir.path().join("node").join("node.exe")
+        } else {
+            dir.path().join("node").join("bin").join("node")
+        };
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "node").unwrap();
+        let cfg =
+            BrowserHelperConfig::discover_with(None, None, None, None, None, no_path, Some(&exe))
+                .expect("browser helper on the bundled Node");
+        assert_eq!(cfg.program, node);
+        assert_eq!(cfg.args, vec![entry.into_os_string()]);
+        assert!(!cfg.run_as_node);
     }
 
     #[test]

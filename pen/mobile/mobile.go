@@ -337,6 +337,17 @@ func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, ti
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
+	sec, used, err := openSecure(ctx, id, node, kind, psk, p)
+	if err != nil {
+		return nil, err
+	}
+	return newStream(sec, used), nil
+}
+
+// openSecure races node's direct candidates and relays for one confirmed session and returns it with the winning
+// path ("direct" or the relay URL); a failure is explained (relay close codes kept, never one from a direct path).
+func openSecure(ctx context.Context, id *Identity, node *Node, kind byte, psk []byte, p session.Payload) (*session.Secure, string, error) {
+	// The phone shares its multiplexed relay tunnels across sessions (relay.WithTunnels).
 	ctx = relay.WithTunnels(ctx, phoneTunnels)
 	if pathrace.ControlStream(p) {
 		ctx = relay.WithControl(ctx)
@@ -359,9 +370,9 @@ func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, ti
 		}
 	}
 	if err != nil {
-		return nil, explain(err)
+		return nil, "", explain(err)
 	}
-	return newStream(sec, used), nil
+	return sec, used, nil
 }
 
 const (

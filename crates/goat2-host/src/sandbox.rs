@@ -636,6 +636,19 @@ impl<C> PreparedSandboxedCommand<C> {
     }
 }
 
+/// After spawning a sandboxed command (its `into_launch_status`): the launcher's answer
+/// ([goat2_sandbox::LaunchStatus::wait]), waited on the blocking pool so no runtime thread is held
+/// (milliseconds; up to `wait` if it never comes).
+#[cfg(unix)]
+pub async fn wait_for_launch(
+    launch: goat2_sandbox::LaunchStatus,
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || launch.wait(wait))
+        .await
+        .unwrap_or_else(|error| Err(format!("waiting for the sandbox launcher: {error}")))
+}
+
 #[cfg(unix)]
 fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSandboxError> {
     if payload.len() > MAX_POLICY_BYTES {

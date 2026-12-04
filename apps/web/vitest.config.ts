@@ -54,6 +54,19 @@ export default defineConfig({
         test: {
           name: "browser",
           include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx"],
+          exclude: ["src/**/*.performance.browser.test.tsx"],
+          browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
+        },
+      },
+      {
+        // Frame-rate and commit-time gates in Chromium, run on their own (`vitest run --project browser-perf`): beside
+        // the browser project's parallel tabs the 100-row scroll fell to 51.8 fps against its 55 fps floor.
+        extends: true,
+        plugins: [react({ compiler: true })],
+        test: {
+          name: "browser-perf",
+          include: ["src/v1/seam/**/*.performance.browser.test.tsx"],
+          fileParallelism: false,
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },

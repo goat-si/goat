@@ -14,6 +14,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Fail([string]$message) { throw "goat2 install: $message" }
+# Every piece a Windows server archive must hold, relative to its folder (scripts/release/release-types.ts
+# requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host.exe finds
+# each one beside itself, so the whole archive folder becomes the version folder.
+$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/')
+function Test-ServerPiece([string]$dir, [string]$piece) {
+  $path = Join-Path $dir ($piece.TrimEnd('/').Replace('/', '\'))
+  if ($piece.EndsWith('/')) { return Test-Path -LiteralPath $path -PathType Container }
+  return Test-Path -LiteralPath $path -PathType Leaf
+}
 # Run after installing with a non-ASCII -Prefix: -SelfCheckShim -Prefix <dir> -Version <v>.
 # This exercises cmd.exe's actual relative-path resolution and compares the host's version output.
 function Test-InstalledShim([string]$dir, [string]$v) {
@@ -137,21 +146,39 @@ try {
     $found = @(Get-ChildItem -Path $unpack -Recurse -File -Filter 'goat2-host.exe')
     if ($found.Count -ne 1) { Fail 'archive must contain one goat2-host.exe' }
     $built = $found[0].FullName
+    $root = Split-Path $built -Parent
+    foreach ($piece in $windowsServerPieces) {
+      if (-not (Test-ServerPiece $root $piece)) { Fail "archive lacks $piece; it is not a complete GOAT 2 server archive" }
+    }
   } else { $built = $file }
   & $built version | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'host binary does not run' }
-  Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'goat2-host.exe')
   if ($Archive) {
     foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe')) {
       $extra = @(Get-ChildItem -Path $unpack -Recurse -File -Filter $binName)
       if ($extra.Count -gt 1) { Fail "multiple $binName binaries in archive" }
-      if ($extra.Count -eq 1) {
-        Copy-Item -LiteralPath $extra[0].FullName -Destination (Join-Path $stage $binName)
-      }
     }
-  }
+    # The archive folder is the version: helpers and Node sit beside goat2-host.exe, where it looks for them.
+    Get-ChildItem -LiteralPath $root -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $stage -Recurse -Force }
+    & (Join-Path $stage 'node\node.exe') --version | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail 'the bundled Node (node\node.exe) does not run on this machine' }
+  } else { Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'goat2-host.exe') }
   $target = Join-Path $versions $Version
   if (Test-Path -LiteralPath $target) {
+    if ($Archive) {
+      foreach ($piece in $windowsServerPieces) {
+        if (-not (Test-ServerPiece $target $piece)) { Fail "version $Version already exists with different contents; choose a new version" }
+      }
+      # Compared whole: a changed, missing or extra file anywhere (helper node_modules included) is a different install.
+      $stagedFiles = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($stage.Length).TrimStart('\') } | Sort-Object)
+      $targetFiles = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($target.Length).TrimStart('\') } | Sort-Object)
+      if (($stagedFiles -join "`n") -cne ($targetFiles -join "`n")) { Fail "version $Version already exists with different contents; choose a new version" }
+      foreach ($rel in $stagedFiles) {
+        if ((Get-FileHash -LiteralPath (Join-Path $target $rel) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $stage $rel) -Algorithm SHA256).Hash) {
+          Fail "version $Version already exists with different contents; choose a new version"
+        }
+      }
+    }
     foreach ($binName in @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe')) {
       $stagedBin = Join-Path $stage $binName
       $existingBin = Join-Path $target $binName

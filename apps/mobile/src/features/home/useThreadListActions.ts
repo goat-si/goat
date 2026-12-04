@@ -249,7 +249,10 @@ function confirmThreadDeletion(
 ) {
   if (!checkThreadOperationPermission(thread, actionFailureTitle("delete"))) return;
   const title = "Delete thread?";
-  const message = `“${thread.title}” will be permanently deleted, including its terminal history.`;
+  // GOAT 1 hard-deleted here and said "permanently" (useThreadListActions.ts:251 @ 916b5ccc1b2). GOAT 2's host
+  // soft-deletes into a 7-day Recently deleted list that the desktop restores from Settings › Archived threads
+  // (apps/web/src/settings/ArchivedThreadsPage.tsx); same wording as the desktop (threadConfirmations.ts).
+  const message = `“${thread.title}” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on your computer.`;
   Dialog.confirm({
     title,
     message,

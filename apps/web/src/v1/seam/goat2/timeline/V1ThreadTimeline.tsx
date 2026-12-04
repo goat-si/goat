@@ -91,6 +91,7 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -115,6 +116,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly starting?: boolean;
   /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
   readonly stopped?: boolean;
+  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the working row stays. */
+  readonly backgroundWork?: boolean;
   /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
@@ -155,9 +158,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   /** Optional explicit resume handler for the active Esc emergency-stop history line. */
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
 }
-
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber } from "./timelineHelpers.tsx";
-import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
@@ -177,7 +177,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     awaitingUser = null,
     pending,
     starting = false,
-    stopped = false,
+    stopped = false, backgroundWork = false,
     onRetryWorkspacePreparation,
     onSkipSetup,
     onCancelSetup,
@@ -453,9 +453,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     return map;
   }, [projectedLines.visibleTurnItems]);
 
-  const isWorking = !stopped && (projected.activeRunId !== null || starting);
+  const cardRun = stopped ? null : cardActiveRun(card, lines);
+  const isWorking = !stopped && (projected.activeRunId !== null || starting || cardRun !== null || backgroundWork);
   const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
-
   // Checkpoint rollback store & host turn discovery (local git repos only).
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
   const isRevertingCheckpoint = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
@@ -841,7 +841,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           <MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}
-            activeTurnStartedAt={stopped ? null : projected.activeRunStartedAt}
+            activeTurnStartedAt={stopped ? null : (projected.activeRunStartedAt ?? cardRun?.startedAt ?? null)}
             awaitingUser={awaitingUser}
             listRef={listRef}
             timelineEntries={entries}

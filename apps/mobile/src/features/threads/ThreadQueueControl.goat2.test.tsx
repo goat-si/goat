@@ -462,6 +462,175 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
     }
   });
 
+  // Owner report 2026-12-03: three scheduled inbox prompts that fired behind a running turn showed
+  // on the phone as sent messages. A firing is a System followup (scheduled_tasks/runner.rs) with
+  // a "fire-" client request id; each one waits in the queue control until its own run starts.
+  it("keeps scheduled System firings behind a running turn in the queue control, one timeline message per started run", async () => {
+    const registry = AtomRegistry.make();
+    const firing = (seq: number, n: number, at: string): LogLine =>
+      makeLine(seq, {
+        type: "input.accepted",
+        inputId: `in-fire-${n}`,
+        clientRequestId: `fire-${n}`,
+        from: { kind: "system" },
+        mode: "followup",
+        text: `Inbox check ${n}`,
+        v: 1,
+        seq,
+        at,
+      });
+    const lines: LogLine[] = [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Inbox Watch",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          cwd: "/repo",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT1,
+      }),
+      makeLine(2, {
+        type: "input.accepted",
+        inputId: "in-active",
+        clientRequestId: "cr-active",
+        from: { kind: "user" },
+        mode: "followup",
+        startsRun: true,
+        text: "Long running task",
+        v: 1,
+        seq: 2,
+        at: AT1,
+      }),
+      makeLine(3, {
+        type: "run.started",
+        runId: "run-active",
+        generation: 1,
+        engineRef: null,
+        inputIds: ["in-active"],
+        v: 1,
+        seq: 3,
+        at: AT1,
+      }),
+      firing(4, 1, AT2),
+      firing(5, 2, AT3),
+      firing(6, 3, AT3),
+    ];
+
+    let state = applyThreadEvents(emptyThreadState(THREAD), THREAD, lines);
+    const busy = projectGoat2Thread(state, { environmentId: ENV });
+    registry.set(projectionAtom, busy);
+    const userTexts = (projection: OrchestrationV2ThreadProjection) =>
+      buildThreadFeed(projection.visibleTurnItems).flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "user" ? [entry.message.text] : [],
+      );
+
+    // The timeline shows only the message the running turn took.
+    expect(userTexts(busy)).toEqual(["Long running task"]);
+
+    const view = renderQueueScreen(registry);
+    try {
+      await view.render();
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe(
+        "3 queued",
+      );
+      expect(mocks.menuActions).toHaveLength(3);
+      for (const n of [1, 2, 3]) expect(view.container.textContent).toContain(`Inbox check ${n}`);
+
+      state = applyThreadEvents(state, THREAD, [
+        makeLine(7, { type: "run.finished", runId: "run-active", outcome: "completed", v: 1, seq: 7, at: AT4 }),
+        makeLine(8, {
+          type: "run.started",
+          runId: "run-fire-1",
+          generation: 1,
+          engineRef: null,
+          inputIds: ["in-fire-1"],
+          v: 1,
+          seq: 8,
+          at: AT4,
+        }),
+      ]);
+      const afterFirst = projectGoat2Thread(state, { environmentId: ENV });
+      await act(async () => {
+        registry.set(projectionAtom, afterFirst);
+      });
+      await view.render();
+
+      expect(userTexts(afterFirst)).toEqual(["Long running task", "Inbox check 1"]);
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe(
+        "2 queued",
+      );
+      expect(mocks.menuActions).toHaveLength(2);
+      expect(view.container.textContent).not.toContain("Inbox check 1");
+      expect(view.container.textContent).toContain("Inbox check 2");
+      expect(view.container.textContent).toContain("Inbox check 3");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+
+  // Review P1: an interrupt sent during a run is admitted (startsRun) at once, but its run starts only
+  // after the running turn stops (actor.rs admits_start). Until then it is waiting, not sent.
+  it("keeps an interrupt sent during a running turn in the queue control until its own run starts", async () => {
+    const registry = AtomRegistry.make();
+    let state = applyThreadEvents(emptyThreadState(THREAD), THREAD, [
+      makeLine(1, { type: "input.accepted", inputId: "in-a", clientRequestId: "cr-a", from: { kind: "user" }, mode: "followup", startsRun: true, text: "Long running task", v: 1, seq: 1, at: AT1 }),
+      makeLine(2, { type: "run.started", runId: "run-a", generation: 1, engineRef: null, inputIds: ["in-a"], v: 1, seq: 2, at: AT1 }),
+      makeLine(3, { type: "run.accepted", runId: "run-a", engineTurnRef: { driver: "codex", id: "turn-a" }, v: 1, seq: 3, at: AT1 }),
+      makeLine(4, { type: "input.accepted", inputId: "in-int", clientRequestId: "cr-int", from: { kind: "user" }, mode: "interrupt", startsRun: true, text: "Stop and do this instead", v: 1, seq: 4, at: AT2 }),
+    ]);
+    const userTexts = (projection: OrchestrationV2ThreadProjection) =>
+      buildThreadFeed(projection.visibleTurnItems).flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "user" ? [entry.message.text] : [],
+      );
+    const stopping = projectGoat2Thread(state, { environmentId: ENV });
+    registry.set(projectionAtom, stopping);
+    expect(userTexts(stopping)).toEqual(["Long running task"]);
+
+    const view = renderQueueScreen(registry);
+    try {
+      await view.render();
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("1 queued");
+      expect(view.container.textContent).toContain("Stop and do this instead");
+
+      // The old run has ended; the interrupt's own run has not started yet (permit, process start).
+      state = applyThreadEvents(state, THREAD, [
+        makeLine(5, { type: "run.finished", runId: "run-a", outcome: "interrupted", v: 1, seq: 5, at: AT3 }),
+      ]);
+      const between = projectGoat2Thread(state, { environmentId: ENV });
+      await act(async () => {
+        registry.set(projectionAtom, between);
+      });
+      await view.render();
+      expect(userTexts(between)).toEqual(["Long running task"]);
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("1 queued");
+      expect(view.container.textContent).toContain("Stop and do this instead");
+
+      state = applyThreadEvents(state, THREAD, [
+        makeLine(6, { type: "run.started", runId: "run-int", generation: 1, engineRef: null, inputIds: ["in-int"], v: 1, seq: 6, at: AT3 }),
+      ]);
+      const started = projectGoat2Thread(state, { environmentId: ENV });
+      await act(async () => {
+        registry.set(projectionAtom, started);
+      });
+      await view.render();
+      expect(userTexts(started)).toEqual(["Long running task", "Stop and do this instead"]);
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("0 queued");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+
   it("hydrates Fold.queuedInputs from thread_caught_up into ThreadQueueControl without polluting the timeline", async () => {
     const registry = AtomRegistry.make();
     const state = applyThreadCaughtUp(emptyThreadState(THREAD), {

@@ -277,12 +277,12 @@ jobs:
           fi
 
           verified_ci_run_id=""
-          last_missing_jobs="Rust, Pen (Go), Web & Desktop, Mobile, Repo Hygiene"
+          last_missing_jobs="Rust, Pen (Go), Web & Desktop, Web browser, Mobile, Repo Hygiene"
           for run_id in "${green_run_ids[@]}"; do
             missing_jobs="$(
               gh api --paginate --slurp "repos/goat-si/goat/actions/runs/${run_id}/jobs?per_page=100" | jq -r '
                 ([.[].jobs[]] | map(select(.status == "completed" and .conclusion == "success") | .name)) as $passed
-                | ["Rust", "Pen (Go)", "Web & Desktop", "Mobile", "Repo Hygiene"]
+                | ["Rust", "Pen (Go)", "Web & Desktop", "Web browser", "Mobile", "Repo Hygiene"]
                 | map(select(. as $req | ($passed | index($req)) | not))
                 | join(", ")
               '
@@ -659,7 +659,8 @@ jobs:
             choco install nsis -y
           fi
           if [ -d "/c/Program Files (x86)/NSIS" ]; then
-            echo "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
+            # GITHUB_PATH takes Windows paths: a /c/... entry reaches bash but not node's spawn (makensis ENOENT).
+            cygpath -w "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
           fi
 
       - name: Ensure xvfb on hosted Linux runners
@@ -709,13 +710,20 @@ jobs:
           set -euo pipefail
           pnpm --filter @goat2/web build --base=./
           pnpm --filter @goat2/desktop build
-          if [ "$PLATFORM" = "windows" ]; then
-            GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
-            GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
-          else
-            bash scripts/stage-engine-helper.sh build/engine-helper-deploy
-            bash scripts/stage-forge-helper.sh build/forge-helper-deploy
-          fi
+          # Hoisted (link-free) on every platform: the server core archive ships these trees and
+          # install-goat2-server.sh refuses links; browser-helper ships there too (screen browser tabs).
+          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
+          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
+
+      # The pinned Node the server helpers run on and herdr-core hc (scripts/release/release-types.ts pins, SHA-256
+      # checked before extraction), laid out for the server core archive.
+      - name: Fetch server runtime
+        run: |
+          set -euo pipefail
+          node scripts/release/fetch-server-runtime.ts \
+            --platform "$PLATFORM" --arch "$ARCH" \
+            --out "$RUNNER_TEMP/server-runtime" --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
 
       - name: Package platform desktop and server release
         run: |
@@ -729,6 +737,7 @@ jobs:
             --sha "$SHA"
             --bin-dir "target/${RUST_TARGET}/release"
             --output-dir release-platform
+            --server-runtime-dir "$RUNNER_TEMP/server-runtime"
           )
           if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
             pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")

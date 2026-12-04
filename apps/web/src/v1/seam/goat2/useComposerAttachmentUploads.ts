@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput } from "@goat2/contracts-rs";
+import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput, type MachineRef } from "@goat2/contracts-rs";
 import type { DesktopSnapShotContext } from "../../../env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../desktop/snapShot.ts";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import { newId } from "../../../host/client.ts";
+import { webT } from "../../../i18n/index.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, retryAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
@@ -14,17 +15,26 @@ import { installTimelineHost } from "./timeline/hostItems";
 
 type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string; snapShotContext?: DesktopSnapShotContext };
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: DesktopSnapShotContext };
-export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
+/** unavailableReason: why attaching is off when the person can do nothing about it here (a thread on another machine). */
+export type ComposerUploads = { available: boolean; unavailableReason?: string | null; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
 
-export function useComposerAttachmentUploads({ threadId }: { threadId: string | null }): ComposerUploads {
+/**
+ * A thread on another machine (machine set) takes no attachments yet: uploads go to this host, which does not know the
+ * remote thread (create_attachment_upload_url answers thread_not_found) and does not forward upload bytes to the peer
+ * with send_input (crates/goat2-host/src/mcp/remote_dispatch.rs ui_thread_control). The composer says so up front.
+ */
+export const remoteAttachmentsUnavailable = (machine: MachineRef) => webT("composer.attachments.remoteUnavailable", { machine: machine.name || machine.nodeId });
+
+export function useComposerAttachmentUploads({ threadId, machine = null }: { threadId: string | null; machine?: MachineRef | null | undefined }): ComposerUploads {
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
   const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
   const transport = client.uploadHttpBase !== null;
-  const available = connected && transport && allowed;
+  const unavailableReason = machine ? remoteAttachmentsUnavailable(machine) : null;
+  const available = connected && transport && allowed && unavailableReason === null;
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const entriesRef = useRef(entries);
   const owner = useRef({ client, threadId });
@@ -69,7 +79,7 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
       else if (file.size === 0) entry.error = `'${name}' is empty or could not be read.`;
       else if (count >= ATTACHMENTS_PER_INPUT_MAX) entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
       else if (imageLike && imageBytes + file.size > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX) entry.error = "Images can total at most 80 MB per message.";
-      else if (!available) entry.error = "Attachments are unavailable.";
+      else if (!available) entry.error = unavailableReason ?? "Attachments are unavailable.";
       else {
         count++;
         if (imageLike) imageBytes += file.size;
@@ -143,5 +153,5 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
     seen.add(state.attachmentId);
     return [{ type: attachment.type, id: state.attachmentId, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }];
   });
-  return { available, add, addSnapShot, remove, retry, clearSent, items, attachments, pending: items.some((item) => item.status === "uploading"), hasFailed: items.some((item) => item.status === "failed") };
+  return { available, unavailableReason, add, addSnapShot, remove, retry, clearSent, items, attachments, pending: items.some((item) => item.status === "uploading"), hasFailed: items.some((item) => item.status === "failed") };
 }

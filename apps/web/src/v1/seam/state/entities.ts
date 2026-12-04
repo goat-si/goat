@@ -18,6 +18,7 @@ import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } 
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
+import { useForgePort } from "../goat2/forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -178,19 +179,23 @@ export async function waitForProject(
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
   {
-    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly commandOutputStreaming?: boolean } };
+    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly threadPullRequestLinking?: boolean; readonly commandOutputStreaming?: boolean } };
     // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
     // card offers no git rows and no usage limits.
     readonly scratchWorkspaceRoot?: string;
     readonly usageLimitSources?: ServerConfig["usageLimitSources"];
   }
 > {
-  return GOAT2_SERVER_CONFIGS;
+  // The host links and unlinks a thread's pull requests (link_thread_pull_request) when it has a forge, so the lifted
+  // CommandPalette offers "Link pull request to thread" (v1 CommandPalette.tsx:1367-1381 reads threadPullRequestLinking).
+  const { enabled: forgeEnabled } = useForgePort(useOptionalHostClient());
+  return forgeEnabled ? GOAT2_SERVER_CONFIGS_WITH_PR_LINKING : GOAT2_SERVER_CONFIGS;
 }
 // Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
 // them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
 // P3-R: command rows stream their output (seam state/orchestration.ts over the host's live command output and get_turn_item).
 const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
+const GOAT2_SERVER_CONFIGS_WITH_PR_LINKING = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true, threadPullRequestLinking: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
 function launcherIdOf(card: ThreadCard): string | null {
   if (card.parent !== null) return null;

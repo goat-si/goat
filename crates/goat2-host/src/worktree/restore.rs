@@ -1548,8 +1548,10 @@ pub(crate) fn verify_restore_setup_script(
         .map_err(|err| format!("Setup script refused by SHA-256 verification gate: {err}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_async_setup(
     host: crate::core::Host,
+    since: crate::projects::scripts::ScriptEpochs,
     thread_id: ThreadId,
     data_dir: PathBuf,
     script: ProjectScriptSpec,
@@ -1584,15 +1586,21 @@ fn spawn_async_setup(
             return;
         }
         if stop_on_settle {
-            match host.inner.project_scripts.spawn_tracked_script(
-                thread_id,
-                worktree_path.to_string_lossy().into_owned(),
-                script.id.clone(),
-                &shell,
-                &script.command,
-                &project_root,
-                true,
-            ) {
+            match host
+                .inner
+                .project_scripts
+                .spawn_tracked_script(
+                    since,
+                    thread_id,
+                    worktree_path.to_string_lossy().into_owned(),
+                    script.id.clone(),
+                    &shell,
+                    &script.command,
+                    &project_root,
+                    true,
+                )
+                .await
+            {
                 Ok(handle) => {
                     // Hold `_hold` (the shared worktree lease) until the tracked setup script
                     // exits or is terminated on settle, and log non-zero exits like the
@@ -2067,6 +2075,8 @@ async fn restore_in_place(
     host: &crate::core::Host,
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
+    // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
+    let since = host.inner.project_scripts.script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     if !loaded.project_root.is_dir() {
         return Err(RestoreError::passing(
@@ -2193,6 +2203,7 @@ async fn restore_in_place(
             .unwrap_or(false);
         spawn_async_setup(
             host.clone(),
+            since,
             thread_id.clone(),
             host.inner.opts.data_dir.clone(),
             script,
@@ -2603,6 +2614,8 @@ async fn start_fresh(
     host: &crate::core::Host,
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
+    // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
+    let since = host.inner.project_scripts.script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     if !loaded.project_root.is_dir() {
         return Err(RestoreError::passing(
@@ -2886,6 +2899,7 @@ async fn start_fresh(
             .unwrap_or(false);
         spawn_async_setup(
             host.clone(),
+            since,
             thread_id.clone(),
             data_dir.clone(),
             script,

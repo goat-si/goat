@@ -37,6 +37,7 @@ pub mod snapshot;
 pub mod space;
 pub mod storage;
 pub mod symlinks;
+pub mod thread_cwd;
 
 // The tests drive real git, sh and Unix permissions.
 #[cfg(all(test, unix))]

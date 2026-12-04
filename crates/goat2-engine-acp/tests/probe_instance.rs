@@ -235,6 +235,49 @@ async fn an_antigravity_session_uses_the_instance_home() {
     assert!(!base.exists(), "the default profile is left alone");
 }
 
+/// GOAT 1 showed Antigravity as "Not installed" while its threads ran agy. In GOAT 2 the probe and a
+/// session find agy the same way: with the runtime not resolved at host start (the factory then
+/// launches a bare `agy`), both look it up on the instance's PATH, so the probe reports it
+/// installed exactly when a session can start it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_probe_and_a_session_find_agy_the_same_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work");
+    let with_agy = dir.path().join("bin");
+    let without_agy = dir.path().join("empty-bin");
+    for folder in [&cwd, &with_agy, &without_agy] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(MOCK, with_agy.join("agy")).unwrap();
+    let factory = AcpEngineFactory::new(Arc::new(antigravity("agy", &dir.path().join("profile"))));
+
+    for (path, found) in [(&with_agy, true), (&without_agy, false)] {
+        let path = path.to_str().unwrap();
+        let probe = factory
+            .probe_instance(&target(Some(launch(None, &[("PATH", path)])), None))
+            .await
+            .unwrap();
+        let mut spec = antigravity_session(&cwd, None, &[("PATH", path)]);
+        spec.instance
+            .as_mut()
+            .and_then(|instance| instance.launch.as_mut())
+            .unwrap()
+            .binary = None;
+        let session = factory.start(spec).await;
+        assert_eq!(probe.installed, found, "probe with PATH={path}: {probe:?}");
+        assert_eq!(session.is_ok(), found, "session with PATH={path}");
+        if let Ok(handle) = session {
+            assert_eq!(
+                probe.binary_path.as_deref(),
+                with_agy.join("agy").to_str(),
+                "the probe names the agy the session ran"
+            );
+            handle.session.shutdown().await;
+        }
+    }
+}
+
 /// The runtime runs alone when it is the agy CLI and with its harness otherwise (v1
 /// isAntigravityCli, fromExternal).
 #[test]

@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 
 import * as MobileDatabase from "../persistence/mobile-database";
+import { clearPenDirectAddrs } from "../connection/penDirectAddrs";
 import { projectFaviconDatabaseCache } from "../lib/projectFaviconDatabaseCache";
 import * as Runtime from "../lib/runtime";
 
@@ -82,6 +83,16 @@ export const clearClientCacheAtom = clientCacheRuntime
         scope.type === "all"
           ? database.clearAllCaches
           : database.clearEnvironmentCache(scope.environmentId),
+      ),
+      // Clearing everything also drops the direct addresses paired nodes told this phone (they are a cache too).
+      Effect.andThen(() =>
+        scope.type === "all"
+          ? Effect.tryPromise(() => clearPenDirectAddrs()).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Could not clear the Pen direct addresses.", { cause }),
+              ),
+            )
+          : Effect.void,
       ),
       Effect.tap(() =>
         Effect.sync(() => {
