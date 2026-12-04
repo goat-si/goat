@@ -4329,6 +4329,7 @@ impl CuaAppEngine {
                 .map(str::to_owned)
         };
         let bound = inner.bound.get_mut(&key).expect("bound above");
+        super::desktop::browser_surface::guard(bound, tool, args_map, &resolve)?;
         let (bound_pid, bound_window_id) = (bound.pid, bound.window_id);
         let prepared = prepare_desktop_input(
             tool,
@@ -4454,6 +4455,9 @@ impl CuaAppEngine {
         }
         if self.pause().is_paused() {
             return Err(Self::screen_paused_error());
+        }
+        for bound in inner.bound.values_mut() {
+            bound.browser_surface.clear();
         }
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
@@ -5114,6 +5118,11 @@ impl CuaAppEngine {
             owner,
             call: call_key,
         };
+        if let Some(pid) = inner.bound.get(key).map(|b| b.pid) {
+            for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
+                bound.browser_surface.clear();
+            }
+        }
         let overlay_target = inner.bound.get_mut(key).map(|bound| {
             // Points stay stale from a restart; an input makes them stale otherwise.
             bound
@@ -5534,6 +5543,7 @@ impl CuaAppEngine {
                 .map(str::to_owned)
         };
         let bound = inner.bound.get(&key).expect("bound above");
+        super::desktop::browser_surface::guard(bound, "select_text", args_map, &resolve)?;
         let forwarded =
             super::desktop::selection_extras::select_text_args(args_map, bound, resolve)
                 .map_err(|e| app_error(&e))?;
@@ -5750,6 +5760,7 @@ fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> A
 
 /// Retires driver-held snapshots, screenshots, and element tokens after a driver replacement.
 fn retire_driver_reads(bound: &mut BoundWindow) {
+    bound.browser_surface.clear();
     bound.observation_id = None;
     bound.snapshot_id = None;
     bound.diff_baseline = false;
@@ -5782,6 +5793,11 @@ impl CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        let grouped = args
+            .get("batch")
+            .and_then(|b| b.get("size"))
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 1);
         // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
         // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
         // the pinned driver refuses unknown arguments.
@@ -5916,6 +5932,16 @@ impl CuaAppEngine {
         }
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
+        }
+        if grouped
+            && (method == AppMethod::InvokeMenu
+                || method == AppMethod::SelectText
+                || method == AppMethod::Hover
+                || input_tool(method).is_some())
+            && let Ok(bound) = Self::bound_window(inner, &ctx)
+            && let Some(error) = super::desktop::browser_surface::group_refusal(bound)
+        {
+            return Err(error);
         }
         let _in_flight = InFlightGuard::enter(
             &self.in_flight_calls,
@@ -6619,6 +6645,7 @@ fn _assert_send() {
 mod tests {
     use super::*;
     use crate::screen::app_port::{AppBinding, AppLimits};
+    include!("browser_surface_tests.rs");
 
     static SECURE_SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
