@@ -156,6 +156,7 @@ import {
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
 import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
+import { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 import {
   installMacSnapShotIpc,
   normalizeScreenRecordingAccessStatus,
@@ -1665,7 +1666,14 @@ if (!app.requestSingleInstanceLock()) {
         ? {
             checkForUpdates: () => {
               activateTrayWindow();
-              void desktopUpdaterBackend.updates.check();
+              void checkForUpdatesFromMenu({
+                displayName: DISPLAY_NAME,
+                updates: desktopUpdaterBackend.updates,
+                showMessageBox: (options) => {
+                  const win = mainWindow();
+                  return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+                },
+              });
             },
           }
         : {}),

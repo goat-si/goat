@@ -53,8 +53,16 @@ else
   if [ ! -x "$(dirname "$kache_path")/kache-engine" ] && [ ! -x "$(dirname "$kache_real")/kache-engine" ]; then
     add "kache-engine is not beside $kache_path (it comes with kache 2.x)" "cargo install kache --locked --force"
   fi
-  if ! kache daemon status --json 2>/dev/null | grep -q '"daemon_running": *true'; then
-    add "the kache daemon is not running" "kache daemon install && kache daemon start"
+  daemon_running() { kache daemon status --json 2>/dev/null | grep -q '"daemon_running": *true'; }
+  if ! daemon_running; then
+    # On hosts without a login service (the cc VMs have no systemd user session) the daemon exits to reload its
+    # config whenever ~/.config/kache/config.toml changes and nothing brings it back (cc-08, 2026-12-04). Start it
+    # once; "kache daemon start" waits until it is ready. Never installs a service or edits config.
+    if kache daemon start >/dev/null 2>&1 && daemon_running; then
+      echo "dev-machine-check: the kache daemon was not running on $host: started the kache daemon (kache daemon start)"
+    else
+      add "the kache daemon is not running (kache daemon start did not bring it up)" "kache daemon install && kache daemon start"
+    fi
   fi
 
   # [cache] settings: exact values, or a size that only has to be set (it differs per machine).
