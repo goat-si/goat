@@ -282,6 +282,32 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const e = sendNow({ ...body, subId } as ClientFrame);
     if (e) { pendingSubscriptions.delete(subId); return yield* Effect.fail(e); }
   }), { bufferSize: Infinity });
+  /**
+   * One round trip to the host: subscribes to host status and settles on the host's first answer
+   * for that subscription (the status or an error both prove the host is reading this socket),
+   * then unsubscribes. A socket the OS killed in background never answers; callers bound it.
+   */
+  const probe = Effect.flatMap(hello, () => Effect.callback<void, Failure>(resume => {
+    const subId = newId();
+    const settle = () => { subscriptions.delete(subId); pendingSubscriptions.delete(subId); };
+    subscriptions.set(subId, {
+      receive: frame => { settle(); if (frame.type !== "error") sendNow({ type: "unsubscribe", subId }); resume(Effect.void); },
+      close: e => { settle(); resume(Effect.fail(e)); },
+    });
+    pendingSubscriptions.add(subId);
+    const error = sendNow({ type: "subscribe_host_status", subId });
+    if (error) {
+      settle();
+      // A socket that reports open but cannot send is dead: close it now so the session ends and
+      // reconnects, instead of waiting for the silence watchdog.
+      if (!closedError && socket.readyState === 1) {
+        finish(new Goat2WireClosedError({ code: 4000, reason: "probe could not be sent" }));
+        socket.close(4000, "probe could not be sent");
+      }
+      resume(Effect.fail(error));
+    }
+    return Effect.sync(() => { if (subscriptions.delete(subId)) { pendingSubscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); } });
+  }));
   const onComputerUseState = (listener: (frame: ComputerUseStateFrame) => void): (() => void) => {
     if (latestComputerUseState) listener(latestComputerUseState);
     if (closedError) return () => {};
@@ -304,7 +330,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  return { hello, closed, command, read, queryUsage, subscribe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  return { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

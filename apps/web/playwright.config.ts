@@ -1,3 +1,4 @@
+import "./e2e/support/gitEnv.ts";
 import { defineConfig } from "@playwright/test";
 
 // Lanes share a machine (mac-studio runs several worktrees): each run starts its own dev server, so tests never hit

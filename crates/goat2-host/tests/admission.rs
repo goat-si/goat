@@ -4,6 +4,9 @@
 //! once the engine accepts that run's turn, or its start ends without one); they show why and
 //! start when the slot frees or pressure clears; running work is never stopped.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 

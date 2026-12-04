@@ -275,6 +275,9 @@ const config: ExpoConfig = {
       },
       NSLocalNetworkUsageDescription:
         "Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.",
+      // The Pen module browses for GOAT 2 machines on the same network (goat-pen PenLANDiscovery) so it can reach
+      // them directly; iOS lets an app browse only the Bonjour types listed here.
+      NSBonjourServices: ["_pen._tcp"],
       NSPhotoLibraryAddUsageDescription: "Allow GOAT 2 to save images to your photo library.",
       // Background audio supports system picture in picture; remote-notification enables background push delivery.
       UIBackgroundModes: ["audio", "remote-notification"],

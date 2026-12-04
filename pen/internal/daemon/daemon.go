@@ -109,8 +109,14 @@ type Options struct {
 	// PhoneSlots, when set, is told the node-wide count of held phone slots after every change, in order (tests).
 	PhoneSlots func(total int)
 	// DirectListen, when set, is the address of this node's direct listener (contract "Direct listener", v1.4), for
-	// example ":47021"; "" runs none. A listener that cannot start is logged and the node runs on its relays.
+	// example ":47021"; "" runs none. A listener that cannot start (its port is taken) is logged once and the node
+	// runs on its relays. The CLI sets it by default (GOAT2_PEN_DIRECT; cli.DefaultDirectPort).
 	DirectListen string
+	// DirectPrivatePeersOnly makes the direct listener close, at accept, every TCP connection whose peer is not on a
+	// private network (loopback, RFC 1918, link-local, 100.64.0.0/10, fc00::/7): the default listener's rule.
+	DirectPrivatePeersOnly bool
+	// DirectNow, when set, replaces time.Now for the direct listener's handshake rate limit (tests).
+	DirectNow func() time.Time
 	// DirectAddrs are IP addresses this node also publishes in its addrs record with the direct listener's port, beside
 	// its Tailscale addresses: a fixed LAN address, or loopback in tests. Only stable addresses belong here.
 	DirectAddrs []string

@@ -147,6 +147,18 @@ export function makeHostDouble(options: Options = {}) {
         if (items.length > 0) {
           for (const item of items) push({ ...item, subId: frame.subId });
         } else if (
+          frame.type === "subscribe_host_status" &&
+          !pushedInOnSend &&
+          !options.subscriptions?.subscribe_host_status
+        ) {
+          // A host without a status feed answers like this (goat2-host ws/mod.rs SubscribeHostStatus).
+          push({
+            type: "error",
+            subId: frame.subId,
+            code: "not_available",
+            message: "this feed is not available yet",
+          });
+        } else if (
           frame.type === "subscribe_usage" &&
           !pushedInOnSend &&
           !options.subscriptions?.subscribe_usage

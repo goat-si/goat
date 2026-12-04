@@ -61,7 +61,7 @@ async fn open_with(data: &Path, script: FakeScript) -> T {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=GOAT Test",

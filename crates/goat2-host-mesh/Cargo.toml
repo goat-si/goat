@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-mesh"
 version = "0.0.0"
-description = "GOAT 2 host: mesh, Pen links and remote links. Planned (PART_HOT Wave 2); empty until its lane moves the code."
+description = "GOAT 2 host: Pen links, remote links, remote update, phones, the control plane, vcs_refs, send_trace, the Pen search client and the dream leader oracle (PART_HOT Wave 2 W2-mesh), moved out of goat2-host."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,5 +15,46 @@ workspace = true
 layer = 3
 
 [features]
-# Test helpers for goat2-host tests, filled in by this crate lane.
+# Phones test hooks (`*_for_test`) that goat2-host's ws, Pen service and phone pairing tests call; turned on
+# only from goat2-host's dev-dependencies.
 test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-control.workspace = true
+goat2-engine-api.workspace = true
+goat2-fleet.workspace = true
+goat2-mesh.workspace = true
+goat2-host-api.workspace = true
+goat2-host-diagnostics.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-memory.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-search.workspace = true
+goat2-host-secrets.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+unicode-general-category.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+goat2-host-testkit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true

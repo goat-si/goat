@@ -19,15 +19,16 @@ import {
 } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { Button } from "../../components/ui/Button";
+import { SearchField } from "../../components/ui/SearchField";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { useProjects, useServerConfigs } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { retargetSavedNewTaskDraft } from "../../state/retarget-saved-draft";
@@ -38,7 +39,8 @@ import { useWorkspaceState } from "../../state/workspace";
 import { usePromptLinkResolver } from "../prompt-links/usePromptLinkResolver";
 import { useIncomingShare } from "../sharing/IncomingShareProvider";
 import { useNewTaskFlow } from "./new-task-flow-provider";
-import { filterProjectScopes, getProjectScopeSelectionTarget } from "./new-task-project-selection";
+import { getProjectScopeSelectionTarget } from "./new-task-project-selection";
+import { buildProjectPickerRows, filterProjectPickerRows } from "./new-task-project-picker";
 import { useConnectHubEntryLabel } from "../connection/useConnectHubEntryLabel";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
@@ -144,11 +146,17 @@ function NewTaskHeader(props: {
               ]
             : []
         }
-        search={{
-          value: props.searchText,
-          onChangeText: props.onSearchTextChange,
-          placeholder: "Search projects",
-        }}
+        // On iPhone the header's search becomes the iOS 26 bottom toolbar pill, which floated over
+        // the end of this list (owner report 2026-12-04); iOS searches at the top of the list instead.
+        search={
+          Platform.OS === "android"
+            ? {
+                value: props.searchText,
+                onChangeText: props.onSearchTextChange,
+                placeholder: "Search projects",
+              }
+            : undefined
+        }
       />
     </>
   );
@@ -156,7 +164,9 @@ function NewTaskHeader(props: {
 
 export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRouteParams | undefined>) {
   const projects = useProjects();
+  const threads = useQuietThreadShells();
   const [searchText, setSearchText] = useState("");
+  const searchInputRef = useRef<TextInputInstance | null>(null);
   const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
@@ -189,7 +199,26 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot),
       ),
   );
-  const visibleScopes = filterProjectScopes(listScopes, searchText);
+  const { connectedEnvironments } = useRemoteConnectionStatus();
+  const connectedEnvironmentIds = new Set(
+    connectedEnvironments
+      .filter((environment) => environment.connectionState === "connected")
+      .map((environment) => environment.environmentId),
+  );
+  const projectRows = buildProjectPickerRows({
+    scopes: listScopes,
+    threads,
+    environmentLabels: new Map(
+      connectedEnvironments.map((environment) => [
+        environment.environmentId,
+        environment.environmentLabel,
+      ]),
+    ),
+    startsOn: (scope) =>
+      getProjectScopeSelectionTarget(scope, selectedEnvironmentId, connectedEnvironmentIds)
+        .environmentId,
+  });
+  const visibleRows = filterProjectPickerRows(projectRows, searchText);
   const resumedDestinationKeyRef = useRef<string | null>(null);
   const reservedDestinationProject = incomingShare?.destination
     ? (projects.find(
@@ -198,12 +227,6 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
           project.id === incomingShare.destination?.projectId,
       ) ?? null)
     : null;
-  const { connectedEnvironments } = useRemoteConnectionStatus();
-  const connectedEnvironmentIds = new Set(
-    connectedEnvironments
-      .filter((environment) => environment.connectionState === "connected")
-      .map((environment) => environment.environmentId),
-  );
   const openScratch = useAtomCommand(projectEnvironment.openScratch, {
     reportFailure: false,
   });
@@ -344,21 +367,36 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       <ScreenContent>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
+          automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           className="flex-1"
           contentContainerStyle={{
             gap: Platform.OS === "android" ? 8 : 12,
             paddingBottom: Math.max(insets.bottom, 18) + 18,
             paddingHorizontal: Platform.OS === "android" ? 16 : 20,
             paddingTop: Platform.OS === "android" ? 16 : 8,
-            ...(Platform.OS === "android" && visibleScopes.length === 0
+            ...(Platform.OS === "android" && visibleRows.length === 0
               ? { flexGrow: 1, justifyContent: "center" as const }
               : {}),
           }}
         >
-          {canStartScratch && listScopes.length > 0 ? (
+          {Platform.OS !== "android" && projectRows.length > 0 ? (
+            // A row, so the field's flex-1 fills the width and keeps its own height.
+            <View style={{ flexDirection: "row" }}>
+              <SearchField
+                inputRef={searchInputRef}
+                autoFocus={false}
+                accessibilityLabel="Search projects"
+                clearAccessibilityLabel="Clear project search"
+                placeholder="Search projects"
+                value={searchText}
+                onChangeText={setSearchText}
+              />
+            </View>
+          ) : null}
+          {canStartScratch && projectRows.length > 0 ? (
             Platform.OS === "android" ? (
               <View collapsable={false} className="overflow-hidden rounded-[28px] bg-grouped-card">
                 <NavigationRow
@@ -408,7 +446,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               </View>
             )
           ) : null}
-          {listScopes.length === 0 ? (
+          {projectRows.length === 0 ? (
             <View
               collapsable={false}
               className={cn(
@@ -471,13 +509,13 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 </>
               )}
             </View>
-          ) : visibleScopes.length === 0 ? (
+          ) : visibleRows.length === 0 ? (
             <View className="items-center gap-2 px-6 py-8">
               <Text className="text-center text-lg font-goat-bold text-foreground">
                 No matching projects
               </Text>
               <Text className="text-center text-sm leading-normal text-foreground-muted">
-                Try a different project name or workspace path.
+                Try a project name, folder or machine.
               </Text>
             </View>
           ) : (
@@ -489,8 +527,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                   : "overflow-hidden rounded-[24px] bg-grouped-card"
               }
             >
-              {visibleScopes.map((scope, scopeIndex) => {
-                const hasMultipleProjects = scope.projects.length > 1;
+              {visibleRows.map((row, scopeIndex) => {
+                const scope = row.scope;
                 const selectionTarget = getProjectScopeSelectionTarget(
                   scope,
                   selectedEnvironmentId,
@@ -502,11 +540,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       className="bg-grouped-card"
                       key={scope.key}
                       title={scope.title}
-                      subtitle={
-                        hasMultipleProjects
-                          ? `${scope.projects.length} workspaces`
-                          : selectionTarget.workspaceRoot
-                      }
+                      subtitle={row.subtitle}
                       subtitleNumberOfLines={1}
                       subtitleEllipsizeMode="middle"
                       disabled={reservedDestinationProject !== null}
@@ -555,9 +589,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                           ellipsizeMode="middle"
                           numberOfLines={1}
                         >
-                          {hasMultipleProjects
-                            ? `${scope.projects.length} workspaces`
-                            : selectionTarget.workspaceRoot}
+                          {row.subtitle}
                         </Text>
                       </View>
                       <SymbolView

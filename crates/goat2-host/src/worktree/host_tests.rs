@@ -4,7 +4,6 @@
 //! that file's helpers.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use super::create::{CreateWorktreeInput, create_worktree, release_worktree};
@@ -13,7 +12,7 @@ use super::prep_log::PreparationLog;
 use super::setup_script::ProjectScriptSpec;
 
 fn sh(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=GOAT Test",

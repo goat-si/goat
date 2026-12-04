@@ -95,6 +95,7 @@ export interface V1PullRequestsToolbarProps {
   readonly filters: PullRequestScreenFilters;
   readonly workspaceProjects: ReadonlyArray<WorkspacePullRequestProject>;
   readonly availableHosts: ReadonlyArray<string>;
+  readonly availableAuthors: ReadonlyArray<string>;
   readonly loading: boolean;
   readonly enabled: boolean;
   readonly searchInputRef: RefObject<HTMLInputElement | null>;
@@ -107,6 +108,7 @@ export function V1PullRequestsToolbar({
   filters,
   workspaceProjects,
   availableHosts,
+  availableAuthors,
   loading,
   enabled,
   searchInputRef,
@@ -116,6 +118,10 @@ export function V1PullRequestsToolbar({
 }: V1PullRequestsToolbarProps) {
   const webT = useWebT();
   const secondaryFilterActive = hasSecondaryFilters(filters);
+  const authorChoices =
+    filters.author && !availableAuthors.some((login) => login.toLowerCase() === filters.author.toLowerCase())
+      ? [filters.author, ...availableAuthors]
+      : availableAuthors;
 
   return (
     <div className="flex flex-col gap-3">
@@ -234,6 +240,27 @@ export function V1PullRequestsToolbar({
                 </label>
               ) : null}
 
+              {authorChoices.length > 0 ? (
+                <label className="flex flex-col gap-1">
+                  <span className="font-medium text-muted-foreground">
+                    {webT("pulls.filter.author")}
+                  </span>
+                  <select
+                    aria-label={webT("pulls.filter.author")}
+                    value={filters.author}
+                    onChange={(event) => onUpdateFilters({ author: event.target.value })}
+                    className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="">{webT("pulls.filter.allAuthors")}</option>
+                    {authorChoices.map((login) => (
+                      <option key={login} value={login}>
+                        @{login}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+
               <label className="flex flex-col gap-1">
                 <span className="font-medium text-muted-foreground">
                   {webT("pulls.filter.draft")}
@@ -303,6 +330,7 @@ export function V1PullRequestsToolbar({
                     onUpdateFilters({
                       projectId: "",
                       host: "",
+                      author: "",
                       draft: "all",
                       review: "all",
                       checks: "all",

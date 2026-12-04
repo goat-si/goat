@@ -948,11 +948,28 @@ fn invalid(e: &Value, message: String) -> SurfaceResult {
     err.details = Some(json!({"expectedSignature":signature(e)}));
     err.into()
 }
+/// [invalid] naming the first argument that does not fit the entry's schema and the shape it needs
+/// (`details.argument`, `details.expectedShape`; docs/lanes/MCP-T3.md S3).
+fn invalid_args(e: &Value, args: &Value, message: String) -> SurfaceResult {
+    let mut result = invalid(e, message);
+    // Screen and code cells never echo what the caller sent (their arguments may hold secrets).
+    if matches!(e["path"].as_str(), Some("screen.run" | "code.run")) {
+        return result;
+    }
+    let misfit = goat2_host_mcp_catalog::shapes::misfit(&e["inputSchema"], args);
+    if let (SurfaceResult::Error { error }, Some((arg, want))) = (&mut result, misfit)
+        && let Some(details) = error.details.as_mut()
+    {
+        details["argument"] = json!(arg);
+        details["expectedShape"] = json!(want);
+    }
+    result
+}
 macro_rules! decode {
     ($args:expr,$entry:expr,$ty:ty) => {
         match serde_json::from_value::<$ty>($args.clone()) {
             Ok(v) => v,
-            Err(e) => return invalid($entry, e.to_string()),
+            Err(e) => return invalid_args($entry, &$args, e.to_string()),
         }
     };
 }
@@ -1930,7 +1947,7 @@ impl Service {
             }
             _ if part5_ops::is_part5_path(path) => {
                 if let Err(message) = part5_ops::validate(path, &args) {
-                    return invalid(e, message);
+                    return invalid_args(e, &args, message);
                 }
                 Ok(())
             }
@@ -1946,7 +1963,7 @@ impl Service {
             } else {
                 api::with_model_shape_hint(path, &args, err.to_string())
             };
-            return invalid(e, message);
+            return invalid_args(e, &args, message);
         }
         if path == "provider.diagnose"
             && ["instanceId", "driver", "cwd", "host"].iter().any(|key| {

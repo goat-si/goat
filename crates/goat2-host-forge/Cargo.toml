@@ -16,7 +16,6 @@ layer = 3
 
 [dependencies]
 goat2-contracts.workspace = true
-goat2-engine-api.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-worktree.workspace = true
 async-trait.workspace = true
@@ -37,5 +36,6 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+goat2-host-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

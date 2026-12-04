@@ -1,3 +1,6 @@
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_host::screen::{
     child::{CellRequest, ScreenChild},
     goat_port::CellMode,

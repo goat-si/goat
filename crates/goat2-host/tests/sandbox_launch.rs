@@ -23,6 +23,39 @@ fn fake_launcher(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// Shell words for a fake launcher that print the policy it got on fd 3. macOS: read(2) fails on
+/// the POSIX shm object goat2-host hands over there (the real launcher maps it), so this test
+/// binary reads it with goat2_sandbox::read_policy_from_fd (`fd3_policy_reader`). Elsewhere: cat.
+#[cfg(unix)]
+fn print_policy_from_fd_3(dir: &Path) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let out = dir.join("fd3-policy.json");
+        let exe = std::env::current_exe().unwrap();
+        format!(
+            "GOAT2_TEST_POLICY_OUT='{o}' '{e}' --exact fd3_policy_reader --ignored -q >/dev/null 2>&1; cat '{o}'",
+            o = out.display(),
+            e = exe.display()
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dir;
+        "cat <&3".to_owned()
+    }
+}
+
+/// Run by the fake launchers on macOS (`print_policy_from_fd_3`): reads the policy on fd 3 as
+/// goat2-sandbox-exec does and writes it as JSON to `GOAT2_TEST_POLICY_OUT`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "run by the fake launchers on macOS: reads the policy on fd 3"]
+fn fd3_policy_reader() {
+    let out = std::env::var_os("GOAT2_TEST_POLICY_OUT").expect("GOAT2_TEST_POLICY_OUT");
+    let policy = goat2_sandbox::read_policy_from_fd(3).unwrap();
+    std::fs::write(out, serde_json::to_vec(&policy).unwrap()).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_sandboxed_command_delivers_policy_on_fd_3_and_scrubs_dangerous_env() {
@@ -59,7 +92,8 @@ fn prepare_sandboxed_command_delivers_policy_on_fd_3_and_scrubs_dangerous_env() 
              printf 'SAFE=%s\\n' \"${{SAFE_TEST_VAR:-}}\"\n\
              printf 'DANGEROUS=%s\\n' \"${{LD_PRELOAD:-}}\"\n\
              echo \"$n\"\n\
-             cat <&3; }} > '{}'\nprintf 'exec\\n' >&4\n",
+             {}; }} > '{}'\nprintf 'exec\\n' >&4\n",
+            print_policy_from_fd_3(dir.path()),
             report.display()
         ),
     );
@@ -109,7 +143,11 @@ async fn prepare_sandboxed_tokio_command_runs_async_child_with_policy_fd() {
     let launcher = fake_launcher(
         dir.path(),
         "fake-sandbox-exec-async",
-        &format!("cat <&3 > '{}'\nprintf 'exec\\n' >&4\n", report.display()),
+        &format!(
+            "{{ {}; }} > '{}'\nprintf 'exec\\n' >&4\n",
+            print_policy_from_fd_3(dir.path()),
+            report.display()
+        ),
     );
     let cfg = HostSandboxConfig {
         mode: SandboxExecutionMode::Enforce,

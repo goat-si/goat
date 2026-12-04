@@ -3,8 +3,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type { ConnectionRoute } from "./catalog.ts";
 import type * as ConnectionDriver from "./driver.ts";
@@ -21,6 +23,22 @@ export { QUIET_RESUME_MS };
 type QueuedSignal = SupervisorSignal & { readonly attemptSequence: number };
 const BETTER_ROUTE_CHECK_INTERVAL = "60 seconds";
 const QUIET_RESUME_NANOS = BigInt(QUIET_RESUME_MS) * 1_000_000n;
+/**
+ * How long a resumed Pen socket may take to answer its in-band probe before a replacement
+ * socket is dialed beside it. A live socket answers well inside this; a socket the OS killed
+ * in background never answers, and waiting for the keepalive ping would take tens of seconds.
+ */
+export const RESUME_PROBE_GRACE_MS = 150;
+const REPLACEMENT_OPEN_TIMEOUT = "15 seconds";
+
+/** A replacement session that won a resume race, with the scope that owns its socket. */
+export interface AdoptableReplacement {
+  readonly connection: ConnectionDriver.RouteConnection;
+  readonly scope: Scope.Closeable;
+}
+
+type ResumeRaceOutcome = "kept" | "replaced" | "dead" | "closing";
+type ProbeResult = "answered" | "failed" | "silent";
 // Two silent ticks (3.5s–7.0s at the default 5s ping cadence, 7s–14s at a 10s ping cadence,
 // or 31.5s–63s at mobile's 45s cadence) exceed one ping interval, so healthy slow unary RPCs
 // receive a Pong before triggering a probe while dead sockets still recover cleanly.
@@ -54,6 +72,11 @@ export function makeConnectedLeaseMonitor<
   ) => Effect.Effect<"end" | "reset" | undefined>;
   readonly requestBetterRouteCheck: (lease: Lease) => Effect.Effect<void>;
   readonly isActiveSocket?: Effect.Effect<boolean>;
+  /**
+   * Takes ownership of a replacement session that answered before the old socket. The next
+   * connection attempt adopts it instead of dialing; whoever holds it closes its scope.
+   */
+  readonly adoptReplacement?: (replacement: AdoptableReplacement) => Effect.Effect<void>;
 }) {
   const {
     target,
@@ -66,11 +89,12 @@ export function makeConnectedLeaseMonitor<
     connectedLeaseEnd,
     requestBetterRouteCheck,
     isActiveSocket = Effect.succeed(true),
+    adoptReplacement,
   } = input;
   const isPenTarget = target._tag === "Goat2PenConnectionTarget";
   const mayReplace = (signal: SupervisorSignal) => {
-    // Pen 2 mobile sockets enforce active_mobile_sockets <= 2 and must not dial parallel
-    // replacement probe sockets on background resumes; in-band probe + cursor resume handles them.
+    // Pen targets never open throwaway probe sockets: their resume race (below) dials one
+    // replacement that becomes the session, so the socket count stays within the cap + 1.
     if (isPenTarget) return false;
     return (
       (signal._tag === "NetworkChanged" && signal.network === "online") ||
@@ -78,6 +102,10 @@ export function makeConnectedLeaseMonitor<
         (signal.reason === "network-changed" || signal.reason === "application-active-long"))
     );
   };
+  const startsResumeRace = (signal: SupervisorSignal) =>
+    isPenTarget &&
+    ((signal._tag === "NetworkChanged" && signal.network === "online") ||
+      (signal._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(signal.reason)));
   const probeTimeoutFor = (
     signal: SupervisorSignal,
     route: ConnectionRouteKind | undefined,
@@ -115,6 +143,94 @@ export function makeConnectedLeaseMonitor<
           (yield* lease.session.inboundFrames) === event.frames
         );
       }),
+    );
+  });
+  /**
+   * Probes the resumed socket at once. When it has not answered within the grace, dials one
+   * replacement beside it without closing it: the first to answer wins. A winning replacement
+   * is handed over for adoption and the old socket closes with its lease; a losing replacement
+   * closes here.
+   *
+   * Outcomes: "kept" the old socket answered; "replaced" a replacement is held for adoption;
+   * "dead" the old socket stayed silent for the whole probe budget and no replacement answered,
+   * so the lease ends and reconnects; "closing" the old socket failed its probe because it is
+   * already closing, so its close event (with its close code, e.g. an over-cap backoff) decides.
+   */
+  const resumeRace = Effect.fnUntraced(function* (
+    lease: ConnectionDriver.EnvironmentConnectionLease,
+    probeTimeout: Duration.Input,
+  ) {
+    const settle = (result: ProbeResult): ResumeRaceOutcome =>
+      result === "answered" ? "kept" : result === "failed" ? "closing" : "dead";
+    const oldProbe = yield* Effect.forkChild(
+      lease.session.probe.pipe(
+        Effect.exit,
+        Effect.timeoutOption(loopbackBudget(loopback, probeTimeout)),
+        Effect.map((exit): ProbeResult =>
+          Option.isNone(exit) ? "silent" : Exit.isSuccess(exit.value) ? "answered" : "failed",
+        ),
+      ),
+    );
+    const early = yield* Fiber.join(oldProbe).pipe(
+      Effect.timeoutOption(Duration.millis(RESUME_PROBE_GRACE_MS)),
+    );
+    if (Option.isSome(early)) return settle(early.value);
+    const openReplacement = lease.openReplacement;
+    if (
+      openReplacement === undefined ||
+      adoptReplacement === undefined ||
+      (yield* currentNetwork) === "offline"
+    ) {
+      return settle(yield* Fiber.join(oldProbe));
+    }
+    let handedOff = false;
+    return yield* Effect.acquireUseRelease(
+      Scope.make(),
+      (scope) =>
+        Effect.gen(function* () {
+          const replacement = yield* Effect.forkChild(
+            openReplacement.pipe(
+              Scope.provide(scope),
+              Effect.timeout(REPLACEMENT_OPEN_TIMEOUT),
+              Effect.exit,
+            ),
+          );
+          let oldResult: ProbeResult | undefined;
+          for (;;) {
+            const event =
+              oldResult === undefined
+                ? yield* Effect.raceFirst(
+                    Fiber.join(oldProbe).pipe(
+                      Effect.map((result) => ({ old: true as const, result })),
+                    ),
+                    Fiber.join(replacement).pipe(
+                      Effect.map((exit) => ({ old: false as const, exit })),
+                    ),
+                  )
+                : { old: false as const, exit: yield* Fiber.join(replacement) };
+            if (event.old) {
+              if (event.result !== "silent") {
+                yield* Fiber.interrupt(replacement);
+                return settle(event.result);
+              }
+              oldResult = event.result;
+              continue;
+            }
+            if (Exit.isSuccess(event.exit)) {
+              const connection = event.exit.value;
+              yield* Fiber.interrupt(oldProbe);
+              yield* Effect.uninterruptible(
+                Effect.suspend(() => {
+                  handedOff = true;
+                  return adoptReplacement({ connection, scope });
+                }),
+              );
+              return "replaced" as ResumeRaceOutcome;
+            }
+            return settle(oldResult ?? (yield* Fiber.join(oldProbe)));
+          }
+        }),
+      (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
     );
   });
   return Effect.fnUntraced(function* (lease: Lease) {
@@ -164,6 +280,7 @@ export function makeConnectedLeaseMonitor<
     let probe: Fiber.Fiber<Exit.Exit<void, unknown>> | undefined;
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
+    let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
     for (;;) {
       const event = yield* Effect.raceAllFirst([
         takeSignal.pipe(Effect.map((signal) => ({ _tag: "Signal" as const, signal }))),
@@ -174,7 +291,19 @@ export function makeConnectedLeaseMonitor<
         (replacement ? Fiber.join(replacement) : Effect.never).pipe(
           Effect.map((replace) => ({ _tag: "Replacement" as const, replace })),
         ),
+        (race ? Fiber.join(race) : Effect.never).pipe(
+          Effect.map((outcome) => ({ _tag: "ResumeRace" as const, outcome })),
+        ),
       ]);
+      if (event._tag === "ResumeRace") {
+        race = undefined;
+        if (event.outcome === "kept") {
+          yield* Ref.set(probeUnanswered, false);
+          continue;
+        }
+        if (event.outcome === "closing") continue;
+        return true;
+      }
       if (event._tag === "RequestUnanswered") {
         if ((yield* currentNetwork) === "offline" || !(yield* isActiveSocket)) continue;
         if (!isPenTarget && replacement === undefined) {
@@ -248,6 +377,17 @@ export function makeConnectedLeaseMonitor<
         );
       }
       const timeout = active ? probeTimeoutFor(next, routeKind) : undefined;
+      if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
+        if (race === undefined) {
+          if (probe) {
+            yield* Fiber.interrupt(probe);
+            probe = undefined;
+          }
+          yield* Ref.set(probeUnanswered, true);
+          race = yield* Effect.forkChild(resumeRace(lease, timeout ?? "15 seconds"));
+        }
+        continue;
+      }
       if (timeout !== undefined) {
         if (probe) yield* Fiber.interrupt(probe);
         yield* Ref.set(probeUnanswered, true);

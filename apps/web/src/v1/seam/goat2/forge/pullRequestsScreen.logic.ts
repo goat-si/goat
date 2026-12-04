@@ -35,6 +35,8 @@ export interface PullRequestScreenFilters {
   readonly query: string;
   readonly projectId: string;
   readonly host: string;
+  /** Author login, or "" for every author (v1 PullRequestsPage.tsx:1244-1248). */
+  readonly author: string;
   readonly draft: PullRequestDraftFilter;
   readonly review: PullRequestReviewFilter;
   readonly checks: PullRequestChecksFilter;
@@ -47,10 +49,71 @@ export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   query: "",
   projectId: "",
   host: "",
+  author: "",
   draft: "all",
   review: "all",
   checks: "all",
 };
+
+const SORT_VALUES: ReadonlyArray<PullRequestSortOption> = ["ready", "blocked", "updated", "newest", "oldest", "largest", "smallest"];
+const STATE_VALUES: ReadonlyArray<PullRequestListState> = ["all", "open", "closed", "merged"];
+const INVOLVEMENT_VALUES: ReadonlyArray<PullRequestInvolvement> = ["all", "reviewing", "authored"];
+const DRAFT_VALUES: ReadonlyArray<PullRequestDraftFilter> = ["all", "only", "hide"];
+const REVIEW_VALUES: ReadonlyArray<PullRequestReviewFilter> = ["all", "approved", "changes-requested", "review-required", "none"];
+const CHECKS_VALUES: ReadonlyArray<PullRequestChecksFilter> = ["all", "passing", "failing", "pending"];
+
+/** localStorage key for the person's last Pulls filters (v1 "t3.pullRequests.preferences", pullRequestListPreferences.ts:89). */
+export const PULL_REQUEST_FILTERS_STORAGE_KEY = "goat2.pullRequests.preferences";
+const MAX_STORED_TEXT = 200;
+
+type FilterStorage = Pick<Storage, "getItem" | "setItem">;
+
+function resolveFilterStorage(storage: FilterStorage | undefined): FilterStorage | undefined {
+  return storage ?? (typeof window === "undefined" ? undefined : window.localStorage);
+}
+
+function pickValue<T extends string>(raw: unknown, allowed: ReadonlyArray<T>, fallback: T): T {
+  return typeof raw === "string" && (allowed as ReadonlyArray<string>).includes(raw) ? (raw as T) : fallback;
+}
+
+function pickText(raw: unknown): string {
+  return typeof raw === "string" && raw.length <= MAX_STORED_TEXT ? raw : "";
+}
+
+/** Restores the last filters; unknown or malformed fields fall back to their defaults (v1 pullRequestListPreferences.ts:95-112). */
+export function readPullRequestScreenFilters(storage?: FilterStorage): PullRequestScreenFilters {
+  let parsed: unknown;
+  try {
+    const raw = resolveFilterStorage(storage)?.getItem(PULL_REQUEST_FILTERS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PULL_REQUEST_FILTERS;
+    parsed = JSON.parse(raw);
+  } catch {
+    return DEFAULT_PULL_REQUEST_FILTERS;
+  }
+  if (typeof parsed !== "object" || parsed === null) return DEFAULT_PULL_REQUEST_FILTERS;
+  const stored = parsed as Record<string, unknown>;
+  const d = DEFAULT_PULL_REQUEST_FILTERS;
+  return {
+    state: pickValue(stored.state, STATE_VALUES, d.state),
+    involvement: pickValue(stored.involvement, INVOLVEMENT_VALUES, d.involvement),
+    sort: pickValue(stored.sort, SORT_VALUES, d.sort),
+    query: pickText(stored.query),
+    projectId: pickText(stored.projectId),
+    host: pickText(stored.host),
+    author: pickText(stored.author),
+    draft: pickValue(stored.draft, DRAFT_VALUES, d.draft),
+    review: pickValue(stored.review, REVIEW_VALUES, d.review),
+    checks: pickValue(stored.checks, CHECKS_VALUES, d.checks),
+  };
+}
+
+export function writePullRequestScreenFilters(filters: PullRequestScreenFilters, storage?: FilterStorage): void {
+  try {
+    resolveFilterStorage(storage)?.setItem(PULL_REQUEST_FILTERS_STORAGE_KEY, JSON.stringify(filters));
+  } catch {
+    // Storage full or blocked (private mode): the filters still apply for this visit.
+  }
+}
 
 export interface WorkspacePullRequestProject {
   readonly id: string;
@@ -89,7 +152,17 @@ export interface ProjectPullRequestPageState {
 export interface PullRequestGroup {
   readonly key: string;
   readonly label: string;
+  /** Set when the group is one of v1's involvement groups (pullRequestList.logic.ts:45, :490-531). */
+  readonly involvement?: PullRequestInvolvementGroupKey;
   readonly entries: ReadonlyArray<ListedPullRequest>;
+}
+
+export type PullRequestInvolvementGroupKey = "authored" | "reviewRequested" | "others";
+
+/** Keys of the PRs the viewer authored and was asked to review, from involvement "authored" / "reviewing" lists. */
+export interface PullRequestInvolvementKeys {
+  readonly authored: ReadonlySet<string>;
+  readonly reviewing: ReadonlySet<string>;
 }
 
 /** Max page size permitted by `crates/goat2-contracts/src/subscribe.rs` (`limit: 1..=50`). */
@@ -163,6 +236,7 @@ export function hasSecondaryFilters(filters: PullRequestScreenFilters): boolean 
   return (
     filters.projectId !== "" ||
     filters.host !== "" ||
+    filters.author !== "" ||
     filters.draft !== "all" ||
     filters.review !== "all" ||
     filters.checks !== "all"
@@ -210,6 +284,7 @@ export function filterPullRequests(
     if (filters.state !== "all" && summary.state !== filters.state) return false;
     if (filters.projectId && entry.projectId !== filters.projectId) return false;
     if (filters.host && summary.host.toLowerCase() !== filters.host.toLowerCase()) return false;
+    if (filters.author && summary.author?.login.toLowerCase() !== filters.author.toLowerCase()) return false;
     if (filters.draft === "only" && !summary.isDraft) return false;
     if (filters.draft === "hide" && summary.isDraft) return false;
     if (filters.review !== "all") {
@@ -325,6 +400,40 @@ export function groupPullRequests(entries: ReadonlyArray<ListedPullRequest>): Re
     label: repoEntries[0]?.summary.repository ?? key,
     entries: repoEntries,
   }));
+}
+
+/**
+ * v1 partitionPullRequestsWithPriority (pullRequestList.logic.ts:490-531): authored first, then review
+ * requested (an authored PR never repeats there), then everything else. Keeps the order of entries
+ * inside each group and drops empty groups.
+ */
+export function partitionPullRequestsByInvolvement(
+  entries: ReadonlyArray<ListedPullRequest>,
+  keys: PullRequestInvolvementKeys,
+): ReadonlyArray<PullRequestGroup> {
+  const buckets: Record<PullRequestInvolvementGroupKey, ListedPullRequest[]> = {
+    authored: [],
+    reviewRequested: [],
+    others: [],
+  };
+  for (const entry of entries) {
+    if (keys.authored.has(entry.key)) buckets.authored.push(entry);
+    else if (keys.reviewing.has(entry.key)) buckets.reviewRequested.push(entry);
+    else buckets.others.push(entry);
+  }
+  return (["authored", "reviewRequested", "others"] as const)
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({ key, label: "", involvement: key, entries: buckets[key] }));
+}
+
+/** Author logins present in the loaded rows, for the author filter (v1 pullRequestList.logic.ts:142-169). */
+export function extractPullRequestAuthors(entries: ReadonlyArray<ListedPullRequest>): ReadonlyArray<string> {
+  const byLower = new Map<string, string>();
+  for (const entry of entries) {
+    const login = entry.summary.author?.login;
+    if (login && !byLower.has(login.toLowerCase())) byLower.set(login.toLowerCase(), login);
+  }
+  return [...byLower.values()].sort((a, b) => a.localeCompare(b));
 }
 
 export function extractPullRequestHosts(entries: ReadonlyArray<ListedPullRequest>): ReadonlyArray<string> {

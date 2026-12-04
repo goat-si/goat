@@ -1,6 +1,9 @@
 //! Bot runtime on the fake engine (PRD part2/bot.md): the bot registry and main bot, the face
 //! rule (owner, PRD Part 6), `update_bot` and a bot's default model against the live catalog.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

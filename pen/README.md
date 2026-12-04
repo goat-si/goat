@@ -146,3 +146,9 @@ with its six-digit `Code`) and `Dial` (a service stream as a listed client), eac
 `Recv`, `CloseWrite` and `Close`. Its API uses only types gomobile binds and it imports nothing desktop-only.
 `gomobile bind -target=ios,android ./mobile` builds it; the merge gate cross-builds it for android/arm64 and ios/arm64.
 The account room's presence read comes when the relay's account room exists.
+
+On a relay that offers the multiplexed tunnel (contract "Multiplexed tunnel (v2)"), the phone's relay sessions share
+one `/v2/tunnel/<nodeId>` socket per relay, node and channel instead of a socket each. The phone learns it without
+slowing a dial: the first dial to a relay takes its own socket and starts one background probe (a tunnel whose ping
+must be answered); a relay that refuses it (404 while `relayserver.Server.EnableV2Tunnel` is off, the default) is
+probed again after an hour. `RetireTunnels` makes the open tunnels take no new session after a network change.

@@ -3,6 +3,9 @@
 //! Default targets are this machine and the Pen mesh's bound members, one per Pen node. Hosts
 //! that only exist in `~/.ssh/config` join only when a caller names them in `hosts`.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::sync::Arc;
 

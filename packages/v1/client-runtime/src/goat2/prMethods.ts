@@ -4,6 +4,7 @@ import {
   PullRequestChecks,
   PullRequestDetail,
   PullRequestFilterOptions,
+  PullRequestInvalidateInput,
   PullRequestListResult,
   PullRequestOperationError,
   PullRequestPreview,
@@ -158,7 +159,7 @@ function mapPullRequestError(
         cause: error,
       });
     }
-    if (reason === "forge_disabled") {
+    if (reason === "forge_disabled" || (reason === "not_available" && message === "forge service is not configured on this host")) {
       return new PullRequestUnavailableError({
         reason: "provider-unsupported",
         ...attachList,
@@ -304,6 +305,25 @@ function toV1PullRequestDetail(
   });
 }
 
+const refreshStates = new WeakMap<Goat2Wire, { all: boolean; keys: Set<string> }>();
+const MAX_REFRESH_KEYS = 512;
+
+function refreshKey(ref: PullRequestRef): string {
+  return JSON.stringify([ref.projectId, ref.host ?? "github.com", ref.repository, ref.number]);
+}
+
+function takeRefresh(wire: Goat2Wire, ref: PullRequestRef): boolean {
+  const state = refreshStates.get(wire);
+  if (!state) return false;
+  const key = refreshKey(ref);
+  if (!state.all) return state.keys.delete(key);
+  if (state.keys.has(key)) return false;
+  // A full memory ends the refresh-everything request; clearing it would refresh every reference again.
+  if (state.keys.size >= MAX_REFRESH_KEYS) refreshStates.delete(wire);
+  else state.keys.add(key);
+  return true;
+}
+
 export function getGoat2PullRequestSummary(
   wire: Goat2Wire,
   input: PullRequestRef,
@@ -316,6 +336,7 @@ export function getGoat2PullRequestSummary(
           cwd,
           pullRequest: toWirePullRequestRef(input),
           includeDetail: false,
+          ...(takeRefresh(wire, input) ? { refresh: true } : {}),
         })
         .pipe(
           Effect.flatMap((value) => {
@@ -349,6 +370,7 @@ export function getGoat2PullRequestDetail(
           cwd,
           pullRequest: toWirePullRequestRef(input),
           includeDetail: true,
+          ...(takeRefresh(wire, input) ? { refresh: true } : {}),
         })
         .pipe(
           Effect.flatMap((value) => {
@@ -926,6 +948,24 @@ export function getGoat2PullRequestFilterOptions(
 export const GOAT2_THREAD_PULL_REQUEST_METHOD = "goat2.threadPullRequest" as const;
 
 export const registerGoat2PrMethods = () => ({
+  [WS_METHODS.pullRequestsInvalidate]: (wire: Goat2Wire, input: unknown) =>
+    Effect.sync(() => {
+      const decoded = Schema.decodeUnknownSync(PullRequestInvalidateInput)(input);
+      if (decoded.filesViewedOnly) return;
+      if (!decoded.reference) {
+        refreshStates.set(wire, { all: true, keys: new Set() });
+        return;
+      }
+      let state = refreshStates.get(wire);
+      if (!state) {
+        state = { all: false, keys: new Set() };
+        refreshStates.set(wire, state);
+      }
+      const key = refreshKey(decoded.reference);
+      if (state.all) state.keys.delete(key);
+      else if (state.keys.size >= MAX_REFRESH_KEYS) refreshStates.set(wire, { all: true, keys: new Set() });
+      else state.keys.add(key);
+    }),
   [WS_METHODS.pullRequestsList]: (wire: Goat2Wire, input: unknown) =>
     listGoat2PullRequests(wire, (input ?? { state: "all" }) as PullRequestListInput),
   [WS_METHODS.pullRequestsFilterOptions]: (wire: Goat2Wire, input: unknown) =>

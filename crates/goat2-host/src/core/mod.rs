@@ -4604,7 +4604,7 @@ mod shutdown_tests {
             &["config", "user.email", "test@example.invalid"],
         ] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -4615,7 +4615,7 @@ mod shutdown_tests {
         std::fs::write(repo.join("tracked"), "base\n").unwrap();
         for args in [&["add", "."][..], &["commit", "-q", "-m", "base"]] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -4754,7 +4754,7 @@ mod shutdown_tests {
         tokio::time::timeout(PAUSED_BOUND, async {
             loop {
                 if !launch_path.exists() {
-                    let status = tokio::process::Command::new("git")
+                    let status = tokio::process::Command::from(goat2_host_testkit::git())
                         .current_dir(&repo)
                         .args(["rev-parse", "--verify", "--end-of-options", &reference])
                         .output()
@@ -5304,7 +5304,7 @@ mod tool_output_seal_tests {
             &["config", "user.name", "Test"][..],
         ] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -5326,7 +5326,7 @@ mod tool_output_seal_tests {
             ][..],
         ] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -5569,7 +5569,7 @@ mod tool_output_seal_tests {
             &["config", "user.name", "Test"][..],
         ] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -5580,7 +5580,7 @@ mod tool_output_seal_tests {
         std::fs::write(repo.join("a.txt"), "main-tracked\n").unwrap();
         for args in [&["add", "."][..], &["commit", "-q", "-m", "init"][..]] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -5823,7 +5823,7 @@ mod tool_output_seal_tests {
             &["config", "user.email", "test@example.com"][..],
             &["config", "user.name", "Test"][..],
         ] {
-            let status = std::process::Command::new("git")
+            let status = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(args)
                 .status()
@@ -5832,7 +5832,7 @@ mod tool_output_seal_tests {
         }
         std::fs::write(repo.join("a.txt"), "v0\n").unwrap();
         for args in [&["add", "."][..], &["commit", "-q", "-m", "init"][..]] {
-            let status = std::process::Command::new("git")
+            let status = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(args)
                 .status()

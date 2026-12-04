@@ -10,7 +10,11 @@ import {
   groupPullRequests,
   isNoRepositoryError,
   mergeListedPullRequests,
+  partitionPullRequestsByInvolvement,
+  PULL_REQUEST_FILTERS_STORAGE_KEY,
+  readPullRequestScreenFilters,
   sortPullRequests,
+  writePullRequestScreenFilters,
   type WorkspacePullRequestProject,
 } from "./pullRequestsScreen.logic.ts";
 
@@ -172,5 +176,41 @@ describe("pullRequestsScreen.logic", () => {
     });
     expect(isNoRepositoryError(classified)).toBe(true);
     expect(isNoRepositoryError({ code: "unauthenticated", reason: "unauthenticated" })).toBe(false);
+  });
+
+  it("puts a PR the viewer authored and also reviews only under Authored", () => {
+    const entries = buildListedPullRequests(PROJ_A, [makePr({ number: 1 }), makePr({ number: 2 }), makePr({ number: 3 })]);
+    const keyOf = (n: number) => entries.find((entry) => entry.summary.number === n)?.key ?? "";
+    const groups = partitionPullRequestsByInvolvement(entries, {
+      authored: new Set([keyOf(1)]),
+      reviewing: new Set([keyOf(1), keyOf(3)]),
+    });
+    expect(groups.map((group) => [group.involvement, group.entries.map((entry) => entry.summary.number)])).toEqual([
+      ["authored", [1]],
+      ["reviewRequested", [3]],
+      ["others", [2]],
+    ]);
+  });
+
+  it("restores saved filters and drops malformed or unknown values", () => {
+    const saved = new Map<string, string>();
+    const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) };
+    writePullRequestScreenFilters({ ...DEFAULT_PULL_REQUEST_FILTERS, state: "merged", author: "mira", checks: "failing" }, storage);
+    expect(readPullRequestScreenFilters(storage)).toEqual({ ...DEFAULT_PULL_REQUEST_FILTERS, state: "merged", author: "mira", checks: "failing" });
+
+    saved.set(PULL_REQUEST_FILTERS_STORAGE_KEY, JSON.stringify({ state: "bogus", sort: 3, author: "x".repeat(201), review: "approved" }));
+    expect(readPullRequestScreenFilters(storage)).toEqual({ ...DEFAULT_PULL_REQUEST_FILTERS, review: "approved" });
+    saved.set(PULL_REQUEST_FILTERS_STORAGE_KEY, "{not json");
+    expect(readPullRequestScreenFilters(storage)).toEqual(DEFAULT_PULL_REQUEST_FILTERS);
+  });
+
+  it("filters by author login without regard to case", () => {
+    const entries = buildListedPullRequests(PROJ_A, [
+      makePr({ number: 1, author: { login: "Mira", name: null, avatarUrl: null } }),
+      makePr({ number: 2, author: { login: "sam", name: null, avatarUrl: null } }),
+      makePr({ number: 3 }),
+    ]);
+    const out = filterPullRequests(entries, { ...DEFAULT_PULL_REQUEST_FILTERS, author: "mira" });
+    expect(out.map((entry) => entry.summary.number)).toEqual([1]);
   });
 });

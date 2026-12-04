@@ -4,6 +4,9 @@
 //! GOAT's stdio MCP bridge is taken from GOAT2_ACP_MCP_BRIDGE (build it with
 //! cargo build -p goat2-acp-mcp-bridge) for agents that need it.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::time::Duration;
 
 use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode};

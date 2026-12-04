@@ -141,6 +141,10 @@ export const PRE_EXEC_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: 
     maxMatches: 1,
     reason: "setsid + TIOCSCTTY for the sign-in terminal, only while a person signs in",
   },
+  "crates/goat2-host-cua/src/cua/driver.rs": {
+    maxMatches: 1,
+    reason: "overlay socket onto fd 3 off macOS: only a test helper runs there; macOS helpers use posix_spawn",
+  },
 };
 export function isProductionRust(file: string): boolean {
   return /^crates\/.*\.rs$/u.test(file) && !isTestCode(file) && !/(?:^|\/)tests?\.rs$/u.test(file) && !/(?:^|\/)(?:target|generated|_generated|build|examples|benches)\//u.test(file) && !/(?:_test|_tests|\.test)\.rs$/u.test(file);

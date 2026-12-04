@@ -6,6 +6,9 @@
 //! GOAT2_E2E_CODEX_MODEL sets the bot's model (default: the bot's own default, resolved
 //! against the Codex catalog); GOAT2_E2E_C1_SECS the criterion 1 limit (default 10).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 

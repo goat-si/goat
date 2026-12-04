@@ -34,8 +34,17 @@ Reset reasons: `epoch_changed | invalid_cursor | thread_missing | too_far_behind
 ## Agent → host: MCP — PRD `part1/mcp.md`
 HTTP on 127.0.0.1, `rmcp`, GOAT v1 agent-surface shape: listing shows `goat_describe` + `goat_call`;
 result `ok | error | needs_human`. Token per (thread, process generation); caller = the thread's
-active run at call time. 11 paths: `surface.describe`, `surface.call`, `thread.start|send|read|list|wait|stop`,
+active run at call time. Paths are the catalog in `crates/goat2-host-mcp-catalog` (JSON under `src/catalog/` plus `src/registry.json`); `goat_describe {query}` searches them. The first eleven were `surface.describe`, `surface.call`, `thread.start|send|read|list|wait|stop`,
 `thread.report_result` (worker → parent `child.reported`, v1), `user.send`, `request.ask` (with options = decision). Deferred: `thread.watch`, agent `queue.*`. `thread.start` takes `mode: async|wait` (default async, v1 semantics: Stop stops wait-mode children only).
+
+## Cross-thread access, launch placement and argument shapes (MCP-T3, 2026-12-04)
+
+Audit and slices: `docs/lanes/MCP-T3.md`.
+
+- Any thread on this host may `thread.read`, `thread.status`, `thread.wait` and `thread.turn_diff` any other local thread (GOAT 1 parity). Capability, an existing undeleted target and response redaction still apply. A wait on a thread that is not the caller's child is an observer: it never takes the parent's completion wake and never puts the target in the caller's Stop cascade. `task.read`, `thread.diff` and the workspace paths stay owner-scoped.
+- Any thread may `thread.send` to any local thread. The send is refused when the target is archived (checked when the input is written), when it would exceed the runtime mode the sender holds (checked against both the target card and the mode its active run started with), and when the target holds a person's Stop and the sender is neither its parent nor its launcher. A message from another thread steers by default and keeps its sender attribution. A peer send from a thread that did not launch the target carries the internal `remote-other` request-id prefix, so the same Stop rule applies; a keyed retry finds its first delivery under the older `remote:` key as well. Plan-mode callers stay blocked by the router.
+- `thread.launch` and `task.create` file a new thread under the innermost registered project whose root (or a verified linked worktree of it) contains `cwd`; with no `cwd` a local launch uses the caller's project; `scratch: true` skips placement. An explicit `projectId` must hold `cwd`, else `invalid_params` names both. A remote launch resolves `cwd` the same way on the target host; with neither `cwd` nor `projectId` it uses that host's own default project, and when a worktree is requested it refuses early unless that default folder has a `.git` entry in it or above (a bogus entry still passes; backlog P2). Results carry the thread's working `cwd` once it is known (the worktree when one is used; absent while the worktree is being prepared).
+- `goat_describe` path detail (summary and full) adds `argumentShapes`: one nested shape per argument, rendered from the input schema. A `goat_call` whose arguments do not fit answers `invalid_params` with `details.argument` (the path to the first misfit, unknown keys never echoed) and `details.expectedShape`; `screen.run` and `code.run` omit those details. An unknown `detail` value lists the allowed values.
 
 ## Host → engine
 | Engine | Protocol | Where |

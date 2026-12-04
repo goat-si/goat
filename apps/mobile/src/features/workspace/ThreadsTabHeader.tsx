@@ -72,7 +72,16 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
       }
     >
       {searching ? (
-        <View style={{ paddingHorizontal: WORKSPACE_TAB_HEADER.edge, paddingBottom: 8 }}>
+        // A row, as in the bottom toolbar: the field's flex-1 fills the width and keeps its own
+        // height. In a column that sizes to its content, flex-1 gives it a zero basis and only its
+        // borders were drawn (owner report 2026-12-04, TestFlight 29938977).
+        <View
+          style={{
+            flexDirection: "row",
+            paddingHorizontal: WORKSPACE_TAB_HEADER.edge,
+            paddingBottom: 8,
+          }}
+        >
           <WorkspaceSearchField
             ref={input}
             tab="threads"

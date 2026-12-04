@@ -9,6 +9,9 @@
 //! window restoration) on a temp file, and quits only that pid.
 #![cfg(target_os = "macos")]
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};

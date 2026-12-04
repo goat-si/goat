@@ -115,20 +115,6 @@ fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-    {
-        user_home_dir().map_or_else(|| PathBuf::from(trimmed), |h| h.join(rest))
-    } else if trimmed == "~" {
-        user_home_dir().unwrap_or_else(|| PathBuf::from(trimmed))
-    } else {
-        PathBuf::from(trimmed)
-    }
-}
-
 /// Strip Windows verbatim prefix (`\\?\`) while preserving UNC roots (`\\?\UNC\server\share` ->
 /// `\\server\share`) so canonicalized and lexically-normalized paths compare consistently across
 /// platforms.
@@ -616,7 +602,7 @@ fn path_points_into_source(raw: &str, source_root: &Path) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let expanded = expand_tilde(trimmed);
+    let expanded = crate::worktree::home_path::expand_home_path(trimmed);
     let resolved = canonical_nearest_ancestor(&expanded);
     path_inside(source_root, &resolved)
 }
@@ -757,7 +743,8 @@ fn stage_projects(
     let mut skipped: u32 = 0;
 
     for src in live_source_projects {
-        let expanded = expand_tilde(src.workspace_root.as_str());
+        let expanded =
+            crate::worktree::home_path::expand_home_path(src.workspace_root.as_str().trim());
         if !expanded.is_absolute() {
             skipped += 1;
             continue;
