@@ -6559,6 +6559,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             | crate::forge::host::ForgeHostError::Precondition(_)
                             | crate::forge::host::ForgeHostError::NotFound(_)
                             | crate::forge::host::ForgeHostError::Unavailable(_)
+                            | crate::forge::host::ForgeHostError::Disabled(_)
                     );
                     let wire = crate::forge::ws::map_forge_error(err);
                     if passing {
@@ -6608,6 +6609,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             | crate::forge::host::ForgeHostError::Precondition(_)
                             | crate::forge::host::ForgeHostError::NotFound(_)
                             | crate::forge::host::ForgeHostError::Unavailable(_)
+                            | crate::forge::host::ForgeHostError::Disabled(_)
                     );
                     let wire = crate::forge::ws::map_forge_error(err);
                     if passing {
@@ -6659,6 +6661,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             | crate::forge::host::ForgeHostError::Precondition(_)
                             | crate::forge::host::ForgeHostError::NotFound(_)
                             | crate::forge::host::ForgeHostError::Unavailable(_)
+                            | crate::forge::host::ForgeHostError::Disabled(_)
                     );
                     let wire = crate::forge::ws::map_forge_error(err);
                     if passing {

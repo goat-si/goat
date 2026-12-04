@@ -233,6 +233,8 @@ pub enum ForgeHostError {
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
+    Disabled(String),
+    #[error("{0}")]
     Busy(String),
     #[error("forge rate limit reached")]
     RateLimited { retry_at: Option<u64> },
@@ -351,7 +353,7 @@ impl PrSurfaceLease {
 
     pub async fn read_detail(&self) -> Result<PullRequestDetail, ForgeHostError> {
         let Some(service) = &self.service else {
-            return Err(ForgeHostError::Unavailable(
+            return Err(ForgeHostError::Disabled(
                 "forge service is not configured on this host".to_owned(),
             ));
         };
@@ -1057,7 +1059,7 @@ impl ForgeHost {
         cwd: Option<PathBuf>,
     ) -> Result<Vec<ForgeProviderStatus>, ForgeHostError> {
         let Some(service) = &self.service else {
-            return Err(ForgeHostError::Unavailable(
+            return Err(ForgeHostError::Disabled(
                 "forge service is not configured on this host".to_owned(),
             ));
         };
@@ -1207,7 +1209,7 @@ impl ForgeHost {
             ));
         }
         let service = self.service.as_ref().ok_or_else(|| {
-            ForgeHostError::Unavailable("forge service is not configured on this host".to_owned())
+            ForgeHostError::Disabled("forge service is not configured on this host".to_owned())
         })?;
         let request = PullRequestRef {
             cwd,
@@ -1254,7 +1256,7 @@ impl ForgeHost {
             ));
         }
         let Some(service) = &self.service else {
-            return Err(ForgeHostError::Unavailable(
+            return Err(ForgeHostError::Disabled(
                 "forge service is not configured on this host".to_owned(),
             ));
         };
@@ -1496,7 +1498,7 @@ impl ForgeHost {
         request: PullRequestRef,
     ) -> Result<PrSurfaceLease, ForgeHostError> {
         let Some(service) = &self.service else {
-            return Err(ForgeHostError::Unavailable(
+            return Err(ForgeHostError::Disabled(
                 "forge service is not configured on this host".to_owned(),
             ));
         };

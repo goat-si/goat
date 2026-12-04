@@ -19,6 +19,23 @@ use super::host::{
 };
 use crate::api::{Reason, WsHost, command_error};
 
+#[cfg(test)]
+mod error_reason_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_and_missing_credentials_have_distinct_reasons() {
+        let disabled = map_forge_error(ForgeHostError::Disabled(
+            "forge service is not configured on this host".into(),
+        ));
+        let credentials = map_forge_error(ForgeHostError::Unavailable(
+            "forge credential unavailable".into(),
+        ));
+        assert_eq!(disabled.reason, "forge_disabled");
+        assert_eq!(credentials.reason, "not_available");
+    }
+}
+
 /// Map [`ForgeHostError`] to a wire [`CommandError`] (v1 `AgentSurfaceError` shape).
 pub fn map_forge_error(err: ForgeHostError) -> CommandError {
     match err {
@@ -38,6 +55,11 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
+        ForgeHostError::Disabled(msg) => {
+            let mut error = command_error(Reason::NotAvailable, msg);
+            error.reason = "forge_disabled".into();
+            error
+        }
         ForgeHostError::RateLimited { retry_at } => CommandError {
             code: AgentSurfaceErrorCode::ResourceExhausted,
             reason: "rate_limited".into(),
