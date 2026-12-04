@@ -29,6 +29,7 @@ pub mod desktop_apps;
 pub mod dev_import;
 pub mod fleet_update;
 pub mod forge;
+pub mod forge_pr_write;
 pub mod gateway;
 pub mod handoff_request;
 pub mod host_status;
@@ -111,6 +112,7 @@ pub use desktop_apps::{
 pub use dev_import::*;
 pub use fleet_update::*;
 pub use forge::*;
+pub use forge_pr_write::*;
 pub use gateway::*;
 pub use handoff_request::*;
 pub use host_status::*;

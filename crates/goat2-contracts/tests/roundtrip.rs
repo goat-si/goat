@@ -111,6 +111,28 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "engine_diagnosis" => roundtrip::<EngineDiagnosis>(value),
         "provider_usage_snapshot" => roundtrip::<ProviderUsageSnapshot>(value),
         "usage_ledger_snapshot" => roundtrip::<UsageLedgerSnapshot>(value),
+        "pull_request_permissions_result" => roundtrip::<PullRequestPermissionsResult>(value),
+        "pull_request_action_input" => roundtrip::<PullRequestActionInput>(value),
+        "pull_request_update_input" => roundtrip::<PullRequestUpdateInput>(value),
+        "pull_request_comment_input" => roundtrip::<PullRequestCommentInput>(value),
+        "pull_request_comment_update_input" => roundtrip::<PullRequestCommentUpdateInput>(value),
+        "pull_request_submit_review_input" => roundtrip::<PullRequestSubmitReviewInput>(value),
+        "pull_request_thread_reply_input" => roundtrip::<PullRequestThreadReplyInput>(value),
+        "pull_request_thread_resolution_input" => {
+            roundtrip::<PullRequestThreadResolutionInput>(value)
+        }
+        "pull_request_reaction_input" => roundtrip::<PullRequestReactionInput>(value),
+        "pull_request_reviewer_candidates_input" => {
+            roundtrip::<PullRequestReviewerCandidatesInput>(value)
+        }
+        "pull_request_reviewer_request_input" => {
+            roundtrip::<PullRequestReviewerRequestInput>(value)
+        }
+        "pull_request_label_change_input" => roundtrip::<PullRequestLabelChangeInput>(value),
+        "pull_request_reviewer_candidate_list" => {
+            roundtrip::<PullRequestReviewerCandidateList>(value)
+        }
+        "pull_request_label_candidate_list" => roundtrip::<PullRequestLabelCandidateList>(value),
         "pull_request_detail_tab" => roundtrip::<PullRequestDetailTab>(value),
         "pull_request_list_state" => roundtrip::<PullRequestListState>(value),
         "pull_request_involvement" => roundtrip::<PullRequestInvolvement>(value),
@@ -334,6 +356,20 @@ fn schema(root: &str) -> Value {
         "engine_diagnosis" => s!(EngineDiagnosis),
         "provider_usage_snapshot" => s!(ProviderUsageSnapshot),
         "usage_ledger_snapshot" => s!(UsageLedgerSnapshot),
+        "pull_request_permissions_result" => s!(PullRequestPermissionsResult),
+        "pull_request_action_input" => s!(PullRequestActionInput),
+        "pull_request_update_input" => s!(PullRequestUpdateInput),
+        "pull_request_comment_input" => s!(PullRequestCommentInput),
+        "pull_request_comment_update_input" => s!(PullRequestCommentUpdateInput),
+        "pull_request_submit_review_input" => s!(PullRequestSubmitReviewInput),
+        "pull_request_thread_reply_input" => s!(PullRequestThreadReplyInput),
+        "pull_request_thread_resolution_input" => s!(PullRequestThreadResolutionInput),
+        "pull_request_reaction_input" => s!(PullRequestReactionInput),
+        "pull_request_reviewer_candidates_input" => s!(PullRequestReviewerCandidatesInput),
+        "pull_request_reviewer_request_input" => s!(PullRequestReviewerRequestInput),
+        "pull_request_label_change_input" => s!(PullRequestLabelChangeInput),
+        "pull_request_reviewer_candidate_list" => s!(PullRequestReviewerCandidateList),
+        "pull_request_label_candidate_list" => s!(PullRequestLabelCandidateList),
         "pull_request_detail_tab" => s!(PullRequestDetailTab),
         "pull_request_list_state" => s!(PullRequestListState),
         "pull_request_involvement" => s!(PullRequestInvolvement),
