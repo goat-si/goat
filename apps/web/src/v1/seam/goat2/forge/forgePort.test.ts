@@ -92,6 +92,36 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("a thread read that was in flight when a link change invalidated the thread neither fills the cache nor is joined", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    const frames = () => h.sent.filter((f) => f.type === "thread_pull_request");
+    const answer = (index: number, pullRequest: PullRequestSummary | null) => {
+      const frame = frames()[index];
+      if (frame?.type === "thread_pull_request") {
+        h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest } } });
+      }
+    };
+
+    // A read starts while the PR is still linked; the person unlinks before it answers.
+    const before = port.getThreadPullRequest({ threadId: "t1" });
+    port.invalidateThreadPullRequest?.({ threadId: "t1" });
+    const after = port.getThreadPullRequest({ threadId: "t1" });
+    expect(frames()).toHaveLength(2);
+    answer(0, SAMPLE_PR);
+    answer(1, null);
+    expect((await before).pullRequest?.number).toBe(7712);
+    expect((await after).pullRequest).toBeNull();
+
+    // The cache holds the answer given after the unlink.
+    expect((await port.getThreadPullRequest({ threadId: "t1" })).pullRequest).toBeNull();
+    expect(frames()).toHaveLength(2);
+    stop();
+  });
+
   it("coalesces identical list reads and preserves a structured rate limit", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

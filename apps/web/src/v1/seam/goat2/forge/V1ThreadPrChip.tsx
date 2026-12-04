@@ -2,6 +2,8 @@
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { PullRequestChecksState, PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
 import { ArrowUpRightIcon, ChevronDownIcon, ExternalLinkIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
@@ -12,6 +14,8 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary";
+import { usePullRequestLinking } from "../../hooks/usePullRequestLinking.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   pullRequestKey,
   resolveThreadCurrentBranch,
@@ -25,6 +29,7 @@ import {
   PullRequestChecksList,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
+import { isThreadPrDiscoveryHeld } from "./threadPrDiscoveryHold.ts";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
   passing: "threadPr.checks.passingLabel",
@@ -101,7 +106,11 @@ export function V1ThreadPrChip({
   const [settledRevision, setSettledRevision] = useState(0);
   const runRef = useRef({ threadId, running });
   const discoveryRef = useRef({ scope: "", settledRevision: 0 });
-  const discoveryFlight = useRef<{ scope: string; promise: ReturnType<typeof port.getThreadPullRequest> } | null>(null);
+  const discoveryFlight = useRef<{
+    scope: string;
+    version: number;
+    promise: ReturnType<typeof port.getThreadPullRequest>;
+  } | null>(null);
   const currentScope = `${threadId}\u0000${cwd ?? ""}`;
   const workspaceBranch = explicitCurrentBranch ?? resolveThreadCurrentBranch(client, threadId);
   const [gitStatusBranch, setGitStatusBranch] = useState<{
@@ -117,6 +126,8 @@ export function V1ThreadPrChip({
   const [detailsByKey, setDetailsByKey] = useState<Readonly<Record<string, PullRequestDetail>>>({});
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [unlinking, setUnlinking] = useState(false);
+  const linking = usePullRequestLinking(GOAT2_ENVIRONMENT_ID);
   const scopeRef = useRef(currentScope);
   const checksTriggerRef = useRef<HTMLButtonElement | null>(null);
   const switcherItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -179,12 +190,17 @@ export function V1ThreadPrChip({
     const shouldDiscover = discovery.scope !== currentScope || discovery.settledRevision !== settledRevision;
     discoveryRef.current = { scope: currentScope, settledRevision };
     const last = lastDiscovery.get(threadId);
-    const refresh = shouldDiscover && (last === undefined || Date.now() - last >= DISCOVERY_INTERVAL_MS);
+    const refresh =
+      shouldDiscover &&
+      !isThreadPrDiscoveryHeld(threadId) &&
+      (last === undefined || Date.now() - last >= DISCOVERY_INTERVAL_MS);
     if (refresh) lastDiscovery.set(threadId, Date.now());
-    const pending = discoveryFlight.current?.scope === currentScope ? discoveryFlight.current.promise : null;
+    // A discovery started before a port change (a link or unlink, a PR update) may answer with the old list.
+    const flight = discoveryFlight.current;
+    const pending = flight?.scope === currentScope && flight.version === version ? flight.promise : null;
     const request = pending ?? port.getThreadPullRequest({ threadId, ...(refresh ? { refresh: true } : {}) });
     if (refresh && !pending) {
-      discoveryFlight.current = { scope: currentScope, promise: request };
+      discoveryFlight.current = { scope: currentScope, version, promise: request };
       void request.then(
         () => { if (discoveryFlight.current?.promise === request) discoveryFlight.current = null; },
         () => { if (discoveryFlight.current?.promise === request) discoveryFlight.current = null; },
@@ -355,6 +371,23 @@ export function V1ThreadPrChip({
     setSelectedKeyEntry({ scope: currentScope, key: pickedKey });
     setPopoverOpen(false);
     onOpenPullRequest(detailsByKey[pickedKey]?.summary ?? pr);
+  };
+
+  // v1 ThreadPullRequestsPanel.tsx "Unlink from thread" (@916b5ccc1b2): unlink the PR the popover shows.
+  const unlinkActive = async () => {
+    if (unlinking) return;
+    setUnlinking(true);
+    let done = false;
+    try {
+      done = await linking.changeLink(
+        scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)),
+        activeSummary.url,
+        false,
+      );
+    } finally {
+      setUnlinking(false);
+    }
+    if (done) setPopoverOpen(false);
   };
 
   const focusSwitcherAt = (index: number) => {
@@ -616,16 +649,27 @@ export function V1ThreadPrChip({
                   <ExternalLinkIcon aria-hidden className="size-3" />
                   <span>{webT("threadPr.openOnHost", { host: activeSummary.host })}</span>
                 </a>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    setPopoverOpen(false);
-                    onOpenPullRequest(activeSummary);
-                  }}
-                >
-                  {webT("threadPr.details")}
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    data-thread-pr-unlink=""
+                    disabled={unlinking}
+                    onClick={() => void unlinkActive()}
+                  >
+                    {webT("threadPr.unlink")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setPopoverOpen(false);
+                      onOpenPullRequest(activeSummary);
+                    }}
+                  >
+                    {webT("threadPr.details")}
+                  </Button>
+                </div>
               </div>
             </div>
           </PopoverPopup>

@@ -12,6 +12,8 @@ import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { PullRequestRef, ThreadPullRequestStatus } from "../../../host/wire.ts";
 import { webT } from "../../../i18n/index.ts";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { getForgePort } from "../goat2/forge/forgePort.ts";
+import { holdThreadPrDiscovery, releaseThreadPrDiscovery } from "../goat2/forge/threadPrDiscoveryHold.ts";
 import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
 
 interface LinkedPullRequestsStoreState {
@@ -204,9 +206,9 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
       threadRef: ScopedThreadRef,
       href: string,
       linked: boolean,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const parsed = sourceControlClients.parseChangeRequestUrl(href)?.link;
-      if (!parsed) return;
+      if (!parsed) return false;
       const failureTitle = linked
         ? webT("prLink.linkFailedTitle")
         : webT("prLink.unlinkFailedTitle");
@@ -218,7 +220,7 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
             description: webT("prLink.notConnected"),
           }),
         );
-        return;
+        return false;
       }
       const pullRequest: PullRequestRef = {
         host: parsed.host,
@@ -258,13 +260,18 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
             description: result.error?.message ?? "An error occurred.",
           }),
         );
-        return;
+        return false;
       }
       tracker.hydrated.add(threadRef.threadId);
+      // The header chip reads the forge port's per-thread cache: drop it so the change shows now, and keep the
+      // chip's discovery from linking an unlinked PR again (threadPrDiscoveryHold.ts).
+      if (linked) releaseThreadPrDiscovery(threadRef.threadId);
+      else holdThreadPrDiscovery(threadRef.threadId);
+      getForgePort(client).invalidateThreadPullRequest?.({ threadId: threadRef.threadId });
       const status = result.value?.threadPullRequest;
       if (status) {
         syncThreadPullRequests(threadRef.threadId, status);
-        return;
+        return true;
       }
       const current = useLinkedPullRequestsStore.getState().byThreadId[threadRef.threadId] ?? [];
       const next = linked
@@ -273,6 +280,7 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
           : [...current, pullRequest]
         : current.filter((entry) => !samePullRequestRef(entry, pullRequest));
       useLinkedPullRequestsStore.getState().setThreadPullRequests(threadRef.threadId, next);
+      return true;
     },
   };
 }
