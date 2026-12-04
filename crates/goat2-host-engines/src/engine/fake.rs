@@ -1439,6 +1439,29 @@ impl EngineSession for FakeSession {
         result
     }
 
+    /// Like a real driver: the gate is passed right before the continuation is written.
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _permit = match gate {
+            Some(gate) => match gate.acquire().await {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    self.engine.shared.lock().expect("fake").refused_sends += 1;
+                    return TurnStartResult::Declined {
+                        reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                    };
+                }
+            },
+            None => None,
+        };
+        self.start_continuation(key, inputs, settings).await
+    }
+
     async fn start_continuation(
         &self,
         key: &str,
