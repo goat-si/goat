@@ -48,14 +48,14 @@ async fn tracked_base(git: &Git, cwd: &Path, branch: &str) -> Option<String> {
     (out.success() && value.starts_with("refs/remotes/")).then(|| value.to_owned())
 }
 
-/// Port of resolveBaseBranchForNoUpstream and computeAheadCountAgainstBase.
-pub(super) async fn ahead_against_base(
+/// Port of resolveBaseBranchForNoUpstream.
+pub(super) async fn resolve_base(
     git: &Git,
     cwd: &Path,
     branch: &str,
     remote: Option<&str>,
     default: Option<&str>,
-) -> u32 {
+) -> Option<String> {
     let full_key = format!("branch.{branch}.t3-merge-base-ref");
     let base_key = format!("branch.{branch}.t3-merge-base");
     let legacy_key = format!("branch.{branch}.gh-merge-base");
@@ -111,7 +111,20 @@ pub(super) async fn ahead_against_base(
             }
         }
     }
-    let Some(base) = selected else { return 0 };
+    selected
+}
+
+/// Port of computeAheadCountAgainstBase (GitVcsDriverCore.ts:1302-1325 @ 064e2b2814d).
+pub(super) async fn ahead_against_base(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+    remote: Option<&str>,
+    default: Option<&str>,
+) -> u32 {
+    let Some(base) = resolve_base(git, cwd, branch, remote, default).await else {
+        return 0;
+    };
     let range = format!("{base}..HEAD");
     git.run(
         "git_actions.base.ahead",

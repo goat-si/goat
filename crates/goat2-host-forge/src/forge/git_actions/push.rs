@@ -362,6 +362,9 @@ pub(super) async fn execute(
     branch: &str,
     details: &GitStatusResult,
 ) -> Result<GitPushStep, GitActionError> {
+    // v1 refreshStatusUpstream performs a best-effort network fetch before status. This
+    // port lacks v1's stale-refresh cache and relies on local tracking refs; a separate
+    // pushRemote is refreshed below. See NOT PORTED in the lane report.
     let dest = destination(git, cwd, branch, details.has_upstream).await;
     let no_delta = details.ahead_count == 0 && details.behind_count == 0;
     let tracks_local = read_config_value(git, cwd, &format!("branch.{branch}.remote"))
@@ -416,8 +419,18 @@ pub(super) async fn execute(
             });
         }
     } else if no_delta && let Some(d) = &dest {
+        let remotes = list_remotes(git, cwd).await?;
+        let primary = crate::worktree::default_branch::resolve_primary_remote(&remotes);
+        let default =
+            crate::worktree::default_branch::resolve_primary_default_branch(git, cwd, &remotes)
+                .await
+                .map_err(map_git_error)?;
+        let has_base = super::upstream::resolve_base(git, cwd, branch, primary, default.as_deref())
+            .await
+            .is_some();
         // An existing publish ref containing HEAD is safe to skip only if push and fetch URLs agree.
-        if contains_head(git, cwd, d).await && only_fetch_url(git, cwd, &d.remote).await {
+        if has_base && contains_head(git, cwd, d).await && only_fetch_url(git, cwd, &d.remote).await
+        {
             return Ok(GitPushStep {
                 status: GitPushStepStatus::SkippedUpToDate,
                 branch: Some(branch.to_owned()),

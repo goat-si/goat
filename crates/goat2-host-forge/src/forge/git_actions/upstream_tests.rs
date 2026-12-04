@@ -87,3 +87,28 @@ async fn non_origin_remote_is_default_base() {
     assert_eq!(status.ahead_count, 1);
     assert_eq!(status.ahead_of_default_count, 1);
 }
+
+#[tokio::test]
+async fn recorded_remote_base_takes_precedence_over_default() {
+    let (_dir, _, work) = repo();
+    run(&work, &["checkout", "-b", "integration"]);
+    run(&work, &["commit", "--allow-empty", "-m", "base"]);
+    run(&work, &["push", "origin", "integration"]);
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(
+        &work,
+        &["config", "branch.feat/x.t3-merge-base", "integration"],
+    );
+    run(
+        &work,
+        &[
+            "config",
+            "branch.feat/x.t3-merge-base-ref",
+            "refs/remotes/origin/integration",
+        ],
+    );
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    let status = read_git_status(&Git::default(), &work).await.unwrap();
+    assert_eq!(status.ahead_count, 1);
+    assert_eq!(status.ahead_of_default_count, 1);
+}
