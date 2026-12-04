@@ -298,5 +298,6 @@ it("refuses a mode change visibly when the target has no operate grant", () => {
   state.grantedEnvironments.delete("secondary");
   useThreadComposerState().onUpdateInteractionMode("plan");
   expect(state.setInteractionMode).not.toHaveBeenCalled();
+  expect(state.updateSettings).toHaveBeenCalledWith(expect.any(String), { interactionMode: undefined });
   expect(state.alert).toHaveBeenCalledWith("Mode not changed", expect.any(String));
 });

@@ -305,6 +305,11 @@ export function useThreadComposerState() {
         ? selectedThreadKey
         : queuedEditDraftKey(selectedThreadKey, queuedRunEdit.runId);
   const selectedDraft = useComposerDraftSettings(selectedThreadKey);
+  useEffect(() => {
+    if (selectedThreadKey !== null && selectedThreadCreation === null && selectedThreadShell && selectedDraft.interactionMode !== undefined) {
+      updateComposerDraftSettings(selectedThreadKey, { interactionMode: undefined });
+    }
+  }, [selectedThreadKey, selectedThreadCreation, selectedThreadShell, selectedDraft.interactionMode]);
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
   const selectedThread = selectedThreadShell;
   const modelSelection = selectedDraft.modelSelection ?? selectedThread?.modelSelection ?? null;
@@ -949,7 +954,7 @@ export function useThreadComposerState() {
       return;
     }
     if (!readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)) {
-      updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });
+      updateComposerDraftSettings(selectedThreadKey, { interactionMode: undefined });
       Dialog.alert("Mode not changed", "This connection does not have permission to change the mode.");
       return;
     }

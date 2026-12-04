@@ -59,7 +59,7 @@ export function interactionModeRefusalReason(
   const planSpecific = /does not support plan mode|interaction mode is not enabled|plan mode/i.test(reason);
   if (
     reason.includes('Command "thread.interaction-mode.set" is not supported by this host') ||
-    reason.startsWith("Plan mode isn't available") || details.detail === "unsupported" ||
+    reason.startsWith("Plan mode isn't available") ||
     (notAllowed && planSpecific)
   ) {
     return { type: "plan-unavailable", environmentId };

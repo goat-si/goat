@@ -229,6 +229,14 @@ export function createThreadOutboxDelivery(): {
     return true;
   };
 
+  const holdUnavailablePlan = (message: QueuedThreadMessage, instanceId: string): boolean => {
+    if (message.interactionMode !== "plan") return false;
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(message.environmentId));
+    if (config?.providers.find((provider) => provider.instanceId === instanceId)?.showInteractionModeToggle === true) return false;
+    setQueuedMessageWaitReason(message.messageId, { type: "plan-unavailable", environmentId: message.environmentId });
+    return true;
+  };
+
   const sendQueuedMessage = async (
     queuedMessage: QueuedThreadMessage,
     thread: EnvironmentThreadShell,
@@ -241,6 +249,7 @@ export function createThreadOutboxDelivery(): {
     );
     if (!serverConfig) return false;
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
@@ -344,6 +353,7 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return false;
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
@@ -400,6 +410,7 @@ export function createThreadOutboxDelivery(): {
       if (!isQueuedMessagePayloadCurrent(persistedMessage, deliveryRevision)) return true;
     }
     if (!hasAccess()) return true;
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
@@ -481,6 +492,7 @@ export function createThreadOutboxDelivery(): {
       },
       serverConfig.providers,
     );
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, creation.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
@@ -534,6 +546,7 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return false;
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, creation.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
@@ -578,6 +591,7 @@ export function createThreadOutboxDelivery(): {
         startFromOrigin: false,
       };
     }
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {

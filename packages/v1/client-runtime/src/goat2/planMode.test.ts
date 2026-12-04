@@ -19,6 +19,42 @@ const threadId = ThreadId.make("thread-1");
 const projectId = ProjectId.make("project-1");
 const input = { projectId, title: "Plan", modelSelection: selection, runtimeMode: "full-access" as const, interactionMode: "plan" as const };
 
+it("preserves unrelated not_allowed errors for Plan start and switch", async () => {
+  const message = "this bot is archived; restore it before changing its settings";
+  const host = makeHostDouble({ subscriptions: { subscribe_providers: [{ type: "providers", providers: [provider] }] }, command: () => ({ type: "command_result", ok: false, error: { code: "permission_denied", reason: "not_allowed", message, retryable: false } }) });
+  const errors = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* Stream.runHead(subscribeGoat2ProviderUpdates(wire));
+    recordGoat2ThreadCardMeta(wire, { threadId, appliedSeq: 1, cwd: "/repo", projectId, providerInstanceId: "codex" });
+    const create = yield* Effect.flip(dispatchGoat2Command(wire, { ...input, createdBy: "user", creationSource: "mobile", type: "thread.create", commandId: CommandId.make("create"), threadId, branch: null, worktreePath: null }));
+    const launch = yield* Effect.flip(launchGoat2Thread(wire, { ...input, commandId: CommandId.make("launch"), workspaceStrategy: { type: "root" } }));
+    const change = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.interaction-mode.set", commandId: CommandId.make("switch"), threadId, interactionMode: "plan" }));
+    return [create, launch, change];
+  })));
+  for (const error of errors) expect(String(error)).toContain(message);
+});
+
+it.each([
+  "Provider codex cannot run Plan mode: provider unavailable",
+  "the selected provider does not support Plan mode",
+  "interaction mode is not enabled",
+  "provider status check timed out while determining Plan mode support",
+  "provider status unavailable while determining Plan mode support",
+])("maps a Plan-specific host refusal: %s", async (message) => {
+  const host = makeHostDouble({ subscriptions: { subscribe_providers: [{ type: "providers", providers: [provider] }] }, command: () => ({ type: "command_result", ok: false, error: { code: "permission_denied", reason: "not_allowed", message, retryable: false } }) });
+  const errors = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* Stream.runHead(subscribeGoat2ProviderUpdates(wire));
+    recordGoat2ThreadCardMeta(wire, { threadId, appliedSeq: 1, cwd: "/repo", projectId, providerInstanceId: "codex" });
+    return [
+      yield* Effect.flip(dispatchGoat2Command(wire, { ...input, createdBy: "user", creationSource: "mobile", type: "thread.create", commandId: CommandId.make("create"), threadId, branch: null, worktreePath: null })),
+      yield* Effect.flip(launchGoat2Thread(wire, { ...input, commandId: CommandId.make("launch"), workspaceStrategy: { type: "root" } })),
+      yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.interaction-mode.set", commandId: CommandId.make("switch"), threadId, interactionMode: "plan" })),
+    ];
+  })));
+  for (const error of errors) expect(String(error)).toContain("Plan mode isn't available");
+});
+
 it("forwards provider Plan support to mobile", () => {
   expect(toV1ServerProvider(provider).showInteractionModeToggle).toBe(true);
   const { planMode: _ignored, ...olderProvider } = provider;
@@ -100,7 +136,7 @@ it("omits default on start and refuses a remote mode switch without a frame", as
 it("maps a host refusal on a Plan switch to a plain message", async () => {
   const host = makeHostDouble({
     subscriptions: { subscribe_providers: [{ type: "providers", providers: [provider] }] },
-    command: () => ({ type: "command_result", ok: false, error: { code: "permission_denied", reason: "not_allowed", message: "unsupported", retryable: false } }),
+    command: () => ({ type: "command_result", ok: false, error: { code: "permission_denied", reason: "not_allowed", message: "the selected provider does not support Plan mode", retryable: false } }),
   });
   const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const wire = yield* makeGoat2Wire(host.socket);

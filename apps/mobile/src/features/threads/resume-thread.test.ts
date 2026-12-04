@@ -37,6 +37,17 @@ function setup(options: { readonly startTurnFails?: boolean } = {}) {
 }
 
 describe("resumeThread", () => {
+  it("resumes a host Plan thread without applying a stale Default draft", async () => {
+    const { calls, base } = setup();
+    await resumeHeldQueue({ ...base, thread: { ...base.thread, interactionMode: "plan" }, draft: { interactionMode: "default" }, provider: { showInteractionModeToggle: true } });
+    expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
+  });
+  it("continues a host Plan run in Plan despite a stale Default selection", async () => {
+    const { calls, base } = setup();
+    await resumeThread({ ...base, thread: { ...base.thread, interactionMode: "plan" }, interactionMode: "default", resumableRunId: runId, queueHeld: true });
+    expect(calls.map((call) => call.command)).toEqual(["startTurn", "resumeQueue"]);
+    expect(calls[0]?.input).toMatchObject({ interactionMode: "plan" });
+  });
   it("continues the limited run before resuming its held queue", async () => {
     const { calls, base } = setup();
     const result = await resumeThread({ ...base, resumableRunId: runId, queueHeld: true });
@@ -64,7 +75,7 @@ describe("resumeThread", () => {
     expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
   });
 
-  it("saves changed modes to the thread before continuing", async () => {
+  it("saves changed runtime mode and continues in the host interaction mode", async () => {
     const { calls, base } = setup();
     await resumeThread({
       ...base,
@@ -76,9 +87,9 @@ describe("resumeThread", () => {
 
     expect(calls.map((call) => call.command)).toEqual([
       "setRuntimeMode",
-      "setInteractionMode",
       "startTurn",
     ]);
+    expect(calls[1]?.input).toMatchObject({ interactionMode: "default" });
   });
 
   it("resumes a held queue directly when no run needs continuing", async () => {
@@ -100,13 +111,12 @@ describe("resumeThread", () => {
 
     expect(calls.map((call) => call.command)).toEqual([
       "setRuntimeMode",
-      "setInteractionMode",
       "resumeQueue",
     ]);
     expect(calls[0]?.input).toMatchObject({ runtimeMode: "approval-required" });
   });
 
-  it("regression goat#3656: the queue sheet's Resume applies the composer draft's modes", async () => {
+  it("the queue sheet's Resume applies runtime mode but uses the host interaction mode", async () => {
     const { calls, base } = setup();
     await resumeHeldQueue({
       ...base,
@@ -116,7 +126,6 @@ describe("resumeThread", () => {
 
     expect(calls.map((call) => call.command)).toEqual([
       "setRuntimeMode",
-      "setInteractionMode",
       "resumeQueue",
     ]);
     expect(calls[0]?.input).toMatchObject({ runtimeMode: "approval-required" });

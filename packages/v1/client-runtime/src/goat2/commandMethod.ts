@@ -810,6 +810,11 @@ function buildCommandBody(
   }
 }
 
+function isPlanRefusal(error: Goat2CommandError): boolean {
+  return error.code === "permission_denied" && error.reason === "not_allowed" &&
+    /cannot run plan mode|does not support plan mode|interaction mode is not enabled|provider status (?:check timed out|unavailable) while determining plan mode support/i.test(error.message);
+}
+
 function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknown {
   // Preserve unknown-outcome failures directly so callers never auto-resend a command whose
   // effect on the host is uncertain (operations/dispatch.ts and thread-outbox-model.ts).
@@ -829,7 +834,7 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     ) {
       return dispatchError(
         input,
-        error.code === "permission_denied" && error.reason === "not_allowed" && ((input.type === "thread.interaction-mode.set" && input.interactionMode === "plan") || (input.type === "thread.create" && input.interactionMode === "plan"))
+        isPlanRefusal(error) && ((input.type === "thread.interaction-mode.set" && input.interactionMode === "plan") || (input.type === "thread.create" && input.interactionMode === "plan"))
           ? PLAN_UNAVAILABLE : error.message || "This operation is not supported on this connection",
         "unsupported",
         error,
@@ -1231,7 +1236,7 @@ function mapLaunchError(input: OrchestrationV2ThreadLaunchInput, error: unknown)
   return new OrchestrationV2ThreadLaunchError({
     commandId: input.commandId,
     projectId: input.projectId,
-    message: input.interactionMode === "plan" && error instanceof Goat2CommandError && error.code === "permission_denied" && error.reason === "not_allowed"
+    message: input.interactionMode === "plan" && error instanceof Goat2CommandError && isPlanRefusal(error)
       ? PLAN_UNAVAILABLE
       : wireErrorMessage(error, "Thread launch outcome unknown", "GOAT 2 wire closed during thread launch"),
     cause: error,
