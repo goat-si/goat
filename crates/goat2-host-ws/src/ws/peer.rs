@@ -737,13 +737,28 @@ fn handle_peer_settings_stream_frame(
     refresh_permits: &Arc<tokio::sync::Semaphore>,
 ) {
     match frame {
-        ClientFrame::SubscribeSettings { sub_id, machine: None } => {
+        ClientFrame::SubscribeSettings {
+            sub_id,
+            machine: None,
+        } => {
             if !settings_peer_allowed(app, peer, device_id) {
-                error(tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access settings on this machine");
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "not_allowed",
+                    "Peer is not permitted to access settings on this machine",
+                );
                 return;
             }
             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
-                error(tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many panel subscriptions on this stream",
+                );
                 return;
             }
             subs.remove(&sub_id);
@@ -759,18 +774,45 @@ fn handle_peer_settings_stream_frame(
                     let handle = tokio::spawn(async move {
                         super::settings_feed(rx, sub_tx, id).await;
                     });
-                    subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
+                    subs.insert(
+                        sub_id,
+                        (
+                            super::Sub::new(handle, None, live),
+                            PeerCapability::ManageSettings,
+                        ),
+                    );
                 }
-                None => error(tx, Some(sub_id), None, "not_available", "this feed is not available yet"),
+                None => error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "not_available",
+                    "this feed is not available yet",
+                ),
             }
         }
-        ClientFrame::SubscribeProviders { sub_id, machine: None } => {
+        ClientFrame::SubscribeProviders {
+            sub_id,
+            machine: None,
+        } => {
             if !settings_peer_allowed(app, peer, device_id) {
-                error(tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access settings on this machine");
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "not_allowed",
+                    "Peer is not permitted to access settings on this machine",
+                );
                 return;
             }
             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
-                error(tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many panel subscriptions on this stream",
+                );
                 return;
             }
             subs.remove(&sub_id);
@@ -791,7 +833,13 @@ fn handle_peer_settings_stream_frame(
             let handle = tokio::spawn(async move {
                 super::providers(rx, sub_tx, id, flush_rx, handoff).await;
             });
-            subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
+            subs.insert(
+                sub_id,
+                (
+                    super::Sub::new(handle, None, live),
+                    PeerCapability::ManageSettings,
+                ),
+            );
         }
         frame @ ClientFrame::RefreshProviders { machine: None, .. } => {
             let req_id = match &frame {
@@ -819,7 +867,8 @@ fn handle_peer_settings_stream_frame(
                         goat2_contracts::CommandError {
                             code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
                             reason: "busy".to_owned(),
-                            message: "too many concurrent provider refreshes on this peer stream".to_owned(),
+                            message: "too many concurrent provider refreshes on this peer stream"
+                                .to_owned(),
                             retryable: true,
                             details: None,
                         },

@@ -638,7 +638,15 @@ mod tests {
             }
         });
         assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
-        for forbidden in ["displayName", "acpAgentId", "driver", "config", "environment", "binaryPath", "machine"] {
+        for forbidden in [
+            "displayName",
+            "acpAgentId",
+            "driver",
+            "config",
+            "environment",
+            "binaryPath",
+            "machine",
+        ] {
             let mut bad = valid.clone();
             bad["body"][forbidden] = json!("x");
             assert!(

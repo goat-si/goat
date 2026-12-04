@@ -63,11 +63,7 @@ impl<'a> PeerSecretFilter<'a> {
             return "[REDACTED]".to_owned();
         }
         let refs: Vec<&str> = self.long_secrets.iter().map(String::as_str).collect();
-        redact_text_with_sorted(
-            value,
-            Some(self.host.inner.approval_values.as_ref()),
-            &refs,
-        )
+        redact_text_with_sorted(value, Some(self.host.inner.approval_values.as_ref()), &refs)
     }
 
     fn redact_opt(&self, slot: &mut Option<String>) {

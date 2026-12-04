@@ -7592,7 +7592,11 @@ pub(crate) async fn patch_existing_provider_instance_idempotent(
             .providers_ready(crate::providers::FIRST_LIST_WAIT)
             .await;
     }
-    let _guard = host.inner.command_lock.lock("patch_provider_instance").await;
+    let _guard = host
+        .inner
+        .command_lock
+        .lock("patch_provider_instance")
+        .await;
     let args = serde_json::json!({
         "type": "patch_provider_instance",
         "instanceId": instance_id,
@@ -8400,14 +8404,20 @@ impl WsHost for Host {
         machine: &goat2_contracts::MachineRef,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
-        Box::pin(crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame)).await
+        Box::pin(crate::mcp::remote_dispatch::ui_thread_panel(
+            self, machine, frame,
+        ))
+        .await
     }
     async fn remote_settings_rpc(
         &self,
         machine: &goat2_contracts::MachineRef,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
-        Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(self, machine, frame)).await
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(
+            self, machine, frame,
+        ))
+        .await
     }
     async fn remote_asset_url(
         &self,

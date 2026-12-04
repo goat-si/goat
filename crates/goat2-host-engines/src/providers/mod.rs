@@ -1698,9 +1698,7 @@ impl Providers {
         let (next, instances, secrets, full_config, version, effective_code_mode) = {
             let state = self.state.lock().expect("providers");
             let mut instances = state.instances.clone();
-            let Some(existing_idx) = instances
-                .iter()
-                .position(|i| i.instance_id == instance_id)
+            let Some(existing_idx) = instances.iter().position(|i| i.instance_id == instance_id)
             else {
                 return Err(ProviderRefusal::NotFound(format!(
                     "No provider instance named '{instance_id}'."
