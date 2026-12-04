@@ -47,3 +47,7 @@ For local mode on an existing thread, its workspace metadata still needs the cha
 operation tracked in P1 “Branch switching, worktree handoff and checkpoint revert”; this checkout
 does not claim to update that metadata. This follows v1's prepare-then-open flow in
 `apps/web/src/state/sourceControlActions.ts:307-352`.
+GOAT 1 also runs the project's setup for a worktree checkout with a `threadId`
+(`apps/server/src/git/pullRequestSetup.ts:5-23`). GOAT 2's `existing_worktree` start currently
+attaches without that setup step; the thread-workspace lane needs to decide how to run approved
+setup for this handoff. This command does not run a setup script under the phone's Git-write scope.

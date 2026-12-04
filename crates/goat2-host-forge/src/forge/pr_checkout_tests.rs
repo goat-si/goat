@@ -166,6 +166,14 @@ fn pull_request_url_must_identify_the_requested_pr() {
     ));
 }
 
+#[test]
+fn numeric_pull_request_reference_accepts_v1_hash_prefix() {
+    assert_eq!(pull_request_number("#123"), NonZeroU32::new(123));
+    assert_eq!(pull_request_number("123"), NonZeroU32::new(123));
+    assert_eq!(pull_request_number("#0"), None);
+    assert_eq!(pull_request_number("##123"), None);
+}
+
 #[tokio::test]
 async fn local_checkout_fetches_and_tracks_same_repository_head() {
     let root = repo("checkout_local");

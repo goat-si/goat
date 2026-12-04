@@ -29,7 +29,7 @@ impl ForgeHost {
             GitPullRequestReference::Ref(r) => r,
             GitPullRequestReference::Number(n) => self.checkout_reference(&cwd, n).await?,
             GitPullRequestReference::Text(s) => {
-                let n = if let Ok(n) = s.parse::<NonZeroU32>() {
+                let n = if let Some(n) = pull_request_number(&s) {
                     n
                 } else {
                     let parsed = url::Url::parse(&s).map_err(|_| {
@@ -181,6 +181,15 @@ fn url_matches_host(url: &url::Url, expected: &str) -> bool {
         };
         authority.eq_ignore_ascii_case(expected)
     })
+}
+
+// v1 apps/server/src/git/gitPullRequestHelpers.ts:12-16.
+fn pull_request_number(reference: &str) -> Option<NonZeroU32> {
+    reference
+        .strip_prefix('#')
+        .unwrap_or(reference)
+        .parse()
+        .ok()
 }
 
 fn url_matches_pr(url: &url::Url, reference: &PullRequestRef) -> bool {
