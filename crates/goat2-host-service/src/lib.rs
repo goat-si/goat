@@ -1,2 +1,23 @@
-//! GOAT 2 host: service install, updates, config and ssh. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 2,
-//! `docs/lanes/PART_HOT_W2.md`); empty until its lane moves it.
+//! GOAT 2 host: the service manager (`service`: launchd, systemd and Windows task units, the
+//! updaters), `config`, `update`, `ssh` and the host-process helpers of the facade's `server.rs`
+//! (`host_process`: `host.json`, stop, status, the service probes), moved out of goat2-host (PART_HOT
+//! Wave 2, W2-service, `docs/lanes/PART_HOT_W2.md`). goat2-host re-exports each module at its old path
+//! (`crate::service::...`, `crate::config::...`, `crate::server::service_host`, ...).
+//!
+//! The module layout is the old one, so the tests that re-run this test binary by name
+//! (`config::tests::...`, `service::env::tests::...`, `service::systemd::tests::...`) still find
+//! themselves.
+
+pub mod config;
+pub mod host_process;
+pub mod service;
+pub mod ssh;
+pub mod update;
+
+// Moved out of goat2-host: the old in-crate paths `crate::util::...` and `crate::http_guard::...`
+// keep resolving.
+pub(crate) use goat2_host_kit::{http_guard, util};
+
+/// The running test binary (goat2-host-testkit).
+#[cfg(test)]
+pub(crate) use goat2_host_testkit::test_self_exe;

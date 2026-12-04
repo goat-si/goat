@@ -104,20 +104,8 @@ pub struct ImportReport {
     pub skipped_conflicts: Vec<(String, IdentityError)>,
 }
 
-/// Normalizes a machine alias (trims whitespace, lowercases ASCII, strips trailing DNS dots and
-/// surrounding IPv6 brackets). Returns `None` when empty.
-pub fn normalize_alias(raw: &str) -> Option<String> {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.to_ascii_lowercase())
-}
+// Moved to goat2-host-kit (PART_HOT Wave 2, W2-service): goat2-host-service's fleet updater uses it too.
+pub use goat2_host_kit::alias::normalize_alias;
 
 fn push_pen_variants(out: &mut BTreeSet<String>, raw: &str) {
     let Some(norm) = normalize_alias(raw) else {
