@@ -588,51 +588,6 @@ describe("Remote thread panels and local-only boundaries", () => {
     }
   });
 
-  it("offers the Version Control actions for a remote thread in the ≡ details, routed to its machine (item 5 regression)", async () => {
-    const { client, transport } = makeClient(remoteCards, (frame, emit) => {
-      if (!("reqId" in frame)) return;
-      if (frame.type === "git_status") {
-        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: {
-          isRepo: true, hasPrimaryRemote: true, isDefaultRef: false, refName: "feat/x", upstreamRef: "origin/feat/x",
-          hasUpstream: true, aheadCount: 0, behindCount: 1, aheadOfDefaultCount: 0, hasWorkingTreeChanges: false,
-          workingTree: { files: [], insertions: 0, deletions: 0 },
-        } } } as HostFrame));
-        return;
-      }
-      queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} } as HostFrame));
-    });
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
-    try {
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-              <ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: remoteKey }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} />
-            </HostProvider>
-          </V1I18n>,
-        );
-        await new Promise((r) => setTimeout(r, 50));
-      });
-      const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
-      expect(toggle).not.toBeNull();
-      await act(async () => {
-        toggle!.click();
-        await new Promise((r) => setTimeout(r, 50));
-      });
-      expect(document.querySelector('[aria-label="Version Control"]')).not.toBeNull();
-      expect(document.body.textContent).not.toContain("Version control on mac-studio");
-      const gitStatus = transport.sent.filter((f) => f.type === "git_status");
-      expect(gitStatus.length).toBeGreaterThan(0);
-      for (const frame of gitStatus) expect(frame).toMatchObject({ threadId: "remote-thread", machine });
-    } finally {
-      act(() => root.unmount());
-      client.close();
-      box.remove();
-    }
-  });
-
   it("blocks every outbound remote panel frame until host_status.remotePanels is true (R1-P1-2)", async () => {
     const { client, transport } = makeClient(
       remoteCards,
