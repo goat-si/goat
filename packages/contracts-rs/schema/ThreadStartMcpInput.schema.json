@@ -7,6 +7,15 @@
       ],
       "type": "string"
     },
+    "ChildInteractionMode": {
+      "description": "Child launch mode; `inherit` has the same meaning as omission.",
+      "enum": [
+        "inherit",
+        "default",
+        "plan"
+      ],
+      "type": "string"
+    },
     "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
@@ -197,6 +206,9 @@
         "string",
         "null"
       ]
+    },
+    "interactionMode": {
+      "$ref": "#/$defs/ChildInteractionMode"
     },
     "isolation": {
       "$ref": "#/$defs/ThreadStartMcpIsolation"

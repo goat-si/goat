@@ -841,6 +841,19 @@ pub async fn create_worktree(
     input: &CreateWorktreeInput,
     log: LineSink<'_>,
 ) -> Result<CreatedWorktree, GitCommandError> {
+    create_worktree_cancellable(git, input, log, None).await
+}
+
+/// [`create_worktree`] that a Stop can cut short where it may run without limit: once `cancel`
+/// reads true, a running submodule update is killed with its process group (dropping its run)
+/// and reported as not done. Everything else finishes, so the checkout is complete enough to be
+/// recorded and unlocked by the caller, which then settles the stop.
+pub async fn create_worktree_cancellable(
+    git: &Git,
+    input: &CreateWorktreeInput,
+    log: LineSink<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<CreatedWorktree, GitCommandError> {
     let cwd = input.cwd.as_path();
     refuse_option_like_ref(OP, cwd, Some(&input.ref_name))?;
     refuse_option_like_ref(OP, cwd, input.new_branch.as_deref())?;
@@ -1280,7 +1293,7 @@ pub async fn create_worktree(
         let mode = input
             .submodules
             .unwrap_or_else(|| project_file_submodules(&path));
-        created.submodules = Some(update_submodules(git, &path, mode, log).await);
+        created.submodules = Some(update_submodules(git, &path, mode, log, cancel).await);
     }
 
     if existing != Some(ExistingBranch::Reused) {
@@ -1367,14 +1380,55 @@ pub async fn create_worktree(
     Ok(created)
 }
 
+/// For a Retry that continues a recorded checkout: finishes its submodule update when an earlier
+/// attempt left a submodule not checked out (stopped during the update, or the update failed).
+/// `requested` is the launch's choice (`None`: the project's file, else recursive). Returns
+/// what the update did, or `None` when nothing was left to do. Same rules as at creation: no time
+/// limit, a stop kills it.
+pub async fn finish_submodules(
+    git: &Git,
+    worktree: &Path,
+    requested: Option<SubmoduleMode>,
+    log: LineSink<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Option<SubmoduleOutcome> {
+    if !worktree.join(".gitmodules").exists() {
+        return None;
+    }
+    let mode = requested.unwrap_or_else(|| project_file_submodules(worktree));
+    if mode == SubmoduleMode::None {
+        return None;
+    }
+    let mut args = vec!["submodule", "status"];
+    if mode == SubmoduleMode::Recursive {
+        args.push("--recursive");
+    }
+    // '-' not initialized, '+' not at the recorded commit, 'U' conflicted. When status cannot
+    // tell, update anyway: the update is idempotent.
+    let pending = match git.run(OP, worktree, &args, GitOptions::default()).await {
+        Ok(status) => status
+            .stdout
+            .lines()
+            .any(|line| matches!(line.as_bytes().first(), Some(b'-' | b'+' | b'U'))),
+        Err(_) => true,
+    };
+    if !pending {
+        return None;
+    }
+    log("Finishing the submodule update an earlier attempt left undone.");
+    Some(update_submodules(git, worktree, mode, log, cancel).await)
+}
+
 /// `GitVcsDriverCore.ts:4198-4315`: `worktree add` leaves submodules empty, which can omit a
 /// project's skills, tools or source. No time limit, as v1 (`timeoutMs: null`). A failure is
-/// reported, not fatal.
+/// reported, not fatal. A stop (`cancel` set) ends it at once: the run is dropped, which kills
+/// git's process group.
 async fn update_submodules(
     git: &Git,
     worktree: &Path,
     mode: SubmoduleMode,
     log: LineSink<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> SubmoduleOutcome {
     if mode == SubmoduleMode::None {
         return SubmoduleOutcome {
@@ -1393,7 +1447,30 @@ async fn update_submodules(
         git.run(OP, worktree, &args, submodule_update_options(log))
             .await
     };
-    match run.await {
+    let stopped = async move {
+        match cancel {
+            // A dropped sender cannot stop it any more.
+            Some(mut c) => {
+                if c.wait_for(|stop| *stop).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        () = stopped => {
+            log("Submodule update stopped.");
+            return SubmoduleOutcome {
+                mode,
+                ok: false,
+                detail: Some("Submodule update stopped.".into()),
+            };
+        }
+        result = run => result,
+    };
+    match result {
         Ok(_) => SubmoduleOutcome {
             mode,
             ok: true,

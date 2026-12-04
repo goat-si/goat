@@ -45,6 +45,14 @@ pub struct ThreadStartMcpInput {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
+    #[schemars(with = "ChildInteractionMode")]
+    pub interaction_mode: Option<ChildInteractionMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
     #[schemars(with = "ThreadStartMcpRole")]
     pub role: Option<ThreadStartMcpRole>,
     #[serde(
@@ -307,6 +315,12 @@ struct ThreadStartRaw {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
+    interaction_mode: Option<ChildInteractionMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     role: Option<ThreadStartMcpRole>,
     #[serde(
         default,
@@ -363,6 +377,7 @@ impl<'de> Deserialize<'de> for ThreadStartMcpInput {
             model: r.model,
             target: r.target,
             runtime_mode: r.runtime_mode.map(Into::into),
+            interaction_mode: r.interaction_mode,
             role: r.role,
             continue_from: r.continue_from,
             isolation: r.isolation,
@@ -389,6 +404,7 @@ impl Serialize for ThreadStartMcpInput {
             model: self.model.clone(),
             target: self.target.clone(),
             runtime_mode,
+            interaction_mode: self.interaction_mode,
             role: self.role,
             continue_from: self.continue_from.clone(),
             isolation: self.isolation,
@@ -684,6 +700,14 @@ pub enum LaunchMemoryCeiling {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchInteractionMode {
+    Default,
+    Plan,
+}
+/// Child launch mode; `inherit` has the same meaning as omission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildInteractionMode {
+    Inherit,
     Default,
     Plan,
 }

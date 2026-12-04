@@ -230,6 +230,7 @@ fn launch(title: &str, cwd: &std::path::Path, kind: Option<BotWorkKindKnown>) ->
         report_delivery: None,
         client_request_id: None,
         bot_work_kind: kind,
+        interaction_mode: None,
     }
 }
 
@@ -304,6 +305,7 @@ async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() 
                 client_request_id: None,
                 machine: None,
                 bot_work_kind: Some(BotWorkKindKnown::General),
+                interaction_mode: None,
             },
         )
         .await;
@@ -426,6 +428,7 @@ fn peer_launch(
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: kind,
+            interaction_mode: None,
         },
     }
 }

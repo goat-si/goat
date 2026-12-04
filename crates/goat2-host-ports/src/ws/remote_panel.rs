@@ -35,6 +35,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
         | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
@@ -64,6 +65,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
             | ClientFrame::GitInit { .. }
+            | ClientFrame::PublishRepository { .. }
             | ClientFrame::GitDeleteBranch { .. }
             | ClientFrame::LinkThreadPullRequest { .. }
             | ClientFrame::UnlinkThreadPullRequest { .. }

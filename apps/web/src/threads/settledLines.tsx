@@ -1,0 +1,43 @@
+import { useState } from "react";
+import type { LogLine } from "../host/wire.ts";
+import type { ThreadView } from "../host/store.ts";
+
+const NO_LINES: readonly LogLine[] = [];
+
+export interface SettledLines {
+  /** What the timeline shows. */
+  readonly lines: readonly LogLine[];
+  /** The view's subscription is replaying (thread_caught_up has not come yet). */
+  readonly replaying: boolean;
+}
+
+/**
+ * The lines a thread's timeline shows. A subscription's replay arrives in many frames: a thread on another machine
+ * replays 400-650 frames over the Pen relay in 0.4-0.9 s (docs/lanes/remote-open-latency.md). Showing each one made rows
+ * appear, re-measure and jump while the list kept re-pinning to its end (owner P0, 2026-12-04). Until thread_caught_up
+ * the timeline keeps the lines it had when the subscription began (lines kept from an earlier view, or none), then
+ * shows the caught-up lines in one paint, so the list opens once at its end and later lines append there.
+ */
+export function useSettledLines(view: ThreadView | undefined): SettledLines {
+  const [held, setHeld] = useState<{ threadId: string; subId: string | null; lines: readonly LogLine[] } | null>(null);
+  if (!view) return { lines: NO_LINES, replaying: false };
+  if (view.caughtUp) return { lines: view.lines, replaying: false };
+  if (held?.threadId === view.threadId && held.subId === view.subId) return { lines: held.lines, replaying: true };
+  setHeld({ threadId: view.threadId, subId: view.subId, lines: view.lines });
+  return { lines: view.lines, replaying: true };
+}
+
+/** Stands in for a timeline whose history is still on its way (nothing kept to show yet). */
+export function TimelineReplaySkeleton() {
+  return (
+    <div role="status" aria-label="Loading thread" data-timeline-replay-skeleton="" className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-4 px-4 pb-6">
+      <span className="sr-only">Loading thread…</span>
+      {[0, 1, 2].map((index) => (
+        <div key={index} aria-hidden="true" className={index % 2 === 0 ? "ml-auto w-2/5 space-y-2" : "w-4/5 space-y-2"}>
+          <span className="block h-3.5 w-full animate-pulse rounded bg-muted" />
+          <span className="block h-3.5 w-3/4 animate-pulse rounded bg-muted" />
+        </div>
+      ))}
+    </div>
+  );
+}

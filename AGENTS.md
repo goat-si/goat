@@ -104,13 +104,15 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
 ### 5. Lane end = worktree and target removed
 
 - When a lane's last merge is pushed (or the owner closes the lane), the lane runs
-  `scripts/sweep-lane.sh ~/Developer/goat2_<lane>` (dry run: shows what it would remove and why it
+  `scripts/sweep-lane.sh <its worktree>` (`~/Developer/goat2_<lane>`, or the GOAT-managed
+  `~/.goat2/worktrees/<project>/goat2_<lane>-<id>` when GOAT's `worktree.remove` refuses it because the repository
+  is not a registered project on that host) (dry run: shows what it would remove and why it
   would refuse), then the same with `--yes`. It refuses unless the worktree is clean, has no unpushed
   commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review` or `goat2_devbuild`. It removes the
-  worktree with `git worktree remove` (that takes the `target/` and `node_modules/` inside it along),
+  worktree with `git worktree remove` through its own repository (that takes the `target/` and `node_modules/` inside it along),
   deletes the lane's scratch folder, and tells kache the target is gone.
 - The owner runs `scripts/sweep-lane.sh --list` once a day on each machine: it lists every
-  `goat2_*` worktree with its target size, last commit age and whether its branch is merged.
+  `goat2_*` lane worktree (both places) with its target size, last commit age and whether its branch is merged.
 
 ### 6. Budget per machine
 

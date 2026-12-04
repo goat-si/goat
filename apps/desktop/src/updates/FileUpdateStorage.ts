@@ -143,6 +143,10 @@ export class FileUpdateStorage implements UpdateStoragePort {
     await this.installRecord.removeInstallRecord();
   }
 
+  async confirmWorkspaceMounted(): Promise<boolean> {
+    return this.installRecord.confirmWorkspaceMounted();
+  }
+
   async readSavedChannel(): Promise<DesktopUpdateChannel | null> {
     let text: string;
     try {

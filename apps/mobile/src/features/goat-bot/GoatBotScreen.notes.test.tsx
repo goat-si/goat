@@ -95,6 +95,11 @@ vi.mock("../../lib/composerAttachmentFiles", () => ({
   retainComposerAttachmentFile: () => () => {},
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+// The chat reads Reduce Motion for its jump to unread; these suites do not stand in AccessibilityInfo.
+vi.mock("../../lib/appState", () => ({
+  useAppActive: () => true,
+  useReduceMotionEnabled: () => false,
+}));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   StyleSheet: { hairlineWidth: 1 },

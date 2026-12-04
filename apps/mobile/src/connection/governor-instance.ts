@@ -6,6 +6,7 @@ import {
   type MobileSocketGovernor,
   type MobileSocketRole,
 } from "./mobile-socket-governor";
+import { MOBILE_ONE_HOP_DEMAND_ENABLED } from "./one-hop-demand";
 
 export function isMobileHybridSocketCapEnabled(
   env: Readonly<Record<string, string | undefined>> = typeof process !== "undefined"
@@ -22,10 +23,16 @@ export function isMobileHybridSocketCapEnabled(
  */
 export const MOBILE_HYBRID_SOCKET_CAP_ENABLED: boolean = isMobileHybridSocketCapEnabled();
 
+/**
+ * The registry's demand cap: on with the 1-hop policy (default) or the hybrid socket switch,
+ * so the registry dials only demanded environments (entry host + <= 1 on-demand peer).
+ * Off only when both are off, which restores the dial-every-saved-machine boot.
+ */
 export function resolveMobileMaxConcurrentConnections(
   capEnabled: boolean = MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  oneHopEnabled: boolean = MOBILE_ONE_HOP_DEMAND_ENABLED,
 ): number | undefined {
-  return capEnabled ? MAX_ACTIVE_MOBILE_SOCKETS : undefined;
+  return capEnabled || oneHopEnabled ? MAX_ACTIVE_MOBILE_SOCKETS : undefined;
 }
 
 export interface MobileGovernorCommandSink {

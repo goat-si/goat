@@ -15,7 +15,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
-import { Cause, DateTime, Effect, Exit, Queue, Stream } from "effect";
+import { DateTime, Effect, Exit, Queue, Stream } from "effect";
 import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
@@ -52,7 +52,7 @@ import {
   removeGoat2ThreadCard,
   removeGoat2ThreadMeta,
 } from "./threadRegistry.ts";
-import { Goat2SubscriptionError, Goat2WireClosedError, type makeGoat2Wire } from "./wire.ts";
+import { Goat2SubscriptionError, type makeGoat2Wire } from "./wire.ts";
 
 export const CARD_UPDATE_BATCH_MS = 250;
 
@@ -65,7 +65,6 @@ export interface Goat2ShellCursorEntry {
   realProjects: Map<string, OrchestrationProjectShell>;
   inbox: Array<DecisionItem>;
   lastSequence: number;
-  disconnectedUnexpectedly: boolean;
 }
 
 export interface Goat2ShellCursorStore {
@@ -345,8 +344,9 @@ const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
 /**
  * v1 subscribeShell over GOAT 2 cards.
  *
- * Supports cursor-resuming reconnects (both exact `afterSequence` resume and unexpected transport drop
- * resume), folder-before-thread ordering, and 250ms live card update coalescing (<= 4 UI updates/sec).
+ * Supports cursor-resuming reconnects (exact `afterSequence` resume, and a resume from the cards this
+ * process already holds for the environment, however the last socket closed), folder-before-thread ordering,
+ * and 250ms live card update coalescing (<= 4 UI updates/sec).
  */
 export function subscribeGoat2Shell(
   wire: Wire,
@@ -372,15 +372,12 @@ export function subscribeGoat2Shell(
           saved !== undefined &&
           saved.cursor !== null &&
           saved.lastSequence === input.afterSequence;
-        const transportReconnectResume =
-          input.afterSequence === undefined &&
-          saved !== undefined &&
-          saved.disconnectedUnexpectedly &&
-          saved.cursor !== null;
-        const resumingWire = exactResume || transportReconnectResume;
-        if (transportReconnectResume && saved !== undefined) {
-          saved.disconnectedUnexpectedly = false;
-        }
+        // Any other subscribe resumes from the cards this process already holds (PERF-P0-08): the phone's
+        // governor closes sockets cleanly (code 1000) and its shell state subscribes again without
+        // afterSequence, and the persisted baseline is only a copy of this entry that the phone drops
+        // past 512 KiB. The consumer still gets a full snapshot below; only the wire payload shrinks.
+        const memoryResume = !exactResume && saved !== undefined && saved.cursor !== null;
+        const resumingWire = exactResume || memoryResume;
         let candidateBaseline: Goat2ShellBaseline | undefined = options?.initialCards;
         if (!resumingWire && candidateBaseline === undefined && loadBaselineHook !== undefined) {
           candidateBaseline = yield* Effect.tryPromise({
@@ -526,14 +523,13 @@ export function subscribeGoat2Shell(
             }
           }
         };
-        const saveCursorStore = (disconnectedUnexpectedly = false) => {
+        const saveCursorStore = () => {
           cursorStore.set(envId, {
             cursor: lastCursor,
             cards: new Map(cards),
             realProjects: new Map(realProjects),
             inbox: [...inbox],
             lastSequence: sequence,
-            disconnectedUnexpectedly,
           });
           persistCursorIfChanged();
         };
@@ -587,10 +583,16 @@ export function subscribeGoat2Shell(
           out: Array<OrchestrationV2ShellStreamItem>,
           shouldEmit: boolean,
           computed?: OrchestrationV2ThreadShell | null,
+          localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
         ) => {
           const card = cards.get(key);
           const before = shells.get(key);
-          const shell = computed !== undefined ? computed : card ? projectCard(card, cards, inbox, envId, wire.hostNodeId) : null;
+          const shell =
+            computed !== undefined
+              ? computed
+              : card
+                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren)
+                : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
           if (!shouldEmit) return;
@@ -794,7 +796,10 @@ export function subscribeGoat2Shell(
               for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
               docks = nextDocks;
               if (live) {
-                for (const key of touched) if (cards.has(key)) reproject(key, out, true);
+                const localActiveChildren = indexActiveBackgroundChildren(cards.values());
+                for (const key of touched) {
+                  if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren);
+                }
                 emit(out);
                 saveCursorStore();
                 return;
@@ -948,11 +953,6 @@ export function subscribeGoat2Shell(
               if (closed) return;
               if (Exit.isFailure(exit)) {
                 cancelCardFlush();
-                const err = Cause.squash(exit.cause);
-                if (err instanceof Goat2WireClosedError && err.code !== 1000) {
-                  const existing = cursorStore.get(envId);
-                  if (existing !== undefined) existing.disconnectedUnexpectedly = true;
-                }
                 Queue.failCauseUnsafe(queue, exit.cause);
               } else {
                 flushPendingCards();

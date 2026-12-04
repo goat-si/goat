@@ -2210,14 +2210,17 @@ fn registry_schema_fields_match_structs() {
                 );
                 fields::<api::ThreadStartMcpInput>(&full);
             }
-            // botWorkKind is absent-only (S1b): add it so the round trip lists it.
+            // Absent-only fields (interactionMode; botWorkKind, S1b): add them so the round trip
+            // lists them.
             "thread.launch" => {
                 let mut full = e.clone();
+                full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
                 let mut full = e.clone();
+                full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("general");
                 fields::<api::TaskCreateArgs>(&full);
             }

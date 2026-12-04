@@ -240,3 +240,48 @@ describe("createDesktopUpdatesStore", () => {
     stop();
   });
 });
+
+describe("describeDesktopUpdateStatus after a failed install or download (P1-04.3 item 4, GOAT 1 #3993)", () => {
+  it("names a failed install, offers Retry install and the version's release page", () => {
+    const summary = describeDesktopUpdateStatus(
+      makeState({
+        status: "downloaded",
+        downloadedVersion: "1.3.0",
+        availableVersion: "1.3.0",
+        errorContext: "install",
+        canRetry: true,
+        message: "The installer was denied access.",
+      }),
+    );
+    expect(summary).toEqual({
+      description: "Could not install update v1.3.0. The installer was denied access.",
+      actionLabel: "Retry install",
+      actionKind: "install",
+      busy: false,
+      manualDownload: {
+        version: "1.3.0",
+        url: "https://github.com/goat-si/goat2-releases/releases/tag/goat2-v1.3.0",
+      },
+    });
+    setWebLocaleForTest("ko");
+    expect(
+      describeDesktopUpdateStatus(
+        makeState({ status: "downloaded", downloadedVersion: "1.3.0", errorContext: "install", canRetry: true, message: "x" }),
+      ).actionLabel,
+    ).toBe("다시 설치");
+  });
+
+  it("links the release page after a failed download it retries", () => {
+    expect(
+      describeDesktopUpdateStatus(
+        makeState({ status: "error", availableVersion: "1.3.0", errorContext: "download", canRetry: true, message: "Download stopped." }),
+      ).manualDownload?.url,
+    ).toBe("https://github.com/goat-si/goat2-releases/releases/tag/goat2-v1.3.0");
+  });
+
+  it("adds no release link to an ordinary downloaded update", () => {
+    expect(
+      describeDesktopUpdateStatus(makeState({ status: "downloaded", downloadedVersion: "1.3.0" })).manualDownload,
+    ).toBeUndefined();
+  });
+});
