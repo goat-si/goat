@@ -79,6 +79,8 @@ struct FakeFleet {
     fail: Mutex<Vec<String>>,
     hang: Mutex<Vec<String>>,
     started: tokio::sync::Notify,
+    /// Runtime probes run (each reads the release feeds).
+    probes: AtomicU64,
 }
 
 impl FakeFleet {
@@ -505,4 +507,51 @@ async fn a_hung_update_is_bounded_and_reported_failed() {
         "{state:?}"
     );
     assert!(state.next_attempt_at.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_up_to_date_machine_reads_the_feeds_again_only_hourly_or_when_a_switch_changes() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.174.0", "0.174.0")]);
+    let host = Arc::new(FakeHost::new(false));
+    let runner = runner(&fleet, &host, None);
+
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::UpToDate
+    );
+    let probes = fleet.probes.load(Ordering::SeqCst);
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::UpToDate
+    );
+    assert_eq!(
+        fleet.probes.load(Ordering::SeqCst),
+        probes,
+        "no feed read before the hour"
+    );
+
+    *host.switches.lock().unwrap() = Switches {
+        runtimes: false,
+        servers: true,
+    };
+    next_round(&host).await;
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::UpToDate
+    );
+    assert!(
+        fleet.probes.load(Ordering::SeqCst) > probes,
+        "a switch change reads again"
+    );
+
+    let probes = fleet.probes.load(Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    host.later(policy::CHECK_INTERVAL_MS);
+    runner.run_round().await;
+    assert!(fleet.probes.load(Ordering::SeqCst) > probes, "hourly read");
 }

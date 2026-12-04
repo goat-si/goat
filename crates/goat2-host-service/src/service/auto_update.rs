@@ -67,6 +67,20 @@ struct Record {
     /// What the last failed round said, shown while it backs off.
     #[serde(default)]
     last_failure: Option<String>,
+    /// When the release feeds were last read for this machine.
+    #[serde(default)]
+    last_check_ms: u64,
+    /// This Child's OpenCodex Home, as the last whole-fleet check found it.
+    #[serde(default)]
+    home: Option<HomeRef>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeRef {
+    target_id: String,
+    label: String,
+    found_ms: u64,
 }
 
 /// Runs automatic-update rounds for this machine.
@@ -199,21 +213,48 @@ impl AutoUpdateRunner {
     pub async fn run_round(&self) -> FleetAutoUpdateState {
         let now = self.host.now_ms();
         let own = self.host.switches();
+        if let Some(quiet) = self.quiet_until_next_check(own, now) {
+            return quiet;
+        }
         let mut check = self
             .updater
             .check(true, Some(vec!["local".to_owned()]))
             .await;
+        self.lock().last_check_ms = now;
         let role = local_role(&check);
         let mut follows_home = None;
         let mut home_view = None;
         let mut home_switches = None;
         if role == Some(Role::Child) {
-            // The whole fleet, so this Child sees its Home (and apply's own Home gate sees it too).
-            check = self.updater.check(true, None).await;
-            if let Some((target_id, label, view)) = find_home(&check) {
+            // Probing the whole fleet costs an SSH round trip per machine: a Child does it only when
+            // an update that must follow its Home is due, or hourly to find its Home again.
+            let gated = self
+                .local_candidates(&check)
+                .iter()
+                .any(|c| c.kind != ItemKind::ProviderCli);
+            let cached = self
+                .lock()
+                .home
+                .clone()
+                .filter(|h| now.saturating_sub(h.found_ms) < policy::CHECK_INTERVAL_MS);
+            let home = match cached {
+                Some(home) if !gated => Some((home.target_id, home.label, None)),
+                _ => {
+                    // The whole fleet, so this Child sees its Home (and apply's own Home gate too).
+                    check = self.updater.check(true, None).await;
+                    let found = find_home(&check);
+                    self.lock().home = found.as_ref().map(|(target_id, label, _)| HomeRef {
+                        target_id: target_id.clone(),
+                        label: label.clone(),
+                        found_ms: now,
+                    });
+                    found.map(|(id, label, view)| (id, label, Some(view)))
+                }
+            };
+            if let Some((target_id, label, view)) = home {
                 home_switches = self.host.home_switches(&target_id);
                 follows_home = home_switches.map(|_| label);
-                home_view = Some(view);
+                home_view = view;
             }
         }
         let switches = policy::effective_switches(own, role, home_switches);
@@ -401,6 +442,23 @@ impl AutoUpdateRunner {
             now,
             next,
         ))
+    }
+
+    /// GOAT 1 reads the release feed every 6 h (autoUpdate.ts:29): when the last round found
+    /// nothing to do (or its switches were off) and they have not changed, the next feed read
+    /// waits for [policy::CHECK_INTERVAL_MS]. Busy, failed and updating rounds keep the 10 min pace.
+    fn quiet_until_next_check(&self, own: Switches, now: u64) -> Option<FleetAutoUpdateState> {
+        let record = self.lock();
+        let last = record.last.clone()?;
+        let quiet = matches!(
+            last.outcome,
+            FleetAutoUpdateOutcome::UpToDate | FleetAutoUpdateOutcome::Off
+        ) && record.pending_server.is_none()
+            && last.follows_home.is_none()
+            && last.runtimes == own.runtimes
+            && last.servers == own.servers
+            && now.saturating_sub(record.last_check_ms) < policy::CHECK_INTERVAL_MS;
+        quiet.then_some(last)
     }
 
     /// Applies [policy::record_round] to the stored record; returns when the next attempt may run.
