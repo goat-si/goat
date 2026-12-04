@@ -1,10 +1,10 @@
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { V1Boundary } from "../../V1Boundary";
-import { openGoat2BrowserTab, removeGoat2BrowserTabs } from "../../previewStateStore";
+import { openGoat2BrowserTab, removeGoat2BrowserTabs, useGoat2BrowserTabsStore } from "../../previewStateStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { SpacesChip } from "./SpacesChip";
 import { ThreadHoverPreviewCard } from "./ThreadHoverPreviewCard";
@@ -14,6 +14,12 @@ const ref = rightPanelThreadRef("spaces-browser-regression");
 const refB = rightPanelThreadRef("spaces-browser-regression-b");
 const hosts: HTMLElement[] = [];
 const roots: ReturnType<typeof createRoot>[] = [];
+// The chip counts spaces across every thread, and both stores rehydrate from localStorage, which the browser project's
+// parallel test files share: tabs another file left there showed up here as "Spaces · 5". Start from empty stores.
+beforeEach(() => {
+  useGoat2BrowserTabsStore.setState({ byThreadKey: {} });
+  useRightPanelStore.setState({ byThreadKey: {} });
+});
 afterEach(() => {
   document.documentElement.classList.remove("dark");
   for (const root of roots.splice(0)) root.unmount();

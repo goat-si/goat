@@ -277,12 +277,12 @@ jobs:
           fi
 
           verified_ci_run_id=""
-          last_missing_jobs="Rust, Pen (Go), Web & Desktop, Mobile, Repo Hygiene"
+          last_missing_jobs="Rust, Pen (Go), Web & Desktop, Web browser, Mobile, Repo Hygiene"
           for run_id in "${green_run_ids[@]}"; do
             missing_jobs="$(
               gh api --paginate --slurp "repos/goat-si/goat/actions/runs/${run_id}/jobs?per_page=100" | jq -r '
                 ([.[].jobs[]] | map(select(.status == "completed" and .conclusion == "success") | .name)) as $passed
-                | ["Rust", "Pen (Go)", "Web & Desktop", "Mobile", "Repo Hygiene"]
+                | ["Rust", "Pen (Go)", "Web & Desktop", "Web browser", "Mobile", "Repo Hygiene"]
                 | map(select(. as $req | ($passed | index($req)) | not))
                 | join(", ")
               '

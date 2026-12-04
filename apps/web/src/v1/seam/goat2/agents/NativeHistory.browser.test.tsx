@@ -35,10 +35,12 @@ async function fixture() {
   const root = createRoot(host)
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
   await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
-  ;host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
+  // The details card opens inline beside a wide thread (37d850fe); toggling it then would close it.
+  const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
+  if (details() === null) host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
   const previous = await vi.waitFor(() => {
-    const button = [...document.querySelectorAll('button')].find(node => node.textContent?.includes('Previous agents'))
-    expect(button).toBeDefined()
+    const button = details()?.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')
+    expect(button).toBeTruthy()
     return button!
   })
   previous.click()
@@ -59,7 +61,7 @@ it('retries failed history and restores exact counts without loading transcript'
     f.answer(1, 101, 300, true)
     await vi.waitFor(() => expect(f.requests).toHaveLength(3))
     f.answer(2, 1, 100, false)
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 300'))
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 300"]')).not.toBeNull())
     expect(document.querySelector('[aria-label="Agents"]')?.textContent).not.toContain('shown of')
     expect(f.client.getSnapshot().state.threads['t-reviewer']).toBe(view)
     expect(f.requests).toHaveLength(3)
@@ -69,7 +71,7 @@ it('retries failed history and restores exact counts without loading transcript'
 it('recovers more than 256 native agents through the visible panel without loading old transcript', async () => {
   const f = await fixture()
   try {
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 256'))
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 256"]')).not.toBeNull())
     expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Native history is incomplete.')
     expect(f.requests[0]).toMatchObject({ before: 301, limit: 256 })
     expect(f.requests).toHaveLength(1)
@@ -79,10 +81,11 @@ it('recovers more than 256 native agents through the visible panel without loadi
     expect(f.requests[1]).toMatchObject({ before: 101, limit: 256 })
     expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Native history is incomplete.')
     f.answer(1, 1, 100, false)
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 300'))
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 300"]')).not.toBeNull())
     expect(document.querySelector('[aria-label="Agents"]')?.textContent).not.toContain('Native history is incomplete.')
     expect(f.client.getSnapshot().state.threads['t-reviewer']).toBe(view)
-    expect(document.querySelector('[aria-label="Agents"]')?.querySelector('input, select')).toBeNull()
+    // No bulk-selection controls (G25 item 3); the Filter agents search box (9babe5ae) is the one input.
+    expect(document.querySelector('[aria-label="Agents"]')?.querySelector('select, input:not([aria-label="Filter agents"])')).toBeNull()
     expect(f.requests).toHaveLength(2)
   } finally { f.cleanup() }
 })

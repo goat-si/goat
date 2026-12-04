@@ -17,6 +17,10 @@ import { clearLoadedNativeAppLogoCache } from "../../assets/NativeAppLogo.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { V1Boundary } from "../../V1Boundary";
 
+// ChatMarkdown draws a `.app` path as an app chip only on macOS (ChatMarkdown.tsx:657, as GOAT 1's). The chip is a Mac
+// chip, so the page says it is a Mac; on a Linux or Windows runner the path would stay a plain file link without the icon.
+Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();

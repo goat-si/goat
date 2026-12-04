@@ -19,6 +19,7 @@ export const REQUIRED_CI_JOBS = [
   "Rust",
   "Pen (Go)",
   "Web & Desktop",
+  "Web browser",
   "Mobile",
   "Repo Hygiene",
 ] as const;

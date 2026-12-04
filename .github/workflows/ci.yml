@@ -305,6 +305,71 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
+  # apps/web's tests in real headless Chromium (vitest projects "browser" and "browser-perf", Playwright provider). Web &
+  # Desktop runs only the node "unit" project, so 16 of 232 browser tests went red unseen (lane goat2_web_browser_tests_red,
+  # 2026-12-04). A job of its own beside Web & Desktop, so it adds no wall time there.
+  web-browser:
+    name: Web browser
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      # Reads packageManager ("pnpm@12.14.0") from root package.json.
+      - uses: pnpm/action-setup@v4
+
+      # Matches engines.node ("26.12.1") in root package.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+
+      - name: Install dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      # The tests run Chromium headless, so the headless shell is enough (about 125 MB, not the full browser). Its system
+      # libraries are already on both runners (ubuntu-latest ships Google Chrome; the lidge box has them), so no
+      # --with-deps: its apt step took over 5 minutes on a hosted runner. A lidge slot keeps the download in its slot
+      # HOME (~/.cache/ms-playwright) between jobs.
+      - name: Install Playwright Chromium
+        working-directory: apps/web
+        run: pnpm exec playwright install --only-shell chromium
+
+      - name: Test web in Chromium
+        run: pnpm --filter @goat2/web test:browser
+
+      # Frame-rate gates, alone: beside the browser project's parallel tabs a 100-row scroll fell below its fps floor.
+      - name: Test web frame-rate gates in Chromium
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/web test:browser-perf
+
+      - name: Upload failure screenshots
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-browser-failure-screenshots
+          path: apps/web/.vitest/attachments/
+          if-no-files-found: ignore
+          retention-days: 7
+
   mobile:
     name: Mobile
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}

@@ -18,20 +18,23 @@ const lines = [
 ]
 const hostContext = createHostFromLocation()
 
+// The details card opens inline beside a wide thread (37d850fe) and is a role=dialog popover only when narrow. With no
+// finished agents the Lineage section has no Previous agents row (30de067e, as GOAT 1 ThreadRelationshipsControl.tsx:221);
+// its header Agents action opens the panel.
 async function openAgentsFromDetails(host: HTMLElement) {
+  const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
   const toggle = await vi.waitFor(() => {
     const button = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')
     expect(button).not.toBeNull()
     return button!
   })
-  toggle.click()
-  const previous = await vi.waitFor(() => {
-    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
-    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
-    expect(button).toBeDefined()
+  if (details() === null) toggle.click()
+  const openAgents = await vi.waitFor(() => {
+    const button = details()?.querySelector<HTMLButtonElement>('[data-lineage-previous-open], [data-lineage-open-agents]')
+    expect(button).toBeTruthy()
     return button!
   })
-  previous.click()
+  openAgents.click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
 }
 

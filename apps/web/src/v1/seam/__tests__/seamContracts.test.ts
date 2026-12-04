@@ -38,11 +38,11 @@ describe("cross-language seam contracts", () => {
       worktreeRestore: "get(cleanupReadyAtom)",
     });
     const handlers: Record<string, [string, RegExp]> = {
-      projectCloneTracking: ["crates/goat2-host/src/ws/mod.rs", /ClientFrame::SubscribeProjectClones\s*\{[^}]*\}\s*=>/],
-      storageUsage: ["crates/goat2-host/src/ws/mod.rs", /ClientFrame::SubscribeHostStatus/],
-      modelCatalogRefresh: ["crates/goat2-host/src/ws/mod.rs", /ClientFrame::RefreshProviders/],
+      projectCloneTracking: ["crates/goat2-host-ws/src/ws/mod.rs", /ClientFrame::SubscribeProjectClones\s*\{[^}]*\}\s*=>/],
+      storageUsage: ["crates/goat2-host-ws/src/ws/mod.rs", /ClientFrame::SubscribeHostStatus/],
+      modelCatalogRefresh: ["crates/goat2-host-ws/src/ws/mod.rs", /ClientFrame::RefreshProviders/],
       worktreeRestore: ["crates/goat2-host/src/core/commands.rs", /Command::RestoreThreadWorkspace\s*\{/],
-      commandOutputStreaming: ["crates/goat2-host/src/ws/mod.rs", /ContentStreamKind::CommandOutput/],
+      commandOutputStreaming: ["crates/goat2-host-ws/src/ws/mod.rs", /ContentStreamKind::CommandOutput/],
     };
     for (const [flag, state] of Object.entries(flags)) {
       if (state === "false") continue;
@@ -61,10 +61,10 @@ describe("cross-language seam contracts", () => {
   });
 
   it("keeps shared runtime desktop-only frames outside the phone allowlist", () => {
-    const policy = source("crates/goat2-host/src/ws/phone.rs").split("// LocalUiOnly: explicit product & security boundaries")[1]?.split("=> PhoneFramePolicy::LocalUiOnly,")[0];
+    const policy = source("crates/goat2-host-ws/src/ws/phone.rs").split("// LocalUiOnly: explicit product & security boundaries")[1]?.split("=> PhoneFramePolicy::LocalUiOnly,")[0];
     expect(policy).toBeDefined();
     const variants = new Set([...policy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
-    const fullPolicy = source("crates/goat2-host/src/ws/phone.rs").split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
+    const fullPolicy = source("crates/goat2-host-ws/src/ws/phone.rs").split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
     expect(fullPolicy).toBeDefined();
     const classified = new Set([...fullPolicy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
     const dir = resolve(root, "packages/v1/client-runtime/src/goat2");
