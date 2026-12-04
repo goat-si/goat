@@ -2228,6 +2228,33 @@ impl Host {
             hold: hold_queue,
             reason,
             stopped_by,
+            cascade: false,
+            reply,
+        })
+        .await
+    }
+
+    /// Fenced cascading interrupt for `stop_agents` on a child thread: atomically checks `run_id`
+    /// inside the target actor before holding its queue (`hold_queue`) and stopping wait-mode
+    /// children with `hold_queue`. Keeps [`Self::interrupt_thread`] non-cascading.
+    pub(crate) async fn interrupt_thread_cascading(
+        &self,
+        args: crate::api::InterruptArgs,
+        hold_queue: bool,
+    ) -> Result<crate::api::InterruptOutcome, actor::Refusal> {
+        let crate::api::InterruptArgs {
+            thread_id,
+            run_id,
+            reason,
+            stopped_by,
+            ..
+        } = args;
+        commands::ask(self, &thread_id, |reply| actor::Msg::Interrupt {
+            run_id,
+            hold: hold_queue,
+            reason,
+            stopped_by,
+            cascade: true,
             reply,
         })
         .await
@@ -3423,6 +3450,19 @@ impl Host {
             .lock()
             .expect("wait_mode")
             .remove(parent_run);
+    }
+
+    pub(crate) fn forget_wait_mode_children(&self, parent_run: &RunId, children: &[ThreadId]) {
+        if children.is_empty() {
+            return;
+        }
+        let mut wait_mode = self.inner.wait_mode.lock().expect("wait_mode");
+        if let Some(list) = wait_mode.get_mut(parent_run) {
+            list.retain(|id| !children.contains(id));
+            if list.is_empty() {
+                wait_mode.remove(parent_run);
+            }
+        }
     }
 
     /// Whether a wait call is blocked on this child now (diagnostics and tests).
