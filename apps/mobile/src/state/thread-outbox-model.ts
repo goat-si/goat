@@ -30,7 +30,6 @@ import { withImplicitFastModeSelection } from "../lib/providerOptions";
 import type { ComposerDispatchMode } from "@goat/client-runtime/state/composer-dispatch";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { resolveProviderInteractionMode } from "./legacy-plan-mode";
 
 // Keep current writes until a compatible native baseline includes the v4 reader.
 const THREAD_OUTBOX_SCHEMA_VERSION = 3;
@@ -174,10 +173,12 @@ export function resolveQueuedThreadSettings(
   return {
     modelSelection,
     runtimeMode: message.runtimeMode ?? thread.runtimeMode,
-    interactionMode: resolveProviderInteractionMode(
-      provider,
-      message.interactionMode ?? thread.interactionMode,
-    ),
+    // Older existing-thread messages stored Default on every send. Only Plan carries an
+    // actionable queued intent; current composer mode changes are saved on the host directly.
+    interactionMode:
+      message.interactionMode === "plan" || (message.creation !== undefined && provider?.showInteractionModeToggle === true)
+        ? (message.interactionMode ?? thread.interactionMode)
+        : thread.interactionMode,
   };
 }
 

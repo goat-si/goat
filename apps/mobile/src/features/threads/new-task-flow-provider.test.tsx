@@ -4,6 +4,7 @@ import { EnvironmentRegistry } from "@goat/client-runtime/connection";
 import { createEnvironmentSubscriptionAtomFamily } from "@goat/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   type VcsListRefsResult,
@@ -37,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   flushWrite: vi.fn(),
   release: vi.fn(),
   clearDraft: vi.fn(),
+  serverConfig: vi.fn(),
 }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
@@ -49,7 +51,7 @@ vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
   useThreadShells: () => [],
   useQuietThreadShells: () => [],
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: mocks.serverConfig,
   useServerConfigs: () => new Map(),
 }));
 vi.mock("../../state/vcs", () => ({
@@ -71,9 +73,7 @@ vi.mock("../../state/olderSettledShelf", () => ({ useOlderSettledCount: () => 0 
 vi.mock("../../state/project-grouping", () => ({
   useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
 }));
-vi.mock("./use-legacy-plan-mode-enabled", () => ({
-  useLegacyPlanModeState: () => ({ enabled: false, loaded: true }),
-}));
+
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
@@ -150,6 +150,7 @@ function setup() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.clearAllMocks();
+  mocks.serverConfig.mockReturnValue(null);
   const registry = AtomRegistry.make();
   mocks.registry.mockReturnValue(registry);
   const projects = [project("one", "a"), project("one", "b"), project("two", "b")];
@@ -420,6 +421,30 @@ const queuedTask = {
   interactionMode: "default",
   creation: { projectId: "a", workspaceMode: "local", branch: null, worktreePath: null },
 };
+
+it.each([false, undefined])("preserves a pending Plan task when editing with support %s", async (support) => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({ providers: [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, auth: { status: "authenticated" }, models: [], showInteractionModeToggle: support }], settings: DEFAULT_SERVER_SETTINGS });
+  mocks.flushWrite.mockResolvedValue(true);
+  mocks.queued.mockReturnValue([{ ...queuedTask, interactionMode: "plan" }]);
+  await screen.render(true);
+  await act(async () => { expect(screen.current.beginEditingPendingTask("message-1")).toBe(true); });
+  act(() => screen.current.setPrompt("Updated Plan"));
+  await act(async () => screen.current.cancelEditingPendingTask());
+  expect(mocks.flushWrite).toHaveBeenCalledWith(expect.objectContaining({ message: expect.objectContaining({ text: "Updated Plan", interactionMode: "plan" }) }));
+});
+
+it("saves an explicit Build choice when editing a pending Plan task", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({ providers: [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, auth: { status: "authenticated" }, models: [], showInteractionModeToggle: true }], settings: DEFAULT_SERVER_SETTINGS });
+  mocks.flushWrite.mockResolvedValue(true);
+  mocks.queued.mockReturnValue([{ ...queuedTask, interactionMode: "plan" }]);
+  await screen.render(true);
+  await act(async () => { expect(screen.current.beginEditingPendingTask("message-1")).toBe(true); });
+  act(() => screen.current.setInteractionMode("default"));
+  await act(async () => screen.current.cancelEditingPendingTask());
+  expect(mocks.flushWrite).toHaveBeenCalledWith(expect.objectContaining({ message: expect.objectContaining({ interactionMode: "default" }) }));
+});
 
 async function editQueuedTaskThenClose(screen: ReturnType<typeof setup>, text: string) {
   mocks.flushWrite.mockResolvedValue(true);

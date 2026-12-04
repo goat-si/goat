@@ -78,7 +78,7 @@ import { environmentThreadShells, threadEnvironment, threadFamilies } from "./th
 import { composerDraftsAtom } from "./use-composer-drafts";
 import { editingQueuedMessageIdsAtom, retryingQueuedMessageIdsAtom } from "./use-thread-outbox";
 import { clearAllUncertainQueuedMessages, pruneUncertainQueuedMessages, uncertainQueuedMessageIdsAtom } from "./threadOutboxUncertain";
-import { queuedMessageWaitReasonsAtom, setQueuedMessageWaitReason, settingsRefusalReason } from "./threadOutboxWaitReasons";
+import { interactionModeRefusalReason, queuedMessageWaitReasonsAtom, setQueuedMessageWaitReason, settingsRefusalReason } from "./threadOutboxWaitReasons";
 
 // Five failed uploads bound repeated network transfers while allowing brief disconnects to recover.
 const MAX_QUEUED_UPLOAD_ATTEMPTS = 5;
@@ -229,6 +229,14 @@ export function createThreadOutboxDelivery(): {
     return true;
   };
 
+  const holdUnavailablePlan = (message: QueuedThreadMessage, instanceId: string): boolean => {
+    if (message.interactionMode !== "plan") return false;
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(message.environmentId));
+    if (config?.providers.find((provider) => provider.instanceId === instanceId)?.showInteractionModeToggle === true) return false;
+    setQueuedMessageWaitReason(message.messageId, { type: "plan-unavailable", environmentId: message.environmentId });
+    return true;
+  };
+
   const sendQueuedMessage = async (
     queuedMessage: QueuedThreadMessage,
     thread: EnvironmentThreadShell,
@@ -241,6 +249,7 @@ export function createThreadOutboxDelivery(): {
     );
     if (!serverConfig) return false;
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
@@ -268,7 +277,12 @@ export function createThreadOutboxDelivery(): {
       }
     }
 
-    if (settings.interactionMode !== thread.interactionMode) {
+    if (
+      queuedMessage.interactionMode !== undefined &&
+      serverConfig.providers.find((provider) => provider.instanceId === settings.modelSelection.instanceId)
+        ?.showInteractionModeToggle === true &&
+      settings.interactionMode !== thread.interactionMode
+    ) {
       if (!hasAccess()) return true;
       const interactionResult = await runDeliveryCommand(threadEnvironment.setInteractionMode, {
         environmentId: queuedMessage.environmentId,
@@ -283,7 +297,11 @@ export function createThreadOutboxDelivery(): {
         reportCommandFailure(queuedMessage, interactionResult, "settings-sync");
         setQueuedMessageWaitReason(
           queuedMessage.messageId,
-          settingsRefusalReason(interactionResult),
+          interactionModeRefusalReason(
+            interactionResult,
+            queuedMessage.environmentId,
+            settings.interactionMode,
+          ),
         );
         return false;
       }
@@ -335,6 +353,7 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return false;
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
@@ -391,6 +410,7 @@ export function createThreadOutboxDelivery(): {
       if (!isQueuedMessagePayloadCurrent(persistedMessage, deliveryRevision)) return true;
     }
     if (!hasAccess()) return true;
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
@@ -472,6 +492,7 @@ export function createThreadOutboxDelivery(): {
       },
       serverConfig.providers,
     );
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, creation.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
@@ -525,6 +546,7 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return false;
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, creation.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
@@ -569,6 +591,7 @@ export function createThreadOutboxDelivery(): {
         startFromOrigin: false,
       };
     }
+    if (holdUnavailablePlan(queuedMessage, settings.modelSelection.instanceId)) return false;
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {

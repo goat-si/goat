@@ -138,7 +138,7 @@ export function buildComposerSlashCommandItems(input: {
 }): ComposerCommandItem[] {
   const query = input.query.replace(/^\/+/, "").toLowerCase();
   const allowInteractionMode =
-    input.allowInteractionMode && input.selectedProviderStatus?.showInteractionModeToggle !== false;
+    input.allowInteractionMode && input.selectedProviderStatus?.showInteractionModeToggle === true;
   const builtInCandidates: Array<{
     readonly item: ComposerCommandItem;
     readonly name: string;
@@ -1024,7 +1024,7 @@ export function useComposerCommandMenu({
       item,
       allowInteractionMode:
         onUpdateInteractionMode !== undefined &&
-        selectedProviderStatus?.showInteractionModeToggle !== false,
+        selectedProviderStatus?.showInteractionModeToggle === true,
     });
     setSelection({ start: result.cursor, end: result.cursor });
     onChangeDraftMessage(result.text);

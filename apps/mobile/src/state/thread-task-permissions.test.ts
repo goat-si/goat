@@ -361,6 +361,7 @@ describe("mobile task permissions", () => {
   });
 
   it("keeps a connected read-only task's draft instead of queueing it with another environment's grant", async () => {
+    state.serverConfig = { ...state.serverConfig, providers: [{ instanceId: "codex", showInteractionModeToggle: true }] } as unknown as ServerConfig;
     const composer = useThreadComposerState();
     expect(await composer.onSendMessage()).toBeNull();
     expect(state.enqueue).not.toHaveBeenCalled();
@@ -368,7 +369,12 @@ describe("mobile task permissions", () => {
     composer.onChangeDraftMessage("Edited locally");
     composer.onUpdateInteractionMode("plan");
     expect(state.draft.text).toBe("Edited locally");
+    // The host owns an existing thread's mode: a read-only connection cannot change it, so no
+    // Plan choice is kept as a pending draft setting.
     expect(state.updateSettings).toHaveBeenCalledWith("secondary:thread", {
+      interactionMode: undefined,
+    });
+    expect(state.updateSettings).not.toHaveBeenCalledWith("secondary:thread", {
       interactionMode: "plan",
     });
   });

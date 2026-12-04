@@ -7,6 +7,7 @@ import { Button } from "../../components/ui/Button";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useQueuedMessageConflict } from "../../state/threadOutboxConflicts";
 import { useQueuedMessageWaitReason } from "../../state/threadOutboxWaitReasons";
+import { useWorkspaceEnvironments } from "../../state/workspace";
 import {
   retryQueuedMessage,
   UPLOAD_RETRY_EXHAUSTED_REASON,
@@ -58,6 +59,7 @@ export function PendingMessageWaitReason(props: { readonly messageId: MessageId 
   const uncertain = useQueuedMessageDeliveryUncertain(props.messageId);
   const checking = useQueuedMessageDeliveryChecking(props.messageId);
   const reason = useQueuedMessageWaitReason(props.messageId);
+  const environments = useWorkspaceEnvironments();
 
   if (conflictMessage !== null) {
     return <ThreadOutboxConflictBanner message={conflictMessage} />;
@@ -125,7 +127,14 @@ export function PendingMessageWaitReason(props: { readonly messageId: MessageId 
   if (reason === undefined) return null;
   return (
     <View className="mt-1 items-end">
-      <Text className="pr-0.5 text-right text-xs text-foreground-secondary">{reason}</Text>
+      <Text className="pr-0.5 text-right text-xs text-foreground-secondary">
+        {typeof reason === "string"
+          ? reason
+          : gt("Plan mode isn't available for this engine on {Machine}. Switch to Build, then send again.", {
+              Machine: environments.find((environment) => environment.environmentId === reason.environmentId)
+                ?.environmentLabel ?? reason.environmentId,
+            })}
+      </Text>
       {reason === UPLOAD_RETRY_EXHAUSTED_REASON ? (
         <Button tone="text" label={gt("Retry")} onPress={() => retryQueuedMessage(props.messageId)} />
       ) : null}

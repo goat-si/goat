@@ -215,10 +215,11 @@ describe("mobile slash commands", () => {
       selectedProviderStatus: {
         driver: ProviderDriverKind.make("codex"),
         slashCommands: [],
+        showInteractionModeToggle: true,
       },
     });
     const item = items[0];
-    if (!item) throw new Error("Expected the T3 plan command");
+    if (!item) throw new Error("Expected the GOAT plan command");
     expect(
       resolveComposerCommandSelection({
         draftMessage: "/plan",

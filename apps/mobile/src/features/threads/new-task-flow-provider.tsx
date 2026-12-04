@@ -87,10 +87,8 @@ import { type VcsRef } from "@goat/client-runtime/state/vcs";
 import { buildHomeProjectScopes, sortHomeProjectScopes } from "../home/homeThreadList";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
-  resolvePendingTaskInteractionMode,
   resolveProviderInteractionMode,
 } from "../../state/legacy-plan-mode";
-import { useLegacyPlanModeState } from "./use-legacy-plan-mode-enabled";
 import {
   resolveNewTaskBranchWorktreePath,
   resolveNewTaskDraftWorkspace,
@@ -125,8 +123,6 @@ export function NewTaskFlowProvider(
   const threads = useQuietThreadShells(isActive);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
-  const { enabled: legacyPlanModeEnabled, loaded: planModePreferenceLoaded } =
-    useLegacyPlanModeState();
 
   const projectScopes = isActive
     ? sortHomeProjectScopes({
@@ -398,8 +394,10 @@ export function NewTaskFlowProvider(
       (provider) => provider.instanceId === selectedModel?.instanceId,
     ) ?? null;
   const planModeEnabled =
-    legacyPlanModeEnabled && selectedProviderStatus?.showInteractionModeToggle !== false;
-  const interactionMode = planModeEnabled
+    selectedProviderStatus?.showInteractionModeToggle === true;
+  const interactionMode = editingPendingTask
+    ? (selectedProjectDraft.interactionMode ?? editingPendingTask.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+    : planModeEnabled
     ? (selectedProjectDraft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
     : DEFAULT_PROVIDER_INTERACTION_MODE;
   const setSelectedModelKey = (
@@ -416,14 +414,8 @@ export function NewTaskFlowProvider(
     const selection = withRememberedModelOptions(
       options ? { ...option.selection, options } : option.selection,
     );
-    const provider = selectedEnvironmentServerConfig?.providers.find(
-      (candidate) => candidate.instanceId === selection.instanceId,
-    );
     updateComposerDraftSettings(selectedProjectDraftKey, {
       modelSelection: selection,
-      ...(provider?.showInteractionModeToggle === false
-        ? { interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE }
-        : {}),
     });
     setStickyComposerModelSelection(selection);
   };
@@ -715,15 +707,14 @@ export function NewTaskFlowProvider(
       context: draft.context,
       modelSelection: draftModelSelection,
       runtimeMode: draft.runtimeMode ?? defaultRuntimeMode,
-      interactionMode: resolvePendingTaskInteractionMode({
-        preferenceLoaded: planModePreferenceLoaded,
-        planModeEnabled: legacyPlanModeEnabled,
-        draftInteractionMode: draft.interactionMode,
-        queuedInteractionMode: editingPendingTask?.interactionMode,
-        provider: selectedEnvironmentServerConfig?.providers.find(
-          (candidate) => candidate.instanceId === draftModelSelection.instanceId,
-        ),
-      }),
+      interactionMode: editingPendingTask
+        ? (draft.interactionMode ?? editingPendingTask.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+        : resolveProviderInteractionMode(
+            selectedEnvironmentServerConfig?.providers.find(
+              (candidate) => candidate.instanceId === draftModelSelection.instanceId,
+            ),
+            draft.interactionMode,
+          ),
       creation: {
         projectId: selectedProject.id,
         ...(projectTitle !== undefined ? { projectTitle } : {}),

@@ -430,7 +430,7 @@ export function subscribeGoat2Shell(
             recordGoat2ThreadCard(wire, savedCard);
             if (!savedCard.machine) recordGoat2ThreadCardMeta(wire, {
               threadId: savedCard.id, appliedSeq: savedCard.appliedSeq, cwd: savedCard.engine.cwd,
-              projectId: savedCard.projectId, followUpMode: savedCard.followUpMode,
+              projectId: savedCard.projectId, providerInstanceId: savedCard.engine.providerInstanceId, followUpMode: savedCard.followUpMode,
             });
             rememberRemoteMachine(wire, savedCard.machine);
           }
@@ -449,6 +449,7 @@ export function subscribeGoat2Shell(
                 appliedSeq: restoredCard.appliedSeq,
                 cwd: restoredCard.engine.cwd,
                 projectId: restoredCard.projectId,
+                providerInstanceId: restoredCard.engine.providerInstanceId,
                 followUpMode: restoredCard.followUpMode,
                 ...(restoredCard.openAsks !== undefined ? { openAsks: restoredCard.openAsks } : {}),
               });
@@ -886,6 +887,7 @@ export function subscribeGoat2Shell(
                     appliedSeq: f.card.appliedSeq,
                     cwd: f.card.engine.cwd,
                     projectId: f.card.projectId,
+                    providerInstanceId: f.card.engine.providerInstanceId,
                     followUpMode: f.card.followUpMode,
                     ...(f.card.openAsks !== undefined ? { openAsks: f.card.openAsks } : {}),
                   });

@@ -11,7 +11,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { composerAttachmentUploadKey as uploadKey } from "../lib/composerAttachmentUploadQueue";
-import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
+import { decodeQueuedThreadMessage, threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
   cleanups: [] as Array<() => void>,
@@ -240,6 +240,7 @@ function startDelivery(): void {
 }
 
 beforeEach(() => {
+  state.config.providers = [{ instanceId: "codex", driver: "codex", models: [] }];
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
@@ -462,6 +463,7 @@ describe("queued task operation access", () => {
 
   it("stops the remaining settings and turn commands when an earlier update loses access", async () => {
     setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
     const queued = message({
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "different-model" },
       runtimeMode: "approval-required",
@@ -638,6 +640,82 @@ describe("compaction before a queued send", () => {
 });
 
 describe("a mode change the server refuses while a turn runs", () => {
+  it.each([false, undefined])("holds a queued Plan message when support is %s", async (support) => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: support } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([queued]);
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+  });
+
+  it("holds Plan if support disappears during attachment preparation", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    state.prepare.mockImplementationOnce(async ({ attachments }) => {
+      state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: false } as typeof state.config.providers[0];
+      return { status: "ready", attachments: [], draftAttachments: attachments, pendingAttachmentIds: [] };
+    });
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([queued]);
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+  });
+
+  it("sends the preserved Plan intent once support returns", async () => {
+    setOperateGrant("secondary", true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.cleanups.push(() => vi.useRealTimers());
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(remaining()).toEqual([queued]);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    await vi.advanceTimersByTimeAsync(threadOutboxRetryDelayMs(1));
+    expect(state.interaction).toHaveBeenCalledOnce();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input.interactionMode).toBe("plan");
+    expect(remaining()).toEqual([]);
+  });
+  it("marks unsupported interaction mode refusals for a helpful message", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error('Command "thread.interaction-mode.set" is not supported by this host'))));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("marks host permission_denied/not_allowed mode refusals for a helpful message", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const refusal = Object.assign(new Error("this engine does not support Plan mode"), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("keeps the host's own reason for an unrelated not_allowed refusal, such as an archived bot", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const archived = "this bot is archived; restore it before changing its settings";
+    const refusal = Object.assign(new Error(archived), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toBe(archived);
+    expect(remaining()).toEqual([queued]);
+  });
   it("regression goat#3558: the row shows the server's reason while refused and loses it when the message goes out", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     using _realTimers = { [Symbol.dispose]: () => vi.useRealTimers() };
@@ -687,6 +765,24 @@ describe("queued task whose launch reply is lost", () => {
         ...creation,
       },
     });
+
+  it.each([false, undefined])("holds an edited Plan task with support %s and launches it when support returns", async (support) => {
+    setOperateGrant("secondary", true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.cleanups.push(() => vi.useRealTimers());
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: support } as typeof state.config.providers[0];
+    const queued = { ...queuedTask(), text: "Edited Plan", interactionMode: "plan" as const };
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([queued]);
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    await vi.advanceTimersByTimeAsync(threadOutboxRetryDelayMs(1));
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input.interactionMode).toBe("plan");
+    expect(remaining()).toEqual([]);
+  });
 
   /** The server creates the thread, but the launch reply is lost; the thread then shows up. */
   async function loseLaunchReply(queued: QueuedThreadMessage, edit?: string): Promise<void> {
@@ -997,4 +1093,25 @@ it("reconnect resets the upload attempt limit", async () => {
   await vi.advanceTimersByTimeAsync(120_000);
   expect(state.prepare).toHaveBeenCalledTimes(10);
   expect(remaining()).toEqual([queued]);
+});
+
+
+it("does not force Build on a Plan thread when the provider omits the mode toggle", async () => {
+  setOperateGrant("secondary", true);
+  appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+  await state.manager.enqueue(decodeQueuedThreadMessage({ schemaVersion: 2, ...message({ interactionMode: "default" }) }));
+  await runDrain();
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.interaction).not.toHaveBeenCalled();
+});
+
+it("does not switch a host Plan thread to Default for a legacy queued Default entry", async () => {
+  setOperateGrant("secondary", true);
+  state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+  appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+  await state.manager.enqueue(decodeQueuedThreadMessage({ schemaVersion: 2, ...message({ interactionMode: "default" }) }));
+  await runDrain();
+  expect(state.interaction).not.toHaveBeenCalled();
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.start.mock.calls[0]?.[0].input.interactionMode).toBe("plan");
 });
