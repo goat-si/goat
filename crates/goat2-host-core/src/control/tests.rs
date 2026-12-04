@@ -2550,6 +2550,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 client_request_id: Some("rem-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2677,6 +2678,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("idem-key-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2732,6 +2734,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("idem-key-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2809,6 +2812,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     client_request_id: key,
                     caller_thread_title: None,
                     launched_by: None,
+                    bot_work_kind: None,
                 },
             },
         )
@@ -2850,6 +2854,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 report_delivery: None,
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,
+                bot_work_kind: None,
             },
         )
         .await;

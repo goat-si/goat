@@ -88,6 +88,7 @@ pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
         timeout_ms: None,
         client_request_id: None,
         machine: None,
+        bot_work_kind: None,
     }
 }
 
@@ -212,6 +213,10 @@ pub struct ThreadLaunchArgs {
     pub report_delivery: Option<ReportDeliveryMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// What this work is for (S1b): `coding` or `general`. Only a bot's thread may set it; the
+    /// host records it as the new thread's `ThreadCard.botWorkKind`.
+    #[serde(default)]
+    pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
 }
 
 /// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.
@@ -245,6 +250,10 @@ pub struct TaskCreateArgs {
     pub client_request_id: Option<String>,
     #[serde(default)]
     pub machine: Option<goat2_contracts::MachineRef>,
+    /// What this work is for (S1b): `coding` or `general`. Only a bot's thread may set it; the
+    /// host records it as the new thread's `ThreadCard.botWorkKind`.
+    #[serde(default)]
+    pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
 }
 
 /// Status kind for `origin.report` (v1 `RemoteReportKind`).

@@ -9438,6 +9438,7 @@ mod fork_guard_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Followup,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -9657,6 +9658,7 @@ mod fork_guard_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -9785,6 +9787,7 @@ mod external_mcp_session_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Followup,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -10490,6 +10493,7 @@ mod switch_blocker_tests {
                     cwd: wt.display().to_string(),
                 },
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

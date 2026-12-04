@@ -2203,6 +2203,7 @@ fn registry_schema_fields_match_structs() {
                 args.insert("role".into(), json!("review"));
                 args.insert("continueFrom".into(), json!("thr_prev"));
                 args.insert("isolation".into(), json!("worktree"));
+                args.insert("botWorkKind".into(), json!("coding"));
                 args.insert(
                     "machine".into(),
                     json!({"nodeId": "peer-a", "name": "Peer A"}),

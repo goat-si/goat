@@ -5272,6 +5272,7 @@ mod tests {
                 cwd: "/tmp".into(),
             },
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         }
     }
     async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {

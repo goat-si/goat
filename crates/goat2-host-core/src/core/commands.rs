@@ -1000,10 +1000,40 @@ pub(crate) struct NewThread {
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
     pub launched_by: Option<goat2_contracts::LaunchLineage>,
+    /// Recorded as `thread.created` `botWorkKind` (see [bot_work_kind_for]).
+    pub bot_work_kind: Option<goat2_contracts::BotWorkKind>,
     pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
     /// The project the thread belongs to (C5-22 `start_thread` projectId).
     pub project_id: Option<goat2_contracts::ProjectId>,
+}
+
+/// Refusal text for a `botWorkKind` argument from a caller that is not a bot's thread.
+pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
+    "botWorkKind is only for work a bot's thread starts; leave it out";
+
+/// The `botWorkKind` a thread started by `caller_card` records (S1b, owner decision D5). A
+/// caller is a bot's thread when its card has `botId` (the bot's own conversation, its channel
+/// conversations and its workers). For a bot, its explicit kind wins; without one the host
+/// records GOAT 1's rule (goat `apps/server/src/mcp/ThreadLaunchMcpService.ts:400-412`,
+/// `toolkits/ssh/handlers.ts:433-441` @916b5ccc1b2): `coding` when the thread gets its own
+/// worktree (`worktree`, false for Scratch), else `general`. Another caller records nothing,
+/// and naming a kind is refused with [BOT_WORK_KIND_NOT_A_BOT]. Never read from the title or
+/// the provider.
+pub(crate) fn bot_work_kind_for(
+    caller_card: Option<&ThreadCard>,
+    requested: Option<goat2_contracts::BotWorkKindKnown>,
+    worktree: bool,
+) -> Result<Option<goat2_contracts::BotWorkKind>, &'static str> {
+    use goat2_contracts::BotWorkKind;
+    let bot = caller_card.is_some_and(|card| card.bot_id.is_some());
+    match (bot, requested) {
+        (false, Some(_)) => Err(BOT_WORK_KIND_NOT_A_BOT),
+        (false, None) => Ok(None),
+        (true, Some(kind)) => Ok(Some(kind.into())),
+        (true, None) if worktree => Ok(Some(BotWorkKind::Coding)),
+        (true, None) => Ok(Some(BotWorkKind::General)),
+    }
 }
 
 /// Create a thread; `id` = a derived id (idempotency key) or a new random one.
@@ -1050,6 +1080,7 @@ pub(crate) fn create_thread_with_workspace(
             bot_id: t.bot_id,
             parent: t.parent,
             launched_by: t.launched_by,
+            bot_work_kind: t.bot_work_kind,
             side_chat_of: t.side_chat_of,
             forked_from: None,
             engine_ref: None,
@@ -4673,6 +4704,7 @@ async fn execute_1(
                 side_chat_of,
                 engine,
                 project_id: project.as_ref().map(|(_, p)| p.id.clone()),
+                bot_work_kind: None,
             };
             // In a project, created while the project is live, so it cannot interleave with that
             // project's delete (projects/service.rs while_live). Stage the workspace strategy on
@@ -9560,6 +9592,7 @@ mod dedupe_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Followup,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -10236,6 +10269,7 @@ mod dedupe_tests {
             request_hash: None,
             engine: example.engine.clone(),
             follow_up_mode: FollowUpMode::Followup,
+            bot_work_kind: None,
         };
         if case.starts_with("fence-") && case != "fence-self" {
             store.create(&caller_id, created(None)).unwrap();

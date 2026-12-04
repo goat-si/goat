@@ -78,6 +78,7 @@ async fn setup_harness(with_git: bool, auto_finish: bool) -> Harness {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -468,6 +469,7 @@ async fn revert_checkpoint_refuses_when_another_busy_thread_shares_folder() {
                 request_hash: None,
                 engine: source_card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .expect("create other thread");

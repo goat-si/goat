@@ -1114,6 +1114,7 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
                 request_hash: None,
                 engine: card_example.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+                bot_work_kind: None,
             },
         )
         .unwrap();

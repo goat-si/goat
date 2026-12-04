@@ -54,6 +54,7 @@ use crate::ws::peer::{
     MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
     Peer, PeerAccess, PeerCapability, PeerIo,
 };
+use goat2_contracts::BotWorkKindKnown;
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
 // a key; they live in goat2-host-ports (PART_HOT Wave 2 W2-ports) and this path keeps resolving them.
@@ -777,6 +778,8 @@ pub(crate) struct PeerRpcClient {
     peer_machine: MachineRef,
     peer_name: String,
     supports_lineage: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
+    supports_bot_work_kind: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
     supports_ui_start: bool,
@@ -957,6 +960,11 @@ async fn open_and_handshake_peer_rpc(
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,
+        supports_bot_work_kind: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
         supports_send_mode: hello
             .hello
             .capabilities
@@ -1731,6 +1739,24 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         args.report_delivery.unwrap_or_default()
     };
 
+    // S1b: what a bot launched this for (an outside client is never a bot's thread). A worktree
+    // in Scratch runs in its root, so it is not coding by GOAT 1's rule.
+    let launches_worktree = args.scratch != Some(true)
+        && matches!(
+            args.workspace_strategy,
+            Some(WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. })
+        );
+    let bot_work_kind = match crate::core::commands::bot_work_kind_for(
+        caller_card.as_ref(),
+        args.bot_work_kind,
+        launches_worktree,
+    ) {
+        Ok(kind) => kind,
+        Err(message) => {
+            return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false);
+        }
+    };
+
     if let Some(peer_host) = remote_host {
         let forwarded_runtime_mode = if caller_is_plan {
             Some(effective_runtime_mode.clone())
@@ -1755,6 +1781,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             notify_on_completion,
             report_delivery,
             args.client_request_id,
+            bot_work_kind,
         )
         .await;
     }
@@ -1880,6 +1907,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 runtime_mode,
                 cwd,
             },
+            bot_work_kind,
         },
         args.workspace_strategy
             .map(|s| (workspace_root.as_path(), s)),
@@ -2156,6 +2184,21 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 return crate::core::interaction_mode_escalation_denied_error("Remote task");
             }
         }
+        let bot_work_kind = match crate::core::commands::bot_work_kind_for(
+            Some(&caller_card),
+            args.bot_work_kind,
+            args.isolation == Some(ThreadStartMcpIsolation::Worktree),
+        ) {
+            Ok(kind) => kind,
+            Err(message) => {
+                return SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    message,
+                    false,
+                );
+            }
+        };
         let workspace_strategy = match args.isolation {
             Some(ThreadStartMcpIsolation::Worktree) => Some(WorkspaceStrategy::Worktree {
                 base_ref: GitRefName::parse("HEAD").expect("HEAD is a valid git ref"),
@@ -2195,6 +2238,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             true,
             ReportDeliveryMode::Wake,
             args.client_request_id,
+            bot_work_kind,
         )
         .await;
     }
@@ -2220,6 +2264,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         timeout_ms: args.timeout_ms,
         client_request_id: args.client_request_id,
         machine: args.machine,
+        bot_work_kind: args.bot_work_kind,
     };
     let result = crate::api::McpHost::thread_start(host, caller, input).await;
     let mut result = local_task_result(result, role);
@@ -2405,6 +2450,7 @@ async fn launch_on_remote_peer(
     notify_on_completion: bool,
     report_delivery: ReportDeliveryMode,
     client_request_id: Option<String>,
+    bot_work_kind: Option<goat2_contracts::BotWorkKind>,
 ) -> SurfaceResult {
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -2521,6 +2567,21 @@ async fn launch_on_remote_peer(
     } else {
         (None, None)
     };
+    // S1b: only a peer that advertises remote_dispatch.bot_work_kind/1 reads `botWorkKind` (older
+    // peers refuse unknown fields). An older peer's card stays unclassified, which clients never
+    // count as coding.
+    let outbound_bot_work_kind = bot_work_kind.and_then(Option::<BotWorkKindKnown>::from);
+    let outbound_bot_work_kind = if client.supports_bot_work_kind {
+        outbound_bot_work_kind
+    } else {
+        if outbound_bot_work_kind.is_some() {
+            tracing::info!(
+                peer = %peer_name,
+                "peer does not advertise remote_dispatch.bot_work_kind/1; its card stays unclassified"
+            );
+        }
+        None
+    };
     let target_title = title.clone();
     let fallback_model_selection = caller_card
         .map(|card| card.engine.model_selection.clone())
@@ -2544,6 +2605,7 @@ async fn launch_on_remote_peer(
         client_request_id,
         caller_thread_title,
         launched_by: outbound_launched_by,
+        bot_work_kind: outbound_bot_work_kind,
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
@@ -4150,6 +4212,7 @@ pub async fn handle_peer_rpc_with_access(
             client_request_id,
             caller_thread_title,
             launched_by,
+            bot_work_kind,
         } => {
             handle_remote_launch(
                 host,
@@ -4172,6 +4235,7 @@ pub async fn handle_peer_rpc_with_access(
                 client_request_id,
                 caller_thread_title,
                 launched_by,
+                bot_work_kind,
             )
             .await
         }
@@ -5078,6 +5142,7 @@ async fn handle_remote_launch(
     client_request_id: Option<String>,
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
+    incoming_bot_work_kind: Option<BotWorkKindKnown>,
 ) -> SurfaceResult {
     let title = title.trim().to_owned();
     if title.is_empty() || title.chars().count() > 200 {
@@ -5297,6 +5362,7 @@ async fn handle_remote_launch(
                     client_request_id,
                     caller_thread_title,
                     incoming_launched_by,
+                    incoming_bot_work_kind,
                     Some(&key_bg),
                     &fp_bg,
                 )
@@ -5353,6 +5419,7 @@ async fn handle_remote_launch(
         client_request_id,
         caller_thread_title,
         incoming_launched_by,
+        incoming_bot_work_kind,
         None,
         &fingerprint,
     )
@@ -5414,6 +5481,7 @@ async fn execute_remote_launch(
     client_request_id: Option<String>,
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
+    incoming_bot_work_kind: Option<BotWorkKindKnown>,
     dedupe_key: Option<&str>,
     fingerprint: &str,
 ) -> SurfaceResult {
@@ -5542,6 +5610,8 @@ async fn execute_remote_launch(
                 runtime_mode: effective_runtime_mode.clone(),
                 cwd: resolved_cwd,
             },
+            // The origin host decided and checked the kind for its bot (S1b).
+            bot_work_kind: incoming_bot_work_kind.map(Into::into),
         },
         workspace_strategy.map(|s| (workspace_root.as_path(), s)),
     ) {
@@ -6953,6 +7023,7 @@ mod unit_tests {
                     runtime_mode: RuntimeMode::ApprovalRequired,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
