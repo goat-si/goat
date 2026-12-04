@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 goat2-contracts = { path = "../goat2-contracts" }
+goat2-engine-api = { path = "../goat2-engine-api" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -29,4 +30,4 @@ windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 0
-same_layer_deps = ["goat2-contracts"]
+same_layer_deps = ["goat2-contracts", "goat2-engine-api"]

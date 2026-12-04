@@ -173,8 +173,8 @@ pub(crate) async fn open_with_gate(
         return Err(OpenError::Invalid("noise key"));
     }
     node.check_channel()?;
-    let child = Command::new(binary)
-        .arg("pipe")
+    let mut pipe = Command::new(binary);
+    pipe.arg("pipe")
         .arg("--node")
         .arg(&target.node_id)
         .arg("--noise")
@@ -184,9 +184,11 @@ pub(crate) async fn open_with_gate(
         .arg(format!("@{service}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(OpenError::Spawn)?;
+        .stderr(Stdio::piped());
+    // Under the host's spawn lock (goat2_engine_api::spawn_guard): the Pen client's three stdio pipes are
+    // made here, so no guarded spawn on another thread inherits them. Only the spawn runs inside it.
+    let child =
+        goat2_engine_api::spawn_guard::spawn_locked(|| pipe.spawn()).map_err(OpenError::Spawn)?;
     // Until the ready line is accepted the guard owns the child: a caller that gives up (drops this future)
     // kills it, and tokio reaps it (review of 83db2ce5e7f, P1; v1 ready.ts aborted the same way).
     let mut guard = Spawned(Some(child));
