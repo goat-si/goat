@@ -1,4 +1,14 @@
 {
+  "$defs": {
+    "PullRequestCommentUpdateKind": {
+      "description": "v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.",
+      "enum": [
+        "issue-comment",
+        "review-comment"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -18,11 +28,7 @@
       "type": "string"
     },
     "kind": {
-      "enum": [
-        "issue-comment",
-        "review-comment"
-      ],
-      "type": "string"
+      "$ref": "#/$defs/PullRequestCommentUpdateKind"
     },
     "number": {
       "format": "uint32",

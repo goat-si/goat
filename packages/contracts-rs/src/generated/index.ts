@@ -582,8 +582,6 @@ export type * from "./PullRequestThreadResolutionInput.ts";
 export type * from "./PullRequestUpdateInput.ts";
 export type * from "./PullRequestUpdateMethod.ts";
 export type * from "./PullRequestViewerPermissions.ts";
-export type * from "./PullRequestWriteDiffSide.ts";
-export type * from "./PullRequestWriteReactionContent.ts";
 export type * from "./QueuedInput.ts";
 export type * from "./RemoteCardCursor.ts";
 export type * from "./RemoteCardsTruncated.ts";

@@ -1,32 +1,15 @@
 //! PR write contracts adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:58-81,252-336,838-969`.
-use crate::forge_pr::{PullRequestCommentKind, PullRequestDiffSide, PullRequestReactionContent};
+use crate::forge_pr::{PullRequestDiffSide, PullRequestReactionContent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-// v1 packages/contracts/src/pullRequest.ts:870-875 narrows comment updates to these two kinds.
-fn update_comment_kind<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<PullRequestCommentKind, D::Error> {
-    let value = PullRequestCommentKind::deserialize(deserializer)?;
-    if matches!(value, PullRequestCommentKind::Review) {
-        return Err(serde::de::Error::custom("invalid comment update kind"));
-    }
-    Ok(value)
-}
-fn serialize_update_comment_kind<S: serde::Serializer>(
-    value: &PullRequestCommentKind,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    if matches!(value, PullRequestCommentKind::Review) {
-        return Err(serde::ser::Error::custom("invalid comment update kind"));
-    }
-    value.serialize(serializer)
-}
-fn update_comment_kind_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    serde_json::json!({"type":"string","enum":["issue-comment","review-comment"]})
-        .try_into()
-        .expect("valid schema")
+/// v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PullRequestCommentUpdateKind {
+    IssueComment,
+    ReviewComment,
 }
 
 fn optional_true<'de, D: serde::Deserializer<'de>>(
@@ -465,13 +448,7 @@ pub struct PullRequestReviewerRequest {
 
 write_input!(PullRequestCommentUpdateInput {
     comment_id: String,
-    #[serde(
-        deserialize_with = "update_comment_kind",
-        serialize_with = "serialize_update_comment_kind"
-    )]
-    #[schemars(schema_with = "update_comment_kind_schema")]
-    #[ts(type = "\"issue-comment\" | \"review-comment\"")]
-    kind: PullRequestCommentKind,
+    kind: PullRequestCommentUpdateKind,
     body: String
 });
 write_input!(PullRequestSubmitReviewInput {
