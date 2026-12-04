@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest } from "../src/pr-writes.ts";
+import { isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason } from "../src/pr-writes.ts";
 import { createServer } from "../src/server.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
@@ -12,6 +12,13 @@ test("GitLab review mutations are bound to the admitted project and MR", () => {
   assert.equal(isAdmittedGitLabReviewMutation(query, { projectPath: "org/repo", iid: "7" }, key), true);
   assert.equal(isAdmittedGitLabReviewMutation(query, { projectPath: "org/other", iid: "7" }, key), false);
   assert.equal(isAdmittedGitLabReviewMutation(query + " mutation { deleteProject { errors } }", { projectPath: "org/repo", iid: "7" }, key), false);
+});
+
+test("merge hold check follows rendered v1 labels and Markdown", () => {
+  assert.equal(pullRequestHoldReason({ isDraft: true, labels: [], body: "" }), "draft");
+  assert.equal(pullRequestHoldReason({ isDraft: false, labels: [{ name: "Do not merge" }], body: "" }), "label");
+  assert.equal(pullRequestHoldReason({ isDraft: false, labels: [], body: "> **HOLD**: wait" }), "description");
+  assert.equal(pullRequestHoldReason({ isDraft: false, labels: [], body: "```\nHOLD: example\n```" }), null);
 });
 
 test("capability and candidate replies must have complete typed shapes", () => {

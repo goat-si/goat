@@ -1,9 +1,19 @@
 // Request shapes and limits adapted from v1 packages/contracts/src/pullRequest.ts:838-969.
 import { ForgeError, hasOnlyKeys, isObject } from "./protocol.ts";
 import { isSummary, parsePullRequestRequest } from "./validation.ts";
+import { markdownTextLines } from "../../../packages/v1/shared/src/markdownTextLines.ts";
+
+// Adapted from v1 apps/server/src/pullRequest/pullRequestHold.ts:1-40.
+export function pullRequestHoldReason(detail: { isDraft: boolean; labels: ReadonlyArray<{ name: string }>; body: string }): "draft" | "label" | "description" | null {
+  if (detail.isDraft) return "draft";
+  const holds = new Set(["hold", "on-hold", "do-not-merge", "dont-merge"]);
+  if (detail.labels.some(({ name }) => holds.has(name.trim().toLowerCase().replaceAll(/['’]/g, "").replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "")))) return "label";
+  return markdownTextLines(detail.body).some((line) => /^HOLD\b/u.test(line)) ? "description" : null;
+}
 
 const fields = {
   "pr.capabilities": [],
+  "pr.merge_hold": [],
   "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary"],
   "pr.update": ["title", "body", "maintainerCanModify"],
   "pr.comment": ["body"],
@@ -20,7 +30,7 @@ const fields = {
 export type WriteMethod = keyof typeof fields;
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
-  return isWriteMethod(method) && !["pr.capabilities", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
+  return isWriteMethod(method) && !["pr.capabilities", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
 }
 // Exact mutations lifted from v1 source-control-gitlab/src/server/gitLabRequestChanges.ts:8-16.
 export function isAdmittedGitLabReviewMutation(query: string, variables: unknown, key: { repository: string; number: number }): boolean {
@@ -33,6 +43,7 @@ export function isAdmittedGitLabReviewMutation(query: string, variables: unknown
 }
 export function isWriteResult(method: WriteMethod, result: unknown): boolean {
   if (!isObject(result)) return false;
+  if (method === "pr.merge_hold") return hasOnlyKeys(result, ["reason"]) && (result.reason === null || oneOf(result.reason, ["draft", "label", "description"]));
   if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions);
   if (method === "pr.reviewer_candidates" || method === "pr.label_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(method === "pr.reviewer_candidates" ? reviewer : label) && typeof result.truncated === "boolean";
   if (method === "pr.run_action") return hasOnlyKeys(result, ["summary"]) && (!Object.hasOwn(result, "summary") || isSummary(result.summary));

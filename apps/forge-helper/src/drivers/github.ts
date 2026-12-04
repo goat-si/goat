@@ -19,6 +19,7 @@ import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivi
 import { toDetail, toSummary } from "./mapping.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
+import { pullRequestHoldReason } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -181,6 +182,11 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       if (method === "pr.capabilities") {
         const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
         return { capabilities: pr.capabilities, viewerPermissions };
+      }
+      if (method === "pr.merge_hold") {
+        const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+        verifyUrl(key, detail.url);
+        return { reason: pullRequestHoldReason(detail) };
       }
       const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal);
       switch (method) {

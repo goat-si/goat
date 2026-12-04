@@ -150,7 +150,7 @@ export function createServer(options: ServerOptions) {
       line = JSON.stringify(frame);
       if (typeof line !== "string" || Buffer.byteLength(line, "utf8") > MAX_FRAME_LENGTH) throw new Error();
     } catch {
-      line = JSON.stringify({ id, error: errorFrame("transport") });
+      line = JSON.stringify({ id, error: errorFrame(isMutationMethod(pending.get(id)?.method ?? "") ? "result_unknown" : "transport") });
     }
     if (state === "ended") { afterFlush?.(); return Promise.resolve(); }
     const bytes = Buffer.byteLength(line, "utf8") + 1;
@@ -233,7 +233,7 @@ export function createServer(options: ServerOptions) {
           }
           complete({ id, result: page, ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
-          : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame("transport"), ...extra }
+          : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
           : { id, result, ...extra });
       } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
     };
@@ -257,9 +257,13 @@ export function createServer(options: ServerOptions) {
       if (!driver) throw new ForgeError("bad_request");
       const { key, context, input } = parseWriteRequest(method, params);
       hold(context.credential);
-      const operation = driver.writePullRequest?.(method, key, input, signal, context);
-      if (!operation) throw new ForgeError("unavailable");
-      return operation.then((value) => {
+      const selected = driver;
+      const run = () => {
+        const operation = selected.writePullRequest?.(method, key, input, signal, context);
+        if (!operation) throw new ForgeError("unavailable");
+        return operation;
+      };
+      return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
         const result: unknown = structuredClone(value);
         if (!isWriteResult(method, result) || containsCredential(result, context.credential) ||
             (method === "pr.run_action" && isObject(result) && isObject(result.summary) &&
