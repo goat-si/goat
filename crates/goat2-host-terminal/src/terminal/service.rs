@@ -2174,7 +2174,8 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
     command
         .args(["server", "start"])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        // Both piped, as tokio's `output()` set them before it spawned.
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     // The core inherits this environment and hands it to every terminal shell it starts: scrub
@@ -2182,7 +2183,11 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
     // Node inspector options so user/agent drawer terminals stay isolated from this host.
     goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdio pipes are made
+    // there, so no guarded spawn on another thread inherits them. The wait runs outside the lock.
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        .map_err(|e| HcError::Unavailable(format!("{}: {e}", program.display())))?;
+    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
         .await
         .map_err(|_| {
             HcError::Unavailable(format!(
