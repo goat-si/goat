@@ -23,9 +23,11 @@ export interface FleetFixtureOptions {
   /**
    * "sync" (default, the host today): a live cards_caught_up only when a machine syncs, joins or leaves
    * (ws/mod.rs RemoteSide::on_event; 2 for 39 changes on a live 23-machine host). "change": one 50 ms after each
-   * change, as push/1 sends one per flush (goat2_perf_host_push).
+   * change. "push": the host advertises push/1 and, once the phone sends set_push, holds card changes for the
+   * window it asked for and sends one cards_changed (newest version per card), then one cards_caught_up whose cursor
+   * lists only the machines that moved (delta), as goat2_perf_host_push does.
    */
-  readonly caughtUp?: "sync" | "change";
+  readonly caughtUp?: "sync" | "change" | "push";
 }
 
 export const FLEET_EPOCH = "ep-home";
@@ -170,13 +172,30 @@ export function makeFleetFixture(options: FleetFixtureOptions) {
   });
   const inbox = () => ({ type: "inbox", items: [] });
 
+  // push/1 state: the cursor last sent (deltas are computed against it) and the cards held for the next window.
+  let sentCursor: CardCursor | null = null;
+  const held = new Map<string, ThreadCard>();
+  let heldCaughtUp = false;
   const host = makeHostDouble({
+    ...(options.caughtUp === "push"
+      ? {
+          hello: {
+            type: "phone_hello",
+            hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["push/1"], hostVersion: "test" },
+            environmentId: "machine",
+            label: "Machine",
+            phoneId: "abcdefghijklmnopqrstuvwxyz",
+          },
+        }
+      : {}),
     subscriptions: {
-      subscribe_cards: () =>
-        [
+      subscribe_cards: () => {
+        sentCursor = cursor();
+        return [
           ...threads.map((thread) => ({ type: "card_changed", card: thread.card })),
-          { type: "cards_caught_up", cursor: cursor() },
-        ] as never,
+          { type: "cards_caught_up", cursor: sentCursor },
+        ] as never;
+      },
       subscribe_projects: [{ type: "projects", projects: [] }],
       subscribe_inbox: [inbox() as never],
       subscribe_fleet: () => [{ type: "fleet", snapshot: fleetSnapshot() } as never],
@@ -214,6 +233,7 @@ export function makeFleetFixture(options: FleetFixtureOptions) {
     const fleetSummarySub = subIdOf("subscribe_fleet_summary");
     const statusSub = subIdOf("subscribe_host_status");
     const inboxSub = subIdOf("subscribe_inbox");
+    const pushWindow = (host.sent.find((frame) => frame.type === "set_push") as { coalesceMs?: number } | undefined)?.coalesceMs;
     const events: Array<{ at: number; order: number; run: () => Omit<FixtureFrame, "at"> | null }> = [];
     let order = 0;
     threads.forEach((thread, position) => {
@@ -224,6 +244,10 @@ export function makeFleetFixture(options: FleetFixtureOptions) {
           order: order++,
           run: () => {
             thread.card = makeCard(thread.machine, thread.index, true, at, Math.round(at / 1000));
+            if (pushWindow !== undefined) {
+              held.set(thread.card.id, thread.card);
+              return null;
+            }
             return { kind: "card", data: JSON.stringify({ type: "card_changed", subId: cardsSub, card: thread.card }) };
           },
         });
@@ -236,6 +260,34 @@ export function makeFleetFixture(options: FleetFixtureOptions) {
         });
       }
     });
+    // push/1: at the end of each window, the held cards as one cards_changed, then one delta cards_caught_up.
+    for (const at of pushWindow !== undefined && cardsSub !== undefined ? due(0, pushWindow) : []) {
+      events.push({
+        at,
+        order: Number.MAX_SAFE_INTEGER - 1,
+        run: () => {
+          if (held.size === 0) return null;
+          const cards = [...held.values()];
+          held.clear();
+          heldCaughtUp = true;
+          return { kind: "card", data: JSON.stringify({ type: "cards_changed", subId: cardsSub, cards }) };
+        },
+      });
+      events.push({
+        at,
+        order: Number.MAX_SAFE_INTEGER,
+        run: () => {
+          if (!heldCaughtUp) return null;
+          heldCaughtUp = false;
+          const next = cursor();
+          const before = new Map((sentCursor?.remotes ?? []).map((remote) => [remote.nodeId, remote.cardSeq]));
+          const moved = (next.remotes ?? []).filter((remote) => before.get(remote.nodeId) !== remote.cardSeq);
+          sentCursor = next;
+          const delta = { epoch: next.epoch, cardSeq: next.cardSeq, ...(moved.length > 0 ? { remotes: moved } : {}) };
+          return { kind: "caught_up", data: JSON.stringify({ type: "cards_caught_up", subId: cardsSub, delta: true, cursor: delta }) };
+        },
+      });
+    }
     let summarySeq = 1;
     for (let machine = 0; machine < options.machines && (fleetSub !== undefined || fleetSummarySub !== undefined); machine++) {
       const every = machine === 0 ? homeEvery : remoteEvery;

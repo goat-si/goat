@@ -29,6 +29,7 @@ import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thr
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
+import { enableGoat2Push, mergeCardCursor } from "./push.ts";
 import {
   isPromiseLike,
   makePersistThrottle,
@@ -307,6 +308,8 @@ export function subscribeGoat2Shell(
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);
         const includeRemote = options?.includeRemote ?? false;
+        // push/1: the host coalesces live card frames (one cards_changed, then one cards_caught_up per window).
+        const push = yield* enableGoat2Push(wire);
         const loadCursorHook = options?.loadCursor ?? defaultShellCursorPersistence?.loadCursor;
         const saveCursorHook = options?.saveCursor ?? defaultShellCursorPersistence?.saveCursor;
         const loadBaselineHook = options?.loadBaseline ?? defaultShellCursorPersistence?.loadBaseline;
@@ -711,6 +714,32 @@ export function subscribeGoat2Shell(
           { concurrency: "unbounded" },
         );
 
+        // One card frame (card_changed, or one card of cards_changed): kept when not older than the held version.
+        const takeCard = (card: ThreadCard) => {
+          if (!includeRemote && card.machine) return;
+          const key = cardStoreKey(card.id, card.machine);
+          const previous = cards.get(key);
+          if (previous && previous.cardSeq > card.cardSeq) return;
+          cards.set(key, card);
+          rememberRemoteMachine(wire, card.machine);
+          recordGoat2ThreadCard(wire, card);
+          if (!card.machine) {
+            recordGoat2ThreadCardMeta(wire, {
+              threadId: card.id,
+              appliedSeq: card.appliedSeq,
+              cwd: card.engine.cwd,
+              projectId: card.projectId,
+              followUpMode: card.followUpMode,
+              ...(card.openAsks !== undefined ? { openAsks: card.openAsks } : {}),
+            });
+            if (card.botId !== null) notifyGoat2BotTaskChange(wire);
+          }
+          const parentKeys = parentStoreKeysFor(card, wire.hostNodeId);
+          const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
+          dirty?.add(key);
+          for (const pk of parentKeys) dirty?.add(pk);
+        };
+
         const handleSignal = (signal: Signal) =>
           Effect.sync(() => {
             if (closed) return;
@@ -826,46 +855,30 @@ export function subscribeGoat2Shell(
                 return;
               } else if (f.type === "cards_caught_up") {
                 markGoat2BotsSnapshotReady(wire);
+                const cursor = f.delta === true ? mergeCardCursor(lastCursor, f.cursor) : f.cursor;
                 if (live) {
-                  lastCursor = f.cursor;
+                  lastCursor = cursor;
                   caughtUp = true;
+                  if (push) {
+                    // Under push/1 this caught_up ends one host batch: show it now (the flush saves this cursor).
+                    if (dirtyCardIds.size > 0) flushPendingCards();
+                    else saveCursorStore();
+                    return;
+                  }
                   // Live, the host sends caught_up ~50 ms after each change (ws LATER_CAUGHT_UP_EVERY). Flushing here
                   // cut every 250 ms batch short; the pending flush saves this cursor with the cards it emits, and a
                   // socket lost before it leaves the saved entry at the older cursor, which replays those cards.
                   if (cardFlushTimer === null && dirtyCardIds.size === 0) saveCursorStore();
                   return;
                 }
-                lastCursor = f.cursor;
+                lastCursor = cursor;
                 caughtUp = true;
-              } else if (f.type === "card_changed") {
-                if (!includeRemote && f.card.machine) return;
-                const key = cardStoreKey(f.card.id, f.card.machine);
-                const previous = cards.get(key);
-                if (previous && previous.cardSeq > f.card.cardSeq) return;
-                cards.set(key, f.card);
-                rememberRemoteMachine(wire, f.card.machine);
-                recordGoat2ThreadCard(wire, f.card);
-                if (!f.card.machine) {
-                  recordGoat2ThreadCardMeta(wire, {
-                    threadId: f.card.id,
-                    appliedSeq: f.card.appliedSeq,
-                    cwd: f.card.engine.cwd,
-                    projectId: f.card.projectId,
-                    followUpMode: f.card.followUpMode,
-                    ...(f.card.openAsks !== undefined ? { openAsks: f.card.openAsks } : {}),
-                  });
-                  if (f.card.botId !== null) notifyGoat2BotTaskChange(wire);
-                }
-                const parentKeys = parentStoreKeysFor(f.card, wire.hostNodeId);
+              } else if (f.type === "card_changed" || f.type === "cards_changed") {
+                // cards_changed (push/1): the newest version of each card in one host window, same rules per card.
+                for (const card of f.type === "card_changed" ? [f.card] : f.cards) takeCard(card);
                 if (live) {
-                  dirtyCardIds.add(key);
-                  for (const pk of parentKeys) dirtyCardIds.add(pk);
-                  scheduleCardFlush();
+                  if (dirtyCardIds.size > 0) scheduleCardFlush();
                   return;
-                }
-                if (exactResume && !wasReset) {
-                  catchupDirtyCards.add(key);
-                  for (const pk of parentKeys) catchupDirtyCards.add(pk);
                 }
               } else if (f.type === "card_removed") {
                 if (!includeRemote && f.machine) return;

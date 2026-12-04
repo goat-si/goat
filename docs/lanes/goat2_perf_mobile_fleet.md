@@ -86,3 +86,28 @@ saveCursorStore emits a waiting live batch first, for every save path (red-first
 - Home still recomputes the whole navigation list per batch (O(threads), ~2 ms/s here). goat2_perf_mobile_memory
   measured split view: 12 renders/s with 3 live environments flushing out of phase, and 6 navigation-atom
   notifications per snapshot set; next slice of this lane.
+
+## Slice 2: phone consumes push/1 (stacked on goat2_perf_host_push@9cd23e6f867; lands after its squash)
+
+- goat2/push.ts: when phone_hello advertises push/1, the shell sends set_push {coalesceMs: 300} once per connection;
+  mergeCardCursor merges a delta cards_caught_up (replace or insert by nodeId, sorted; a host sends a whole cursor
+  whenever a machine leaves).
+- shellMethod.ts: cards_changed takes each card by the card_changed rules (one takeCard for both). Under push/1 a
+  live cards_caught_up ends one host batch: the pending cards go out at once with that cursor (no extra 250 ms phone
+  timer); without push/1 the slice-1 behaviour stays. The initial burst still comes as card_changed (only live changes
+  are held), so the one-shot cards readers (usageMethods readLocalCardsSnapshot, botMethods bootstrap) are unchanged.
+- Fixture caughtUp "push": the host double advertises push/1 and, after set_push, sends one cards_changed per window
+  with changes plus one delta caught_up.
+
+| 25 machines, 300 simulated s | today's host (sync) | push/1 |
+|---|---|---|
+| card frames/s | 12 | 3.33 |
+| caught_up kB/s (cursor kept current) | 0 (cursor stale) | 1.1 (vs 16.9 for one per change) |
+| Home commits/s | 3.5 | 3.33 |
+| persistence calls/s | 0 | 1.0 |
+| JS ms per simulated s | 6.9 | 7.3 |
+
+Each running card in this fixture changes once a second, so push/1 saves few card bytes here; its byte savings come from
+several changes of one card in a window and from foldLaunched, which the phone does not ask for yet (it needs a
+launch_fold row first). known needs a persisted compact card index (the baseline is dropped past 512 KiB).
+Red-first: shellMethod.push.test.ts failed on the previous shellMethod (no set_push, cards_changed ignored).
