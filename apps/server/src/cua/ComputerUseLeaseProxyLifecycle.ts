@@ -1,4 +1,5 @@
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
@@ -26,13 +27,18 @@ export const makeLeaseProxyLifecycle = Effect.fn("ComputerUseLeaseProxy.makeLife
 }) {
   const scope = yield* Effect.scope;
   let current: Running | undefined;
+  let cutoff = Deferred.makeUnsafe<void>();
   let revision = 0;
   let generation = options.firstGeneration ?? 0;
   return {
     get current() {
       return current;
     },
+    untilCutoff: (expected: Running) =>
+      expected === current ? Deferred.await(cutoff) : Effect.void,
     interrupt() {
+      Deferred.doneUnsafe(cutoff, Effect.void);
+      cutoff = Deferred.makeUnsafe<void>();
       const token = ++revision;
       const previous = current;
       current = undefined;

@@ -38,7 +38,7 @@ export const postReservation = Effect.fn("ComputerUseLeaseProxy.postReservation"
   }).pipe(
     Effect.timeoutOrElse({
       duration:
-        call.action === "validate" && call.spaceSwitch?.handoffId !== undefined
+        call.action === "validate" && call.spaceSwitch !== undefined
           ? 125_000
           : call.action === "reserve" || call.action === "validate"
             ? ADMISSION_TIMEOUT_MS

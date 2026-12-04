@@ -1,4 +1,6 @@
 // @effect-diagnostics preferSchemaOverJson:off -- Stable local keys for a window and its sorted Space IDs.
+import type { ComputerUsePrimitiveRequest } from "@goat/contracts";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { proxyCallAdmission } from "./ComputerUseLeaseCallPermissions.ts";
@@ -11,6 +13,31 @@ import type { Running } from "./ComputerUseLeaseProxyLifecycle.ts";
 import type { LeaseProxyOptions } from "./ComputerUseLeaseProxyOptions.ts";
 import { spaceCheckTarget, switchDestination } from "./ComputerUseSpacePolicy.ts";
 
+/** A screen cell ending or being cancelled must release the serialized primitive worker. */
+export const stopSpaceApproval = (
+  options: Pick<
+    LeaseProxyOptions<never, never>,
+    "subscribePrimitiveCancels" | "primitiveCancelled"
+  >,
+  primitive: ComputerUsePrimitiveRequest | undefined,
+  cancel: Deferred.Deferred<void> | undefined,
+  ended: Effect.Effect<unknown>,
+) => {
+  if (!primitive) return cancel ? Effect.raceFirst(Deferred.await(cancel), ended) : ended;
+  const cancelled = Effect.callback<void>((resume) => {
+    const stop = () => resume(Effect.void);
+    const unsubscribe = options.subscribePrimitiveCancels?.((id) => {
+      if (id === primitive.requestId) stop();
+    });
+    if (options.primitiveCancelled?.(primitive.requestId)) stop();
+    return Effect.sync(() => unsubscribe?.());
+  });
+  const expires = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) => Effect.sleep(Math.max(0, primitive.deadlineMillis - now))),
+  );
+  return Effect.raceFirst(Effect.raceFirst(cancelled, expires), ended);
+};
+
 export const makeProxySpaceGuard = (
   host: Pick<LeaseProxyOptions<never, never>, "controlId" | "reservation" | "bundleIds">,
   readSpace: ReturnType<typeof makeProxyChecks>["readSpace"],
@@ -21,7 +48,7 @@ export const makeProxySpaceGuard = (
     current: Running;
     reservationId: string | undefined;
     stillCurrent: () => boolean;
-    cancel?: Deferred.Deferred<void> | undefined;
+    stopWaiting: Effect.Effect<unknown>;
     confirm: (ticket: string) => Effect.Effect<ReturnType<typeof proxyCallAdmission>>;
   }) {
     const { name, current, reservationId, stillCurrent } = input;
@@ -39,17 +66,9 @@ export const makeProxySpaceGuard = (
       connectionId: current.connectionId,
       reservationId,
     } as const;
-    const request = yield* host.reservation({ ...ticket, spaceSwitch: destination });
-    if (request.status !== "refused" || !request.spaceSwitchHandoffId || !stillCurrent())
-      return blocked;
-    // Keep the original tool call alive so a person can answer on the same driver generation.
-    const wait = host.reservation({
-      ...ticket,
-      spaceSwitch: { ...destination, handoffId: request.spaceSwitchHandoffId },
-    });
-    const decision = yield* input.cancel
-      ? Effect.raceFirst(wait, Deferred.await(input.cancel).pipe(Effect.as(undefined)))
-      : wait;
+    // The HTTP request owns the card, including withdrawing it if the proxy stops waiting.
+    const wait = host.reservation({ ...ticket, spaceSwitch: destination });
+    const decision = yield* Effect.raceFirst(wait, input.stopWaiting.pipe(Effect.as(undefined)));
     if (
       decision?.status !== "admitted" ||
       decision.reservationId !== reservationId ||
@@ -79,7 +98,7 @@ export const makeProxySpaceGuard = (
     requireConfirmation: boolean;
     checkCurrentSpace: boolean;
     stillCurrent: () => boolean;
-    cancel?: Deferred.Deferred<void> | undefined;
+    stopWaiting: Effect.Effect<unknown>;
     listed: ReadonlyMap<number, ListedApp>;
   }) {
     const { id, message, current, reservationId, stillCurrent, listed } = input;
@@ -115,7 +134,7 @@ export const makeProxySpaceGuard = (
               reservationId,
               stillCurrent,
               confirm,
-              cancel: input.cancel,
+              stopWaiting: input.stopWaiting,
             })
           : undefined;
       if (!result?.allowed)

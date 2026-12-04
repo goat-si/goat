@@ -16,7 +16,7 @@ import { makeLeaseFlags } from "./ComputerUseLeaseProxyFlags.ts";
 import { typeAutomationRefusal } from "./ComputerUseAutomationRefusal.ts";
 import { typeManifestRefusal } from "./ComputerUseManifestRefusal.ts";
 import { forwardProviderInput } from "./ComputerUseProviderInput.ts";
-import { makeProxySpaceGuard } from "./ComputerUseProxySpaceGuard.ts";
+import { makeProxySpaceGuard, stopSpaceApproval } from "./ComputerUseProxySpaceGuard.ts";
 import * as Admission from "./ComputerUseLeaseProxyAdmission.ts";
 import { makeLeaseProxyLifecycle, type Running } from "./ComputerUseLeaseProxyLifecycle.ts";
 import { makeLeaseProxyHandshake } from "./ComputerUseLeaseProxyHandshake.ts";
@@ -930,7 +930,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
         listed,
         stillCurrent,
         checkCurrentSpace,
-        cancel,
+        stopWaiting: stopSpaceApproval(options, primitive, cancel, lifecycle.untilCutoff(current)),
         requireConfirmation: kinds.length > 0 && options.onAgentInput !== undefined,
       });
       permissionDeadline = Math.min(permissionDeadline, confirmation.deadline);
@@ -976,7 +976,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
       return yield* sink.answer(unsentOutcome(outcome, id, message?.method, () => notSent(id)));
     }
     if (primitive !== undefined && isRequest)
-      yield* unanswered.watch(JSON.stringify(id), primitiveDeadline);
+      yield* unanswered.watch(JSON.stringify(id), primitiveDeadline, rawSink);
   });
   yield* forwardPrimitiveRequests(
     options.primitiveRequests,

@@ -1,16 +1,17 @@
 import { assert, expect, it } from "@effect/vitest";
 import {
-  TurnItemId,
+  type ComputerUsePrimitiveRequest,
   type ComputerUseCallAdmission,
   type ComputerUseCallReservation,
 } from "@goat/contracts";
+import * as TestClock from "effect/testing/TestClock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import { active, call, harness } from "./ComputerUseLeaseProxy.testkit.ts";
+import { active, call, CONTROL, harness } from "./ComputerUseLeaseProxy.testkit.ts";
 
 const target = { pid: 42, window_id: 7 };
 const focus = (id: number) => call(id, "bring_to_front", target);
-const ref = TurnItemId.make("ask:space");
+
 const checked = {
   validUntilMillis: 1_800_000,
   strictInputGuards: false,
@@ -20,14 +21,12 @@ const decide = (v: ComputerUseCallReservation): ComputerUseCallAdmission => {
   if (v.action === "reserve")
     return { status: "admitted", reservationId: "checked", permissions: checked };
   if (v.action === "validate")
-    return v.spaceSwitch && !v.spaceSwitch.handoffId
-      ? { status: "refused", detail: "space_switch_blocked", spaceSwitchHandoffId: ref }
-      : {
-          status: "admitted",
-          reservationId: v.reservationId,
-          permissions: checked,
-          ...(v.spaceSwitch?.handoffId === ref ? { spaceSwitchApproved: true } : {}),
-        };
+    return {
+      status: "admitted",
+      reservationId: v.reservationId,
+      permissions: checked,
+      ...(v.spaceSwitch ? { spaceSwitchApproved: true } : {}),
+    };
   return { status: "released" };
 };
 const answerList = (
@@ -69,7 +68,7 @@ it.effect(
       const h = yield* harness({
         reservation: (v) =>
           Effect.gen(function* () {
-            if (v.action === "validate" && v.spaceSwitch?.handoffId) {
+            if (v.action === "validate" && v.spaceSwitch) {
               yield* Deferred.succeed(waiting, undefined);
               yield* Deferred.await(answer);
               if (decline) return { status: "refused", detail: "space_switch_blocked" } as const;
@@ -125,7 +124,7 @@ it.effect(
       const h = yield* harness({
         reservation: (request) =>
           Effect.gen(function* () {
-            if (request.action === "validate" && request.spaceSwitch?.handoffId) {
+            if (request.action === "validate" && request.spaceSwitch) {
               yield* Deferred.succeed(waiting, undefined);
               yield* Deferred.await(person);
             }
@@ -149,4 +148,98 @@ it.effect(
       yield* Deferred.succeed(person, undefined);
       assert.equal(yield* h.driverQueued, 0);
     }),
+);
+
+it.effect.each(["cancel", "deadline", "approve"] as const)(
+  "a protected screen focus releases the worker on %s and keeps the post-dispatch cap",
+  (outcome) =>
+    Effect.gen(function* () {
+      const requested = yield* Deferred.make<void>();
+      const person = yield* Deferred.make<void>();
+      const h = yield* harness({
+        reservation: (v) =>
+          Effect.gen(function* () {
+            if (v.action === "validate" && v.spaceSwitch) {
+              yield* Deferred.succeed(requested, undefined);
+              yield* Deferred.await(person);
+            }
+            if (v.action === "reserve" && v.name === "list_windows")
+              return {
+                status: "admitted",
+                reservationId: "read",
+                permissions: { validUntilMillis: 60000, strictInputGuards: false },
+              } as const;
+            return decide(v);
+          }),
+      });
+      yield* h.push({ ...active(), strictInputGuards: false });
+      const driver = yield* h.driverStarted;
+      const primitive: ComputerUsePrimitiveRequest = {
+        state: "primitive-request",
+        registrationId: "reg",
+        controlId: CONTROL,
+        connectionGeneration: driver.connectionId,
+        runId: "run",
+        turnId: "turn",
+        requestId: "focus",
+        callId: 1,
+        deadlineMillis: 30_000,
+        tool: "bring_to_front",
+        args: target,
+      };
+      yield* h.sendPrimitive(primitive);
+      yield* answerList(h, false);
+      yield* Deferred.await(requested);
+      yield* TestClock.adjust("4 seconds");
+      if (outcome === "cancel") yield* h.cancelPrimitive("focus");
+      if (outcome === "deadline") yield* TestClock.adjust("26 seconds");
+      if (outcome === "approve") {
+        yield* Deferred.succeed(person, undefined);
+        yield* answerList(h, false);
+        assert.deepEqual((yield* h.nextToDriver).params, {
+          name: "bring_to_front",
+          arguments: target,
+        });
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* h.primitiveReply).status, "unknown_outcome");
+        return;
+      }
+      assert.equal((yield* h.primitiveReply).status, "not_started");
+      yield* h.sendPrimitive({
+        ...primitive,
+        requestId: "read",
+        callId: 2,
+        deadlineMillis: 60_000,
+        tool: "list_windows",
+        args: { pid: 42 },
+      });
+      assert.deepEqual((yield* h.nextToDriver).params, {
+        name: "list_windows",
+        arguments: { pid: 42 },
+      });
+    }),
+);
+
+it.effect("pausing the driver withdraws its pending MCP Space approval", () =>
+  Effect.gen(function* () {
+    const requested = yield* Deferred.make<void>();
+    const withdrawn = yield* Deferred.make<void>();
+    const h = yield* harness({
+      reservation: (v) =>
+        v.action === "validate" && v.spaceSwitch
+          ? Deferred.succeed(requested, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(withdrawn, undefined)),
+            )
+          : Effect.succeed(decide(v)),
+    });
+    yield* h.push({ ...active(), strictInputGuards: false });
+    yield* h.applied;
+    yield* h.send(focus(11));
+    yield* answerList(h, false);
+    yield* Deferred.await(requested);
+    yield* h.push({ state: "paused", controlId: CONTROL, reason: "human_input" });
+    yield* Deferred.await(withdrawn);
+    expect(yield* h.nextToProvider).toMatchObject({ id: 11, result: { isError: true } });
+  }),
 );

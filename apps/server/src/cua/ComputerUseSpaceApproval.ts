@@ -21,7 +21,6 @@ export const approveSpaceSwitch = Effect.fn("ComputerUse.approveSpaceSwitch")(fu
   call: Reserve,
   proof: Proof,
   admitted: Extract<ComputerUseCallAdmission, { status: "admitted" }>,
-  waitForPerson = false,
 ) {
   const window = spaceCheckTarget(call);
   if (
@@ -46,36 +45,28 @@ export const approveSpaceSwitch = Effect.fn("ComputerUse.approveSpaceSwitch")(fu
     currentSpace: proof.currentSpace,
     targetSpaces: proof.targetSpaces,
   };
-  if (proof.handoffId !== undefined) {
-    const input = {
+  const app = call.appLabel?.name ?? call.app ?? `pid ${window.pid}`;
+  const expiresAt = DateTime.add(yield* DateTime.now, { minutes: 2 });
+  // Creating the card and installing its finalizer are atomic; only the wait is interruptible.
+  return yield* Effect.acquireUseRelease(
+    approvals.request({
       threadId,
-      handoffId: proof.handoffId,
       targetPath,
       binding,
-      ...(waitForPerson ? { waitUntil: DateTime.add(yield* DateTime.now, { minutes: 2 }) } : {}),
-    };
-    return yield* approvals.verify(input).pipe(
-      Effect.andThen(
-        approvals.markUsed({
-          threadId,
-          handoffId: proof.handoffId,
-          action: targetPath,
-          once: true,
-        }),
-      ),
-      Effect.as({ ...admitted, spaceSwitchApproved: true as const }),
-      Effect.orElseSucceed(() => blocked),
-    );
-  }
-  const app = call.appLabel?.name ?? call.app ?? `pid ${window.pid}`;
-  const handoff = yield* approvals.request({
-    threadId,
-    targetPath,
-    binding,
-    title: "Allow one macOS Space switch?",
-    reason: `Bringing window ${window.windowId} of ${app} forward may move you to a different Space. Approve to allow this window to come forward once, or decline to stay here.`,
-    location: app,
-    expiresAt: DateTime.add(yield* DateTime.now, { minutes: 2 }),
-  });
-  return { ...blocked, spaceSwitchHandoffId: handoff.handoffId };
+      expiresAt,
+      title: "Allow one macOS Space switch?",
+      reason: `Bringing window ${window.windowId} of ${app} forward may move you to a different Space. Approve to allow this window to come forward once, or decline to stay here.`,
+      location: app,
+    }),
+    ({ handoffId }) =>
+      approvals
+        .verify({ threadId, handoffId, targetPath, binding, waitUntil: expiresAt })
+        .pipe(
+          Effect.andThen(
+            approvals.markUsed({ threadId, handoffId, action: targetPath, once: true }),
+          ),
+          Effect.as({ ...admitted, spaceSwitchApproved: true as const }),
+        ),
+    ({ handoffId }) => approvals.cancelPending(threadId, handoffId),
+  ).pipe(Effect.orElseSucceed(() => blocked));
 });

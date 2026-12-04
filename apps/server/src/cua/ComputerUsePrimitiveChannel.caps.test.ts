@@ -7,6 +7,8 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as HostProcess from "@goat/shared/HostProcess";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ComputerUseLeases from "./ComputerUseLeases.ts";
 import * as PrimitiveChannel from "./ComputerUsePrimitiveChannel.ts";
 
@@ -244,3 +246,41 @@ describe("ComputerUsePrimitiveChannel caps each driver call", () => {
       }),
   );
 });
+
+it.effect(
+  "a protected Mac focus can wait past the native execution cap inside its screen cell",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* bound();
+      const waiter = yield* f.call("bring_to_front", { pid: 42, window_id: 7 });
+      const request = yield* f.delivered;
+      assert.equal(request.deadlineMillis, 28_500);
+      yield* TestClock.adjust("4 seconds");
+      assert.isUndefined(waiter.pollUnsafe());
+      assert.isTrue(
+        yield* f.channel.reply({
+          ...authority,
+          registrationId: request.registrationId,
+          reply: { ...request, status: "settled", result: { content: [] } },
+        }),
+      );
+      assert.equal((yield* Fiber.join(waiter))._tag, "Success");
+    }).pipe(
+      Effect.provide(ServerSettingsService.layerTest({ cuaKeepCurrentSpace: true })),
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    ),
+);
+
+it.effect.each([
+  ["darwin", false],
+  ["linux", true],
+] as const)("focus keeps the regular cap on %s with Space protection %s", ([platform, enabled]) =>
+  Effect.gen(function* () {
+    const f = yield* bound();
+    yield* f.call("bring_to_front", { pid: 42, window_id: 7 });
+    assert.equal((yield* f.delivered).deadlineMillis, 3_000);
+  }).pipe(
+    Effect.provide(ServerSettingsService.layerTest({ cuaKeepCurrentSpace: enabled })),
+    Effect.provideService(HostProcess.Platform, platform),
+  ),
+);

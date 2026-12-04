@@ -817,7 +817,6 @@ export const ComputerUseCallAdmission = Schema.Union([
     status: Schema.Literal("refused"),
     detail: ComputerUseRefusalDetail,
     holderThreadId: Schema.optionalKey(ThreadId),
-    spaceSwitchHandoffId: Schema.optionalKey(TurnItemId),
     /** The app in the way, for app_busy. */
     app: Schema.optionalKey(Schema.String),
   }),

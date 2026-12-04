@@ -209,6 +209,9 @@ Computer use > Advanced** to work with background windows while you stay on your
 desktop. Before an agent brings a window forward, GOAT checks its Space. A
 window on another Space needs a one-time approval in the requesting thread.
 Decline to skip it. Approval covers bringing that exact window forward once.
+The card closes if the request is cancelled, the driver pauses, or the Screen Code
+cell runs out of time. Time spent waiting for you to decide does not count against
+the driver’s execution timeout.
 If GOAT cannot identify the window or its Space, the action stops. Use a single
 window action for foreground work. App launches, foreground batches and foreground
 browser actions without a verifiable native window are blocked. This also

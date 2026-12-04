@@ -42,6 +42,8 @@ export class ApprovalHandoffs extends Context.Service<
       readonly binding: Binding;
       readonly expiresAt: DateTime.Utc;
     }) => Effect.Effect<HandoffSummary, OrchestratorMcpFailure>;
+    /** Close a request-owned card if the call ends before the person answers. */
+    readonly cancelPending: (threadId: ThreadId, handoffId: TurnItemId) => Effect.Effect<void>;
     /** Succeeds only for an unexpired approval a person gave to exactly this change. */
     readonly verify: (input: {
       readonly threadId: ThreadId;
@@ -170,7 +172,14 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return ApprovalHandoffs.of({ request, verify, markUsed });
+  const cancelPending: ApprovalHandoffs["Service"]["cancelPending"] = (threadId, handoffId) =>
+    handoffs.cancelPending({ threadId, handoffId }, "The computer use request has ended.").pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not close the approval card", { cause }),
+      ),
+    );
+  return ApprovalHandoffs.of({ request, verify, markUsed, cancelPending });
 });
 
 export const layer = Layer.effect(ApprovalHandoffs, make);

@@ -667,8 +667,8 @@ const makeCallLayer = (serverScope: Scope.Scope) =>
               original,
               call.value.spaceSwitch,
               result,
-              true,
             ).pipe(
+              Effect.interruptible,
               Effect.orElseSucceed(
                 () => ({ status: "refused", detail: "space_switch_blocked" }) as const,
               ),

@@ -22,7 +22,6 @@ const ticketValidation = Schema.Struct({
         Schema.isMinLength(1),
         Schema.isMaxLength(32),
       ),
-      handoffId: Schema.optionalKey(TurnItemId),
     }),
   ),
   reservationId: TrimmedNonEmptyString,

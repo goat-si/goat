@@ -1,4 +1,3 @@
-import { driverCallCapMs } from "./ComputerUseCallCaps.ts";
 /**
  * A server call its driver leaves unanswered: the server fails it at its deadline, but the child
  * is replaced only once the call is stuck, since a loaded host keeps a live driver slow, or once
@@ -13,7 +12,9 @@ import type * as Scope from "effect/Scope";
 import type * as Semaphore from "effect/Semaphore";
 
 import { type Interruption, targetClosedInterruption } from "./ComputerUseLeaseMessages.ts";
-import { driverBoolArg, driverIntegerArg } from "./ComputerUseCallCaps.ts";
+import { cutOff, type JsonRpcId } from "./ComputerUseLeaseResponses.ts";
+import type { ReplySink } from "./ComputerUseLeaseProxyOptions.ts";
+import { driverBoolArg, driverCallCapMs, driverIntegerArg } from "./ComputerUseCallCaps.ts";
 
 /** Lets a reply already on its way land before the child is judged stuck. */
 const UNANSWERED_GRACE_MS = 1_000;
@@ -139,6 +140,7 @@ export const makeUnansweredWatch = <E>(
       string,
       {
         readonly connectionId: string;
+        readonly id: JsonRpcId;
         readonly tool?: string | undefined;
         readonly args?: unknown;
         readonly sentAt?: number | undefined;
@@ -334,9 +336,40 @@ export const makeUnansweredWatch = <E>(
       ),
     // Every primitive call forks one watch; untraced to avoid a span per background timer.
     watch: Effect.fnUntraced(
-      function* (key: string, deadlineMillis: number) {
+      function* (key: string, deadlineMillis: number, sink: ReplySink) {
         const target = proxy.outstanding.get(key);
         if (!target) return;
+        if (target.tool === "bring_to_front" && target.sentAt !== undefined) {
+          const driverDeadline = target.sentAt + driverCallCapMs(target.tool, target.args);
+          if (driverDeadline < deadlineMillis) {
+            deadlineMillis = driverDeadline;
+            const now = yield* Clock.currentTimeMillis;
+            // Expire the cell's answer while the driver still owns its execution ticket.
+            yield* Effect.sleep(Math.max(0, driverDeadline - now)).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  proxy.outstanding.get(key) === target && !replied.has(target)
+                    ? sink.answer(
+                        cutOff(
+                          target.id,
+                          target.tool,
+                          {
+                            _tag: "other",
+                            detail: "expired",
+                            message: "The driver did not answer the focus request in time.",
+                          },
+                          target.args,
+                          "none",
+                        ),
+                        "unknown_outcome",
+                      )
+                    : Effect.void,
+                ),
+              ),
+              Effect.forkChild,
+            );
+          }
+        }
         // Wait only while the call at the head of the pipe may still be running; if it stays
         // unanswered through its grace window, replace immediately.
         let since = yield* Clock.currentTimeMillis;
