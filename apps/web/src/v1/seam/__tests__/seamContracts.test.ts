@@ -41,7 +41,7 @@ describe("cross-language seam contracts", () => {
       projectCloneTracking: ["crates/goat2-host-ws/src/ws/mod.rs", /ClientFrame::SubscribeProjectClones\s*\{[^}]*\}\s*=>/],
       storageUsage: ["crates/goat2-host-ws/src/ws/mod.rs", /ClientFrame::SubscribeHostStatus/],
       modelCatalogRefresh: ["crates/goat2-host-ws/src/ws/mod.rs", /ClientFrame::RefreshProviders/],
-      worktreeRestore: ["crates/goat2-host/src/core/commands.rs", /Command::RestoreThreadWorkspace\s*\{/],
+      worktreeRestore: ["crates/goat2-host-core/src/core/commands.rs", /Command::RestoreThreadWorkspace\s*\{/],
       commandOutputStreaming: ["crates/goat2-host-ws/src/ws/mod.rs", /ContentStreamKind::CommandOutput/],
     };
     for (const [flag, state] of Object.entries(flags)) {
