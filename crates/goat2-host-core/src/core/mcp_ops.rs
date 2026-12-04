@@ -3135,36 +3135,13 @@ impl McpHost for Host {
             Err(refusal) => return *refusal,
         };
         let git = crate::worktree::git::Git::default();
-        match crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await {
-            Ok(mut preview) => {
-                if !args.dry_run {
-                    let candidates = std::mem::take(&mut preview.removed);
-                    for mut candidate in candidates {
-                        let request = crate::worktree::remove_host::RemoveRequest {
-                            path: Some(candidate.path.clone()),
-                            cleanup: true,
-                            ..Default::default()
-                        };
-                        match crate::worktree::remove_host::host_remove_worktree(self, &request)
-                            .await
-                        {
-                            Ok(result) if result.recoverable_path.is_none() => {
-                                preview.removed.push(candidate)
-                            }
-                            Ok(result) => {
-                                candidate.reason = format!(
-                                    "folder retained at {}",
-                                    result.recoverable_path.unwrap().as_str()
-                                );
-                                preview.kept.push(candidate);
-                            }
-                            Err(error) => {
-                                candidate.reason = error.message().to_owned();
-                                preview.kept.push(candidate);
-                            }
-                        }
-                    }
-                }
+        let swept = if args.dry_run {
+            crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await
+        } else {
+            crate::worktree::remove_host::host_cleanup_sweep(self, &ctx, repo).await
+        };
+        match swept {
+            Ok(preview) => {
                 // Unconverted for the same reason as worktree_inventory.
                 SurfaceResult::ok(json!({
                     "dryRun": args.dry_run,

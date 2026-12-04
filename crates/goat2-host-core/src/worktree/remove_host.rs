@@ -14,8 +14,8 @@ use goat2_contracts::{InventoryNote, ProjectText, WorktreeRemoval};
 
 use super::git::{Git, GitOptions};
 use super::inventory::{
-    InventoryError, WorktreeFacts, host_context, saved_by, scan, sweep_blocker, threads_within,
-    unsaved_work,
+    CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, saved_by, scan_one,
+    scan_with, sweep_blocker, threads_within, unsaved_work,
 };
 use super::removal::{RemovalInput, RemovalOutcome, remove};
 
@@ -232,6 +232,60 @@ fn holder_now(host: &crate::core::Host, path: &Path) -> Option<String> {
         })
 }
 
+/// A removing `worktree.cleanup` sweep (v1 `sweep`). The repository's worktrees are listed without
+/// probing them; what needs no git probe to keep (the main checkout, a project folder, a busy or
+/// unfinished thread, a folder outside GOAT's worktrees) is kept here, and every other worktree is
+/// removed as `remove_worktree {cleanup}` removes one, which probes it, refuses unsaved work and
+/// rechecks it under the lease (GOAT 1 #3757 / PR #4032: before, the sweep probed every worktree and
+/// each removal scanned the whole repository twice). A dry run still probes every one
+/// (`cleanup_preview`).
+pub async fn host_cleanup_sweep(
+    host: &crate::core::Host,
+    ctx: &super::inventory::InventoryContext,
+    repo: Option<&Path>,
+) -> Result<CleanupPreview, InventoryError> {
+    let facts = scan_with(&Git::default(), ctx, repo, false).await?;
+    let mut preview = CleanupPreview {
+        removed: Vec::new(),
+        kept: Vec::new(),
+    };
+    for fact in facts.iter().filter(|f| !f.entry.main) {
+        let mut entry = CleanupEntry {
+            path: fact.entry.path.clone(),
+            branch: fact.entry.branch.clone(),
+            reason: String::new(),
+        };
+        if let Some(blocker) = sweep_blocker(fact) {
+            entry.reason = blocker;
+            preview.kept.push(entry);
+            continue;
+        }
+        let request = RemoveRequest {
+            path: Some(entry.path.clone()),
+            cleanup: true,
+            ..Default::default()
+        };
+        match host_remove_worktree(host, &request).await {
+            Ok(result) if result.recoverable_path.is_none() => {
+                entry.reason = "removed; a snapshot of it was saved first".into();
+                preview.removed.push(entry);
+            }
+            Ok(result) => {
+                entry.reason = format!(
+                    "folder retained at {}",
+                    result.recoverable_path.unwrap().as_str()
+                );
+                preview.kept.push(entry);
+            }
+            Err(error) => {
+                entry.reason = error.message().to_owned();
+                preview.kept.push(entry);
+            }
+        }
+    }
+    Ok(preview)
+}
+
 pub async fn host_remove_worktree(
     host: &crate::core::Host,
     request: &RemoveRequest,
@@ -281,13 +335,13 @@ async fn host_remove_worktree_with_path_inner(
             RemoveRefusal::Unavailable(m)
         }
     })?;
-    let key = real(&target);
-    let facts = scan(&git, &ctx, Some(&target)).await.map_err(|e| match e {
+    // Only this worktree is probed (GOAT 1 #3757 / PR #4032), not every one of the repository.
+    let facts = scan_one(&git, &ctx, &target).await.map_err(|e| match e {
         InventoryError::InvalidRequest(m) | InventoryError::Unavailable(m) => {
             RemoveRefusal::NotAWorktree(m)
         }
     })?;
-    let Some(facts) = facts.into_iter().find(|f| real(&f.entry.path) == key) else {
+    let Some(facts) = facts else {
         return Err(RemoveRefusal::NotAWorktree(format!(
             "{} is not a worktree of a GOAT project",
             target.display()
@@ -416,8 +470,8 @@ async fn host_remove_worktree_with_path_inner(
                         Ok(ctx) => ctx,
                         Err(e) => return Some(format!("could not recheck worktree: {e}")),
                     };
-                    let current = match scan(&Git::default(), &ctx, Some(&path)).await {
-                        Ok(facts) => facts.into_iter().find(|f| f.entry.path == path),
+                    let current = match scan_one(&Git::default(), &ctx, &path).await {
+                        Ok(facts) => facts,
                         Err(e) => return Some(format!("could not recheck worktree: {e}")),
                     };
                     let Some(current) = current else {
