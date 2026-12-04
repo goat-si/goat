@@ -88,15 +88,7 @@ internal class PenLanDiscovery(context: Context) {
       synchronized(lock) { if (listener === this) listener = null }
     }
     override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-    override fun onServiceFound(info: NsdServiceInfo) {
-      val gen = synchronized(lock) {
-        if (stopped || (info.serviceName !in present && present.size >= MAX_TRACKED)) return
-        generation += 1
-        present[info.serviceName] = generation
-        generation
-      }
-      enqueue(info, gen)
-    }
+    override fun onServiceFound(info: NsdServiceInfo) = schedule(info)
     override fun onServiceLost(info: NsdServiceInfo) {
       synchronized(lock) {
         present.remove(info.serviceName)
@@ -106,13 +98,27 @@ internal class PenLanDiscovery(context: Context) {
     }
   }
 
-  // NsdManager resolves one service at a time on older Android versions, so resolutions run in turn.
-  private fun enqueue(info: NsdServiceInfo, gen: Long) {
+  // NsdManager resolves one service at a time on older Android versions, so resolutions run in turn. A sighting gets a
+  // new generation only once its resolution is scheduled: a service already queued is replaced in place, and one that
+  // finds the queue (or the tracked set) full is dropped without touching what is tracked.
+  private fun schedule(info: NsdServiceInfo) {
     val next = synchronized(lock) {
-      if (stopped || queue.size >= MAX_QUEUED) return
-      queue.removeAll { it.first.serviceName == info.serviceName }
-      queue.addLast(info to gen)
-      if (resolving) null else queue.removeFirst().also { resolving = true }
+      val name = info.serviceName
+      if (stopped || (name !in present && present.size >= MAX_TRACKED)) return
+      val queued = queue.indexOfFirst { it.first.serviceName == name }
+      if (queued < 0 && resolving && queue.size >= MAX_QUEUED) return
+      generation += 1
+      present[name] = generation
+      val entry = info to generation
+      when {
+        queued >= 0 -> queue[queued] = entry
+        resolving -> queue.addLast(entry)
+        else -> {
+          resolving = true
+          return@synchronized entry
+        }
+      }
+      null
     } ?: return
     resolve(next.first, next.second)
   }

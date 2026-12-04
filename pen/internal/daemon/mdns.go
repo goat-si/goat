@@ -420,15 +420,20 @@ func (d *Daemon) refreshMDNSAddresses(st *mdnsState) {
 	if st == nil || st.adv == nil {
 		return
 	}
-	d.setMDNSRecord(st, d.mdnsRecord(), false)
+	d.setMDNSRecord(st, false)
 }
 
-// setMDNSRecord is the one path that changes the advertised record. A record that loses its last address is
-// withdrawn (goodbye) before it is replaced, since the advertiser sends nothing for an empty record; unless force,
-// an unchanged record is left alone.
-func (d *Daemon) setMDNSRecord(st *mdnsState, rec mdns.Record, force bool) {
+// setMDNSRecord is the one path that changes the advertised record (and the cache's mesh filter). It reads the
+// node's current record under the update lock, so a slower refresh never applies an older record last. A record that
+// loses its last address is withdrawn (goodbye) before it is replaced, since the advertiser sends nothing for an empty
+// record; unless force, an unchanged record is left alone.
+func (d *Daemon) setMDNSRecord(st *mdnsState, force bool) {
 	st.update.Lock()
 	defer st.update.Unlock()
+	rec := d.mdnsRecord()
+	if st.cache != nil {
+		st.cache.SetMeshFilter(rec.MeshID)
+	}
 	old := st.adv.Current()
 	if !force && slices.Equal(old.Addresses, rec.Addresses) && old.Port == rec.Port && slices.Equal(old.Caps, rec.Caps) &&
 		old.MeshID == rec.MeshID {
@@ -451,12 +456,10 @@ func (d *Daemon) refreshMDNS() {
 	if st == nil {
 		return
 	}
-	rec := d.mdnsRecord()
-	if st.cache != nil {
-		st.cache.SetMeshFilter(rec.MeshID)
-	}
 	if st.adv != nil {
-		d.setMDNSRecord(st, rec, true)
+		d.setMDNSRecord(st, true)
+	} else if st.cache != nil {
+		st.cache.SetMeshFilter(d.mdnsRecord().MeshID)
 	}
 	if st.browser != nil {
 		_ = st.browser.QueryOnce()
