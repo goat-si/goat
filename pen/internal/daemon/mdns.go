@@ -225,7 +225,7 @@ func (d *Daemon) mdnsRecord() mdns.Record {
 			break
 		}
 		ip := ifa.Addr.WithZone("").Unmap()
-		if !mdns.IsValidPeerAddr(ip) {
+		if !mdns.IsValidPeerAddr(ip) || !mdnsPrivateAddr(ip) {
 			continue
 		}
 		if _, dup := seen[ip]; dup {
@@ -251,11 +251,26 @@ func (d *Daemon) mdnsRecord() mdns.Record {
 		MeshID:    meshID,
 		HostName:  d.nodeID + ".local.",
 		Port:      port,
-		Version:   d.announce(),
 		Caps:      caps,
 		Addresses: addrs,
 		TTL:       mdns.DefaultTTL,
 	}
+}
+
+var (
+	linkLocalV4 = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocalV6 = netip.MustParsePrefix("fe80::/10")
+)
+
+// mdnsPrivateAddr reports an address the node may advertise on the LAN (owner decision 2026-12-04): RFC 1918,
+// link-local, and Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48. A public address is never advertised; a node
+// with none of these advertises nothing (mdns.Advertiser sends no record without an address).
+func mdnsPrivateAddr(ip netip.Addr) bool {
+	ip = ip.WithZone("").Unmap()
+	if ip.Is4() {
+		return ip.IsPrivate() || linkLocalV4.Contains(ip) || tailscaleV4.Contains(ip)
+	}
+	return linkLocalV6.Contains(ip) || tailscaleV6.Contains(ip)
 }
 
 func (d *Daemon) startMDNS(ctx context.Context) {

@@ -1104,6 +1104,10 @@ func (a *Advertiser) SetRecord(rec Record) error {
 
 func (a *Advertiser) replyLegacyUnicast(dst net.Addr, queryID uint16, questions []Question) error {
 	rec := a.currentRecord()
+	if len(rec.Addresses) == 0 {
+		// A record without an address is never sent: the node is not on a network it may advertise on.
+		return nil
+	}
 	ttl := rec.TTL
 	if ttl == 0 {
 		ttl = DefaultTTL
@@ -1117,6 +1121,9 @@ func (a *Advertiser) replyLegacyUnicast(dst net.Addr, queryID uint16, questions 
 }
 
 func (a *Advertiser) announceRecordTo(rec Record, dst net.Addr) error {
+	if len(rec.Addresses) == 0 {
+		return nil
+	}
 	ttl := rec.TTL
 	if ttl == 0 {
 		ttl = DefaultTTL
@@ -1140,6 +1147,10 @@ func (a *Advertiser) Announce() error {
 }
 
 func (a *Advertiser) goodbyeRecord(rec Record) error {
+	if len(rec.Addresses) == 0 {
+		// Never announced (announceRecordTo), so there is nothing to withdraw.
+		return nil
+	}
 	pkt, err := BuildGoodbye(rec, a.serviceName())
 	if err != nil {
 		return err

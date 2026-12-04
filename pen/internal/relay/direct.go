@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,10 +30,13 @@ const (
 	DirectMaxConns       = 64
 	DirectMaxPerAddr     = DirectMaxSessions + DirectMaxPending
 	DirectPendingTimeout = 10 * time.Second
-	DirectIdleTimeout    = 90 * time.Second
-	DirectWriteTimeout   = 10 * time.Second
-	DirectCloseWait      = 2 * time.Second
-	DirectFirstMessage   = 4096
+	// DirectFirstMessageTimeout bounds how long an upgraded socket may stay silent before the client's first message
+	// (its Noise message 1, which a dialer sends at once): a silent socket gives its pending slot back after it.
+	DirectFirstMessageTimeout = 3 * time.Second
+	DirectIdleTimeout         = 90 * time.Second
+	DirectWriteTimeout        = 10 * time.Second
+	DirectCloseWait           = 2 * time.Second
+	DirectFirstMessage        = 4096
 )
 
 // DirectServer serves a node's direct listener: the client path of a relay (/v1/client/<nodeId>) for this node only,
@@ -45,6 +49,9 @@ type DirectServer struct {
 	Ctx context.Context
 	// Logf, when set, logs refused sockets.
 	Logf func(format string, args ...any)
+	// PrivatePeersOnly closes, at accept and before any request is read, every TCP connection from a peer outside
+	// the private networks (PrivatePeer).
+	PrivatePeersOnly bool
 
 	mu      sync.Mutex
 	pending int
@@ -120,7 +127,22 @@ func (s *DirectServer) Wait() {
 // Listen caps the TCP connections ln hands out (DirectMaxConns in all, DirectMaxPerAddr per address), counted from
 // accept until the connection closes, hijacked WebSockets included.
 func (s *DirectServer) Listen(ln net.Listener) net.Listener {
-	return &directListener{Listener: ln, perAddr: map[string]int{}}
+	return &directListener{Listener: ln, perAddr: map[string]int{}, privateOnly: s.PrivatePeersOnly}
+}
+
+var (
+	carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+// PrivatePeer reports a peer address on a private network: loopback, RFC 1918 and fc00::/7 (Tailscale's
+// fd7a:115c:a1e0::/48 included), link-local, and 100.64.0.0/10 (Tailscale's IPv4 range).
+func PrivatePeer(remote string) bool {
+	ap, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return false
+	}
+	ip := ap.Addr().WithZone("").Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || carrierGradeNAT.Contains(ip)
 }
 
 // Server is the HTTP server for a listener from Listen: bounded headers and request reads and writes, no keep-alive
@@ -201,6 +223,11 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.Close(wire.CodeTimeout)
 		}
 	}))
+	c.first.Store(time.AfterFunc(DirectFirstMessageTimeout, func() {
+		if c.isPending() {
+			c.Close(wire.CodeTimeout)
+		}
+	}))
 	context.AfterFunc(ctx, func() { c.Close(wire.CodeOffline) })
 	if !s.goLive(true, c.readLoop) {
 		// The node is stopping: this socket never starts.
@@ -265,9 +292,10 @@ func addrKey(remote string) string {
 
 type directListener struct {
 	net.Listener
-	mu      sync.Mutex
-	total   int
-	perAddr map[string]int
+	mu          sync.Mutex
+	total       int
+	perAddr     map[string]int
+	privateOnly bool
 }
 
 func (l *directListener) Accept() (net.Conn, error) {
@@ -275,6 +303,10 @@ func (l *directListener) Accept() (net.Conn, error) {
 		c, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
+		}
+		if l.privateOnly && !PrivatePeer(c.RemoteAddr().String()) {
+			c.Close()
+			continue
 		}
 		key := addrKey(c.RemoteAddr().String())
 		l.mu.Lock()
@@ -331,9 +363,11 @@ type directConn struct {
 	cancel context.CancelFunc
 	// done closes when the read loop has ended.
 	done chan struct{}
-	// idle and wait are set before the timers can fire and read from their own callbacks too, hence atomic.
+	// idle, wait and first are set before the timers can fire and read from their own callbacks too, hence atomic.
 	idle atomic.Pointer[time.Timer]
 	wait atomic.Pointer[time.Timer]
+	// first closes a socket whose client sent nothing within DirectFirstMessageTimeout; its first message stops it.
+	first atomic.Pointer[time.Timer]
 
 	state     directState // under s.mu
 	got       int         // the client's messages before the node answered; read loop only
@@ -421,6 +455,7 @@ func (c *directConn) readLoop() {
 				c.Close(wire.CodeTimeout)
 				return
 			}
+			c.first.Load().Stop()
 		}
 		if !c.in.push(p) {
 			c.in.drop(&CloseError{Code: wire.CodeTimeout})
@@ -469,6 +504,9 @@ func (c *directConn) stopTimers() {
 		t.Stop()
 	}
 	if t := c.wait.Load(); t != nil {
+		t.Stop()
+	}
+	if t := c.first.Load(); t != nil {
 		t.Stop()
 	}
 }
