@@ -1428,6 +1428,109 @@ mod tests {
         }
     }
 
+    fn big_file(lines: usize) -> String {
+        (1..=lines)
+            .map(|i| format!("export const line{i} = \"xxxxxxxxxxxxxxxxxxxxxxxx\";\n"))
+            .collect()
+    }
+
+    fn edit_update(raw_input: Value, content: Value) -> Value {
+        json!({"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "edit-large", "title": "Running edit_file",
+            "kind": "edit", "status": "completed", "rawInput": raw_input, "content": content
+        }})
+    }
+
+    /// v1 #4040/#4041 `compactOversizedAntigravityDiffEntry`: a full-file diff over the 8,000
+    /// character tool text limit becomes compact unified hunks before the bound cuts its head off,
+    /// so a large file's edit still shows an inline diff.
+    #[test]
+    fn oversized_full_file_diffs_are_compacted_before_truncation() {
+        let path = "/w/big.ts";
+        let old = big_file(300);
+        assert!(old.len() > TOOL_TEXT_LIMIT);
+        let new = old.replace(
+            "line250 = \"xxxxxxxxxxxxxxxxxxxxxxxx\"",
+            "line250 = \"updated\"",
+        );
+        let out = normalize_session_update(edit_update(
+            json!({"Path": path}),
+            json!([{"type": "diff", "path": path, "oldText": old, "newText": new}]),
+        ));
+        let content = out["update"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "{content:?}");
+        let entry = &content[0];
+        assert_eq!(entry["type"], "diff");
+        assert_eq!(entry["path"], path);
+        assert_eq!(entry["changes"], json!([{"operation": "modify", "path": path}]));
+        assert_eq!(entry["patch"]["format"], "git_patch");
+        assert!(entry.get("oldText").is_none() && entry.get("newText").is_none());
+        let hunks = entry["patch"]["text"].as_str().unwrap();
+        assert!(hunks.starts_with("@@ -247,7 +247,7 @@"), "{hunks}");
+        assert!(
+            hunks.contains("-export const line250 = \"xxxxxxxxxxxxxxxxxxxxxxxx\";"),
+            "{hunks}"
+        );
+        assert!(hunks.contains("+export const line250 = \"updated\";"), "{hunks}");
+        assert!(!hunks.contains(TOOL_TEXT_TRUNCATED.trim()), "{hunks}");
+
+        // An oversized snippet that is the edit's own Target/Replacement stays a bounded snippet
+        // (v1 #4041): hunks numbered from line 1 would be made up.
+        for raw_input in [
+            json!({"Path": path, "Target": old, "Replacement": new}),
+            json!({"Path": path, "target_content": old}),
+            json!({"Path": path, "ReplacementChunks": []}),
+        ] {
+            let out = normalize_session_update(edit_update(
+                raw_input,
+                json!([{"type": "diff", "path": path, "oldText": old, "newText": new}]),
+            ));
+            let entry = &out["update"]["content"][0];
+            assert!(entry.get("patch").is_none(), "{entry}");
+            assert!(entry["newText"].as_str().unwrap().starts_with(TOOL_TEXT_TRUNCATED));
+        }
+
+        // A new file, an emptied file or a size change beyond the limit is never compacted.
+        let grown = format!("{old}{}", "y".repeat(TOOL_TEXT_LIMIT + 1));
+        for (old_text, new_text) in [
+            (json!(null), json!(new)),
+            (json!(""), json!(new)),
+            (json!(old), json!("")),
+            (json!(old), json!(grown)),
+        ] {
+            let mut entry = json!({"type": "diff", "path": path, "newText": new_text});
+            if !old_text.is_null() {
+                entry["oldText"] = old_text;
+            }
+            let out = normalize_session_update(edit_update(json!({"Path": path}), json!([entry])));
+            assert!(
+                out["update"]["content"][0].get("patch").is_none(),
+                "{}",
+                out["update"]["content"][0]
+            );
+        }
+    }
+
+    /// v1 #4041: the full texts one notification may diff share a 1 MiB budget.
+    #[test]
+    fn oversized_diff_compaction_shares_one_input_budget_per_notification() {
+        let old = big_file(10_000);
+        assert!(2 * old.len() < 1024 * 1024);
+        assert!(4 * old.len() > 1024 * 1024);
+        let new = old.replace(
+            "line5000 = \"xxxxxxxxxxxxxxxxxxxxxxxx\"",
+            "line5000 = \"updated\"",
+        );
+        let entry = |path: &str| json!({"type": "diff", "path": path, "oldText": old, "newText": new});
+        let out = normalize_session_update(edit_update(
+            json!({}),
+            json!([entry("/w/a.ts"), entry("/w/b.ts")]),
+        ));
+        let content = out["update"]["content"].as_array().unwrap();
+        assert_eq!(content[0]["patch"]["format"], "git_patch");
+        assert!(content[1].get("patch").is_none(), "{}", content[1]);
+    }
+
     #[test]
     fn tool_payloads_are_bounded_and_cut_content_is_unread() {
         let long = "x".repeat(9_000);

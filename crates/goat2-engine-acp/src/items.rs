@@ -3695,6 +3695,55 @@ mod tests {
         }
     }
 
+    /// A diff entry carrying compact hunks (v1 #4040 ACP V2 `patch: {format: "git_patch"}`, as
+    /// Antigravity's oversized-diff compaction writes it) is shown as that file's inline patch.
+    #[test]
+    fn content_diff_with_git_patch_hunks_emits_inline_patch() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        let hunks = "@@ -247,3 +247,3 @@\n a\n-b\n+c\n d";
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ag-big-1",
+                "title": "Running edit_file",
+                "kind": "edit",
+                "status": "completed",
+                "content": [{
+                    "type": "diff",
+                    "path": "/w/big.ts",
+                    "changes": [{"operation": "modify", "path": "/w/big.ts"}],
+                    "patch": {"format": "git_patch", "text": hunks}
+                }]
+            }),
+            &mut out,
+        );
+        let (_, completed) = started_and_completed(&out);
+        match &completed[0].body {
+            TurnItemBody::FileChange {
+                additions,
+                deletions,
+                patch,
+                patch_omitted,
+                changes,
+                ..
+            } => {
+                assert_eq!((*additions, *deletions), (Some(1), Some(1)));
+                assert_eq!(*patch_omitted, None);
+                assert_eq!(
+                    patch.as_deref(),
+                    Some(
+                        "diff --git a/w/big.ts b/w/big.ts\n--- a/w/big.ts\n+++ b/w/big.ts\n@@ -247,3 +247,3 @@\n a\n-b\n+c\n d"
+                    )
+                );
+                let changes = changes.as_ref().expect("changes");
+                assert_eq!(changes.len(), 1);
+                assert_eq!((changes[0].operation.as_str(), changes[0].path.as_str()), ("modify", "/w/big.ts"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// v1 #4041 `AntigravityEditLocation.ts` CANONICAL_ALIAS_ORDER: a present PascalCase field
     /// wins (`TargetContent > Target > target_content > target`, the same for the replacement),
     /// a nullish alias is skipped, and the snake/lower-case aliases are read alone too (top-level
