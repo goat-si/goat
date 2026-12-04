@@ -573,6 +573,16 @@ impl Host {
                 "the calling run has ended, so nothing was written",
             )));
         }
+        // The Pool's main bot writes only under this machine's quorum-confirmed brain fence.
+        if caller.kind == ThreadKind::Bot
+            && let Err(why) = crate::bot::output_allowed(self, &caller.thread_id).await
+        {
+            return Err(Box::new(err(
+                ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                why,
+            )));
+        }
         Ok(guard)
     }
 
@@ -6632,6 +6642,12 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        // Nothing awaits from here to the write: the brain confirmation must still be good now.
+        if caller.kind == ThreadKind::Bot
+            && let Err(why) = crate::bot::output_still_valid(self, &caller.thread_id)
+        {
+            return err(ErrorCode::FailedPrecondition, "brain_fenced", why);
+        }
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
             // A bot run can carry several messages: one ack and one result per message.

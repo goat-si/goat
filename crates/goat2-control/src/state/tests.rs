@@ -438,7 +438,7 @@ fn entries_from_a_newer_build_change_nothing() {
     let mut s = ControlState::default();
     // A newer format may have renamed fields: it is not decoded at all.
     let newer: ControlEntry = serde_json::from_str(
-        r#"{"v":2,"atMs":9,"cmd":{"type":"leaseAcquire","key":"k","holder":"h","ttl":"15s"}}"#,
+        r#"{"v":3,"atMs":9,"cmd":{"type":"leaseAcquire","key":"k","holder":"h","ttl":"15s"}}"#,
     )
     .expect("decodes");
     assert_eq!(newer.command(), None);

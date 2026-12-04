@@ -244,6 +244,11 @@ pub(crate) fn create_bot(
     } else {
         BotId::new(new_id("bot"))
     };
+    // The main bot's id is fixed: never write over a profile with it (a Pool join's archive).
+    if role == BotRole::Main && (host.bot(&bot_id).is_some() || bot_path(host, &bot_id).exists()) {
+        let taken = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "main bot id taken");
+        return Err(taken.into());
+    }
     let card = create_thread(
         host,
         None,
@@ -443,6 +448,7 @@ pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
 /// against its active thread card, and create the main bot GOAT on first start.
 pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     let dir = bots_dir(host);
+    super::pool::remember_role_from_env(host);
     let mut bots = Vec::new();
     // Profiles that exist but cannot be read or parsed: never replaced (a damaged main bot's
     // profile would otherwise be overwritten by a new main bot, losing its thread).
@@ -546,6 +552,8 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
             unreadable = unreadable.len(),
             "no readable main bot profile, but some profiles cannot be read: no main bot is created until they are fixed"
         );
+    } else if !has_main && let Some(why) = super::pool::blocks_local_main(host) {
+        tracing::warn!(why, "no main bot is created on this machine");
     } else if !has_main {
         let initial = initial_main_bot_selection(host);
         create_bot(

@@ -1,0 +1,945 @@
+//! The brain on the host: takeover after the main bot's machine slept, the woken machine fenced
+//! (each request answered once), no quorum = nothing sent, a worker never asks, the switch off
+//! gates nothing, routing and the failover notice, and the live path on a real control node.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{BotRole, ClientFrame, NotifyKind, ThreadKind};
+use goat2_control::state::{Command, ControlEntry, ControlState, MAX_BRAIN_SKEW_MS, Response};
+
+use super::*;
+use crate::api::WsHost;
+use crate::bot::pool::{self, JoinJournal, MainRef, write_journal};
+use crate::core::HostOptions;
+use crate::stall::StallRecorder;
+
+const T0: u64 = 1_000_000;
+
+/// The record every machine shares, with the record clock the test moves.
+#[derive(Default)]
+struct Shared {
+    state: Mutex<(u64, ControlState)>,
+    now: AtomicU64,
+    acquires: AtomicU64,
+}
+
+impl Shared {
+    fn apply(&self, cmd: Command) -> Response {
+        let mut g = self.state.lock().unwrap();
+        g.0 += 1;
+        let index = g.0;
+        g.1.apply(
+            index,
+            &ControlEntry::new(self.now.load(Ordering::SeqCst), &cmd),
+        )
+    }
+
+    fn lease(&self) -> PoolBrainLease {
+        self.state
+            .lock()
+            .unwrap()
+            .1
+            .pool
+            .brain_lease
+            .clone()
+            .unwrap()
+    }
+}
+
+/// One machine's link to the record; `cut` = asleep or offline (no quorum reachable); `ahead`
+/// = how far its clock runs ahead of the record's.
+struct Link {
+    shared: Arc<Shared>,
+    cut: AtomicBool,
+    ahead: AtomicU64,
+}
+
+impl Link {
+    fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: shared.clone(),
+            cut: AtomicBool::new(false),
+            ahead: AtomicU64::new(0),
+        }
+    }
+
+    fn wall(&self) -> u64 {
+        self.shared.now.load(Ordering::SeqCst) + self.ahead.load(Ordering::SeqCst)
+    }
+}
+
+impl BrainRecord for Link {
+    async fn view(&self) -> BrainView {
+        let g = self.shared.state.lock().unwrap();
+        BrainView {
+            lease: g.1.pool.brain_lease.clone(),
+            primary: g.1.pool_primary().map(str::to_owned),
+        }
+    }
+
+    async fn acquire(
+        &self,
+        machine: &str,
+        node: u64,
+        ttl_ms: u64,
+        waited_ms: u64,
+    ) -> Result<Response, String> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err("unreachable".into());
+        }
+        self.shared.acquires.fetch_add(1, Ordering::SeqCst);
+        Ok(self.shared.apply(Command::PoolBrainAcquire {
+            machine: machine.into(),
+            node,
+            ttl_ms,
+            wall_ms: self.wall(),
+            waited_ms,
+        }))
+    }
+
+    async fn check(
+        &self,
+        machine: &str,
+        fence: u64,
+        margin_ms: u64,
+    ) -> Result<BrainFence, FenceCheckError> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(FenceCheckError::Unconfirmed);
+        }
+        match self.shared.apply(Command::PoolBrainCheck {
+            machine: machine.into(),
+            fence,
+            margin_ms,
+            wall_ms: self.wall(),
+        }) {
+            Response::PoolBrainFence {
+                live,
+                lease,
+                checked_at_ms,
+            } => Ok(BrainFence {
+                live,
+                lease,
+                checked_at_ms,
+            }),
+            other => Err(FenceCheckError::Unexpected(other)),
+        }
+    }
+}
+
+/// The monotonic clock in step with the record's test clock (`T0` = the first instant).
+fn mono_at(t: u64) -> Instant {
+    static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BASE.get_or_init(Instant::now) + Duration::from_millis(t.saturating_sub(T0))
+}
+
+/// One keeper tick at record time `t`, the monotonic clock moving with it.
+async fn tick(
+    host: &Host,
+    record: &impl BrainRecord,
+    me: &BrainCtx,
+    t: u64,
+) -> Result<MainRoute, String> {
+    keep_once(host, record, me, t, &move || mono_at(t)).await
+}
+
+async fn open_host(dir: &std::path::Path) -> Host {
+    open_host_with(dir, Default::default()).await
+}
+
+async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::FakeScript) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(script)),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
+fn desktop(machine: &str, node: u64) -> BrainCtx {
+    BrainCtx {
+        machine: machine.into(),
+        node,
+        role: PoolRole::Desktop,
+    }
+}
+
+/// A record whose Pool main bot is on m-a.
+fn main_on_a() -> Arc<Shared> {
+    let shared = Arc::new(Shared::default());
+    shared.now.store(T0, Ordering::SeqCst);
+    shared.apply(Command::PoolMainClaim {
+        bot_id: "goat".into(),
+        machine: "m-a".into(),
+        node: 1,
+    });
+    shared
+}
+
+/// A request to the main bot: whichever machine passes the gate answers it. Returns who did.
+async fn answer(machines: &[(&Host, &Link, &str)], answered: &AtomicU64) -> Vec<String> {
+    let mut by = Vec::new();
+    for (host, link, machine) in machines {
+        if gate(host, *link, machine).await.is_ok() {
+            answered.fetch_add(1, Ordering::SeqCst);
+            by.push((*machine).to_owned());
+        }
+    }
+    by
+}
+
+/// ① the main bot's machine sleeps, the online desktop takes the brain; ② the woken machine's
+/// main bot is fenced (every request answered exactly once); the brain goes back to it after the
+/// stand-in's lease runs out, and the stand-in is fenced from then on.
+#[tokio::test]
+async fn the_woken_main_machine_never_answers_a_request_its_stand_in_answers() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host_a, host_b) = (open_host(dir_a.path()).await, open_host(dir_b.path()).await);
+    let shared = main_on_a();
+    let (link_a, link_b) = (Link::new(&shared), Link::new(&shared));
+    let (a, b) = (desktop("m-a", 1), desktop("m-b", 2));
+    let both = [(&host_a, &link_a, "m-a"), (&host_b, &link_b, "m-b")];
+    let answered = AtomicU64::new(0);
+
+    // m-a holds the brain; m-b sees it there.
+    assert_eq!(
+        tick(&host_a, &link_a, &a, T0).await.unwrap(),
+        MainRoute::TakeOver { lapsed: None }
+    );
+    assert!(matches!(
+        tick(&host_b, &link_b, &b, T0).await.unwrap(),
+        MainRoute::There { ref machine, .. } if machine == "m-a"
+    ));
+    assert_eq!(answer(&both, &answered).await, ["m-a"]);
+    let first = held(&host_a).unwrap();
+
+    // m-a sleeps; its lease runs out on the record's clock; m-b asks, waits one ttl of its own
+    // clock (nobody answers meanwhile), then takes over.
+    link_a.cut.store(true, Ordering::SeqCst);
+    let t0 = T0 + BRAIN_TTL_MS + 1;
+    shared.now.store(t0, Ordering::SeqCst);
+    assert_eq!(
+        tick(&host_b, &link_b, &b, t0).await.unwrap(),
+        MainRoute::TakeOver {
+            lapsed: Some("m-a".into())
+        }
+    );
+    assert_eq!(held(&host_b), None);
+    assert!(answer(&both, &answered).await.is_empty());
+    let t1 = t0 + BRAIN_TTL_MS;
+    shared.now.store(t1, Ordering::SeqCst);
+    tick(&host_b, &link_b, &b, t1).await.unwrap();
+    let stand_in = held(&host_b).unwrap();
+    assert_eq!(stand_in.lease_seq, first.lease_seq + 1);
+    assert!(stand_in.fence > first.fence);
+    // m-a still believes it holds the brain, but cannot confirm it: it sends nothing.
+    assert_eq!(held(&host_a), Some(first.clone()));
+    assert_eq!(answer(&both, &answered).await, ["m-b"]);
+
+    // m-a wakes: its old fence is stale, it learns who answers, and it sends nothing.
+    link_a.cut.store(false, Ordering::SeqCst);
+    assert_eq!(
+        gate(&host_a, &link_a, "m-a").await.map(|_| ()),
+        Err(BrainRefusal::Stale {
+            holder: Some("m-b".into())
+        })
+    );
+    assert_eq!(held(&host_a), None);
+    assert_eq!(answer(&both, &answered).await, ["m-b"]);
+    // As the main bot's machine it asks for the brain back; the stand-in keeps answering until
+    // its lease runs out, and is not extended any more.
+    let t2 = t1 + 1_000;
+    shared.now.store(t2, Ordering::SeqCst);
+    assert_eq!(
+        tick(&host_a, &link_a, &a, t2).await.unwrap(),
+        MainRoute::AskBack {
+            holder: "m-b".into()
+        }
+    );
+    assert_eq!(shared.lease().hand_back_to.as_deref(), Some("m-a"));
+    let t3 = t2 + 4_000;
+    shared.now.store(t3, Ordering::SeqCst);
+    tick(&host_b, &link_b, &b, t3).await.unwrap();
+    assert_eq!(shared.lease().expires_at_ms, stand_in.expires_at_ms);
+    assert_eq!(answer(&both, &answered).await, ["m-b"]);
+
+    // Within the margin of its end the stand-in no longer answers either: nobody does, briefly.
+    let t4 = stand_in.expires_at_ms - BRAIN_CHECK_MARGIN_MS;
+    shared.now.store(t4, Ordering::SeqCst);
+    assert!(answer(&both, &answered).await.is_empty());
+    // Then m-a takes it back with the next seq, after its own one-ttl wait (reserved for it); the
+    // stand-in is fenced.
+    let t5 = stand_in.expires_at_ms;
+    shared.now.store(t5, Ordering::SeqCst);
+    assert!(matches!(
+        tick(&host_a, &link_a, &a, t5).await.unwrap(),
+        MainRoute::TakeOver { .. }
+    ));
+    assert_eq!(held(&host_a), None);
+    assert!(answer(&both, &answered).await.is_empty());
+    let t6 = t5 + BRAIN_TTL_MS;
+    shared.now.store(t6, Ordering::SeqCst);
+    tick(&host_a, &link_a, &a, t6).await.unwrap();
+    assert_eq!(held(&host_a).unwrap().lease_seq, stand_in.lease_seq + 1);
+    assert_eq!(answer(&both, &answered).await, ["m-a"]);
+    assert_eq!(held(&host_b), None, "the stand-in's stale fence is dropped");
+    // Nine requests: five answered once each, four (takeover waits, the stand-in's last margin)
+    // by nobody; never two answers for one request.
+    assert_eq!(answered.load(Ordering::SeqCst), 5);
+    host_a.shutdown().await;
+    host_b.shutdown().await;
+}
+
+/// ③ The holder cut off from the quorum sends nothing, although its lease has time left.
+#[tokio::test]
+async fn without_a_quorum_the_holder_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let shared = main_on_a();
+    let link = Link::new(&shared);
+    tick(&host, &link, &desktop("m-a", 1), T0).await.unwrap();
+    assert!(gate(&host, &link, "m-a").await.is_ok());
+    link.cut.store(true, Ordering::SeqCst);
+    let refused = gate(&host, &link, "m-a").await.unwrap_err();
+    assert!(
+        matches!(refused, BrainRefusal::Unconfirmed(_)),
+        "{refused:?}"
+    );
+    assert!(refused.to_string().starts_with("not sent:"));
+    // The keeper cannot renew either; it keeps what it held, the gate still decides.
+    assert!(
+        tick(&host, &link, &desktop("m-a", 1), T0 + 5_000)
+            .await
+            .is_err()
+    );
+    assert!(gate(&host, &link, "m-a").await.is_err());
+    host.shutdown().await;
+}
+
+/// ④ A worker's keeper never asks for the brain, whatever the record shows.
+#[tokio::test]
+async fn a_worker_never_asks_for_the_brain() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let shared = main_on_a();
+    let link = Link::new(&shared);
+    let worker = BrainCtx {
+        machine: "cc-1".into(),
+        node: 7,
+        role: PoolRole::Worker,
+    };
+    assert!(matches!(
+        tick(&host, &link, &worker, T0).await.unwrap(),
+        MainRoute::Unavailable(_)
+    ));
+    tick(&host, &Link::new(&shared), &desktop("m-a", 1), T0)
+        .await
+        .unwrap();
+    let asked = shared.acquires.load(Ordering::SeqCst);
+    assert!(matches!(
+        tick(&host, &link, &worker, T0 + BRAIN_TTL_MS + 1)
+            .await
+            .unwrap(),
+        MainRoute::Unavailable(_)
+    ));
+    assert_eq!(shared.acquires.load(Ordering::SeqCst), asked, "no acquire");
+    // A worker that holds the Pool's main bot (W2-Pool-1 keeps it there) still answers for it.
+    let mut j = JoinJournal {
+        role: PoolRole::Worker,
+        ..Default::default()
+    };
+    assert_eq!(brain_role(&j), PoolRole::Worker);
+    j.local_main = LocalMain::Kept;
+    assert_eq!(brain_role(&j), PoolRole::Desktop);
+    host.shutdown().await;
+}
+
+/// ⑤ With the switch off the main bot is never gated, even with a Pool journal and no record;
+/// on, outside a Pool nothing changes, and in a Pool without a running record it is refused.
+#[tokio::test]
+async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    write_journal(
+        dir.path(),
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            main: Some(MainRef {
+                bot_id: main.bot_id.to_string(),
+                machine: "m-a".into(),
+            }),
+            local_main: LocalMain::Kept,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!host.inner.bot.pool_on.load(Ordering::Relaxed));
+    assert_eq!(output_allowed(&host, &thread).await, Ok(()));
+    assert_eq!(crate::bot::output_allowed(&host, &thread).await, Ok(()));
+    assert_eq!(output_still_valid(&host, &thread), Ok(()));
+
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        output_allowed(&host, &thread).await,
+        Err(BrainRefusal::Unconfirmed(_))
+    ));
+    // A member bot is not the main bot: never gated.
+    let member = host
+        .command(ClientFrame::CreateBot {
+            req_id: "r".into(),
+            client_request_id: "create-ops".into(),
+            name: "Ops".into(),
+            purpose: "Test".into(),
+            face: goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "#225588".into(),
+                goat: false,
+            },
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+                model: "gpt-5".into(),
+                options: None,
+            },
+        })
+        .await
+        .unwrap();
+    let member = host.bot(&member.bot_id.unwrap()).unwrap();
+    assert_eq!(
+        output_allowed(&host, &member.session_thread_id).await,
+        Ok(())
+    );
+    // Enrolled before the claim's answer was saved (a run cut off there): in a Pool, refused.
+    write_journal(
+        dir.path(),
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            enrolled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        output_allowed(&host, &thread).await,
+        Err(BrainRefusal::Unconfirmed(_))
+    ));
+    assert!(output_still_valid(&host, &thread).is_err());
+    // Not in a Pool (never enrolled, no record running): not gated.
+    write_journal(dir.path(), &JoinJournal::default()).unwrap();
+    assert_eq!(output_allowed(&host, &thread).await, Ok(()));
+    assert_eq!(output_still_valid(&host, &thread), Ok(()));
+    host.shutdown().await;
+}
+
+/// A machine whose clock runs ahead of the record's by more than the bound neither takes the
+/// brain nor gets a live answer; back in line, it does.
+#[tokio::test]
+async fn a_machine_with_a_wrong_clock_neither_takes_the_brain_nor_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let shared = main_on_a();
+    let link = Link::new(&shared);
+    link.ahead.store(MAX_BRAIN_SKEW_MS + 1, Ordering::SeqCst);
+    let err = tick(&host, &link, &desktop("m-a", 1), T0)
+        .await
+        .unwrap_err();
+    assert!(err.contains("clock"), "{err}");
+    assert_eq!(held(&host), None);
+    link.ahead.store(0, Ordering::SeqCst);
+    tick(&host, &link, &desktop("m-a", 1), T0).await.unwrap();
+    assert!(gate(&host, &link, "m-a").await.is_ok());
+    link.ahead.store(MAX_BRAIN_SKEW_MS + 1, Ordering::SeqCst);
+    assert!(matches!(
+        gate(&host, &link, "m-a").await,
+        Err(BrainRefusal::Stale { .. })
+    ));
+    host.shutdown().await;
+}
+
+/// A live answer is good for the time the lease had left minus the margin, from before the check
+/// was sent, on both clocks; a machine that paused or slept past it writes nothing.
+#[tokio::test]
+async fn a_write_after_its_permit_ran_out_is_refused() {
+    let lease = PoolBrainLease {
+        holder_machine: "m-a".into(),
+        holder_node: 1,
+        lease_seq: 1,
+        fence: 7,
+        ttl_ms: BRAIN_TTL_MS,
+        acquired_at_ms: 0,
+        expires_at_ms: 20_000,
+        hand_back_to: None,
+        pending_takeover: None,
+    };
+    let answer = BrainFence {
+        live: true,
+        lease: Some(lease.clone()),
+        checked_at_ms: 10_000,
+    };
+    let sent = Instant::now();
+    let p = BrainPermit::of(&answer, sent, 1_000_000).unwrap();
+    // 20_000 - 10_000 - margin.
+    let left = 10_000 - BRAIN_CHECK_MARGIN_MS;
+    assert_eq!(p.until, sent + Duration::from_millis(left));
+    assert_eq!(p.until_wall_ms, 1_000_000 + left);
+    assert!(p.valid_at(sent, 1_000_000 + left - 1));
+    // Slept: the monotonic clock stood still, the wall clock did not.
+    assert!(!p.valid_at(sent, 1_000_000 + left));
+    // Paused (or the wall clock stepped back): the monotonic clock ran out.
+    assert!(!p.valid_at(sent + Duration::from_millis(left), 0));
+    // A dead answer, or one with no time past the margin, gives no permit.
+    assert_eq!(
+        BrainPermit::of(
+            &BrainFence {
+                live: false,
+                ..answer.clone()
+            },
+            sent,
+            0
+        ),
+        None
+    );
+    assert_eq!(
+        BrainPermit::of(
+            &BrainFence {
+                checked_at_ms: 16_000,
+                ..answer.clone()
+            },
+            sent,
+            0
+        ),
+        None
+    );
+
+    // On the host: the write is refused once the permit its fence check gave has ended.
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    set_permit(
+        &host,
+        &thread,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() + 60_000,
+        })),
+    );
+    assert_eq!(output_still_valid(&host, &thread), Ok(()));
+    set_permit(
+        &host,
+        &thread,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() - 1,
+        })),
+    );
+    assert_eq!(
+        output_still_valid(&host, &thread),
+        Err(BrainRefusal::Expired)
+    );
+    // No check preceded it (or the check was refused): refused.
+    set_permit(&host, &thread, None);
+    assert!(matches!(
+        output_still_valid(&host, &thread),
+        Err(BrainRefusal::Unconfirmed(_))
+    ));
+    host.shutdown().await;
+}
+
+#[test]
+fn routing_follows_the_live_lease_and_the_primary() {
+    let lease = |holder: &str, expires_at_ms, hand_back_to: Option<&str>| PoolBrainLease {
+        holder_machine: holder.into(),
+        holder_node: 1,
+        lease_seq: 4,
+        fence: 40,
+        ttl_ms: BRAIN_TTL_MS,
+        acquired_at_ms: 0,
+        expires_at_ms,
+        hand_back_to: hand_back_to.map(str::to_owned),
+        pending_takeover: None,
+    };
+    let view = |l: Option<PoolBrainLease>, primary: Option<&str>| BrainView {
+        lease: l,
+        primary: primary.map(str::to_owned),
+    };
+    let d = PoolRole::Desktop;
+    // Held here.
+    let v = view(Some(lease("m-a", 100, None)), Some("m-a"));
+    assert_eq!(
+        route_main_request(&v, "m-a", d, 50),
+        MainRoute::Here { fence: 40 }
+    );
+    // Held elsewhere, this machine not the primary.
+    assert_eq!(
+        route_main_request(&v, "m-b", d, 50),
+        MainRoute::There {
+            machine: "m-a".into(),
+            until_ms: 100
+        }
+    );
+    // Lapsed: any desktop takes over; a worker cannot.
+    assert_eq!(
+        route_main_request(&v, "m-b", d, 100),
+        MainRoute::TakeOver {
+            lapsed: Some("m-a".into())
+        }
+    );
+    match route_main_request(&v, "cc-1", PoolRole::Worker, 100) {
+        MainRoute::Unavailable(n) => {
+            assert_eq!(n.sleeping_machine.as_deref(), Some("m-a"));
+            assert_eq!(n.answered_by, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    // The primary, awake while a stand-in holds it, asks back once.
+    let v = view(Some(lease("m-b", 100, None)), Some("m-a"));
+    assert_eq!(
+        route_main_request(&v, "m-a", d, 50),
+        MainRoute::AskBack {
+            holder: "m-b".into()
+        }
+    );
+    let v = view(Some(lease("m-b", 100, Some("m-a"))), Some("m-a"));
+    assert!(matches!(
+        route_main_request(&v, "m-a", d, 50),
+        MainRoute::There { .. }
+    ));
+    // Nobody ever held it.
+    assert_eq!(
+        route_main_request(&view(None, None), "m-a", d, 0),
+        MainRoute::TakeOver { lapsed: None }
+    );
+}
+
+#[test]
+fn a_request_needing_a_sleeping_machine_gets_a_notice_naming_it() {
+    let lease = PoolBrainLease {
+        holder_machine: "m-b".into(),
+        holder_node: 2,
+        lease_seq: 2,
+        fence: 9,
+        ttl_ms: BRAIN_TTL_MS,
+        acquired_at_ms: 0,
+        expires_at_ms: 100,
+        hand_back_to: None,
+        pending_takeover: None,
+    };
+    let v = BrainView {
+        lease: Some(lease),
+        primary: Some("m-home".into()),
+    };
+    // m-home (the primary) does not hold the brain: asleep. m-b answers meanwhile.
+    assert!(brain_asleep(&v, "m-home", 50));
+    let n = failover_notice(
+        &v,
+        "m-b",
+        "m-home",
+        &[LocalNeed::Files, LocalNeed::Browser],
+        50,
+    )
+    .unwrap();
+    assert_eq!(n.sleeping_machine.as_deref(), Some("m-home"));
+    assert_eq!(n.answered_by.as_deref(), Some("m-b"));
+    assert_eq!(n.needs, [LocalNeed::Files, LocalNeed::Browser]);
+    assert!(n.text.contains("m-home is asleep or offline"), "{}", n.text);
+    assert!(n.text.contains("files, browser"), "{}", n.text);
+    assert!(
+        n.text.contains("m-b answers for the main bot"),
+        "{}",
+        n.text
+    );
+    let wire = serde_json::to_value(&n).unwrap();
+    assert_eq!(wire["sleepingMachine"], "m-home");
+    assert_eq!(wire["needs"][1], "browser");
+    // Nothing machine-local, or the machine is this one, or it is awake: no notice.
+    assert_eq!(failover_notice(&v, "m-b", "m-home", &[], 50), None);
+    assert_eq!(
+        failover_notice(&v, "m-home", "m-home", &[LocalNeed::Login], 50),
+        None
+    );
+    assert_eq!(
+        failover_notice(&v, "m-home", "m-b", &[LocalNeed::Login], 50),
+        None
+    );
+    // The primary asked for it back: awake.
+    let mut back = v.clone();
+    back.lease.as_mut().unwrap().hand_back_to = Some("m-home".into());
+    assert!(!brain_asleep(&back, "m-home", 50));
+    // A lapsed holder that is not the primary is asleep too.
+    let lapsed = BrainView {
+        primary: None,
+        ..v.clone()
+    };
+    assert!(brain_asleep(&lapsed, "m-b", 100));
+    assert!(!brain_asleep(&lapsed, "m-c", 100));
+}
+
+async fn eventually(what: &str, f: impl AsyncFn() -> bool) {
+    let start = Instant::now();
+    while !f().await {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The live path on a real control node: the join claims the main bot, the keeper takes the
+/// brain, and the main bot's MCP writes (`user.send`) go out only under its confirmed fence: a
+/// fence the record no longer has refuses the write and nothing reaches the thread.
+#[tokio::test]
+async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
+    use crate::api::McpHost;
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_with(
+        dir.path(),
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "m-solo".into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    // The Pool on, the join run here (no background keeper races the test's own ticks).
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    let node = cp.node().unwrap();
+    let join = pool::JoinCtx {
+        machine: "m-solo".into(),
+        node: node.id(),
+        label: "solo".into(),
+        pooled: false,
+    };
+    eventually("the join kept the main bot", async || {
+        pool::reconcile(&host, &pool::NodeRecord(node.clone()), &join)
+            .await
+            .is_ok_and(|r| r.local_main == LocalMain::Kept)
+    })
+    .await;
+    let me = BrainCtx {
+        machine: "m-solo".into(),
+        node: node.id(),
+        role: PoolRole::Desktop,
+    };
+    keep_once(
+        &host,
+        &NodeBrain(node.clone()),
+        &me,
+        now_ms(),
+        &Instant::now,
+    )
+    .await
+    .unwrap();
+    let held_now = held(&host).expect("this machine holds the brain");
+    assert_eq!(
+        node.read(|s| s.pool.brain_lease.clone())
+            .await
+            .unwrap()
+            .fence,
+        held_now.fence
+    );
+
+    // A run of the main bot, kept open.
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r".into(),
+        client_request_id: "hello".into(),
+        thread_id: thread.clone(),
+        text: "hello".into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+    })
+    .await
+    .unwrap();
+    let run = {
+        let start = Instant::now();
+        loop {
+            if let Some(run) = host.runtime_of(&thread).and_then(|rt| rt.active_run) {
+                break run;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no run");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let caller = crate::api::Caller {
+        thread_id: thread.clone(),
+        kind: ThreadKind::Bot,
+        run_id: run,
+        process_generation: 1,
+    };
+    let send = |text: &str| crate::api::UserSendArgs {
+        kind: NotifyKind::Ack,
+        text: text.into(),
+    };
+    let sent_texts = || {
+        host.inner
+            .store
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                goat2_contracts::LogEvent::UserNotified(n) => Some(n.text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // A fence the record does not have (as after a stand-in took over): refused, nothing sent.
+    set_held(
+        &host,
+        Some(HeldBrain {
+            fence: held_now.fence + 1_000,
+            ..held_now.clone()
+        }),
+    );
+    let refused = host.user_send(&caller, send("stale")).await;
+    let text = serde_json::to_string(&refused).unwrap();
+    assert!(text.contains("brain_fenced"), "{text}");
+    assert!(!sent_texts().contains(&"stale".to_owned()));
+    assert_eq!(held(&host), None);
+
+    // The keeper renews; the reply goes out under the confirmed fence.
+    keep_once(
+        &host,
+        &NodeBrain(node.clone()),
+        &me,
+        now_ms(),
+        &Instant::now,
+    )
+    .await
+    .unwrap();
+    let ok = host.user_send(&caller, send("fenced")).await;
+    let text = serde_json::to_string(&ok).unwrap();
+    assert!(text.contains("\"sent\":true"), "{text}");
+    assert!(sent_texts().contains(&"fenced".to_owned()));
+
+    // The journal is lost: the record still holds the Pool, so the main bot is refused.
+    std::fs::remove_file(pool::journal_path(dir.path())).unwrap();
+    let refused = host
+        .user_send(
+            &caller,
+            crate::api::UserSendArgs {
+                kind: NotifyKind::Result,
+                text: "journal lost".into(),
+            },
+        )
+        .await;
+    let text = serde_json::to_string(&refused).unwrap();
+    assert!(text.contains("brain_fenced"), "{text}");
+    assert!(!sent_texts().contains(&"journal lost".to_owned()));
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+/// R2: the journal is lost and the control record this machine is configured into is not running
+/// (stopped here; failed or superseded alike): membership cannot be read, so the main bot is
+/// refused. With no control record at all it stays standalone.
+#[tokio::test]
+async fn a_lost_journal_with_a_record_that_is_not_running_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    let thread = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap()
+        .session_thread_id;
+    assert_eq!(
+        output_allowed(&host, &thread).await,
+        Ok(()),
+        "no record: standalone"
+    );
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "m-solo".into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    cp.shutdown().await;
+    assert!(!cp.is_active());
+    assert!(!pool::journal_path(dir.path()).exists());
+    assert!(matches!(
+        output_allowed(&host, &thread).await,
+        Err(BrainRefusal::Unconfirmed(_))
+    ));
+    assert!(output_still_valid(&host, &thread).is_err());
+    host.shutdown().await;
+}
+
+/// Final check P1: the takeover wait runs on the requester's monotonic clock. Record and wall
+/// clocks jumping ahead (twice, here) do not shorten it; the monotonic clock moving one ttl does.
+#[tokio::test]
+async fn a_takeover_waits_on_the_monotonic_clock_however_far_the_wall_clock_jumps() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let shared = main_on_a();
+    keep_once(&host, &Link::new(&shared), &desktop("m-a", 1), T0, &|| {
+        mono_at(T0)
+    })
+    .await
+    .unwrap();
+    let link_b = Link::new(&shared);
+    let b = desktop("m-b", 2);
+    let frozen = mono_at(T0 + 1);
+    // The lease lapsed on a clock that jumped; m-b asks: pending.
+    for jump in [60_000, 75_000 + BRAIN_TTL_MS, 200_000] {
+        let t = T0 + jump;
+        shared.now.store(t, Ordering::SeqCst);
+        keep_once(&host, &link_b, &b, t, &move || frozen)
+            .await
+            .unwrap();
+        assert_eq!(
+            held(&host),
+            None,
+            "jump {jump}: no takeover without waiting"
+        );
+        assert_eq!(shared.lease().holder_machine, "m-a");
+    }
+    // One ttl later on the monotonic clock: taken over.
+    let t = T0 + 200_001;
+    shared.now.store(t, Ordering::SeqCst);
+    let later = frozen + Duration::from_millis(BRAIN_TTL_MS);
+    keep_once(&host, &link_b, &b, t, &move || later)
+        .await
+        .unwrap();
+    assert_eq!(held(&host).unwrap().machine, "m-b");
+    host.shutdown().await;
+}
