@@ -6605,6 +6605,12 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             // and the forge initializes it only while the path still resolves to itself (a symlink
             // swapped after the check is refused). An unresolvable folder keeps its path so the check
             // answers with its usual reason.
+            if !std::path::Path::new(cwd.as_str()).is_absolute() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::InvalidRequest,
+                    "cwd must be an absolute path.",
+                )));
+            }
             let cwd_path = tokio::fs::canonicalize(cwd.as_str())
                 .await
                 .unwrap_or_else(|_| std::path::PathBuf::from(cwd.as_str()));

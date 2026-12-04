@@ -452,6 +452,19 @@ async fn git_init_initializes_thread_workspace_and_requires_intent() {
     assert_eq!(denied["ok"], false, "{denied}");
     assert!(!work.path().join(".git").exists());
 
+    // A relative folder is refused as such, never resolved against the host's own folder first.
+    send_json(
+        &mut ws,
+        json!({"type":"git_init", "reqId":"relative", "clientRequestId":"relative", "cwd":".", "threadId":thread_id}),
+    )
+    .await;
+    let relative = recv_until(&mut ws, |v| v["reqId"] == "relative").await;
+    assert_eq!(relative["ok"], false, "{relative}");
+    assert!(
+        relative.to_string().contains("absolute"),
+        "relative cwd must be refused as not absolute: {relative}"
+    );
+
     send_json(&mut ws, json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
     let initialized = recv_until(&mut ws, |v| v["reqId"] == "init").await;
     assert_eq!(initialized["ok"], true, "{initialized}");
