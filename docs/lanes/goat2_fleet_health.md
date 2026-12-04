@@ -26,6 +26,9 @@ there), so those tests ran on a larger Linux lane machine.
 Coordinator additions: the Pen relay owner-slot deflake (`ownerslot_test.go:318`, 2/50 red under load before, 200/200
 after) landed `d4c79081302` (Desk A train 24); ops scripts take their rules from origin/goat2 and `sweep-lane.sh`
 counts any origin head as pushed: landed `2acf2f42f95` (`goat2_fleet_health_fresh`, Desk B train B3).
+`pnpm check:ratchets` runs the `scripts/lib` tests (`node --test`), so the lane-merge gate and CI fail on a broken
+ratchet fixture (red-first: a broken fixture passed the old gate): landed `a67af01e933` (`goat2_fleet_health_libtests`,
+Desk B).
 
 ## Worker setup checklist (draft for the coordinator; the checklist lives outside goat2)
 
