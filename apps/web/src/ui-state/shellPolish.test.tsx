@@ -673,7 +673,9 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appSrc).toMatch(/onToggleRightPanel=\{[\s\S]*?toggleBotRightPanel\(\)/);
 
     const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
-    expect(appCss).toContain('[data-frame] > div > div:has(> [data-card=""]) > div:first-child');
+    expect(appCss).toContain('[data-frame] > div > div > div:first-child:has(~ [data-card=""])');
+    // A :has() tested on every div in the frame restyles whole subtrees on each DOM insertion (perf_timeline_layout).
+    expect(appCss).not.toContain('div:has(> [data-card=""])');
     expect(appCss).toContain('[data-thread-frame] [data-rail-col]');
     // Shared TopBar Electron 44 drag-region parity.
     expect(appCss).toContain("[data-desktop] [data-topbar] a");

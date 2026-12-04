@@ -247,8 +247,13 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   height: 100%;
 }
 /* DECISIONS 2143e084920: rail spans full height below topbar on EVERY P.Frame screen (Home/Bots, Inbox, Fleet, Settings)
-   so P.Rail's flex-grow spacer always pins the account icon dead-bottom. */
-[data-frame] > div > div:has(> [data-card=""]) > div:first-child {
+   so P.Rail's flex-grow spacer always pins the account icon dead-bottom.
+   The :has() sits on the rail and looks only at its later siblings. Placed on the rail's parent (a child-combinator
+   :has() on any div) it was tested on every div inside the frame, and any DOM insertion below such a div then restyled
+   that whole subtree: style and layout took 88% of the busy main thread while an answer streamed
+   (docs/lanes/goat2_perf_timeline_layout.md). */
+[data-frame] > div > div > div:first-child:has(~ [data-card=""]),
+[data-frame] > div > div > div[data-card=""]:first-child {
   align-self: stretch;
   height: 100%;
   min-height: 0;
