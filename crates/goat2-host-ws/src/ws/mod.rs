@@ -716,22 +716,39 @@ pub(crate) const MAX_GIT_ACTION_OUTPUT_FRAMES: usize = 4_096;
 
 /// Sends a serialized `git_action_progress` frame only when the connection queue stays under cap:
 /// high-rate `hook_output` lines yield at half `tx.cap` (leaving headroom for lifecycle frames and
-/// `command_result`), while lifecycle frames yield at `tx.cap`. Never grows `tx` unboundedly on a
-/// noisy hook or stalled client.
+/// `command_result`), while lifecycle frames yield at `tx.cap`. Uses an atomic `fetch_update`
+/// reservation on `tx.queued` so concurrent actions can never race past the connection byte cap.
 pub(in crate::ws) fn try_send_bounded_git_progress_text(
     tx: &Tx,
     text: String,
     is_hook_output: bool,
 ) -> bool {
-    if tx.inner.is_closed() || text.len() > limits::HOST_FRAME_MAX_BYTES {
+    let len = text.len();
+    if tx.inner.is_closed() || len > limits::HOST_FRAME_MAX_BYTES {
         return false;
     }
     let limit = if is_hook_output { tx.cap / 2 } else { tx.cap };
-    let queued = tx.queued.load(Ordering::SeqCst);
-    if queued.saturating_add(text.len()) > limit {
+    let reserved = tx
+        .queued
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+            cur.checked_add(len).filter(|&next| next <= limit)
+        })
+        .is_ok();
+    if !reserved {
         return false;
     }
-    enqueue(tx, Outgoing::text(text));
+    let mut out = Outgoing::text(text);
+    out.live = tx.live.clone();
+    if out.retired() {
+        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        return false;
+    }
+    tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
+    if tx.inner.send(out).is_err() {
+        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+        return false;
+    }
     true
 }
 
@@ -764,7 +781,12 @@ pub(in crate::ws) fn make_bounded_git_progress_sink(
         } else {
             MAX_GIT_ACTION_LIFECYCLE_EVENTS
         };
-        if counter.load(Ordering::Relaxed) >= max_count {
+        if counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                (cur < max_count).then_some(cur + 1)
+            })
+            .is_err()
+        {
             return;
         }
         let frame = HostFrame::GitActionProgress {
@@ -775,10 +797,11 @@ pub(in crate::ws) fn make_bounded_git_progress_sink(
             event,
         };
         let Ok(text) = serde_json::to_string(&frame) else {
+            counter.fetch_sub(1, Ordering::SeqCst);
             return;
         };
-        if try_send_bounded_git_progress_text(&tx, text, is_hook_output) {
-            counter.fetch_add(1, Ordering::Relaxed);
+        if !try_send_bounded_git_progress_text(&tx, text, is_hook_output) {
+            counter.fetch_sub(1, Ordering::SeqCst);
         }
     })
 }

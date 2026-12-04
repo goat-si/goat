@@ -37,6 +37,7 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             retryable: false,
             details: None,
         },
+        ForgeHostError::NotAllowed(msg) => command_error(Reason::NotAllowed, msg),
         ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
         ForgeHostError::RateLimited { retry_at } => CommandError {
             code: AgentSurfaceErrorCode::ResourceExhausted,

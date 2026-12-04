@@ -730,6 +730,14 @@ async fn panel_stream_connection(
     };
     let this_machine = machine.clone();
     let git_action_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let panel_stream_open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    struct StreamOpenGuard(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for StreamOpenGuard {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _panel_stream_open_guard = StreamOpenGuard(Arc::clone(&panel_stream_open));
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<super::Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     send(
@@ -1061,6 +1069,19 @@ async fn panel_stream_connection(
                             let action_tx = tx.clone();
                             let action_machine = this_machine.clone();
                             let canonical_cwd = ws.canonical_cwd;
+                            let check_app = app.clone();
+                            let check_peer = Arc::clone(&peer);
+                            let check_device_id = device_id.clone();
+                            let check_open = Arc::clone(&panel_stream_open);
+                            let admission_check: crate::forge::git_actions::progress::GitActionAdmissionCheck =
+                                Arc::new(move || {
+                                    check_open.load(std::sync::atomic::Ordering::SeqCst)
+                                        && panel_peer_allowed(
+                                            &check_app,
+                                            &check_peer,
+                                            &check_device_id,
+                                        )
+                                });
                             tokio::spawn(async move {
                                 let _busy = busy_guard;
                                 let sink = super::make_bounded_git_progress_sink(
@@ -1070,8 +1091,12 @@ async fn panel_stream_connection(
                                     action,
                                     Some(action_machine),
                                 );
-                                let reply = crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
-                                    .scope(sink, WsHost::command(&*host, frame))
+                                let reply = crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_ADMISSION_CHECK
+                                    .scope(
+                                        admission_check,
+                                        crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
+                                            .scope(sink, WsHost::command(&*host, frame)),
+                                    )
                                     .await;
                                 match reply {
                                     Ok(value) => send(&action_tx, HostFrame::command_ok(req_id, value)),

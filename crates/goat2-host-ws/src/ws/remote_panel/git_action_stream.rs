@@ -130,44 +130,44 @@ pub(super) async fn forward_git_run_action_stream(
             Err(OpenPanelError::Transport) => StreamSetup::Unreachable,
         }
     };
-    let (mut socket, actual_machine) =
-        match tokio::time::timeout(Duration::from_secs(10), setup).await {
-            Ok(StreamSetup::Ready(socket, actual_machine)) => (*socket, actual_machine),
-            Ok(StreamSetup::FallbackUnary) => {
-                forward_unary(host, tx, machine, frame).await;
-                return;
-            }
-            Ok(StreamSetup::Outdated) => {
-                send(
-                    &tx,
-                    HostFrame::command_err(req_id, remote_outdated_error(&machine)),
-                );
-                return;
-            }
-            Ok(StreamSetup::Forbidden) => {
-                send(
-                    &tx,
-                    HostFrame::command_err(
-                        req_id,
-                        command_error(
-                            Reason::NotAllowed,
-                            format!(
-                                "{} does not allow Git writes from this host",
-                                machine_label(&machine)
-                            ),
+    let (socket, actual_machine) = match tokio::time::timeout(Duration::from_secs(10), setup).await
+    {
+        Ok(StreamSetup::Ready(socket, actual_machine)) => (*socket, actual_machine),
+        Ok(StreamSetup::FallbackUnary) => {
+            forward_unary(host, tx, machine, frame).await;
+            return;
+        }
+        Ok(StreamSetup::Outdated) => {
+            send(
+                &tx,
+                HostFrame::command_err(req_id, remote_outdated_error(&machine)),
+            );
+            return;
+        }
+        Ok(StreamSetup::Forbidden) => {
+            send(
+                &tx,
+                HostFrame::command_err(
+                    req_id,
+                    command_error(
+                        Reason::NotAllowed,
+                        format!(
+                            "{} does not allow Git writes from this host",
+                            machine_label(&machine)
                         ),
                     ),
-                );
-                return;
-            }
-            Ok(StreamSetup::Unreachable) | Err(_) => {
-                send(
-                    &tx,
-                    HostFrame::command_err(req_id, remote_unreachable_error(&machine)),
-                );
-                return;
-            }
-        };
+                ),
+            );
+            return;
+        }
+        Ok(StreamSetup::Unreachable) | Err(_) => {
+            send(
+                &tx,
+                HostFrame::command_err(req_id, remote_unreachable_error(&machine)),
+            );
+            return;
+        }
+    };
 
     let mut peer_frame = *frame;
     clear_panel_machine(&mut peer_frame);
@@ -181,14 +181,17 @@ pub(super) async fn forward_git_run_action_stream(
         );
         return;
     };
-    if !write_text(&mut socket, encoded).await {
-        send(
-            &tx,
-            HostFrame::command_err(req_id, remote_unreachable_error(&machine)),
-        );
-        return;
-    }
+    run_git_action_stream_exchange(socket, tx, machine, actual_machine, req_id, encoded).await;
+}
 
+async fn run_git_action_stream_exchange(
+    mut socket: WebSocketStream<PeerIo>,
+    tx: Tx,
+    machine: MachineRef,
+    actual_machine: MachineRef,
+    req_id: String,
+    encoded: String,
+) {
     let unknown_outcome = || {
         HostFrame::command_err(
             req_id.clone(),
@@ -201,6 +204,15 @@ pub(super) async fn forward_git_run_action_stream(
             ),
         )
     };
+    // Once we begin writing the mutating `git_run_action` frame, bytes may have reached the peer
+    // before a write timeout or transport error, so every failure from this point on reports
+    // non-retryable `unknown_outcome` rather than retryable `remote_unreachable`.
+    if !write_text(&mut socket, encoded).await {
+        send(&tx, unknown_outcome());
+        let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+        return;
+    }
+
     let mut lifecycle_count = 0usize;
     let mut output_count = 0usize;
     let deadline = tokio::time::sleep(Duration::from_secs(75));
@@ -295,4 +307,95 @@ pub(super) async fn forward_git_run_action_stream(
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ws::peer::peer_io;
+    use tokio::sync::mpsc;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    fn sample_machine() -> MachineRef {
+        serde_json::from_value(serde_json::json!({
+            "nodeId": "device-b",
+            "name": "Mac B"
+        }))
+        .expect("machine ref")
+    }
+
+    #[tokio::test]
+    async fn post_send_peer_drop_returns_unknown_outcome_not_remote_unreachable() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let client_ws =
+            WebSocketStream::from_raw_socket(peer_io(Vec::new(), client_io), Role::Client, None)
+                .await;
+        let mut server_ws =
+            WebSocketStream::from_raw_socket(peer_io(Vec::new(), server_io), Role::Server, None)
+                .await;
+
+        let (received_tx, received_rx) = tokio::sync::oneshot::channel::<String>();
+        let server_task = tokio::spawn(async move {
+            if let Some(Ok(Message::Text(text))) = server_ws.next().await {
+                let _ = received_tx.send(text.to_string());
+            }
+            // Drop without sending command_result (peer may have already mutated).
+            drop(server_ws);
+        });
+
+        let (raw_tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(raw_tx, 1 << 20);
+        let machine = sample_machine();
+        run_git_action_stream_exchange(
+            client_ws,
+            tx,
+            machine.clone(),
+            machine,
+            "req-drop".to_owned(),
+            r#"{"type":"git_run_action","reqId":"req-drop"}"#.to_owned(),
+        )
+        .await;
+        server_task.await.expect("server task");
+        let received = received_rx.await.expect("peer received command");
+        assert!(received.contains("git_run_action"), "{received}");
+
+        let out = rx.recv().await.expect("command_result frame");
+        let parsed: serde_json::Value = serde_json::from_str(&out.into_text()).expect("json");
+        assert_eq!(parsed["type"], "command_result");
+        assert_eq!(parsed["reqId"], "req-drop");
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["error"]["reason"], "unknown_outcome");
+        assert_eq!(parsed["error"]["retryable"], false);
+    }
+
+    #[tokio::test]
+    async fn write_error_after_send_starts_returns_unknown_outcome_not_remote_unreachable() {
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let client_ws =
+            WebSocketStream::from_raw_socket(peer_io(Vec::new(), client_io), Role::Client, None)
+                .await;
+        // Close server half before client writes -> `write_text` fails with BrokenPipe.
+        drop(server_io);
+
+        let (raw_tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(raw_tx, 1 << 20);
+        let machine = sample_machine();
+        run_git_action_stream_exchange(
+            client_ws,
+            tx,
+            machine.clone(),
+            machine,
+            "req-write-err".to_owned(),
+            r#"{"type":"git_run_action","reqId":"req-write-err"}"#.to_owned(),
+        )
+        .await;
+
+        let out = rx.recv().await.expect("command_result frame");
+        let parsed: serde_json::Value = serde_json::from_str(&out.into_text()).expect("json");
+        assert_eq!(parsed["type"], "command_result");
+        assert_eq!(parsed["reqId"], "req-write-err");
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["error"]["reason"], "unknown_outcome");
+        assert_eq!(parsed["error"]["retryable"], false);
+    }
 }

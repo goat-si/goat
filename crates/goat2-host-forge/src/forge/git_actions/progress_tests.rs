@@ -274,3 +274,195 @@ async fn failing_pre_commit_hook_emits_output_and_non_zero_exit_code() {
         GitActionProgressEvent::HookFinished { hook_name, exit_code: Some(1), .. } if hook_name == "pre-commit"
     )));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fast_ungated_pre_commit_hook_emits_lifecycle_and_sanitized_output() {
+    let (_dir, _bare, work) = repo();
+    write_executable_hook(
+        &work,
+        "pre-commit",
+        "#!/bin/sh\nprintf '\\033[33mfast hook line\\033[0m\\n' >&2\nexit 0\n",
+    );
+    std::fs::write(work.join("fast.txt"), "fast\n").expect("write");
+
+    let events = Arc::new(Mutex::new(Vec::<GitActionProgressEvent>::new()));
+    let captured = Arc::clone(&events);
+    let sink: GitActionProgressSink = Arc::new(move |ev| {
+        captured.lock().expect("lock").push(ev);
+    });
+
+    ACTIVE_GIT_ACTION_PROGRESS
+        .scope(
+            sink,
+            run_stacked_action(
+                &Git::default(),
+                &NoPr,
+                StackedActionInput {
+                    cwd: work.clone(),
+                    action: GitStackedAction::Commit,
+                    commit_message: Some("feat: fast hook".to_owned()),
+                    feature_branch: false,
+                    branch_name: None,
+                    file_paths: None,
+                    pr_title: None,
+                    pr_body: None,
+                    pr_base_branch: None,
+                    pr_draft: false,
+                },
+            ),
+        )
+        .await
+        .expect("commit succeeds");
+
+    let events = events.lock().expect("lock").clone();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GitActionProgressEvent::HookStarted { hook_name } if hook_name == "pre-commit"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GitActionProgressEvent::HookOutput { text, .. } if text == "fast hook line"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GitActionProgressEvent::HookFinished { hook_name, exit_code: Some(0), .. } if hook_name == "pre-commit"
+    )));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn revoked_admission_check_while_waiting_on_repo_lock_fences_mutation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::progress::{ACTIVE_GIT_ACTION_ADMISSION_CHECK, GitActionAdmissionCheck};
+    use crate::forge::host::{ForgeHost, ForgeHostConfig, ForgeHostError};
+
+    let (_dir, _bare, work) = repo();
+    let gate_dir = tempfile::TempDir::new().expect("gate dir");
+    let ready_file = gate_dir.path().join("ready");
+    let release_file = gate_dir.path().join("release");
+    write_executable_hook(
+        &work,
+        "pre-commit",
+        &format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\nexit 0\n",
+            ready_file.display(),
+            release_file.display()
+        ),
+    );
+    std::fs::write(work.join("first.txt"), "first\n").expect("write first");
+    std::fs::write(work.join("second.txt"), "second\n").expect("write second");
+
+    let forge_dir = tempfile::TempDir::new().expect("forge dir");
+    let forge = ForgeHost::open(
+        forge_dir.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            git: Git::default(),
+            ..Default::default()
+        }),
+        None,
+    );
+
+    let first_forge = Arc::clone(&forge);
+    let first_cwd = work.clone();
+    let first_task = tokio::spawn(async move {
+        first_forge
+            .git_run_action(
+                StackedActionInput {
+                    cwd: first_cwd,
+                    action: GitStackedAction::Commit,
+                    commit_message: Some("first commit".to_owned()),
+                    feature_branch: false,
+                    branch_name: None,
+                    file_paths: Some(vec!["first.txt".to_owned()]),
+                    pr_title: None,
+                    pr_body: None,
+                    pr_base_branch: None,
+                    pr_draft: false,
+                },
+                None,
+            )
+            .await
+    });
+
+    // Wait until the first commit's hook proves it holds the per-repo lock.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !ready_file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first hook should start");
+
+    let allowed = Arc::new(AtomicBool::new(true));
+    let check_allowed = Arc::clone(&allowed);
+    let admission_check: GitActionAdmissionCheck =
+        Arc::new(move || check_allowed.load(Ordering::SeqCst));
+    let second_forge = Arc::clone(&forge);
+    let second_cwd = work.clone();
+    let second_task = tokio::spawn(async move {
+        ACTIVE_GIT_ACTION_ADMISSION_CHECK
+            .scope(
+                admission_check,
+                second_forge.git_run_action(
+                    StackedActionInput {
+                        cwd: second_cwd,
+                        action: GitStackedAction::Commit,
+                        commit_message: Some("revoked queued commit".to_owned()),
+                        feature_branch: false,
+                        branch_name: None,
+                        file_paths: Some(vec!["second.txt".to_owned()]),
+                        pr_title: None,
+                        pr_body: None,
+                        pr_base_branch: None,
+                        pr_draft: false,
+                    },
+                    None,
+                ),
+            )
+            .await
+    });
+
+    // Yield briefly so the second task reaches `repo_lock.lock().await`, then revoke and release.
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    allowed.store(false, Ordering::SeqCst);
+    std::fs::write(&release_file, "go").expect("release first hook");
+
+    let first_res = first_task.await.expect("first join");
+    assert!(
+        first_res.is_ok(),
+        "first commit must succeed: {first_res:?}"
+    );
+
+    let second_err = second_task
+        .await
+        .expect("second join")
+        .expect_err("revoked queued commit must be refused before mutation");
+    assert!(!second_err.mutated, "revoked action must not mutate");
+    assert!(
+        matches!(second_err.error, ForgeHostError::NotAllowed(_)),
+        "expected NotAllowed, got {:?}",
+        second_err.error
+    );
+    let log_out = std::process::Command::new("git")
+        .current_dir(&work)
+        .args(["log", "-1", "--pretty=%s"])
+        .output()
+        .expect("git log");
+    assert_eq!(
+        String::from_utf8_lossy(&log_out.stdout).trim(),
+        "first commit"
+    );
+    let status_out = std::process::Command::new("git")
+        .current_dir(&work)
+        .args(["status", "--porcelain"])
+        .output()
+        .expect("git status");
+    let status = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status.contains("?? second.txt"),
+        "revoked commit must leave second.txt untracked: {status}"
+    );
+}

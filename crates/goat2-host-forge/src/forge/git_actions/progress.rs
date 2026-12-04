@@ -13,14 +13,30 @@ pub const MAX_PROGRESS_TEXT_LEN: usize = 500;
 /// Sink receiving live [`GitActionProgressEvent`] frames during a `git_run_action` execution.
 pub type GitActionProgressSink = Arc<dyn Fn(GitActionProgressEvent) + Send + Sync>;
 
+/// Pre-mutation admission fence checked before a queued `git_run_action` takes effect
+/// (for example, re-verifying peer authorization on `/mesh/panel_stream` after waiting on
+/// `command_lock` or `repo_lock`). Once mutation begins, the action finishes cleanly rather
+/// than aborting mid-write.
+pub type GitActionAdmissionCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 tokio::task_local! {
     /// Active WS progress sink scoped around `ClientFrame::GitRunAction` handling.
     pub static ACTIVE_GIT_ACTION_PROGRESS: GitActionProgressSink;
+    /// Optional pre-mutation admission predicate scoped around peer-originated `GitRunAction`.
+    pub static ACTIVE_GIT_ACTION_ADMISSION_CHECK: GitActionAdmissionCheck;
 }
 
 /// Returns the active progress sink for the current task, if any.
 pub fn active_sink() -> Option<GitActionProgressSink> {
     ACTIVE_GIT_ACTION_PROGRESS.try_with(Arc::clone).ok()
+}
+
+/// Returns `true` when no admission check is scoped or when the scoped check still authorizes
+/// starting a `git_run_action` mutation.
+pub fn admission_allowed() -> bool {
+    ACTIVE_GIT_ACTION_ADMISSION_CHECK
+        .try_with(|check| check())
+        .unwrap_or(true)
 }
 
 /// Emits a progress event when a sink is scoped on the current task; no-op otherwise.

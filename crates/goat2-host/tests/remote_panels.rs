@@ -2351,3 +2351,99 @@ async fn remote_git_run_action_streams_live_hook_progress_before_command_result(
 
     mesh.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_git_run_action_peer_drop_after_mutation_starts_returns_unknown_outcome() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    let gate_dir = tempfile::tempdir().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = remote_repo
+        .path()
+        .join(".git")
+        .join("hooks")
+        .join("pre-commit");
+    std::fs::write(
+        &hook_path,
+        format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nexit 0\n",
+            release_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+    std::fs::write(remote_repo.path().join("mid_drop.txt"), "data\n").unwrap();
+
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "g-mid-drop",
+            "clientRequestId": "gc-mid-drop",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "Remote mid-action drop commit",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+
+    // Wait until Host B's hook has actually started (mutation admitted!).
+    loop {
+        let frame = read_until(&mut ws, |v| v["reqId"] == "g-mid-drop").await;
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        if frame["event"]["kind"] == "hook_started" && frame["event"]["hookName"] == "pre-commit" {
+            break;
+        }
+    }
+
+    // Revoke peer mid-action -> stream drops, caller MUST see non-retryable unknown_outcome.
+    mesh.access.revoke_member("node-a");
+    let err_frame = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-mid-drop"
+    })
+    .await;
+    assert_eq!(err_frame["ok"], false, "{err_frame}");
+    assert_eq!(
+        err_frame["error"]["reason"], "unknown_outcome",
+        "{err_frame}"
+    );
+    assert_eq!(err_frame["error"]["retryable"], false, "{err_frame}");
+
+    // Release Host B's already-admitted hook and verify the commit finishes cleanly.
+    std::fs::write(&release_file, "go").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if git(remote_repo.path(), &["log", "-1", "--pretty=%s"]).trim()
+                == "Remote mid-action drop commit"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("already-admitted commit should finish cleanly on Host B");
+
+    mesh.close().await;
+}

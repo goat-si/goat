@@ -231,6 +231,8 @@ pub enum ForgeHostError {
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
+    NotAllowed(String),
+    #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
     Busy(String),
@@ -1005,6 +1007,15 @@ impl ForgeHost {
             Some(l) => Some(l.lock().await),
             None => None,
         };
+        if !super::git_actions::progress::admission_allowed() {
+            return Err(GitRunActionError {
+                error: ForgeHostError::NotAllowed(
+                    "peer authorization revoked before command admission".to_owned(),
+                ),
+                mutated: false,
+                completed: None,
+            });
+        }
         match run_stacked_action(&self.git, self.pr_driver.as_ref(), input).await {
             Ok(result) => {
                 if let Some(summary) = result.pr.summary.clone() {

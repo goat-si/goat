@@ -2148,6 +2148,14 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
+    if matches!(frame, Command::GitRunAction { .. })
+        && !crate::forge::git_actions::progress::admission_allowed()
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "peer authorization revoked before command admission",
+        ));
+    }
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
         || matches!(
@@ -6504,6 +6512,12 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             .await
             {
                 return Err(Refused::passing_error(err));
+            }
+            if !crate::forge::git_actions::progress::admission_allowed() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "peer authorization revoked before command admission",
+                )));
             }
             let input = crate::forge::git_actions::StackedActionInput {
                 cwd: cwd_path,
