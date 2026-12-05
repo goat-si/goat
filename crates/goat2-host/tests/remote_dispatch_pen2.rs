@@ -6116,3 +6116,184 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
     assert!(steer.text.contains("also $review"), "{}", steer.text);
     assert!(steer.authored_text.is_none() && steer.authored_range.is_none());
 }
+
+/// A Child's FleetBackend whose bound `ocx sync` the test ends by hand (P1-03.1).
+#[derive(Default)]
+struct BoundSyncBackend {
+    started: Mutex<Vec<String>>,
+    pending: Mutex<
+        Option<
+            tokio::sync::oneshot::Receiver<
+                Result<goat2_host::service::fleet_updater::BoundSyncEnd, String>,
+            >,
+        >,
+    >,
+}
+
+#[async_trait]
+impl goat2_host::service::fleet_updater::FleetBackend for BoundSyncBackend {
+    async fn discover_targets(
+        &self,
+        _: Option<&[String]>,
+    ) -> Vec<goat2_host::service::fleet_updater::FleetTarget> {
+        Vec::new()
+    }
+    async fn probe_server(
+        &self,
+        _: &goat2_host::service::fleet_updater::FleetTarget,
+    ) -> Result<Vec<goat2_host::service::fleet_updater::ServerProbeSnapshot>, String> {
+        Ok(Vec::new())
+    }
+    async fn probe_runtimes(
+        &self,
+        _: &goat2_host::service::fleet_updater::FleetTarget,
+    ) -> Result<Vec<goat2_host::service::fleet_updater::RuntimeProbeSnapshot>, String> {
+        Ok(Vec::new())
+    }
+    async fn apply_server_update(
+        &self,
+        _: &goat2_host::service::fleet_updater::FleetTarget,
+        _: &goat2_contracts::FleetServerUpdateEntry,
+    ) -> Result<goat2_host::service::fleet_updater::ApplyStepOutcome, String> {
+        Err("unused".into())
+    }
+    async fn apply_runtime_update(
+        &self,
+        _: &goat2_host::service::fleet_updater::FleetTarget,
+        _: &goat2_contracts::FleetRuntimeUpdateEntry,
+    ) -> Result<goat2_host::service::fleet_updater::ApplyStepOutcome, String> {
+        Err("unused".into())
+    }
+    async fn sync_opencodex(
+        &self,
+        _: &goat2_host::service::fleet_updater::FleetTarget,
+        _: goat2_contracts::OpenCodexRole,
+    ) -> Result<u32, String> {
+        Err("a Child never runs an unbound sync".into())
+    }
+    async fn start_bound_child_sync(
+        &self,
+        link_id: &str,
+    ) -> Result<
+        tokio::sync::oneshot::Receiver<
+            Result<goat2_host::service::fleet_updater::BoundSyncEnd, String>,
+        >,
+        goat2_contracts::OpenCodexChildSyncOutcome,
+    > {
+        self.started.lock().unwrap().push(link_id.to_owned());
+        self.pending.lock().unwrap().take().ok_or(
+            goat2_contracts::OpenCodexChildSyncOutcome::Failed {
+                error: "no bound sync".into(),
+            },
+        )
+    }
+}
+
+/// P1-03.1 (GOAT 1 #3004): a Child syncs for its Home over /mesh/rpc only for a full peer, only while nothing works
+/// there, and no new run starts until `ocx sync` ends (it restarts OpenCodex, which ends relayed turns).
+#[tokio::test]
+async fn a_child_syncs_for_its_home_only_while_idle_and_holds_new_runs_until_ocx_ends() {
+    const LINK: &str = "lnk_00000000000000ab";
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let backend = Arc::new(BoundSyncBackend::default());
+    b.host.set_fleet_updater(Arc::new(
+        goat2_host::service::fleet_updater::FleetUpdater::new(backend.clone()),
+    ));
+    let peer_a = Peer {
+        node_id: "peer-a".into(),
+        name: "peer-a".into(),
+    };
+    let request = || PeerRpcRequest {
+        req_id: "sync".into(),
+        body: serde_json::from_value(
+            serde_json::json!({"op": "opencodex_child_sync", "linkId": LINK}),
+        )
+        .unwrap(),
+    };
+
+    // A narrower role is refused before anything runs.
+    b.access.set_member_role("peer-a", PeerRole::Worker);
+    let refused = WsHost::handle_peer_rpc_with_access(&b.host, &peer_a, request(), &b.access).await;
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(refused.error.unwrap().reason, "not_allowed");
+    b.access.set_member_role("peer-a", PeerRole::Peer);
+    assert!(backend.started.lock().unwrap().is_empty());
+
+    // Idle: the bound sync runs, and a run asked for meanwhile waits for it.
+    let (end, done) = tokio::sync::oneshot::channel();
+    *backend.pending.lock().unwrap() = Some(done);
+    let sync = {
+        let host = b.host.clone();
+        let access = b.access.clone();
+        let peer = peer_a.clone();
+        tokio::spawn(async move {
+            WsHost::handle_peer_rpc_with_access(&host, &peer, request(), &access).await
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.started.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the bound sync never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*backend.started.lock().unwrap(), vec![LINK.to_owned()]);
+    let starter = {
+        let host = b.host.clone();
+        let fake = b.fake.clone();
+        tokio::spawn(async move {
+            create_active_thread(
+                &host,
+                &fake,
+                "during-sync",
+                "During sync",
+                RuntimeMode::Auto,
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !b.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "a run started while ocx sync ran: {:?}",
+        b.fake.calls()
+    );
+    end.send(Ok(goat2_host::service::fleet_updater::BoundSyncEnd {
+        code: Some(0),
+        stdout: "{\"models\":[1,2]}".into(),
+        stderr: String::new(),
+        failure: String::new(),
+    }))
+    .unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(10), sync)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(answer.ok, "{answer:?}");
+    let outcome: goat2_contracts::OpenCodexChildSyncOutcome =
+        serde_json::from_value(answer.value.unwrap()).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            goat2_contracts::OpenCodexChildSyncOutcome::Synced { .. }
+        ),
+        "{outcome:?}"
+    );
+    // The held run starts once ocx is done.
+    tokio::time::timeout(Duration::from_secs(10), starter)
+        .await
+        .expect("the held run starts after the sync")
+        .unwrap();
+
+    // Busy (that run is working): deferred, and ocx never runs.
+    let busy = WsHost::handle_peer_rpc_with_access(&b.host, &peer_a, request(), &b.access).await;
+    let outcome: goat2_contracts::OpenCodexChildSyncOutcome =
+        serde_json::from_value(busy.value.unwrap()).unwrap();
+    assert!(
+        matches!(&outcome, goat2_contracts::OpenCodexChildSyncOutcome::Deferred { reason, busy_threads: Some(n) } if reason.as_str() == "busy" && *n >= 1),
+        "{outcome:?}"
+    );
+    assert_eq!(backend.started.lock().unwrap().len(), 1);
+    b.host.shutdown().await;
+}
