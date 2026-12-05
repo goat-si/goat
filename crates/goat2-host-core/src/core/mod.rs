@@ -322,6 +322,8 @@ pub struct HostOptions {
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
     /// Override the bounded disk probe and enable disk preflight for deterministic tests.
     pub disk_reader: Option<DiskReader>,
+    /// Bound once at option creation from the adaptive pressure rollout switch.
+    pub adaptive_pressure_sampling: bool,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
     /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
@@ -484,6 +486,18 @@ impl HostOptions {
         ui_token: String,
         default_cwd: String,
     ) -> Self {
+        let rollout =
+            std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1");
+        Self::new_with_pressure_rollout(data_dir, host_generation, ui_token, default_cwd, rollout)
+    }
+
+    fn new_with_pressure_rollout(
+        data_dir: PathBuf,
+        host_generation: u64,
+        ui_token: String,
+        default_cwd: String,
+        rollout: bool,
+    ) -> Self {
         Self {
             data_dir,
             clone_allowed_roots: None,
@@ -518,7 +532,11 @@ impl HostOptions {
             turn_started_hold: Duration::from_secs(2),
             pressure_sampler: None,
             disk_reader: None,
-            pressure_settings: crate::pressure::Settings::default(),
+            adaptive_pressure_sampling: rollout,
+            pressure_settings: crate::pressure::Settings {
+                hard_admission_enabled: rollout,
+                ..Default::default()
+            },
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
@@ -5274,7 +5292,7 @@ impl Host {
     }
 
     fn adaptive_resource_sampling_enabled(&self) -> bool {
-        std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1")
+        self.inner.opts.adaptive_pressure_sampling
             && self.inner.opts.pressure_interval == crate::pressure::SAMPLE_INTERVAL
             && self.inner.opts.pressure_sampler.is_none()
     }
@@ -7997,6 +8015,53 @@ mod disk_integration_tests {
     use goat2_fleet::probe::DiskVolumeKey;
 
     #[test]
+    fn default_policy_does_not_hard_hold_first_critical_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let store: Arc<dyn crate::store::ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
+        let mut opts = HostOptions::new_with_pressure_rollout(
+            path.to_owned(),
+            1,
+            "ui-token".into(),
+            path.display().to_string(),
+            false,
+        );
+        opts.disk_reader = Some(Arc::new(|_| Some((500 << 30, 1024 << 30))));
+        opts.pressure_settings.critical_recover = Duration::from_secs(7);
+        let host = host_with_options(opts, store, path);
+        assert!(host.disk_preflight_enabled());
+        assert!(!host.adaptive_resource_sampling_enabled());
+        assert_eq!(
+            host.inner.opts.pressure_settings.critical_recover,
+            Duration::from_secs(7)
+        );
+        let sample = crate::pressure::Sample {
+            kernel_memory_pressure: Some(crate::pressure::KernelPressure::Critical),
+            ..Default::default()
+        };
+        host.pressure_reading(&sample);
+        assert!(!host.new_run_pressure_held());
+        assert!(!host.pressure().hard_hold);
+        assert_eq!(host.pressure().level, crate::pressure::Level::Ok);
+        let snapshot = host.inner.pressure.feed_resources(
+            &sample,
+            Duration::from_secs(300),
+            std::time::SystemTime::now() + host.inner.opts.pressure_settings.sustain,
+        );
+        host.publish_pressure(snapshot);
+        assert_eq!(host.pressure().level, crate::pressure::Level::Critical);
+        let mut first = host.inner.sched.acquire(sched::Priority::Human);
+        let permit = first.try_recv().expect("first critical start is admitted");
+        let mut second = host.inner.sched.acquire(sched::Priority::Human);
+        assert!(matches!(
+            second.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        drop(permit);
+    }
+
+    #[test]
     fn same_level_hard_hold_reaches_admission_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let host = host(dir.path());
@@ -8017,6 +8082,8 @@ mod disk_integration_tests {
     fn first_measured_critical_sample_closes_gate_and_reports_reason() {
         let dir = tempfile::tempdir().unwrap();
         let host = host(dir.path());
+        assert!(host.adaptive_resource_sampling_enabled());
+        assert!(host.inner.opts.pressure_settings.hard_admission_enabled);
         host.pressure_reading(&crate::pressure::Sample {
             kernel_memory_pressure: Some(crate::pressure::KernelPressure::Critical),
             ..Default::default()
@@ -8038,12 +8105,14 @@ mod disk_integration_tests {
         let path = dir.path().to_owned();
         let store: Arc<dyn crate::store::ThreadStore> =
             Arc::new(crate::store::LaneAStore::open(&path).unwrap().0);
-        let mut opts = HostOptions::new(
+        let mut opts = HostOptions::new_with_pressure_rollout(
             path.clone(),
             1,
             "ui-token".into(),
             path.display().to_string(),
+            false,
         );
+        opts.pressure_settings.hard_admission_enabled = true;
         opts.disk_reader = Some(Arc::new(|_| Some((500 << 30, 1024 << 30))));
         let host = host_with_options(opts, store, &path);
         let waiting = {
@@ -8082,12 +8151,14 @@ mod disk_integration_tests {
         let path = dir.path().to_owned();
         let store: Arc<dyn crate::store::ThreadStore> =
             Arc::new(crate::store::LaneAStore::open(&path).unwrap().0);
-        let mut opts = HostOptions::new(
+        let mut opts = HostOptions::new_with_pressure_rollout(
             path.clone(),
             1,
             "ui-token".into(),
             path.display().to_string(),
+            false,
         );
+        opts.pressure_settings.hard_admission_enabled = true;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         opts.disk_reader = Some(Arc::new(move |_| {
             let _ = tx.send(());
@@ -8115,11 +8186,12 @@ mod disk_integration_tests {
     fn host(path: &std::path::Path) -> Host {
         let store: Arc<dyn crate::store::ThreadStore> =
             Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
-        let opts = HostOptions::new(
+        let opts = HostOptions::new_with_pressure_rollout(
             path.to_owned(),
             1,
             "ui-token".into(),
             path.display().to_string(),
+            true,
         );
         Host::open(
             opts,
