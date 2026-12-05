@@ -4548,6 +4548,16 @@ async fn cards_answer(
                 .collect()
         })
         .unwrap_or_default();
+    // Known cards carry only cardSeq. A same-sequence unread or runtime refresh
+    // may have completed after the client disconnected.
+    let refreshed: HashSet<_> = if known_local.is_empty() {
+        HashSet::new()
+    } else {
+        host.read_refreshed_since(0)
+            .into_iter()
+            .chain(host.overlaid_threads())
+            .collect()
+    };
     let mut present: HashSet<ThreadId> = HashSet::new();
     let mut sent = 0usize;
     let mut deferred = Vec::new();
@@ -4563,7 +4573,7 @@ async fn cards_answer(
             if client.fold.is_some() {
                 client.answer_sent.push(card.clone());
             }
-            if known_local.get(&card.id) == Some(&card.card_seq) {
+            if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
                 continue;
             }
             send(

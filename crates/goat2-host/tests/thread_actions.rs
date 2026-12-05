@@ -1017,7 +1017,10 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
     // Only the two threads changed after creation could have input.accepted lines for
     // startup dedupe. Neither the creation-only quiet thread nor the main bot needs a read.
     assert!(ids.iter().all(|id| every_card.contains(id)));
-    let expected = std::collections::HashMap::from([(snoozed.clone(), 1), (settled.clone(), 1)]);
+    let expected = std::collections::HashMap::from([
+        (snoozed_card.id.clone(), 1),
+        (settled_card.id.clone(), 1),
+    ]);
     assert_eq!(body_reads, expected);
     assert_eq!(
         settled_card.settled_override,

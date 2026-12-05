@@ -1316,16 +1316,13 @@ impl Store {
         // `openResends`): correct it before installing the card in memory.
         fold::refresh_counts(&mut slot.card, &slot.fold);
         let id = slot.id.clone();
-        let mut card = slot.card.clone();
         {
             let mut shared = lock(&self.shared);
             // Cards keep their stored cardSeq; new or out-of-range ones get the next one.
-            let publish = card.card_seq == 0 || card.card_seq >= shared.next_card_seq;
-            shared.put(&mut card, &slot.fold, publish);
-            shared.next_card_seq = shared.next_card_seq.max(card.card_seq + 1);
+            let publish = slot.card.card_seq == 0 || slot.card.card_seq >= shared.next_card_seq;
+            shared.put(&mut slot.card, &slot.fold, publish);
+            shared.next_card_seq = shared.next_card_seq.max(slot.card.card_seq + 1);
         }
-        slot.card.card_seq = card.card_seq;
-        slot.card.children = card.children;
         self.slots
             .write()
             .unwrap_or_else(|p| p.into_inner())
@@ -1440,15 +1437,20 @@ impl Store {
     /// recorded its row, finish indexing it (or roll back an incomplete/corrupt folder so the
     /// delete receipt remains retryable).
     fn reconcile_restore_intents(&self, report: &mut StartupReport) -> Result<()> {
-        let mut entries: Vec<_> =
-            fs::read_dir(self.threads_dir())?.collect::<std::io::Result<_>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(self.threads_dir())? {
+            let entry = entry?;
             let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let Some(id_str) = name.strip_prefix(RESTORE_INTENT_PREFIX) else {
-                continue;
-            };
+            if let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(RESTORE_INTENT_PREFIX))
+            {
+                entries.push((id.to_owned(), entry));
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, entry) in entries {
+            let id_str = id.as_str();
             let intent_path = entry.path();
             if validate_thread_id(id_str).is_err() {
                 let _ = fs::remove_file(&intent_path);
