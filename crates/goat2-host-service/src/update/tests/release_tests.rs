@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A loopback release mirror; 404 for any path it does not serve.
-struct Mirror {
-    addr: std::net::SocketAddr,
+pub(super) struct Mirror {
+    pub(super) addr: std::net::SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -21,7 +21,9 @@ impl Drop for Mirror {
 }
 
 /// A mirror serving the routes (path -> body) `routes` builds for its address.
-fn mirror(routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>) -> Mirror {
+pub(super) fn mirror(
+    routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>,
+) -> Mirror {
     use std::io::Read as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -110,7 +112,7 @@ fn release_archive(out: &Path, tag: &str) {
 /// The files a GitHub nightly serves under `releases/download/<tag>/` and its host feed at
 /// `feeds/host-nightly.json` (scripts/release/publish-release.ts repositorySyncTargets), the sums
 /// signed with `keypair`.
-fn nightly_release(
+pub(super) fn nightly_release(
     dir: &Path,
     addr: std::net::SocketAddr,
     tag: &str,
@@ -167,6 +169,8 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         sha256: None,
         signature: None,
         public_key,
+        mldsa65_signature: None,
+        mldsa65_public_key: None,
         base_url: Some(base_url),
         version: "latest".into(),
         prefix: dir.join("prefix"),

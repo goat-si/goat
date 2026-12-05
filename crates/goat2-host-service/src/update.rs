@@ -1,4 +1,5 @@
 //! Verified staging for host updates.
+pub mod release_signature;
 pub mod release_source;
 mod server_archive;
 pub use server_archive::{required_entries, required_entries_here, write_test_server_pieces};
@@ -16,6 +17,11 @@ pub struct Options {
     pub sha256: Option<String>,
     pub signature: Option<PathBuf>,
     pub public_key: Option<PathBuf>,
+    /// ML-DSA-65 signature over the local archive's SHA256SUMS (default: `SHA256SUMS.mldsa65.sig`
+    /// beside it). See [release_signature].
+    pub mldsa65_signature: Option<PathBuf>,
+    /// Trusted ML-DSA-65 release public key (default: [release_signature] resolution).
+    pub mldsa65_public_key: Option<PathBuf>,
     pub base_url: Option<String>,
     pub version: String,
     pub prefix: PathBuf,
@@ -45,6 +51,8 @@ impl Options {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             // GOAT2_RELEASE_BASE_URL, else this build's channel default (release_source).
             base_url: release_source::release_base_here(None),
             version: "latest".into(),
@@ -68,6 +76,20 @@ impl Options {
                 }
                 "--public-key" => {
                     o.public_key = Some(args.next().ok_or("--public-key needs a value")?.into())
+                }
+                "--mldsa65-signature" => {
+                    o.mldsa65_signature = Some(
+                        args.next()
+                            .ok_or("--mldsa65-signature needs a value")?
+                            .into(),
+                    )
+                }
+                "--mldsa65-public-key" => {
+                    o.mldsa65_public_key = Some(
+                        args.next()
+                            .ok_or("--mldsa65-public-key needs a value")?
+                            .into(),
+                    )
                 }
                 "--base-url" => {
                     explicit_base = true;
@@ -1165,6 +1187,25 @@ struct DownloadedRelease {
     version: String,
     sums_path: PathBuf,
     sig_path: PathBuf,
+    /// `SHA256SUMS.mldsa65.sig`, fetched when this host trusts an ML-DSA-65 key.
+    mldsa65_sig_path: Option<PathBuf>,
+}
+
+/// Download the ML-DSA-65 signature over SHA256SUMS (a missing one is an error: it is only
+/// fetched when this host trusts an ML-DSA-65 key, and then it is required).
+fn fetch_mldsa65_signature(stage_root: &Path, url: &url::Url) -> Result<PathBuf, String> {
+    let path = stage_root.join(release_signature::MLDSA65_SUMS_SIGNATURE_FILE);
+    fetch(url, &path).map_err(|e| {
+        format!(
+            "release ML-DSA-65 signature ({}) could not be downloaded: {e}",
+            release_signature::MLDSA65_SUMS_SIGNATURE_FILE
+        )
+    })?;
+    let len = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if len == 0 || len > MAX_SIGNATURE_BYTES {
+        return Err("release ML-DSA-65 signature is empty or too large".into());
+    }
+    Ok(path)
 }
 
 /// A private 0700 download folder under `versions` (removed with the [Stage]).
@@ -1191,6 +1232,7 @@ fn download_from_host_feed(
     options: &Options,
     versions: &Path,
     feed_url: &url::Url,
+    fetch_mldsa65: bool,
 ) -> Result<DownloadedRelease, String> {
     let (key, asset) = release_source::host_platform().ok_or("unsupported platform")?;
     let stage = download_stage(versions)?;
@@ -1223,12 +1265,19 @@ fn download_from_host_feed(
     if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
         return Err("release signature is empty or too large".into());
     }
+    let mldsa65_sig_path = if fetch_mldsa65 {
+        let url = validate_release_base_url(&format!("{}.mldsa65.sig", release.sums_url))?;
+        Some(fetch_mldsa65_signature(&stage.root, &url)?)
+    } else {
+        None
+    };
     Ok(DownloadedRelease {
         _stage: stage,
         archive,
         version: release.tag,
         sums_path: sums,
         sig_path: sig,
+        mldsa65_sig_path,
     })
 }
 
@@ -1244,11 +1293,15 @@ fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
     validate_release_base_url(download_base.as_str())
 }
 
-fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, String> {
+fn download(
+    options: &Options,
+    versions: &Path,
+    fetch_mldsa65: bool,
+) -> Result<DownloadedRelease, String> {
     let base = options.base_url.as_deref().ok_or("no release base URL")?;
     let mut url = validate_release_base_url(base)?;
     if release_source::is_host_feed(&url) {
-        return download_from_host_feed(options, versions, &url);
+        return download_from_host_feed(options, versions, &url, fetch_mldsa65);
     }
     if !url.path().ends_with('/') {
         let path = format!("{}/", url.path());
@@ -1316,12 +1369,24 @@ fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, Str
     if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
         return Err("release signature is empty or too large".into());
     }
+    let mldsa65_sig_path = if fetch_mldsa65 {
+        let url = download_base
+            .join(&format!(
+                "{version}/{}",
+                release_signature::MLDSA65_SUMS_SIGNATURE_FILE
+            ))
+            .map_err(|_| "invalid release URL")?;
+        Some(fetch_mldsa65_signature(&stage.root, &url)?)
+    } else {
+        None
+    };
     Ok(DownloadedRelease {
         _stage: stage,
         archive,
         version,
         sums_path: sums,
         sig_path: sig,
+        mldsa65_sig_path,
     })
 }
 
@@ -1333,18 +1398,53 @@ pub struct StagedRelease {
     pub target: PathBuf,
 }
 
+/// The ML-DSA-65 half of one update's verification ([release_signature]).
+struct HybridInput<'a> {
+    signature: Option<&'a Path>,
+    key: Option<&'a [u8]>,
+    required: Option<release_signature::HybridReason>,
+}
+
+impl HybridInput<'_> {
+    #[cfg(all(test, unix))]
+    const NONE: Self = Self {
+        signature: None,
+        key: None,
+        required: None,
+    };
+}
+
 fn verify_signed_sums_once(
     sums_path: &Path,
     sig_path: &Path,
     archive: &Path,
     explicit_sha256: Option<&str>,
     public_key_bytes: &[u8],
-) -> Result<String, String> {
-    // Read SHA256SUMS ONCE into memory, verify its Ed25519 signature over those exact bytes,
-    // and parse the expected archive SHA-256 directly from those verified bytes (zero TOCTOU).
+    hybrid: &HybridInput<'_>,
+) -> Result<(String, release_signature::Verified), String> {
+    // Read SHA256SUMS ONCE into memory, verify its Ed25519 (and ML-DSA-65) signatures over those
+    // exact bytes, and parse the expected archive SHA-256 directly from those verified bytes
+    // (zero TOCTOU).
     let sums_bytes = read_regular_bounded(sums_path, MAX_SUMS_BYTES, "SHA256SUMS")?;
     let sig_bytes = read_regular_bounded(sig_path, MAX_SIGNATURE_BYTES, "release signature file")?;
-    verify_release_signature_bytes(&sums_bytes, &sig_bytes, public_key_bytes)?;
+    let mldsa65_sig = hybrid
+        .signature
+        .map(|path| {
+            read_regular_bounded(
+                path,
+                MAX_SIGNATURE_BYTES,
+                "release ML-DSA-65 signature file",
+            )
+        })
+        .transpose()?;
+    let verified = release_signature::verify_sums(
+        &sums_bytes,
+        &sig_bytes,
+        public_key_bytes,
+        mldsa65_sig.as_deref(),
+        hybrid.key,
+        hybrid.required,
+    )?;
     let sums_text =
         std::str::from_utf8(&sums_bytes).map_err(|_| "signed SHA256SUMS is not valid UTF-8")?;
     let from_sums = expected_checksum_from_sums(archive, sums_text)?;
@@ -1354,7 +1454,7 @@ fn verify_signed_sums_once(
             return Err("checksum mismatch between --sha256 and signed SHA256SUMS".into());
         }
     }
-    Ok(from_sums)
+    Ok((from_sums, verified))
 }
 
 /// Download (if needed), cryptographically verify signature + SHA-256 in-process via `ring`,
@@ -1364,16 +1464,31 @@ fn verify_signed_sums_once(
 /// Security invariant: `stage.version()` is NEVER executed unless Ed25519 signature verification,
 /// archive SHA-256 verification, and staged host binary SHA-256 verification all succeed first.
 pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
+    stage_and_publish_as(options, &goat2_host_kit::build_info::version())
+}
+
+/// [stage_and_publish] as a build whose version is `running_version` (its channel decides whether
+/// a release must carry both signatures, [release_signature::required_reason]).
+pub(crate) fn stage_and_publish_as(
+    options: &Options,
+    running_version: &str,
+) -> Result<StagedRelease, String> {
     let versions = options.prefix.join("versions");
+    // The ML-DSA-65 key decides whether SHA256SUMS.mldsa65.sig is fetched (and then required).
+    let mldsa65_key = resolve_mldsa65_public_key(options)?;
+    if let Some(key) = &mldsa65_key {
+        release_signature::decode_mldsa65_public_key(key)?;
+    }
+    let pinned = release_signature::is_pinned(&options.prefix);
     let downloaded = if options.archive.is_none() {
-        Some(download(options, &versions)?)
+        Some(download(options, &versions, mldsa65_key.is_some())?)
     } else {
         None
     };
     if let Some(release) = &downloaded
         && options.version == "latest"
     {
-        release_source::refuse_rollback(&release.version, &goat2_host_kit::build_info::version())?;
+        release_source::refuse_rollback(&release.version, running_version)?;
     }
     let archive = options
         .archive
@@ -1385,45 +1500,86 @@ pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
     // Validate public key format eagerly before touching or unpacking anything.
     decode_ed25519_public_key(&public_key_bytes)?;
 
-    // 1. Verify Ed25519 signature + resolve signed SHA-256 BEFORE unpacking or exec.
-    let (verified_sha256, direct_sig_bytes) = if let Some(ref dl) = downloaded {
-        let sha = verify_signed_sums_once(
+    // Whether this update must carry Ed25519 and ML-DSA-65 (D-2026-12-03-K): a Stable build or
+    // release, a trusted ML-DSA-65 key, or a prefix that already took a hybrid release.
+    let release_version = downloaded
+        .as_ref()
+        .map(|dl| dl.version.as_str())
+        .or((options.version != "latest").then_some(options.version.as_str()));
+    let required = release_signature::required_reason(
+        running_version,
+        release_version,
+        mldsa65_key.is_some(),
+        pinned,
+    );
+
+    // 1. Verify the signatures + resolve signed SHA-256 BEFORE unpacking or exec.
+    let (verified_sha256, direct_sig_bytes, verified) = if let Some(ref dl) = downloaded {
+        let (sha, verified) = verify_signed_sums_once(
             &dl.sums_path,
             &dl.sig_path,
             &dl.archive,
             options.sha256.as_deref(),
             &public_key_bytes,
+            &HybridInput {
+                signature: dl.mldsa65_sig_path.as_deref(),
+                key: mldsa65_key.as_deref(),
+                required,
+            },
         )?;
-        (sha, None)
+        (sha, None, verified)
     } else {
         let sibling_sums = archive.with_file_name("SHA256SUMS");
         let sibling_sums_sig = archive.with_file_name("SHA256SUMS.sig");
+        let sibling_mldsa65_sig =
+            archive.with_file_name(release_signature::MLDSA65_SUMS_SIGNATURE_FILE);
         let sibling_archive_sig = PathBuf::from(format!("{}.sig", archive.display()));
         if sibling_sums.is_file() && (options.signature.is_some() || sibling_sums_sig.is_file()) {
             let sig_path = options.signature.as_ref().unwrap_or(&sibling_sums_sig);
-            let sha = verify_signed_sums_once(
+            let mldsa65_sig = options.mldsa65_signature.as_deref().or_else(|| {
+                sibling_mldsa65_sig
+                    .is_file()
+                    .then_some(&sibling_mldsa65_sig)
+            });
+            let (sha, verified) = verify_signed_sums_once(
                 &sibling_sums,
                 sig_path,
                 archive,
                 options.sha256.as_deref(),
                 &public_key_bytes,
+                &HybridInput {
+                    signature: mldsa65_sig,
+                    key: mldsa65_key.as_deref(),
+                    required,
+                },
             )?;
-            (sha, None)
+            (sha, None, verified)
         } else if let Some(sig_path) = options.signature.as_ref().or_else(|| {
             sibling_archive_sig
                 .is_file()
                 .then_some(&sibling_archive_sig)
         }) {
+            // A direct archive signature signs no SHA256SUMS, so it has no ML-DSA-65 half.
+            if let Some(reason) = required {
+                return Err(release_signature::needs_hybrid_error(reason));
+            }
             let sig_bytes =
                 read_regular_bounded(sig_path, MAX_SIGNATURE_BYTES, "release signature file")?;
             let sha = expected_checksum(archive, options.sha256.as_deref())?;
-            (sha, Some(sig_bytes))
+            (
+                sha,
+                Some(sig_bytes),
+                release_signature::Verified::Ed25519Only,
+            )
         } else {
             return Err(
                 "release signature is required before staging or executing any binary".into(),
             );
         }
     };
+    if verified == release_signature::Verified::Hybrid {
+        release_signature::pin(&options.prefix)?;
+    }
 
     // 2. Copy archive into private 0700 stage dir, verify SHA-256 (and direct signature over the
     //    exact copied bytes when applicable), and unpack.
@@ -1442,8 +1598,30 @@ pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
     if downloaded.as_ref().is_some_and(|dl| dl.version != version) {
         return Err("staged host version differs from downloaded release".into());
     }
+    // A local archive may only say it is Stable once its (Ed25519-verified) goat2-host reports it.
+    if verified == release_signature::Verified::Ed25519Only
+        && release_source::channel_of(&version) == Some(release_source::Channel::Stable)
+    {
+        return Err(release_signature::needs_hybrid_error(
+            release_signature::HybridReason::StableRelease,
+        ));
+    }
     let target = publish_version(&stage, &versions, &version)?;
     Ok(StagedRelease { version, target })
+}
+
+/// The trusted ML-DSA-65 release key ([release_signature::resolve_mldsa65_public_key_from]), with
+/// the shipped key looked up beside the running goat2-host like the Ed25519 one.
+fn resolve_mldsa65_public_key(options: &Options) -> Result<Option<Vec<u8>>, String> {
+    let exe_dir = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    release_signature::resolve_mldsa65_public_key_from(
+        options.mldsa65_public_key.as_deref(),
+        |name| std::env::var(name).ok(),
+        exe_dir.as_deref(),
+    )
 }
 
 /// Install a release and, when explicitly approved, update its running service.
@@ -1586,6 +1764,8 @@ fn restart_if_approved(
 mod tests {
     use super::*;
 
+    #[path = "hybrid_tests.rs"]
+    mod hybrid_tests;
     #[path = "release_tests.rs"]
     mod release_tests;
     use std::io::Write;
@@ -2076,6 +2256,8 @@ mod tests {
             sha256: Some(sum),
             signature: Some(sig_path.clone()),
             public_key: Some(pub_key.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -2103,6 +2285,8 @@ mod tests {
             sha256: Some("f".repeat(64)),
             signature: Some(sig_path),
             public_key: Some(pub_key),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: bad_prefix.clone(),
@@ -2178,6 +2362,8 @@ mod tests {
             sha256: Some(sum.clone()),
             signature: Some(sig_path.clone()),
             public_key: None,
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p1"),
@@ -2194,6 +2380,8 @@ mod tests {
         // 2. Wrong public key fails before binary executes.
         let wrong_key = Options {
             public_key: Some(wrong_pub_key),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             prefix: dir.path().join("p2"),
             ..missing_key.clone()
         };
@@ -2211,6 +2399,8 @@ mod tests {
         let tampered_sig = Options {
             signature: Some(bad_sig),
             public_key: Some(pub_key.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             prefix: dir.path().join("p3"),
             ..missing_key.clone()
         };
@@ -2230,6 +2420,8 @@ mod tests {
             sha256: Some(sum.clone()),
             signature: None,
             public_key: Some(pub_key.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p4"),
@@ -2258,6 +2450,8 @@ mod tests {
             sha256: None,
             signature: Some(tampered_dir.join("SHA256SUMS.sig")),
             public_key: Some(pub_key.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p5"),
@@ -2287,6 +2481,8 @@ mod tests {
             sha256: None,
             signature: Some(tampered_sums_dir.join("SHA256SUMS.sig")),
             public_key: Some(pub_key.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p6"),
@@ -2306,6 +2502,8 @@ mod tests {
             sha256: None,
             signature: Some(sig_path),
             public_key: Some(pub_key),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: dir.path().join("p7"),
@@ -2487,9 +2685,16 @@ mod tests {
         let sig_path = dir.path().join("SHA256SUMS.sig");
         fs::write(&sig_path, format!("{sig_b64}\n")).unwrap();
 
-        let verified =
-            verify_signed_sums_once(&sums_path, &sig_path, &archive_path, None, &pub_key_pem)
-                .unwrap();
+        let verified = verify_signed_sums_once(
+            &sums_path,
+            &sig_path,
+            &archive_path,
+            None,
+            &pub_key_pem,
+            &HybridInput::NONE,
+        )
+        .unwrap()
+        .0;
         assert_eq!(verified, sum);
 
         let prefix = dir.path().join("prefix");
@@ -2500,6 +2705,8 @@ mod tests {
             sha256: None,
             signature: None,
             public_key: Some(pub_key_path.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -2521,8 +2728,15 @@ mod tests {
             ),
         )
         .unwrap();
-        let err = verify_signed_sums_once(&sums_path, &sig_path, &archive_path, None, &pub_key_pem)
-            .unwrap_err();
+        let err = verify_signed_sums_once(
+            &sums_path,
+            &sig_path,
+            &archive_path,
+            None,
+            &pub_key_pem,
+            &HybridInput::NONE,
+        )
+        .unwrap_err();
         assert!(err.contains("signature verification failed"), "{err}");
 
         let bad_prefix = dir.path().join("bad-prefix");
@@ -2532,6 +2746,8 @@ mod tests {
                 sha256: None,
                 signature: None,
                 public_key: Some(pub_key_path),
+                mldsa65_signature: None,
+                mldsa65_public_key: None,
                 base_url: None,
                 version: "latest".into(),
                 prefix: bad_prefix.clone(),
@@ -2610,7 +2826,8 @@ mod tests {
         );
 
         // Also build a second release whose binary reports a mismatched version (0.0.0+abcdef123456).
-        let drift_tag = "goat2-v0.1.0";
+        // A Nightly tag: a Stable one now needs the ML-DSA-65 half first (hybrid_tests covers it).
+        let drift_tag = "goat2-v0.1.0-nightly.20261203.2";
         let drift_archive = dir.path().join("drift.tar.gz");
         build_full_archive(
             &drift_archive,
@@ -2713,6 +2930,8 @@ mod tests {
             sha256: None,
             signature: None,
             public_key: Some(pub_key_path.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: Some(base_url.clone()),
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -2764,6 +2983,8 @@ mod tests {
             sha256: None,
             signature: None,
             public_key: Some(pub_key_path.clone()),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: None,
             version: "latest".into(),
             prefix: prefix.clone(),
@@ -2780,6 +3001,8 @@ mod tests {
             sha256: None,
             signature: None,
             public_key: Some(pub_key_path),
+            mldsa65_signature: None,
+            mldsa65_public_key: None,
             base_url: Some(base_url),
             version: drift_tag.into(),
             prefix: dir.path().join("drift-prefix"),

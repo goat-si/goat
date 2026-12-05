@@ -425,6 +425,8 @@ async fn execute_apply(
         // and the update fails closed without it.
         signature: None,
         public_key: None,
+        mldsa65_signature: None,
+        mldsa65_public_key: None,
         base_url: validated_base,
         version: target_version,
         prefix: prefix.clone(),

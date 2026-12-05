@@ -78,6 +78,9 @@ hmac = "0.12"
 ignore = "0.4"
 jsonschema = { version = "0.63", default-features = false }
 libc = "0.2"
+# ML-DSA-65 (FIPS 204) release signature verification beside Ed25519 (lane goat2_p10_update_hybrid,
+# D-2026-12-03-K). Pure Rust, verification only: no pkcs8, no getrandom.
+ml-dsa = { version = "0.1.2", default-features = false }
 notify = "8"
 rand = "0.9"
 regex = "1"
