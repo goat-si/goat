@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  FleetMachineUsage,
   ProviderCapabilities,
   ServerProviderEntry,
   ThreadCard,
@@ -884,3 +885,83 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
     expect(breakdown.topThreads.map((t) => t.threadId)).toEqual(["t-c", "t-a", "t-b"]);
   });
 });
+
+describe("V1UsageScreen fleet limits (lane goat2_p6_fleet_usage)", () => {
+  const KEY = "acct1_209ea5a025a585fb35f58fc2277231cf";
+  const machineUsage = (
+    nodeId: string,
+    name: string,
+    usage: Partial<FleetMachineUsage["providers"][number]["usage"]>,
+    extra: Partial<FleetMachineUsage> = {},
+  ): FleetMachineUsage => ({
+    machine: { nodeId, name },
+    state: "online",
+    lastSeenAt: CHECKED_AT,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        usage: {
+          providerInstanceId: "codex",
+          checkedAt: CHECKED_AT,
+          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 40, resetsAt: "2026-12-06T12:00:00.000Z" }],
+          ...usage,
+        },
+      },
+    ],
+    ...extra,
+  });
+
+  it("shows one account used on two machines once, a second account and an unknown account apart", async () => {
+    const screen = mountScreen({
+      entries: [makeProvider("codex", "codex")],
+      providersRefused: null,
+      cards: {},
+      fleetMachines: [
+        machineUsage("a", "Mac Studio", { accountKey: KEY, accountLabel: "d•••@example.com" }, { lastSeenAt: undefined }),
+        machineUsage("b", "cc-04", { accountKey: KEY, accountLabel: "d•••@example.com", checkedAt: "2026-11-30T11:20:00.000Z" }),
+        machineUsage("c", "cc-15", { accountKey: "acct1_00112233445566778899aabbccddeeff", accountLabel: "o•••@example.com" }),
+        machineUsage("d", "lidge", {}),
+      ],
+      localNodeId: "a",
+      onRefreshProviders: async () => {},
+      onOpenThread: () => {},
+      now: NOW,
+    });
+    await screen.render();
+    const rows = [...screen.host.querySelectorAll("[data-usage-fleet-row]")];
+    expect(rows).toHaveLength(3);
+    const shared = screen.host.querySelector(`[data-usage-fleet-row="${KEY}"]`)!;
+    expect(shared.textContent).toContain("d•••@example.com");
+    expect([...shared.querySelectorAll("[data-usage-fleet-machine]")].map((m) => m.getAttribute("data-usage-fleet-machine"))).toEqual(["a", "b"]);
+    expect(shared.textContent).toContain("Mac Studio (this machine)");
+    expect(shared.textContent).toContain("Used on 2 machines");
+    const unknown = rows.find((r) => r.getAttribute("data-usage-fleet-row")?.startsWith("unknown:"))!;
+    expect(unknown.textContent).toContain("Account unknown · lidge");
+    // The per-instance sections give way to the fleet rows.
+    expect(screen.host.querySelector("[data-usage-provider-section]")).toBeNull();
+  });
+
+  it("greys an old reading with its age and machine instead of hiding it", async () => {
+    const screen = mountScreen({
+      entries: [],
+      providersRefused: null,
+      cards: {},
+      fleetMachines: [
+        machineUsage("b", "cc-04", { accountKey: KEY, accountLabel: "d•••@example.com", checkedAt: "2026-11-30T11:20:00.000Z" }, { state: "offline" }),
+      ],
+      onRefreshProviders: async () => {},
+      onOpenThread: () => {},
+      now: NOW,
+    });
+    await screen.render();
+    const row = screen.host.querySelector(`[data-usage-fleet-row="${KEY}"]`)!;
+    expect(row.hasAttribute("data-stale")).toBe(true);
+    expect(row.textContent).toContain("Stale");
+    const window = row.querySelector('[data-usage-fleet-window="weekly"]')!;
+    expect(window.hasAttribute("data-stale")).toBe(true);
+    expect(window.textContent).toContain("As of 40 min ago · cc-04");
+    expect(row.textContent).toContain("offline");
+  });
+});
+

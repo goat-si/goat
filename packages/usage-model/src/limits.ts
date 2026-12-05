@@ -197,6 +197,38 @@ function isWindowExhaustedNow(window: ServerProviderUsageWindow, expired: boolea
   return window.usedPercent >= 100;
 }
 
+/** One window as the Usage page shows it (label split into group and label, pace, reset). */
+export function quotaWindowItem(w: ServerProviderUsageWindow, now: number): QuotaWindowItem {
+  const split = splitWindowLabel(w.label);
+  const expired = isWindowExpired(w, now);
+  const exhausted = isWindowExhaustedNow(w, expired);
+  return {
+    id: w.id,
+    kind: w.kind,
+    rawLabel: w.label,
+    label: split.label,
+    group: split.group,
+    usedPercent: w.usedPercent,
+    remainingPercent: remainingPercent(w),
+    paceRemainingPercent: paceRemainingPercent(w, now),
+    pace: paceOf(w, now),
+    resetsAt: w.resetsAt ?? null,
+    resetsIn: formatResetsIn(w, now),
+    exhausted,
+    expired,
+    window: w,
+  };
+}
+
+/** A GOAT 2 wire window as a Usage page item; null when the window cannot be shown. */
+export function quotaWindowItemFromWire(
+  raw: Parameters<typeof mapProviderUsageWindowToV1>[0],
+  now: number,
+): QuotaWindowItem | null {
+  const mapped = mapProviderUsageWindowToV1(raw);
+  return mapped === null ? null : quotaWindowItem(mapped, now);
+}
+
 export function buildQuotaView(
   entries: ReadonlyArray<ServerProviderEntry>,
   now: number,
@@ -236,27 +268,7 @@ export function buildQuotaView(
 
     if (mappedWindows.length > 0) {
       const ordered = orderWindowsForDriver(entry.driver, mappedWindows);
-      const items: QuotaWindowItem[] = ordered.map((w) => {
-        const split = splitWindowLabel(w.label);
-        const expired = isWindowExpired(w, now);
-        const exhausted = isWindowExhaustedNow(w, expired);
-        return {
-          id: w.id,
-          kind: w.kind,
-          rawLabel: w.label,
-          label: split.label,
-          group: split.group,
-          usedPercent: w.usedPercent,
-          remainingPercent: remainingPercent(w),
-          paceRemainingPercent: paceRemainingPercent(w, now),
-          pace: paceOf(w, now),
-          resetsAt: w.resetsAt ?? null,
-          resetsIn: formatResetsIn(w, now),
-          exhausted,
-          expired,
-          window: w,
-        };
-      });
+      const items: QuotaWindowItem[] = ordered.map((w) => quotaWindowItem(w, now));
 
       const groupMap = new Map<string | null, QuotaWindowItem[]>();
       for (const item of items) {

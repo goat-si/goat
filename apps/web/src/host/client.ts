@@ -24,6 +24,7 @@ export type WorkspaceFileScope = { readonly threadId?: string | undefined; reado
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
+import { FleetUsageFeedController, type FleetUsageFeed } from "./fleetUsage.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
 import { selectPrimaryDesktopAgentCursor } from "./agentCursor.ts";
 import {
@@ -466,6 +467,7 @@ export class HostClient {
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  private readonly fleetUsageFeed = new FleetUsageFeedController((frame) => this.send(frame), () => `fleet-usage-${++this.subCounter}`, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   private readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
     isOpen: () => this.snapshot.connection === "open",
@@ -865,6 +867,7 @@ export class HostClient {
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
+      this.fleetUsageFeed.onOpen();
       this.hostStatusFeed.onOpen();
       this.remoteSettingsFeeds.onOpen();
       this.machineInterest.onOpen();
@@ -885,6 +888,7 @@ export class HostClient {
       this.usagePending.clear();
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
+      this.fleetUsageFeed.onClosed();
       this.hostStatusFeed.onClosed();
       this.remoteSettingsFeeds.onClosed();
       this.machineInterest.onClosed();
@@ -1306,6 +1310,7 @@ export class HostClient {
     }
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
+    if (this.fleetUsageFeed.onFrame(frame)) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
       const watch = this.pullRequestSubs.get(frame.subId);
       this.pullRequestSubs.delete(frame.subId);
@@ -3044,6 +3049,11 @@ export class HostClient {
   /** Live memory and multi-device sync status (subscribe_memory -> memory_status). */
   watchMemoryStatus(cb: (feed: MemoryStatusFeed) => void): () => void {
     return this.memoryFeed.watch(cb);
+  }
+
+  /** Every machine's provider limits (subscribe_fleet_usage, lane goat2_p6_fleet_usage) where the host serves them. */
+  watchFleetUsage(cb: (feed: FleetUsageFeed) => void): () => void {
+    return this.fleetUsageFeed.watch(cb);
   }
 
   /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host

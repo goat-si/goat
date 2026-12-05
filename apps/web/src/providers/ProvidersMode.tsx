@@ -16,6 +16,7 @@ import { Catalog } from "./Catalog.tsx";
 import { FirstRun } from "./FirstRun.tsx";
 import { addedProviders, ago, catalog, iconOf, matches, providerState, rowLine, title } from "./view.ts";
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
+import { fleetRowFor, localFleetNodeId, useFleetUsage } from "../usage/useFleetUsage.ts";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -71,6 +72,7 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
 
 function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const entries = useProviderEntries();
+  const fleetUsage = useFleetUsage();
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
   const hidden = ui.providersHidden ?? [];
@@ -109,7 +111,11 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   else if (!entries) main = <Centered>Loading providers…</Centered>;
   else if (view === "add") main = <Catalog key={ui.settingsSearch?.customNonce ?? ui.settingsSearch?.customName ?? ""} entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} initialCustomName={ui.settingsSearch?.customName} />;
   else if (!selected) main = <FirstRun entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} onBrowse={openCatalog} />;
-  else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} />;
+  else {
+    const row = fleetRowFor(selected.driver, selected.usage?.accountKey, fleetUsage.machines, now);
+    const fleet = row === null ? null : { row, localNodeId: localFleetNodeId(fleetUsage) };
+    main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} fleet={fleet} />;
+  }
 
   const list = (
     <ProvidersSidebar

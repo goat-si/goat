@@ -9,6 +9,7 @@ import { useProviderCall, useProviderEntries, useProvidersRefused } from "../pro
 import { SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
 import type { UiStore } from "../ui-state/uiState.ts";
 import type { BotRowData } from "../host/store.ts";
+import { localFleetNodeId, useFleetUsage } from "./useFleetUsage.ts";
 
 export function UsageMode(props: {
   readonly setUi: UiStore["set"];
@@ -23,6 +24,7 @@ export function UsageMode(props: {
   const entries = useProviderEntries();
   const providersRefused = useProvidersRefused();
   const providerCall = useProviderCall();
+  const fleetUsage = useFleetUsage();
 
   useEffect(() => client.watchUsageLedger(), [client]);
 
@@ -81,6 +83,8 @@ export function UsageMode(props: {
           <V1UsageScreen
             entries={entries}
             providersRefused={providersRefused}
+            fleetMachines={fleetUsage.machines}
+            localNodeId={localFleetNodeId(fleetUsage)}
             cards={cards}
             usageLedger={usageLedger}
             onRefreshProviders={refreshProviders}

@@ -1,13 +1,14 @@
 import { Fragment } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import type { TimestampFormat } from "@goat/contracts";
-import type { QuotaSection, QuotaView, QuietProvider } from "@goat2/usage-model";
+import type { FleetLimitSection, QuotaSection, QuotaView, QuietProvider } from "@goat2/usage-model";
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
 import { RedactedSensitiveText } from "../../../components/settings/RedactedSensitiveText";
 import { Badge } from "../../../components/ui/badge";
 import { Button, InlineButton } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
 import { formatShortTimestamp } from "../../../timestampFormat";
+import { FleetLimitsView } from "./FleetLimitsView";
 import { QuotaWindowRow } from "./QuotaWindowRow";
 import { asV1DriverKind } from "./usageData";
 
@@ -15,6 +16,8 @@ export interface RemainingViewProps {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
   readonly providersRefused: string | null;
   readonly quotaView: QuotaView;
+  /** Every machine's limits, one row per account (lane goat2_p6_fleet_usage); null shows this machine's instances. */
+  readonly fleet?: { readonly sections: ReadonlyArray<FleetLimitSection>; readonly localNodeId: string | null } | null;
   readonly hasActiveFilter: boolean;
   readonly now: number;
   readonly timestampFormat: TimestampFormat;
@@ -150,6 +153,7 @@ export function RemainingView({
   entries,
   providersRefused,
   quotaView,
+  fleet = null,
   hasActiveFilter,
   now,
   timestampFormat,
@@ -174,7 +178,8 @@ export function RemainingView({
     );
   }
 
-  if (quotaView.sections.length === 0 && quotaView.quiet.length === 0) {
+  const hasReadings = fleet === null ? quotaView.sections.length > 0 : fleet.sections.length > 0;
+  if (!hasReadings && quotaView.quiet.length === 0) {
     return (
       <div
         role="status"
@@ -204,7 +209,15 @@ export function RemainingView({
 
   return (
     <div className="flex flex-col">
-      {quotaView.sections.length > 0 ? (
+      {fleet !== null && fleet.sections.length > 0 ? (
+        <FleetLimitsView
+          sections={fleet.sections}
+          now={now}
+          timestampFormat={timestampFormat}
+          localNodeId={fleet.localNodeId}
+        />
+      ) : null}
+      {fleet === null && quotaView.sections.length > 0 ? (
         <div className="flex flex-col divide-y divide-border/60">
           {quotaView.sections.map((section) => (
             <QuotaProviderSection
@@ -222,7 +235,7 @@ export function RemainingView({
           data-usage-quiet-providers=""
           className={cn(
             "flex flex-col gap-2 text-xs text-muted-foreground",
-            quotaView.sections.length > 0 && "border-t border-border/60 pt-4",
+            hasReadings && "border-t border-border/60 pt-4",
           )}
         >
           {noReading.length > 0 ? (

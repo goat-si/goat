@@ -1,9 +1,9 @@
 // GOAT 2 Usage Dashboard: calm, focused Remaining (live rate limits) and Tokens & cost views
 // backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
 import { useState } from "react";
-import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import type { FleetMachineUsage, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
-import type { UsageLedgerRange, UsageLedgerSnapshot } from "@goat2/usage-model";
+import { buildFleetLimits, type UsageLedgerRange, type UsageLedgerSnapshot } from "@goat2/usage-model";
 import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
@@ -19,6 +19,7 @@ import {
   availableUsageProvidersWithLedger,
   buildLedgerDailyChartSeries,
   buildQuotaView,
+  driverToUsageProviderKind,
   isSafeOverrideKey,
   readLocalPriceOverrides,
   selectLedgerBucket,
@@ -29,6 +30,13 @@ import "./usage.css";
 export interface V1UsageScreenProps {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
   readonly providersRefused: string | null;
+  /**
+   * Every machine's provider limits (lane goat2_p6_fleet_usage), null where the host does not serve them: the
+   * Remaining tab then shows one row per account across machines instead of this machine's instances.
+   */
+  readonly fleetMachines?: ReadonlyArray<FleetMachineUsage> | null;
+  /** This machine's node id in fleetMachines, to mark it. */
+  readonly localNodeId?: string | null;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly onRefreshProviders: () => Promise<void>;
   readonly onOpenThread: (threadId: string) => void;
@@ -63,6 +71,8 @@ function persistUsagePreferences(
 export function V1UsageScreen({
   entries,
   providersRefused,
+  fleetMachines = null,
+  localNodeId = null,
   cards,
   onRefreshProviders,
   onOpenThread,
@@ -177,6 +187,14 @@ export function V1UsageScreen({
   const presentProviders = availableUsageProvidersWithLedger(entries, cards, usageLedger);
   const hasActiveFilter = presentProviders.some((kind) => hiddenProviders.has(kind));
   const quotaView = buildQuotaView(entries ?? [], now, hiddenProviders);
+  const fleetSections =
+    fleetMachines === null
+      ? null
+      : buildFleetLimits(fleetMachines, now).filter((section) => {
+          const kind = driverToUsageProviderKind(section.driver);
+          return kind === null || !hiddenProviders.has(kind);
+        });
+  const fleetRowCount = fleetSections?.reduce((n, section) => n + section.rows.length, 0) ?? 0;
   const ledgerBucket = hasLedger ? selectLedgerBucket(usageLedger, range) : null;
   const breakdown = ledgerBucket
     ? aggregateLedgerBucket({
@@ -203,8 +221,8 @@ export function V1UsageScreen({
     >
       <UsageHeader
         loading={entries === null}
-        reportingCount={quotaView.reportingCount}
-        eligibleCount={quotaView.eligibleCount}
+        reportingCount={fleetSections === null ? quotaView.reportingCount : fleetRowCount}
+        eligibleCount={fleetSections === null ? quotaView.eligibleCount : fleetRowCount + quotaView.quiet.length}
         totalTokens={breakdown.totalTokens}
         threadCount={breakdown.threadCount}
         countUnit={hasLedger ? "session" : "thread"}
@@ -234,6 +252,7 @@ export function V1UsageScreen({
               entries={entries}
               providersRefused={providersRefused}
               quotaView={quotaView}
+              fleet={fleetSections === null ? null : { sections: fleetSections, localNodeId }}
               hasActiveFilter={hasActiveFilter}
               now={now}
               timestampFormat={timestampFormat}

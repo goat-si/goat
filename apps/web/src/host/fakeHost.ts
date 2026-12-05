@@ -9,7 +9,7 @@ import {
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
+import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError, FleetMachineUsage } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
@@ -362,6 +362,10 @@ export class FakeHost implements Transport {
   }
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
+  /** Every machine's provider limits (lane goat2_p6_fleet_usage, e2e/fleet-usage.spec.ts); null: not served. */
+  private fleetUsage: FleetMachineUsage[] | null = null;
+  private fleetUsageSubs = new Set<string>();
+  private fleetUsageSeq = 0;
   private usageSubs = new Set<string>();
   private previewFrameSubs = new Map<string, { readonly threadId: string; readonly bundleId?: string; readonly target?: string }>();
   private usageLedgerOverride: UsageLedgerSnapshot | null = null;
@@ -496,6 +500,7 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests ? { forge: true } : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
+      ...(this.fleetUsage !== null ? { fleetUsage: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
@@ -872,6 +877,17 @@ export class FakeHost implements Transport {
     if (!t) throw new Error(`No fake thread ${threadId}`);
     this.touch(t, { engineRef });
   }
+  /**
+   * Tests/E2E: serve every machine's provider limits (lane goat2_p6_fleet_usage): host_status says fleetUsage and each
+   * subscriber gets the new whole list, as a resubscribe would (e2e/fleet-usage.spec.ts).
+   */
+  setFleetUsage(machines: FleetMachineUsage[]) {
+    const first = this.fleetUsage === null;
+    this.fleetUsage = machines;
+    this.fleetUsageSeq += 1;
+    for (const subId of this.fleetUsageSubs) this.emit({ type: "fleet_usage", subId, seq: this.fleetUsageSeq, machines });
+    if (first) for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** Tests/E2E: inject live ProviderUsage on a provider instance (e2e/usage.spec.ts). */
   setProviderUsage(instanceId: string, usage: ServerProviderEntry["usage"]) {
     this.world.providers?.setUsage(instanceId, usage);
@@ -967,6 +983,7 @@ export class FakeHost implements Transport {
     this.projectCloneSubs.delete(subId);
     this.hostStatusSubs.delete(subId);
     this.fleetSubs.delete(subId);
+    this.fleetUsageSubs.delete(subId);
     this.phoneSubs.delete(subId);
     this.usageSubs.delete(subId);
     this.previewFrameSubs.delete(subId);
@@ -1072,6 +1089,15 @@ export class FakeHost implements Transport {
       case "subscribe_host_status": {
         this.hostStatusSubs.add(frame.subId);
         this.emitHostStatus(frame.subId);
+        return;
+      }
+      case "subscribe_fleet_usage": {
+        if (this.fleetUsage === null) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "this feed is not available on this host" });
+          return;
+        }
+        this.fleetUsageSubs.add(frame.subId);
+        this.emit({ type: "fleet_usage", subId: frame.subId, seq: 1, machines: this.fleetUsage });
         return;
       }
       case "subscribe_fleet": {

@@ -1584,6 +1584,9 @@ export declare const V1FleetSidebar: ComponentType<{
 export declare const V1UsageScreen: ComponentType<{
   readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly providersRefused: string | null;
+  /** Every machine's provider limits (lane goat2_p6_fleet_usage); null where the host does not serve them. */
+  readonly fleetMachines?: ReadonlyArray<import("@goat2/contracts-rs").FleetMachineUsage> | null;
+  readonly localNodeId?: string | null;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly onRefreshProviders: () => Promise<void>;
   readonly onOpenThread: (threadId: string) => void;
