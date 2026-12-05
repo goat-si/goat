@@ -19,6 +19,7 @@ import {
 import { HomeHostTag, HostControlTag } from "./FleetSummaryStrip";
 import { FleetVirtualList } from "./FleetVirtualList";
 import { formatGoatVersion, type FleetMachineVersions } from "./fleetVersions";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -117,7 +118,14 @@ function ConnectionCell({
         textAlign: "right",
       }}
     >
-      {status ? <div><MachineConnectionStatus status={status} /></div> : null}
+      {status && status.enabled !== false && (status.link?.phase === "reconnecting" || status.link?.phase === "connecting" || status.link?.reason) ? (
+        <Tooltip>
+          <TooltipTrigger render={<button type="button" onClick={(event) => event.stopPropagation()} style={{ ...line, display: "block", width: "100%", textAlign: "right" }} />}>
+            <MachineConnectionStatus status={status} />
+          </TooltipTrigger>
+          <TooltipPopup><MachineConnectionStatus status={status} /></TooltipPopup>
+        </Tooltip>
+      ) : null}
       {pathLabel !== null && bytes !== null
         ? webT("fleet.table.pathWithBytes", { path: pathLabel, bytes })
         : (pathLabel ?? bytes ?? "—")}
@@ -378,6 +386,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         </div>
       ) : null}
 
+      <div style={{ minWidth: 0, overflowX: "auto" }}>
       <div
         role="table"
         data-fleet-machines-table=""
@@ -389,12 +398,11 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
-          minWidth: 0,
-          overflowX: "auto",
+          minWidth: 1220,
           width: "100%",
         }}
       >
-        <div role="rowgroup">
+        <div role="rowgroup" style={filteredMachines.length > FLEET_VIRTUALIZE_THRESHOLD ? { overflowY: "auto", scrollbarGutter: "stable" } : undefined}>
           <div
             role="row"
             className="fleet-machines-grid"
@@ -435,6 +443,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             renderItem={(machine) => renderRow(machine)}
           />
         )}
+      </div>
       </div>
     </section>
   );

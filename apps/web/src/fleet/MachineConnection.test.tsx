@@ -64,6 +64,19 @@ it("retries a reachable Pen peer whose GOAT probe failed", async () => {
   expect(send).toHaveBeenCalledWith({ type: "retry_machine", machine: status.machine });
   act(() => root.unmount());
 });
+it("retries when only the link capability is advertised", async () => {
+  const send = vi.fn().mockResolvedValue({ ok: true });
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const status = { machine: machine.machine, state: "offline", link: { phase: "reconnecting" } } as const;
+  await act(async () => root.render(<MachineConnection status={status} live send={send} />));
+  expect(el.querySelector('[role="switch"]')).toBeNull();
+  const retry = el.querySelector('[data-machine-retry]') as HTMLButtonElement | null;
+  expect(retry).not.toBeNull();
+  await act(async () => retry!.click());
+  expect(send).toHaveBeenCalledWith({ type: "retry_machine", machine: status.machine });
+  act(() => root.unmount());
+});
 it("hides stale errors when the selected machine changes", async () => {
   const send = vi.fn().mockResolvedValue({ ok: false, error: { message: "Refused by host" } });
   const el = document.createElement("div");
