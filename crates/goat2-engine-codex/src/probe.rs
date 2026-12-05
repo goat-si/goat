@@ -244,6 +244,7 @@ pub async fn probe_with(options: &CodexEngineOptions, budget: Duration) -> Provi
         LoginHint::Home(codex_home_setting(options)),
         budget,
         &Redactor::default(),
+        &mut None,
     )
     .await;
     without_credentials(outcome.probe)
@@ -294,6 +295,27 @@ pub async fn probe_instance_full_with(
     target: &ProviderTarget,
     budget: Duration,
 ) -> ProbeOutcome {
+    probe_instance_full_route_with(options, target, budget)
+        .await
+        .0
+}
+
+/// [probe_instance_full] plus the model endpoint the instance routes through when that leaves
+/// OpenAI (v1 `effectiveBaseUrl` with a non-OpenAI route; a local model proxy), else None.
+pub async fn probe_instance_full_route(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+) -> (ProbeOutcome, Option<String>) {
+    probe_instance_full_route_with(options, target, PROBE_TIMEOUT).await
+}
+
+/// [probe_instance_full_route] with an explicit budget (tests).
+pub async fn probe_instance_full_route_with(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+    budget: Duration,
+) -> (ProbeOutcome, Option<String>) {
+    let mut route = None;
     // The shared home comes from the factory's own settings: an instance's environment
     // cannot move it.
     let layout = instance_layout(options, Some(target));
@@ -331,12 +353,13 @@ pub async fn probe_instance_full_with(
                 hint,
                 budget,
                 &redact,
+                &mut route,
             )
             .await
         }
     };
     outcome.probe = without_credentials(without_private_home(outcome.probe, &redact));
-    outcome
+    (outcome, route)
 }
 
 /// The probe message can carry Codex's stderr or an RPC message: credential-shaped tokens are
@@ -412,6 +435,7 @@ async fn probe_layout_full(
     login_hint: LoginHint,
     budget: Duration,
     redact: &Redactor,
+    route: &mut Option<String>,
 ) -> ProbeOutcome {
     let checked_at = rfc3339_now();
     let program = options.program.clone();
@@ -510,6 +534,9 @@ async fn probe_layout_full(
             usage: ProbeUsageUpdate::Unchanged,
         },
         Ok(Ok(mut snapshot)) => {
+            if routes_away_from_openai(snapshot.effective_base_url.as_deref()) {
+                route.clone_from(&snapshot.effective_base_url);
+            }
             let usage = usage_from_snapshot(instance_id, &mut snapshot, &checked_at);
             let probe = from_snapshot(
                 snapshot,

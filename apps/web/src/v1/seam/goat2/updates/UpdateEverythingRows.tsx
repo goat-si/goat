@@ -1,11 +1,13 @@
 // Row components for the Fleet Update modal (`App & servers` and `Runtimes` tabs).
-import type { ReactNode } from "react";
+import { Children, useId, useState, type ReactNode } from "react";
 import type {
   FleetAppOrServerUpdateItem,
+  FleetAutoUpdateState,
   FleetRuntimeUpdateItem,
 } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import {
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   ServerIcon,
@@ -31,10 +33,13 @@ function RowNote({
   error,
   applyFailed,
   runtimeLabel,
+  quiet = false,
 }: {
   readonly error: string | null | undefined;
   readonly applyFailed: boolean;
   readonly runtimeLabel?: string;
+  /** Say it in muted text, as a fact about the runtime rather than a failure. */
+  readonly quiet?: boolean;
 }) {
   const t = useWebT();
   const note = describeFleetRowNote(error);
@@ -49,6 +54,9 @@ function RowNote({
             ? t("fleetUpdates.dialog.latestVersionPlatformUnknown")
             : t("fleetUpdates.dialog.latestVersionUnknown");
     return <p className="mt-1 text-xs text-muted-foreground">{text}</p>;
+  }
+  if (quiet && note.message !== null) {
+    return <p className="mt-0.5 text-xs text-muted-foreground">{note.message}</p>;
   }
   return (
     <p className="mt-1 text-xs text-error-foreground" role="alert">
@@ -382,13 +390,33 @@ export function RuntimeRow({
   );
 }
 
-/** One machine on the Runtimes tab: name, role and status once, then its runtimes. */
+/** The open/closed arrow of a disclosure button. */
+function DisclosureChevron({ expanded }: { readonly expanded: boolean }) {
+  return (
+    <ChevronRightIcon
+      aria-hidden
+      className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")}
+    />
+  );
+}
+
+const DISCLOSURE_BUTTON =
+  "flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";
+
+/**
+ * One machine on the Runtimes tab. Closed it is one line: its checkbox (every update on it), its
+ * name and how many updates it has. Opening it shows its server and automatic-update lines and
+ * one row per runtime.
+ */
 export function RuntimeMachineSection({
   group,
   selectableIds,
   selectedIds,
+  checkFailed,
+  expanded,
   busyApplying,
   retrying,
+  onToggleExpanded,
   onToggleMany,
   onRetryMachine,
   children,
@@ -396,83 +424,254 @@ export function RuntimeMachineSection({
   readonly group: RuntimeMachineGroup;
   readonly selectableIds: ReadonlyArray<string>;
   readonly selectedIds: ReadonlySet<string>;
+  readonly checkFailed: boolean;
+  readonly expanded: boolean;
   readonly busyApplying: boolean;
   readonly retrying: boolean;
+  readonly onToggleExpanded: (host: string) => void;
   readonly onToggleMany: (ids: ReadonlyArray<string>, nextChecked: boolean) => void;
   readonly onRetryMachine: (host: string) => void;
   readonly children: ReactNode;
 }) {
   const t = useWebT();
+  const bodyId = useId();
   const state = selectAllState(selectableIds, selectedIds);
+  const hasRows = Children.count(children) > 0;
+  // A failed automatic update stays in sight on the closed line; any other result is inside.
+  const autoFailed = group.autoUpdate?.outcome === "failed";
+  const innerAutoUpdate = autoFailed ? null : group.autoUpdate;
+  const hasBody = hasRows || group.serverUpdate !== null || innerAutoUpdate !== null;
   const unreachable = group.offline || (group.status !== null && group.items.length === 0);
   // Any check failure on the machine, even beside rows that did answer, can be retried here.
   const retryable = group.offline || group.status !== null;
+  const count = selectableIds.length;
+  const title = (
+    <>
+      <span className="truncate text-sm font-medium text-foreground">{group.name}</span>
+      {group.isThisMachine ? (
+        <span className="shrink-0 text-xs text-muted-foreground">{t("fleetUpdates.dialog.thisMachine")}</span>
+      ) : null}
+      {group.openCodexRole ? (
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+          {group.openCodexRole === "home"
+            ? t("fleetUpdates.dialog.badgeHome")
+            : t("fleetUpdates.dialog.badgeChild")}
+        </span>
+      ) : null}
+      {count > 0 ? (
+        <span data-fleet-machine-count="" className="ml-auto shrink-0 pl-2 text-xs tabular-nums text-muted-foreground">
+          {t(count === 1 ? "fleetUpdates.dialog.updatesOne" : "fleetUpdates.dialog.updatesOther", { count })}
+        </span>
+      ) : checkFailed ? (
+        <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">{t("fleetUpdates.dialog.checkError")}</span>
+      ) : null}
+    </>
+  );
   return (
     <section
       data-fleet-machine={group.key}
       aria-label={group.name}
       className="overflow-hidden rounded-lg border border-border/75 bg-background"
     >
-      <div
-        data-fleet-machine-header=""
-        className="flex items-start justify-between gap-3 bg-muted/30 px-3 py-2"
-      >
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+      <div data-fleet-machine-header="" className="bg-muted/30 px-3 py-2">
+        <div className="flex items-center gap-2.5">
           <Checkbox
-            className="mt-0.5"
             checked={state === "checked"}
             indeterminate={state === "mixed"}
             disabled={selectableIds.length === 0 || busyApplying}
             aria-label={t("fleetUpdates.dialog.selectMachineAria", { name: group.name })}
             onCheckedChange={() => onToggleMany(selectableIds, state !== "checked")}
           />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">{group.name}</span>
-              {group.isThisMachine ? (
-                <span className="text-xs text-muted-foreground">{t("fleetUpdates.dialog.thisMachine")}</span>
-              ) : null}
-              {group.openCodexRole ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {group.openCodexRole === "home"
-                    ? t("fleetUpdates.dialog.badgeHome")
-                    : t("fleetUpdates.dialog.badgeChild")}
-                </span>
-              ) : null}
-            </div>
-            {group.serverUpdate ? (
-              <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-                {t("fleetUpdates.dialog.serverOutdated", {
-                  current: group.serverUpdate.currentVersion ?? "?",
-                  target: group.serverUpdate.targetVersion,
-                })}
-              </p>
-            ) : null}
-            {group.autoUpdate ? <AutoUpdateLine state={group.autoUpdate} /> : null}
-            {group.status !== null || group.offline ? (
-              <p
-                role={unreachable ? "alert" : undefined}
-                className={cn("mt-0.5 text-xs", unreachable ? "text-warning-foreground" : "text-muted-foreground")}
-              >
-                {group.status ?? t("fleetUpdates.dialog.machineNoAnswer")}
-              </p>
-            ) : null}
-          </div>
+          {hasBody ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={bodyId}
+              data-fleet-machine-toggle={group.key}
+              onClick={() => onToggleExpanded(group.key)}
+              className={DISCLOSURE_BUTTON}
+            >
+              <DisclosureChevron expanded={expanded} />
+              {title}
+            </button>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">{title}</div>
+          )}
+          {retryable ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={retrying}
+              onClick={() => onRetryMachine(group.key)}
+              data-fleet-machine-retry={group.key}
+            >
+              {t("fleetUpdates.dialog.retry")}
+            </Button>
+          ) : null}
         </div>
-        {retryable ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={retrying}
-            onClick={() => onRetryMachine(group.key)}
-            data-fleet-machine-retry={group.key}
+        {group.status !== null || group.offline ? (
+          <p
+            role={unreachable ? "alert" : undefined}
+            className={cn("mt-0.5 pl-6.5 text-xs", unreachable ? "text-warning-foreground" : "text-muted-foreground")}
           >
-            {t("fleetUpdates.dialog.retry")}
-          </Button>
+            {group.status ?? t("fleetUpdates.dialog.machineNoAnswer")}
+          </p>
+        ) : null}
+        {autoFailed && group.autoUpdate ? (
+          <div className="pl-6.5">
+            <AutoUpdateLine state={group.autoUpdate} />
+          </div>
         ) : null}
       </div>
-      {group.items.length > 0 ? <div className="divide-y divide-border/65 border-t border-border/65">{children}</div> : null}
+      {hasBody ? (
+        <div id={bodyId} hidden={!expanded} data-fleet-machine-body="" className="border-t border-border/65">
+          {group.serverUpdate || innerAutoUpdate ? (
+            <div className="py-2 pr-3 pl-9">
+              {group.serverUpdate ? (
+                <p className="text-xs tabular-nums text-muted-foreground">
+                  {t("fleetUpdates.dialog.serverOutdated", {
+                    current: group.serverUpdate.currentVersion ?? "?",
+                    target: group.serverUpdate.targetVersion,
+                  })}
+                </p>
+              ) : null}
+              {innerAutoUpdate ? <AutoUpdateLine state={innerAutoUpdate} /> : null}
+            </div>
+          ) : null}
+          {hasRows ? (
+            <div
+              className={cn(
+                "divide-y divide-border/65",
+                (group.serverUpdate || innerAutoUpdate) && "border-t border-border/65",
+              )}
+            >
+              {children}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </section>
+  );
+}
+
+/** One line that names a set of machines when opened. */
+function MachineSummaryLine({
+  marker,
+  icon,
+  label,
+  children,
+}: {
+  readonly marker: "up-to-date" | "out-of-reach";
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly children: ReactNode;
+}) {
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div
+      {...(marker === "up-to-date" ? { "data-fleet-up-to-date": "" } : { "data-fleet-not-checked": "" })}
+      className="px-3 text-xs text-muted-foreground"
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((open) => !open)}
+        className={DISCLOSURE_BUTTON}
+      >
+        <DisclosureChevron expanded={expanded} />
+        {icon}
+        <span>{label}</span>
+      </button>
+      <ul id={listId} hidden={!expanded} className="mt-1.5 flex flex-col gap-1.5 pl-6.5">
+        {children}
+      </ul>
+    </div>
+  );
+}
+
+function MachineName({ name, isThisMachine }: { readonly name: string; readonly isThisMachine: boolean }) {
+  const t = useWebT();
+  return (
+    <>
+      <span className="text-foreground">{name}</span>
+      {isThisMachine ? <span> · {t("fleetUpdates.dialog.thisMachine")}</span> : null}
+    </>
+  );
+}
+
+/** Machines with nothing to update: one line with their count, which opens to name them. */
+export function UpToDateMachines({
+  machines,
+}: {
+  readonly machines: ReadonlyArray<{
+    readonly key: string;
+    readonly name: string;
+    readonly isThisMachine?: boolean;
+    readonly autoUpdate?: FleetAutoUpdateState | null;
+  }>;
+}) {
+  const t = useWebT();
+  if (machines.length === 0) return null;
+  const count = machines.length;
+  return (
+    <MachineSummaryLine
+      marker="up-to-date"
+      icon={<CircleCheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />}
+      label={t(count === 1 ? "fleetUpdates.dialog.upToDateMachinesOne" : "fleetUpdates.dialog.upToDateMachinesOther", { count })}
+    >
+      {machines.map((machine) => (
+        <li key={machine.key} data-fleet-up-to-date-machine={machine.key}>
+          <MachineName name={machine.name} isThisMachine={machine.isThisMachine === true} />
+          {machine.autoUpdate ? <AutoUpdateLine state={machine.autoUpdate} /> : null}
+        </li>
+      ))}
+    </MachineSummaryLine>
+  );
+}
+
+/**
+ * Machines with nothing to update here but a runtime this dialog cannot check or update (no
+ * version feed, or managed elsewhere): one line, which opens to name each runtime and why.
+ */
+export function OutOfReachMachines({
+  machines,
+}: {
+  readonly machines: ReadonlyArray<{
+    readonly key: string;
+    readonly name: string;
+    readonly isThisMachine?: boolean;
+    readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
+  }>;
+}) {
+  const t = useWebT();
+  if (machines.length === 0) return null;
+  const count = machines.length;
+  return (
+    <MachineSummaryLine
+      marker="out-of-reach"
+      icon={<CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />}
+      label={t(count === 1 ? "fleetUpdates.dialog.outOfReachMachinesOne" : "fleetUpdates.dialog.outOfReachMachinesOther", { count })}
+    >
+      {machines.map((machine) => (
+        <li key={machine.key} data-fleet-not-checked-machine={machine.key}>
+          <MachineName name={machine.name} isThisMachine={machine.isThisMachine === true} />
+          {machine.rows.map((item) => {
+            const versions = formatVersionDelta(item.currentVersion, item.targetVersion);
+            return (
+              <div key={item.id} data-fleet-not-checked-row={item.id} className="mt-0.5 pl-3">
+                <p>
+                  <span className="text-foreground">{item.runtimeLabel}</span>
+                  {versions ? <span className="tabular-nums"> · {versions}</span> : null}
+                </p>
+                <RowNote error={item.error} applyFailed={false} runtimeLabel={item.runtimeLabel} quiet />
+              </div>
+            );
+          })}
+        </li>
+      ))}
+    </MachineSummaryLine>
   );
 }
