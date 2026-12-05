@@ -9754,6 +9754,31 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn serves_storage_cleanup_approval(&self) -> bool {
+        Host::serves_storage_cleanup_approval(self)
+    }
+
+    async fn storage_cleanup_execute(
+        &self,
+        client_request_id: String,
+        approval_token: String,
+        thread_id: Option<ThreadId>,
+    ) -> Result<goat2_contracts::StorageCleanupExecution, Box<goat2_contracts::CommandError>> {
+        if !Host::serves_storage_cleanup_approval(self) {
+            return Err(Box::new(command_error(
+                Reason::NotAvailable,
+                "Storage cleanup is unavailable",
+            )));
+        }
+        crate::diagnostics::storage_execute::execute(
+            self,
+            &client_request_id,
+            &approval_token,
+            thread_id.as_ref(),
+        )
+        .await
+    }
+
     async fn storage_cleanup_request(
         &self,
         client_request_id: String,

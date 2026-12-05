@@ -36,37 +36,70 @@ fn limits(deadline: Instant) -> ScanLimits {
 pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, InventoryError> {
     let deadline = Instant::now() + SCAN_TIME;
     let result = storage_candidates::list(host, MAX_ITEMS, SCAN_TIME, limits(deadline)).await?;
+    let mut items: Vec<StorageCleanupCandidate> = result
+        .rows
+        .into_iter()
+        .map(|row| {
+            let bytes = row.metadata.as_ref().and_then(|m| {
+                (m.logical_bytes <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
+                    .then_some(m.logical_bytes)
+            });
+            let eligible = bytes.is_some() && row.path.to_str().is_some();
+            StorageCleanupCandidate {
+                item_id: row.id,
+                kind: "worktree".into(),
+                path: row.path.to_string_lossy().into_owned(),
+                bytes,
+                eligible,
+                reason: if row.path.to_str().is_none() {
+                    "worktree path cannot be represented".into()
+                } else if row.metadata.is_some() && bytes.is_none() {
+                    "measurement exceeds wire limit".into()
+                } else {
+                    row.reason
+                },
+                thread_id: row.thread_id.map(ThreadId::new),
+                snapshot_ref: None,
+            }
+        })
+        .collect();
+    let snapshots = host
+        .inner
+        .worktree_snapshots
+        .storage_rows(
+            chrono::Utc::now().timestamp_millis(),
+            MAX_ITEMS.saturating_sub(items.len()),
+        )
+        .map_err(|_| InventoryError::Unavailable("Snapshot inventory is unavailable".into()))?;
+    use sha2::{Digest, Sha256};
+    for row in snapshots {
+        let mut hash = Sha256::new();
+        hash.update(b"goat2-storage-snapshot-v1\0");
+        for value in [&row.thread_id, &row.snapshot_ref, &row.snapshot_sha] {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value.as_bytes());
+        }
+        items.push(StorageCleanupCandidate {
+            item_id: format!("{:x}", hash.finalize()),
+            kind: "snapshot".into(),
+            path: row.worktree_path.to_string_lossy().into_owned(),
+            bytes: row
+                .accounted_object_bytes
+                .filter(|n| *n <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER),
+            eligible: false,
+            reason: "Snapshot deletion is not available".into(),
+            thread_id: Some(ThreadId::new(row.thread_id)),
+            snapshot_ref: Some(row.snapshot_ref),
+        });
+    }
     Ok(StorageCleanupCandidates {
-        items: result
-            .rows
-            .into_iter()
-            .map(|row| {
-                let bytes = row.metadata.as_ref().and_then(|m| {
-                    (m.logical_bytes <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
-                        .then_some(m.logical_bytes)
-                });
-                let eligible = bytes.is_some() && row.path.to_str().is_some();
-                StorageCleanupCandidate {
-                    item_id: row.id,
-                    kind: "worktree".into(),
-                    path: row.path.to_string_lossy().into_owned(),
-                    bytes,
-                    eligible,
-                    reason: if row.path.to_str().is_none() {
-                        "worktree path cannot be represented".into()
-                    } else if row.metadata.is_some() && bytes.is_none() {
-                        "measurement exceeds wire limit".into()
-                    } else {
-                        row.reason
-                    },
-                    thread_id: row.thread_id.map(ThreadId::new),
-                    snapshot_ref: None,
-                }
-            })
-            .collect(),
+        items,
         partial: result.partial,
         omissions: vec![
-            "Inventory is bounded; snapshots and other storage categories are not included.".into(),
+            "Inventory is bounded; build outputs and ACP managed versions are not yet inventoried."
+                .into(),
+            "Installed GOAT versions outside the data directory have no trusted local inventory."
+                .into(),
         ],
     })
 }
@@ -145,6 +178,21 @@ pub async fn request(
     ids: &[String],
     thread: Option<&ThreadId>,
 ) -> Result<StorageCleanupApproval, crate::api::CommandError> {
+    if !host.serves_storage_cleanup_approval() {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "Storage cleanup is unavailable",
+        ));
+    }
+    request_inner(host, client_request_id, ids, thread).await
+}
+
+async fn request_inner(
+    host: &Host,
+    client_request_id: &str,
+    ids: &[String],
+    thread: Option<&ThreadId>,
+) -> Result<StorageCleanupApproval, crate::api::CommandError> {
     use crate::api::{Reason, command_error};
     if client_request_id.is_empty()
         || client_request_id.len() > 256
@@ -155,9 +203,57 @@ pub async fn request(
             "Invalid client request ID",
         ));
     }
-    let (owner, items) = resolve_owned_selection(host, ids)
-        .await
-        .map_err(|e| command_error(Reason::InvalidRequest, e.to_string()))?;
+    let invalid = || {
+        command_error(
+            Reason::InvalidRequest,
+            "Storage selection is invalid, stale or unavailable",
+        )
+    };
+    if ids.is_empty()
+        || ids.len() > MAX_ITEMS
+        || ids.iter().any(|id| id.is_empty())
+        || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+    {
+        return Err(invalid());
+    }
+    let environment = goat2_fleet::identity::device_id(&host.inner.opts.data_dir, || {
+        uuid::Uuid::new_v4().to_string()
+    })
+    .map_err(|_| command_error(Reason::NotAvailable, "Storage identity is unavailable"))?;
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).map_err(|_| invalid())?;
+    let saved = goat2_host_diagnostics::storage_approval::file_store::transact::<
+        goat2_host_diagnostics::storage_approval::ConsentLedger,
+        _,
+        _,
+    >(&host.inner.opts.data_dir, |ledger| {
+        let found = ledger
+            .lookup_by_client_key(
+                &environment,
+                client_request_id,
+                thread.map(ThreadId::as_str),
+                now,
+            )
+            .map_err(std::io::Error::other)?;
+        Ok(found.map(|entry| {
+            (
+                ThreadId::new(entry.plan.thread_id),
+                entry.plan.items.to_vec(),
+            )
+        }))
+    })
+    .map_err(|_| invalid())?;
+    let (owner, mut items) = if let Some((owner, items)) = saved {
+        let saved_ids: HashSet<_> = items.iter().map(|item| item.item_id.as_str()).collect();
+        if saved_ids.len() != ids.len() || ids.iter().any(|id| !saved_ids.contains(id.as_str())) {
+            return Err(invalid());
+        }
+        (owner, items)
+    } else {
+        resolve_owned_selection(host, ids)
+            .await
+            .map_err(|e| command_error(Reason::InvalidRequest, e.to_string()))?
+    };
+    items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
     if thread.is_some_and(|thread| thread != &owner) {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -188,8 +284,21 @@ pub async fn request(
         .and_then(chrono::DateTime::from_timestamp_millis)
         .ok_or_else(|| command_error(Reason::NotAvailable, "Storage approval expiry is invalid"))?
         .to_rfc3339();
+    let status = match super::storage_resolution::lookup(
+        host,
+        &opened.environment,
+        &owner,
+        &opened.request_id,
+        &items,
+    ) {
+        Ok(_) => StorageCleanupApprovalStatus::Approved,
+        Err(super::storage_resolution::LookupError::Pending) => {
+            StorageCleanupApprovalStatus::NeedsHuman
+        }
+        Err(_) => return Err(invalid()),
+    };
     Ok(StorageCleanupApproval {
-        status: StorageCleanupApprovalStatus::NeedsHuman,
+        status,
         approval_token: opened.token,
         plan_hash: opened.plan_hash,
         request_id: opened.request_id.to_string(),
@@ -316,13 +425,16 @@ mod tests {
             crate::worktree::ownership_receipt::Ownership::Confirmed,
             "fixture ownership receipt was not recorded"
         );
+        let mut opts = crate::core::HostOptions::new(
+            data.clone(),
+            1,
+            "test".into(),
+            dir.path().display().to_string(),
+        );
+        opts.storage_cleanup_approval_enabled = true;
+        opts.storage_cleanup_backend_ready_for_test = true;
         let host = Host::open_with_factories(
-            crate::core::HostOptions::new(
-                data.clone(),
-                1,
-                "test".into(),
-                dir.path().display().to_string(),
-            ),
+            opts,
             store,
             BTreeMap::new(),
             crate::stall::StallRecorder::open(&data).unwrap(),
@@ -336,25 +448,57 @@ mod tests {
             .unwrap();
         assert!(row.eligible, "{}", row.reason);
         let ids = vec![row.item_id.clone()];
-        let first = request(&host, "client", &ids, None).await.unwrap();
-        let retry = request(&host, "client", &ids, Some(&owner)).await.unwrap();
+        use crate::api::WsHost;
+        let first = host
+            .storage_cleanup_request("client".into(), ids.clone(), None)
+            .await
+            .unwrap();
+        let retry = host
+            .storage_cleanup_request("client".into(), ids.clone(), Some(owner.clone()))
+            .await
+            .unwrap();
         assert_eq!(first, retry);
         assert_eq!(first.thread_id, owner);
+        host.inner
+            .store
+            .append(
+                &owner,
+                vec![LogEvent::RequestResolved(
+                    goat2_contracts::RequestResolved {
+                        request_id: goat2_contracts::RequestId::new(&first.request_id),
+                        outcome: goat2_contracts::RequestOutcome::Accept,
+                        option_id: None,
+                        text: None,
+                        answers: None,
+                    },
+                )],
+            )
+            .unwrap();
+        let approved = host
+            .storage_cleanup_request("client".into(), ids.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(approved.status, StorageCleanupApprovalStatus::Approved);
+        assert_eq!(approved.request_id, first.request_id);
         assert!(
-            request(&host, "other", &ids, Some(&ThreadId::new("wrong")))
+            host.storage_cleanup_request("other".into(), ids.clone(), Some(ThreadId::new("wrong")))
                 .await
                 .is_err()
         );
         assert!(
-            request(&host, "other", &["unknown".into()], None)
+            host.storage_cleanup_request("other".into(), vec!["unknown".into()], None)
                 .await
                 .is_err()
         );
         std::fs::write(wt.join("file"), "changed after request").unwrap();
-        assert!(request(&host, "client", &ids, None).await.is_err());
+        assert!(
+            host.storage_cleanup_request("new".into(), ids.clone(), None)
+                .await
+                .is_err()
+        );
         assert_eq!(
             host.inner.store.fold(&owner).unwrap().open_requests.len(),
-            1
+            0
         );
         host.shutdown().await;
     }
