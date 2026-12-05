@@ -6,13 +6,17 @@ import { useWebT } from "../../../i18n/index.ts";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import type { ThemeAppearance } from "../../packages/shared/src/themePalettes";
 import type { ThemeMode } from "../hooks/useTheme";
-import { addImportedCustomTheme, addImportedCustomThemes } from "./appearanceHostSync.ts";
+import {
+  addImportedCustomTheme,
+  addImportedCustomThemes,
+  useAppearancePaletteState,
+} from "./appearanceHostSync.ts";
+import type { ImportedThemePalette, ThemeImportErrorCode } from "./appearanceThemeImport.ts";
 import {
   parseImportedThemeFiles,
   parseImportedThemeJson,
-  type ImportedThemePalette,
-  type ThemeImportErrorCode,
-} from "./appearanceThemeImport.ts";
+  withFreeThemeName,
+} from "./themeFileImport.ts";
 
 export function ThemeImportRow({
   resolvedTheme,
@@ -25,6 +29,7 @@ export function ThemeImportRow({
   readonly onSaved: (saved: boolean) => void;
 }) {
   const webT = useWebT();
+  const { customThemes } = useAppearancePaletteState();
   const [importerOpen, setImporterOpen] = useState(false);
   const [importDraft, setImportDraft] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -55,12 +60,13 @@ export function ThemeImportRow({
       setImportError(formatImportError(result.errorCode, result.detail));
       return;
     }
-    const modeOk = followImportedThemeMode(result.theme);
-    const saved = addImportedCustomTheme(result.theme);
+    const theme = result.unnamed
+      ? withFreeThemeName(result.theme, new Set(customThemes.map((item) => item.id)))
+      : result.theme;
+    const modeOk = followImportedThemeMode(theme);
+    const saved = addImportedCustomTheme(theme);
     setImportError(null);
-    setImportStatus(
-      webT("settings.appearance.import.statusImported", { name: result.theme.label }),
-    );
+    setImportStatus(webT("settings.appearance.import.statusImported", { name: theme.label }));
     setImportDraft("");
     onSaved(modeOk && saved);
   };

@@ -32,6 +32,8 @@ TS-only, light check, self-landed with `scripts/lane-merge.sh`. GOAT 1 bar: `goa
 - Several files can be chosen at once. As in GOAT 1's ThemeImportDialog, same-named themes are told apart by file
   name and a Light and a Dark file of one family become one theme with both variants. The local cache keeps the
   variants, so a paired theme is whole on the next start before the host answers.
+- A VS Code file without a name is named after its file name; a pasted one gets a numbered name ("VS Code theme 2")
+  so it never replaces an earlier import (light check R1 P1).
 - Bot faces stop moving when Settings > Appearance > Reduce motion is on, not only when the OS asks.
 - Tests: `v1/seam/goat2/vscodeThemeImport.screen.test.tsx` (red first: refused file, refused dim foreground; pairing and
   restart), `face.browser.test.tsx` "stops the moving face when Reduce motion is on in Settings" (red first),

@@ -234,3 +234,61 @@ describe("Settings › Appearance › VS Code theme import", () => {
     expect(channels(painted("--background"))).toEqual({ r: 0xfd, g: 0xf6, b: 0xe3 });
   });
 });
+
+
+describe("Settings › Appearance › VS Code themes without a name", () => {
+  const unnamed = (background: string, type: "light" | "dark") =>
+    JSON.stringify({ type, colors: { "editor.background": background, "editor.foreground": type === "dark" ? "#eeeeee" : "#111111" } });
+
+  it("names each unnamed file after its file name, so a second import keeps the first", async () => {
+    installMatchMedia(true);
+    const container = await renderScreen();
+    await uploadThemeFiles(container, [{ name: "night-owl.json", body: unnamed("#011627", "dark") }]);
+    await uploadThemeFiles(container, [{ name: "monokai-pro.json", body: unnamed("#2d2a2e", "dark") }]);
+
+    const cards = [...container.querySelectorAll<HTMLElement>("[data-custom-palette-card]")];
+    expect(cards.map((card) => card.getAttribute("data-custom-palette-card"))).toEqual(["custom-night-owl", "custom-monokai-pro"]);
+    expect(container.querySelector('[data-palette-option="custom-night-owl"]')?.textContent).toContain("Night Owl");
+  });
+
+  it("pairs an unnamed Light and Dark file by their file names", async () => {
+    installMatchMedia(false);
+    const container = await renderScreen();
+    await uploadThemeFiles(container, [
+      { name: "ayu-light.json", body: unnamed("#fafafa", "light") },
+      { name: "ayu-dark.json", body: unnamed("#0b0e14", "dark") },
+    ]);
+    const cards = [...container.querySelectorAll<HTMLElement>("[data-custom-palette-card]")];
+    expect(cards.map((card) => card.getAttribute("data-custom-palette-card"))).toEqual(["custom-ayu"]);
+  });
+
+  it("numbers a second pasted unnamed theme instead of replacing the first", async () => {
+    installMatchMedia(true);
+    const container = await renderScreen();
+    const toggle = container.querySelector<HTMLButtonElement>("[data-theme-import-toggle]")!;
+    await act(async () => {
+      toggle.click();
+    });
+    const paste = async (json: string) => {
+      const textarea = container.querySelector<HTMLTextAreaElement>("[data-theme-import-textarea]")!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      await act(async () => {
+        setter?.call(textarea, json);
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>("[data-theme-import-apply]")!.click();
+      });
+    };
+    await paste(unnamed("#011627", "dark"));
+    await paste(unnamed("#2d2a2e", "dark"));
+
+    const cards = [...container.querySelectorAll<HTMLElement>("[data-custom-palette-card]")];
+    expect(cards).toHaveLength(2);
+    expect(cards.map((card) => card.textContent)).toEqual([
+      expect.stringContaining("VS Code theme"),
+      expect.stringContaining("VS Code theme 2"),
+    ]);
+  });
+});
+
