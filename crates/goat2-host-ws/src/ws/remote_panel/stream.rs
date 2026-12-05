@@ -932,7 +932,9 @@ async fn forward_panel_stream(
                 let terminal_error = frame_type == "error"
                     && frame_sub == Some(sub_id.as_str())
                     && is_terminal_stream_error(kind, value.get("code").and_then(Value::as_str));
-                if matches!(frame_type, "vcs_status_changed" | "vcs_branch_changed")
+                let is_vcs_frame = matches!(frame_type, "vcs_status_changed" | "vcs_branch_changed");
+                let is_preview_frame = frame_type == "preview_frame";
+                if is_vcs_frame
                     && let Some(obj) = value.as_object_mut()
                     && let Ok(machine_val) = serde_json::to_value(&panel_hello.machine)
                 {
@@ -940,7 +942,7 @@ async fn forward_panel_stream(
                 }
                 deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                 if let Some(relay) = preview.as_ref()
-                    && frame_type == "preview_frame"
+                    && is_preview_frame
                 {
                     // Never queue pictures: the slot keeps the newest event only, and any refusal
                     // from the owner (Paused, Private, Stopped, ...) closes the gate first, so a
