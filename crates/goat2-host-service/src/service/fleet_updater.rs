@@ -2706,6 +2706,60 @@ impl ScriptOutput {
 }
 
 const WINDOWS_RUNTIMES: &str = "GOAT cannot tell how runtimes are installed on Windows yet, so it does not update them there; update them on that machine.";
+
+/// What a failed OpenCodex pinned update means, from its exit code and its one `ocx.update.result/1`
+/// JSON object (OpenCodex `update.orchestrated/1`): 10 refused before any change, 11 failed with
+/// the previous version verified active, 12 unverified or still running, 64 invalid usage.
+fn ocx_update_failure(out: &ScriptOutput) -> String {
+    let result = out
+        .stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+        .find(|v| {
+            v.get("schema").and_then(serde_json::Value::as_str) == Some("ocx.update.result/1")
+        });
+    let field = |key: &str| {
+        result
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(|s| crate::ssh::host_prepare::command_output_text(s, None, 64))
+    };
+    let code = field("error").unwrap_or_else(|| "no error code".to_owned());
+    let rolled_back = result
+        .as_ref()
+        .and_then(|v| v.get("rolledBack"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let said = failure_detail(&out.stderr);
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(" ({said})")
+    };
+    let meaning = match out.code {
+        Some(10) => format!("OpenCodex refused the update before changing anything: {code}"),
+        Some(11) => format!(
+            "the update failed ({code}); OpenCodex verified {} is active again{}",
+            field("fromVersion").unwrap_or_else(|| "the previous version".to_owned()),
+            if rolled_back {
+                " (its installer rolled back)"
+            } else {
+                ""
+            }
+        ),
+        Some(12) => format!(
+            "OpenCodex could not verify the update ({code}); it may still be finishing. GOAT does not retry it; check again later"
+        ),
+        Some(64) => "OpenCodex rejected the update command as invalid usage".to_owned(),
+        _ => return out.failure(),
+    };
+    format!(
+        "exited with code {}: {meaning}{said}",
+        out.code.unwrap_or_default()
+    )
+}
 const NO_LOGIN_PATH: &str = "GOAT on this machine has not recorded its login-shell PATH yet (it records it when it starts), so runtimes there cannot be updated from here; update GOAT on that machine, then check again.";
 
 fn where_label(target: &FleetTarget) -> String {
@@ -2734,7 +2788,7 @@ fn install_snapshot(
         }
         _ => None,
     };
-    let refusal = install.kind.refusal().map(str::to_owned).or(unknown_role);
+    let refusal = install.refusal().or(unknown_role);
     let (selectable, reason) = if current.is_some() && available.is_some() && !update_avail {
         (false, Some("up_to_date".to_owned()))
     } else if let Some(why) = refusal {
@@ -3168,8 +3222,8 @@ impl FleetBackend for LiveFleetBackend {
                 install.command
             ));
         }
-        if let Some(why) = install.kind.refusal() {
-            return Err(why.to_owned());
+        if let Some(why) = install.refusal() {
+            return Err(why);
         }
         // OpenCodex updates in Home-first order, so its role is read again: an unknown role or one
         // that is no longer the checked one stops the update.
@@ -3204,6 +3258,17 @@ impl FleetBackend for LiveFleetBackend {
             .await
             .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
         if out.code != Some(0) {
+            if matches!(
+                install.kind,
+                runtime_install::InstallKind::OpenCodexPackage { .. }
+            ) {
+                return Err(format!(
+                    "{} on {} {}",
+                    command.label,
+                    where_label(target),
+                    ocx_update_failure(&out)
+                ));
+            }
             return Err(format!(
                 "{} on {} {}",
                 command.label,

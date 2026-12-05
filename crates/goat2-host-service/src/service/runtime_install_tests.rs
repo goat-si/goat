@@ -197,7 +197,7 @@ fn row<'a>(rows: &'a [RuntimeInstall], name: &str) -> &'a RuntimeInstall {
 
 #[cfg(unix)]
 #[test]
-fn npm_only_opencodex_is_its_package_install_and_is_never_updated_unpinned() {
+fn npm_only_opencodex_updates_with_its_own_pinned_ocx_and_npm() {
     let m = Machine::new();
     let prefix = m.npm_prefix("nvm-node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
     m.record(&[&prefix.join("bin")], &[]);
@@ -212,12 +212,17 @@ fn npm_only_opencodex_is_its_package_install_and_is_never_updated_unpinned() {
         }
     );
     assert_eq!(ocx.version_text, "2.100.12");
-    // Review R2 P1: `ocx update` cannot be held to the offered version (OCX_UNPINNED).
+    // OpenCodex's pinned update through the package's own launcher, its npm first on PATH.
+    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
+    let (code, _, stderr) = m.run(&update.script);
+    assert_eq!(code, 0, "{stderr}");
     assert_eq!(
-        update_command(ocx, &m.login_path(), "2.100.14"),
-        Err(OCX_UNPINNED.to_owned())
+        m.log(),
+        format!(
+            "nvm-node-ocx update --yes --json --version 2.100.14 PATH1={}/bin\n",
+            prefix.display()
+        )
     );
-    assert_eq!(m.log(), "");
 }
 
 #[cfg(unix)]
@@ -314,12 +319,44 @@ fn both_installs_are_two_rows_and_neither_runs_the_others_updater() {
             update_command(app, &m.login_path(), "2.100.14"),
             Err(DESKTOP_MANAGED.to_owned())
         );
-        assert_eq!(
-            update_command(cli, &m.login_path(), "2.100.14"),
-            Err(OCX_UNPINNED.to_owned())
+        let update = update_command(cli, &m.login_path(), "2.100.14").unwrap();
+        assert_eq!(m.run(&update.script).0, 0);
+        let log = m.log();
+        assert!(
+            log.starts_with("node-ocx update --yes --json --version 2.100.14 "),
+            "{log}"
         );
-        assert_eq!(m.log(), "", "an updater ran");
+        assert!(
+            !log.contains("desktop-cli"),
+            "the Desktop install ran: {log}"
+        );
     }
+}
+
+#[test]
+fn opencodex_versions_gate_the_pinned_update() {
+    assert_eq!(version_triple("opencodex 2.100.12"), Some([2, 100, 12]));
+    assert_eq!(version_triple("v2.97.0-preview.1"), Some([2, 97, 0]));
+    assert_eq!(version_triple("unknown"), None);
+    let install = |version: &str| RuntimeInstall {
+        row: OPENCODEX.into(),
+        runtime: OPENCODEX.into(),
+        command: "/p/bin/ocx".into(),
+        real: "/p/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs".into(),
+        version_text: version.into(),
+        kind: InstallKind::OpenCodexPackage {
+            installer: "pnpm",
+            npm_prefix: None,
+        },
+    };
+    assert_eq!(install("2.97.0").refusal(), None);
+    assert!(
+        install("2.96.9")
+            .refusal()
+            .unwrap()
+            .contains("manually once")
+    );
+    assert!(install("").refusal().unwrap().contains("manually once"));
 }
 
 /// A bun OpenCodex is the one package install with a pinned updater: ocx's orchestrated update.

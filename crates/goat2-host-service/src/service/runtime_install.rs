@@ -475,7 +475,6 @@ impl InstallKind {
         match self {
             Self::Refused(reason) => Some(reason),
             Self::OpenCodexDesktop => Some(DESKTOP_MANAGED),
-            Self::OpenCodexPackage { installer, .. } if *installer != "bun" => Some(OCX_UNPINNED),
             _ => None,
         }
     }
@@ -483,13 +482,37 @@ impl InstallKind {
 
 pub const DESKTOP_MANAGED: &str =
     "Managed by OpenCodex Desktop: update it with Check for Updates\u{2026} in the app.";
-/// OpenCodex's `ocx update` on an npm or pnpm install always installs the newest release through
-/// its own manager (OpenCodex 2.100.14 bin/ocx.mjs:341-345, src/update/index.ts updateCommand), and
-/// its orchestrated `update --yes --json --version` applies only bun installs
-/// (orchestrated-entry.ts runOrchestratedUpdate). GOAT cannot hold such an update to the offered
-/// version or the owning registry, and running npm itself would skip OpenCodex's own stop, install
-/// and restart, so it does not update these installs.
-pub const OCX_UNPINNED: &str = "OpenCodex here is an npm or pnpm install, which only its own `ocx update` updates, always to the newest release; GOAT cannot hold that to the offered version, so it does not run it. Run `ocx update` on that machine (after its Home, for a Child).";
+/// OpenCodex's pinned update (contract `update.orchestrated/1`, `ocx update --yes --json --version
+/// <v>`) exists since 2.97.0 for npm, pnpm and bun installs, run through the package's own `ocx`
+/// launcher (OpenCodex bin/ocx.mjs applyNodeOrchestratedUpdate for npm/pnpm, the Bun entry for bun).
+pub const OCX_PINNED_SINCE: [u64; 3] = [2, 97, 0];
+
+/// Why an OpenCodex older than [OCX_PINNED_SINCE] is not updated: it takes no exact version.
+#[must_use]
+pub fn ocx_too_old(version_text: &str) -> String {
+    let version = if version_text.trim().is_empty() {
+        "of unknown version"
+    } else {
+        version_text.trim()
+    };
+    format!(
+        "OpenCodex here ({version}) cannot update itself to an exact version; that needs OpenCodex 2.97.0 or newer. Update OpenCodex manually once on that machine (ocx update), then GOAT can update it."
+    )
+}
+
+/// The first `x.y.z` in a version text (`opencodex 2.100.12` -> [2, 100, 12]).
+#[must_use]
+pub fn version_triple(text: &str) -> Option<[u64; 3]> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find_map(|word| {
+            let mut parts = word.split('.');
+            let mut out = [0u64; 3];
+            for slot in &mut out {
+                *slot = parts.next()?.parse().ok()?;
+            }
+            Some(out)
+        })
+}
 
 pub const GOAT1_MANAGED: &str = "Managed by GOAT 1: this OpenCodex is the release GOAT 1 installed under ~/.local/share/goat/opencodex, and GOAT 1 updates it.";
 
@@ -728,6 +751,23 @@ pub struct RuntimeInstall {
 }
 
 impl RuntimeInstall {
+    /// Why GOAT does not update this install, None when it does: its kind's refusal, or for an
+    /// OpenCodex package an installed version without the pinned update ([OCX_PINNED_SINCE]).
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        if let Some(why) = self.kind.refusal() {
+            return Some(why.to_owned());
+        }
+        match &self.kind {
+            InstallKind::OpenCodexPackage { .. }
+                if version_triple(&self.version_text).is_none_or(|v| v < OCX_PINNED_SINCE) =>
+            {
+                Some(ocx_too_old(&self.version_text))
+            }
+            _ => None,
+        }
+    }
+
     /// What makes this the same install between a check and an update: where its command is,
     /// what it resolves to, and how it updates.
     #[must_use]
@@ -845,6 +885,9 @@ pub fn update_command(
     login_path: &str,
     version: &str,
 ) -> Result<UpdateCommand, String> {
+    if let Some(why) = install.refusal() {
+        return Err(why);
+    }
     let command = sh_quote(&install.command);
     let name = program_of(&install.runtime).unwrap_or(&install.runtime);
     let path = path_line(bin_dir(&install.kind).as_deref(), login_path);
@@ -876,18 +919,16 @@ pub fn update_command(
                     .join(" ")
             ),
         }),
-        // ocx's orchestrated `update --yes --json --version` applies only bun installs, pinned to
-        // the offered version (OpenCodex 2.100.14 src/update/orchestrated-entry.ts
-        // runOrchestratedUpdate); npm and pnpm installs are refused above ([OCX_UNPINNED]).
-        InstallKind::OpenCodexPackage { installer, .. } if *installer == "bun" => {
-            Ok(UpdateCommand {
-                label: format!("ocx update --yes --json --version {version} (bun install)"),
-                script: format!(
-                    "{path}exec {command} update --yes --json --version {}\n",
-                    sh_quote(version)
-                ),
-            })
-        }
+        // OpenCodex's pinned update, one command through the package's own `ocx` launcher (the npm
+        // prefix's bin first on PATH for an npm install); OpenCodex stops, installs, verifies,
+        // restarts and rolls back itself ([OCX_PINNED_SINCE]).
+        InstallKind::OpenCodexPackage { installer, .. } => Ok(UpdateCommand {
+            label: format!("ocx update --yes --json --version {version} ({installer} install)"),
+            script: format!(
+                "{path}exec {command} update --yes --json --version {}\n",
+                sh_quote(version)
+            ),
+        }),
         kind => Err(kind
             .refusal()
             .unwrap_or("GOAT does not update this install.")

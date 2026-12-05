@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::test_support::*;
 use super::*;
 use crate::service::runtime_install::{
-    DESKTOP_MANAGED, OCX_UNPINNED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
+    DESKTOP_MANAGED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
 };
 
 #[cfg(unix)]
@@ -363,19 +363,28 @@ async fn a_cli_and_desktop_opencodex_are_two_rows_and_only_the_cli_one_updates()
 
 #[cfg(unix)]
 #[tokio::test]
-async fn npm_and_desktop_opencodex_are_two_rows_neither_updated_by_goat() {
+async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_is_offered() {
     let m = Machine::new();
     let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(
+        &npm_bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{}"),
+    );
     let desktop_bin = m.desktop("2.100.13");
     m.record(&[&npm_bin, &desktop_bin]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
     let cli = entry(&rows, OPENCODEX_RUNTIME);
     let app = entry(&rows, OPENCODEX_DESKTOP);
-    assert_eq!(cli.reason.as_deref(), Some(OCX_UNPINNED));
+    assert!(cli.selectable, "{cli:?}");
     assert_eq!(app.reason.as_deref(), Some(DESKTOP_MANAGED));
-    assert!(!cli.selectable && !app.selectable);
-    assert_eq!(m.changes(), "");
+    assert!(!app.selectable);
+    live.apply_runtime_update(&local(), cli).await.unwrap();
+    assert_eq!(
+        m.changes(),
+        "npm-ocx update --yes --json --version 2.100.14\n",
+        "the Desktop install ran"
+    );
 }
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
@@ -402,7 +411,10 @@ async fn an_npm_opencodex_updates_with_one_pinned_ocx_command() {
     assert_eq!(ocx.open_codex_role, Some(OpenCodexRole::Child));
     let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
-    assert_eq!(m.changes(), "npm-ocx update --yes --json --version 2.100.14\n");
+    assert_eq!(
+        m.changes(),
+        "npm-ocx update --yes --json --version 2.100.14\n"
+    );
 }
 
 /// An OpenCodex older than 2.97.0 cannot take an exact version: it is updated by hand once.
@@ -418,7 +430,10 @@ async fn an_opencodex_before_the_pinned_update_is_updated_manually_once() {
     let ocx = entry(&rows, OPENCODEX_RUNTIME);
     assert!(!ocx.selectable, "{ocx:?}");
     let why = ocx.reason.as_deref().unwrap_or("");
-    assert!(why.contains("2.97.0") && why.contains("manually once"), "{why}");
+    assert!(
+        why.contains("2.97.0") && why.contains("manually once"),
+        "{why}"
+    );
     assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
     assert_eq!(m.changes(), "");
 }
@@ -462,31 +477,6 @@ async fn an_unverified_pinned_update_is_reported_as_unverified() {
     .await;
     assert!(err.contains("outcome-unverified"), "{err}");
     assert!(err.contains("could not verify"), "{err}");
-}
-
-/// Review R2 P1: `ocx update` on an npm or pnpm install always takes the newest release through
-/// its own manager (OpenCodex 2.100.14 bin/ocx.mjs:341-345), so GOAT cannot hold it to the
-/// offered version or the owning registry: such an install is shown, never updated.
-#[cfg(unix)]
-#[tokio::test]
-async fn an_npm_opencodex_is_never_updated_unpinned() {
-    let m = Machine::new();
-    let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
-    m.role(
-        &bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
-        Some("{}"),
-    );
-    m.record(&[&bin]);
-    let live = backend(&m).await;
-    let rows = rows(&live).await;
-    let ocx = entry(&rows, OPENCODEX_RUNTIME);
-    assert!(!ocx.selectable, "{ocx:?}");
-    assert!(
-        ocx.reason.as_deref().unwrap_or("").contains("ocx update"),
-        "{ocx:?}"
-    );
-    assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
-    assert_eq!(m.changes(), "", "an unpinned ocx update ran");
 }
 
 /// Review R2 P1: a machine whose OpenCodex role cannot be read may be a Child; it is not offered.
