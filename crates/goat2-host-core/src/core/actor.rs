@@ -3050,6 +3050,7 @@ impl Actor {
                                 kind: goat2_contracts::NotifyKind::Result,
                                 text: notice,
                                 source: Some(goat2_contracts::NotificationSource::Fixed),
+                                stall: None,
                             },
                         )]);
                     }
