@@ -109,3 +109,13 @@ test("rendered identifiers resolve only visible constant strings and templates",
     "New visible text", "Module label", "Count {} items",
   ]);
 });
+
+test("a loop binding shadows an outer constant without producing false positives", () => {
+  const source = 'const label = "Outside value"; function A() { for (const label of values) { return <b>{label}</b>; } return <b>{label}</b>; }';
+  assert.deepEqual(findHardcodedUiText("apps/web/src/x/A.tsx", source).map((item) => item.text), ["Outside value"]);
+});
+
+test("styles and scripts are not rendered text", () => {
+  const source = 'const css = "body { color: red }"; const script = "console.log(secret)"; function A() { return <><style>{css}</style><script>{script}</script></>; }';
+  assert.deepEqual(findHardcodedUiText("apps/web/src/x/A.tsx", source), []);
+});

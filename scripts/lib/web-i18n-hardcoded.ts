@@ -82,6 +82,15 @@ function constantInitializer(identifier: ts.Identifier): ts.Expression | undefin
     : binding.elements.some((element) => !ts.isOmittedExpression(element) && binds(element.name));
   for (let scope: ts.Node | undefined = identifier.parent; scope; scope = scope.parent) {
     if (ts.isFunctionLike(scope) && scope.parameters.some((parameter) => binds(parameter.name))) return undefined;
+    if (ts.isCatchClause(scope) && scope.variableDeclaration && binds(scope.variableDeclaration.name)) return undefined;
+    if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) {
+      for (const declaration of scope.initializer.declarations) {
+        if (!binds(declaration.name)) continue;
+        const init = declaration.initializer;
+        return (scope.initializer.flags & ts.NodeFlags.Const) && ts.isIdentifier(declaration.name) && init &&
+          (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init) || ts.isTemplateExpression(init)) ? init : undefined;
+      }
+    }
     if (!ts.isSourceFile(scope) && !ts.isBlock(scope)) continue;
     for (const statement of scope.statements) {
       if (ts.isVariableStatement(statement)) {
