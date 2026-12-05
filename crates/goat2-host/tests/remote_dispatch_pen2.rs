@@ -2941,11 +2941,16 @@ async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_
     }
     const NODE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     const DEVICE: &str = "dev-remote-box";
+    const NEW_NODE: &str = "cccccccccccccccccccccccccc";
+    const NEW_DEVICE: &str = "dev-new-box";
 
     let peer = make_peer("peer-a", &["peer-a"], manual_script()).await;
     let bindings = Arc::new(Bindings::in_memory());
     bindings
         .check_and_bind(DEVICE, NODE, "2026-12-05T00:00:00Z")
+        .unwrap();
+    bindings
+        .check_and_bind(NEW_DEVICE, NEW_NODE, "2026-12-05T00:00:00Z")
         .unwrap();
     let links = PenLinks::with_transport(
         Arc::new(Pending),
@@ -2957,23 +2962,29 @@ async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_
     );
     *peer.host.inner.pen_links.lock().unwrap() = Some(links.clone());
 
-    // A ledger whose only launch, from "coordinator", is eight days old: past the card hold.
+    // A ledger whose launches from "coordinator" onto Remote Box are eight and ten days old (past
+    // the card hold) and onto New Box an hour old.
     let ledger = tempfile::tempdir().unwrap();
-    let old = DispatchedThread {
-        correlation_id: "corr".into(),
+    let launch = |correlation: &str, node: &str, age: chrono::Duration| DispatchedThread {
+        correlation_id: correlation.into(),
         origin_thread_id: "coordinator".into(),
-        remote_peer_node_id: NODE.into(),
+        remote_peer_node_id: node.into(),
         remote_peer_name: "Remote Box".into(),
         remote_thread_id: Some("child".into()),
         work_kind: RemoteWorkKind::Launch,
         notify_on_completion: true,
         report_delivery: ReportDeliveryMode::Wake,
-        created_at: (chrono::Utc::now() - chrono::Duration::days(8)).to_rfc3339(),
+        created_at: (chrono::Utc::now() - age).to_rfc3339(),
     };
     std::fs::create_dir_all(ledger.path().join("remote-dispatch")).unwrap();
     std::fs::write(
         ledger.path().join("remote-dispatch/state.json"),
-        serde_json::to_vec(&serde_json::json!({"dispatched": {"corr": old}})).unwrap(),
+        serde_json::to_vec(&serde_json::json!({"dispatched": {
+            "corr-a": launch("corr-a", NODE, chrono::Duration::days(8)),
+            "corr-b": launch("corr-b", NEW_NODE, chrono::Duration::hours(1)),
+            "corr-c": launch("corr-c", NODE, chrono::Duration::days(10)),
+        }}))
+        .unwrap(),
     )
     .unwrap();
     let service = RemoteDispatchService::open(Some(ledger.path()), None);
@@ -2988,16 +2999,17 @@ async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_
     let first = service.view_thread(&peer.host, &coordinator);
     let second = service.view_thread(&peer.host, &coordinator);
     let other = service.view_thread(&peer.host, &ThreadId::new("someone-else".to_owned()));
+    // Newest launch first (review r1 P1: the mesh links child machines in this order), each once.
     assert_eq!(
         links.child_machines(),
-        std::collections::HashSet::from([DEVICE.to_owned()])
+        vec![NEW_DEVICE.to_owned(), DEVICE.to_owned()]
     );
     assert_eq!(links.interest_level(DEVICE), MachineInterest::Visible);
     // The periodic reconcile keeps it while the thread is open.
     service.reconcile_card_holds(&links);
-    assert_eq!(links.child_machines().len(), 1);
+    assert_eq!(links.child_machines().len(), 2);
     drop(first);
-    assert_eq!(links.child_machines().len(), 1, "one view is still open");
+    assert_eq!(links.child_machines().len(), 2, "one view is still open");
     drop(second);
     assert!(links.child_machines().is_empty());
     assert_eq!(links.interest_level(DEVICE), MachineInterest::Summary);

@@ -770,8 +770,8 @@ struct InterestState {
     /// Host-owned pins survive UI disconnects; each device is held idempotently.
     host_holds: HashSet<String>,
     /// Machines that threads a person has open (a live thread subscription on this host) launched
-    /// children on, set as a whole by the host ([PenLinks::set_child_machines]).
-    child_machines: HashSet<String>,
+    /// children on, newest launch first, set as a whole by the host ([PenLinks::set_child_machines]).
+    child_machines: Vec<String>,
 }
 
 fn interest_rank(level: &MachineInterest) -> u8 {
@@ -870,6 +870,15 @@ impl InterestState {
                 .or_insert(MachineInterest::Visible);
         }
         out
+    }
+
+    /// Each launched-child machine's place in launch order (0 = the newest launch).
+    fn child_ranks(&self) -> HashMap<String, usize> {
+        self.child_machines
+            .iter()
+            .enumerate()
+            .map(|(rank, device)| (device.clone(), rank))
+            .collect()
     }
 
     /// Link priority of each wanted (`Focus` / `Visible`) device, see [PRIORITY_FOCUS].
@@ -1666,10 +1675,17 @@ impl PenLinks {
     }
 
     /// Replace the machines that threads a person has open launched children on (the host computes
-    /// them from its dispatch ledger and live thread subscriptions). They are wanted like a host hold,
-    /// rank above idle holds for the `max_active_links` slots, and those that still miss out get up to
-    /// `max_child_links` extra links, so a remote child's card shows while its parent is open.
-    pub fn set_child_machines(self: &Arc<Self>, devices: HashSet<String>) {
+    /// them from its dispatch ledger and live thread subscriptions), newest launch first. They are
+    /// wanted like a host hold, rank above idle holds for the `max_active_links` slots, and those
+    /// that still miss out (also ones a UI shows) get up to `max_child_links` extra links in launch
+    /// order, so a just-launched child's card shows while its parent is open. Repeats keep their first
+    /// (newest) place.
+    pub fn set_child_machines(self: &Arc<Self>, devices: Vec<String>) {
+        let mut seen = HashSet::new();
+        let devices: Vec<String> = devices
+            .into_iter()
+            .filter(|device| seen.insert(device.clone()))
+            .collect();
         let changed = {
             let mut interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
             if interests.child_machines == devices {
@@ -1685,8 +1701,8 @@ impl PenLinks {
         }
     }
 
-    /// The machines last given to [Self::set_child_machines].
-    pub fn child_machines(&self) -> HashSet<String> {
+    /// The machines last given to [Self::set_child_machines], newest launch first.
+    pub fn child_machines(&self) -> Vec<String> {
         self.interests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3177,9 +3193,13 @@ impl PenLinks {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let (folded_by_device, priorities) = {
+        let (folded_by_device, priorities, child_ranks) = {
             let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
-            (interests.folded(), interests.priorities())
+            (
+                interests.folded(),
+                interests.priorities(),
+                interests.child_ranks(),
+            )
         };
         let mut wanted_by_node: BTreeMap<String, MachineInterest> = BTreeMap::new();
         let mut to_attach: Vec<(String, SnapshotMember, u64)> = Vec::new();
@@ -3191,9 +3211,19 @@ impl PenLinks {
 
             // Collect all bound wanted candidates (`Focus` or `Visible`) and enforce `max_active_links`
             // by priority (`Focus`, UI-visible, launched-child machines of open threads, host holds
-            // only), then most recently active peers (tie-break by `device_id`). Launched-child
-            // machines that miss those slots take up to `max_child_links` extra ones.
-            let mut candidates: Vec<(String, String, u8, std::time::Instant, u64)> = Vec::new();
+            // only); launched-child machines among themselves by launch order (newest first), all
+            // others by most recent activity (tie-break by `device_id`). Launched-child machines that
+            // miss those slots, whatever else wants them, take up to `max_child_links` extra ones in
+            // launch order.
+            struct Candidate {
+                node_id: String,
+                device_id: String,
+                priority: u8,
+                child_rank: Option<usize>,
+                at: std::time::Instant,
+                seq: u64,
+            }
+            let mut candidates: Vec<Candidate> = Vec::new();
             for (node_id, m) in held.iter() {
                 let Some(device_id) = self.bindings.device_of(node_id) else {
                     continue;
@@ -3205,32 +3235,47 @@ impl PenLinks {
                         .get(&device_id)
                         .copied()
                         .unwrap_or(interest_rank(level));
-                    candidates.push((
-                        node_id.clone(),
+                    candidates.push(Candidate {
+                        node_id: node_id.clone(),
+                        child_rank: child_ranks.get(&device_id).copied(),
                         device_id,
                         priority,
-                        m.last_activity_at,
-                        m.last_activity_seq,
-                    ));
+                        at: m.last_activity_at,
+                        seq: m.last_activity_seq,
+                    });
                 }
             }
             candidates.sort_by(|a, b| {
-                b.2.cmp(&a.2)
-                    .then_with(|| b.3.cmp(&a.3))
-                    .then_with(|| b.4.cmp(&a.4))
-                    .then_with(|| a.1.cmp(&b.1))
+                b.priority
+                    .cmp(&a.priority)
+                    .then_with(|| {
+                        if a.priority == PRIORITY_CHILD {
+                            a.child_rank.cmp(&b.child_rank)
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| b.at.cmp(&a.at))
+                    .then_with(|| b.seq.cmp(&a.seq))
+                    .then_with(|| a.device_id.cmp(&b.device_id))
             });
             let base = self.config.max_active_links;
             let mut admitted: HashSet<String> = HashSet::new();
-            let mut extra = 0usize;
-            for (index, (node_id, _, priority, _, _)) in candidates.into_iter().enumerate() {
+            let mut missed_children: Vec<(usize, String)> = Vec::new();
+            for (index, candidate) in candidates.into_iter().enumerate() {
                 if index < base {
-                    admitted.insert(node_id);
-                } else if priority == PRIORITY_CHILD && extra < self.config.max_child_links {
-                    extra += 1;
-                    admitted.insert(node_id);
+                    admitted.insert(candidate.node_id);
+                } else if let Some(rank) = candidate.child_rank {
+                    missed_children.push((rank, candidate.node_id));
                 }
             }
+            missed_children.sort();
+            admitted.extend(
+                missed_children
+                    .into_iter()
+                    .take(self.config.max_child_links)
+                    .map(|(_, node_id)| node_id),
+            );
 
             for (node_id, m) in held.iter_mut() {
                 let Some(device_id) = self.bindings.device_of(node_id) else {
