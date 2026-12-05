@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use goat2_contracts::ThreadCard;
+use goat2_contracts::{RequestId, RequestKind, ThreadCard, ThreadId};
 use sha2::{Digest, Sha256};
 
 use goat2_host_diagnostics::storage_measure::{
@@ -254,6 +254,29 @@ fn candidate_lease(
     }
 }
 
+fn omit_pending_request(
+    card: &mut ThreadCard,
+    fold: &mut goat2_contracts::Fold,
+    request: &RequestId,
+) -> bool {
+    if !crate::diagnostics::storage_request::is_storage_request(request) {
+        return false;
+    }
+    let mut matching = fold
+        .open_requests
+        .iter()
+        .filter(|r| &r.request_id == request);
+    let Some(found) = matching.next() else {
+        return false;
+    };
+    if matching.next().is_some() || found.kind != RequestKind::Approval || found.run_id.is_some() {
+        return false;
+    }
+    fold.open_requests.retain(|r| &r.request_id != request);
+    goat2_thread_store::fold::refresh_status(card, fold);
+    true
+}
+
 async fn evaluate(
     host: &crate::core::Host,
     ctx: &InventoryContext,
@@ -443,7 +466,31 @@ pub async fn resolve(
     deadline: Duration,
     limits: ScanLimits,
 ) -> Result<Option<Candidate>, inventory::InventoryError> {
-    resolve_with_lease(host, id, limit, deadline, limits, None).await
+    resolve_with_lease(host, id, limit, deadline, limits, None, None).await
+}
+
+/// For a pending host-owned storage approval already verified against its durable plan and log.
+/// Only that exact request is excluded from the owner's busy projection; live runtime, queued
+/// work, preparation and all other requests remain blockers. Never use for an unverified ID.
+pub(crate) async fn resolve_for_pending(
+    host: &crate::core::Host,
+    id: &str,
+    limit: usize,
+    deadline: Duration,
+    limits: ScanLimits,
+    thread: &ThreadId,
+    request: &RequestId,
+) -> Result<Option<Candidate>, inventory::InventoryError> {
+    resolve_with_lease(
+        host,
+        id,
+        limit,
+        deadline,
+        limits,
+        None,
+        Some((thread, request)),
+    )
+    .await
 }
 
 /// Re-evaluate a server-owned candidate while the caller holds its exclusive Part 5 lease.
@@ -456,7 +503,7 @@ pub async fn revalidate_under_lease(
     limits: ScanLimits,
     lease: &WorkspaceLease,
 ) -> Result<Option<Candidate>, inventory::InventoryError> {
-    resolve_with_lease(host, id, limit, deadline, limits, Some(lease)).await
+    resolve_with_lease(host, id, limit, deadline, limits, Some(lease), None).await
 }
 
 async fn resolve_with_lease(
@@ -466,10 +513,45 @@ async fn resolve_with_lease(
     deadline: Duration,
     mut limits: ScanLimits,
     lease: Option<&WorkspaceLease>,
+    pending: Option<(&ThreadId, &RequestId)>,
 ) -> Result<Option<Candidate>, inventory::InventoryError> {
     limits.deadline = limits.deadline.min(std::time::Instant::now() + deadline);
-    let ctx = inventory::host_context(host)?;
+    let mut ctx = inventory::host_context(host)?;
     let mut cards = host.inner.store.cards();
+    if let Some((thread, request)) = pending {
+        let unavailable = || {
+            inventory::InventoryError::Unavailable(
+                "Pending storage approval cannot be verified".into(),
+            )
+        };
+        let (mut card, mut fold) = host
+            .inner
+            .store
+            .card_and_fold(thread)
+            .ok_or_else(unavailable)?;
+        if !omit_pending_request(&mut card, &mut fold, request) {
+            return Err(unavailable());
+        }
+        let mut bound = inventory::BoundThread::from_card(&card).ok_or_else(unavailable)?;
+        bound.busy |= host
+            .inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .get(thread)
+            .is_some_and(|rt| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0);
+        let old = ctx
+            .threads
+            .iter_mut()
+            .find(|t| t.thread_id == thread.as_str())
+            .ok_or_else(unavailable)?;
+        *old = bound;
+        let original = cards
+            .iter_mut()
+            .find(|c| c.id == *thread)
+            .ok_or_else(unavailable)?;
+        *original = card;
+    }
     cards.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
     let selected = cards
         .iter()
@@ -505,6 +587,75 @@ async fn resolve_with_lease(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_projection_excludes_only_the_exact_storage_approval() {
+        use goat2_contracts::{
+            Fold, InputId, InputMode, InputSource, QueuedInput, RunId, ThreadStatus,
+        };
+        use goat2_host_diagnostics::storage_approval::{PlanItem, request};
+        let card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/part5.json"
+        ))
+        .unwrap();
+        let id = RequestId::new("storage_example");
+        let approval = request::build(
+            "device",
+            &card.id,
+            &id,
+            &[PlanItem {
+                item_id: "item".into(),
+                path: "/tmp/example".into(),
+                bytes: 1,
+                mtime_hash: "hash".into(),
+            }],
+            1,
+        )
+        .unwrap();
+        let mut fold = Fold::default();
+        fold.open_requests.push(approval.clone());
+        let mut with_approval = card.clone();
+        goat2_thread_store::fold::refresh_status(&mut with_approval, &fold);
+        assert_eq!(with_approval.status, ThreadStatus::NeedsYou);
+        assert!(
+            inventory::BoundThread::from_card(&with_approval)
+                .unwrap()
+                .busy
+        );
+        let mut projected = with_approval.clone();
+        let mut quiet_fold = fold.clone();
+        assert!(omit_pending_request(&mut projected, &mut quiet_fold, &id));
+        assert!(!inventory::BoundThread::from_card(&projected).unwrap().busy);
+        assert!(!omit_pending_request(&mut projected, &mut quiet_fold, &id));
+        let mut other = approval.clone();
+        other.request_id = RequestId::new("other_approval");
+        fold.open_requests.push(other);
+        let mut projected = with_approval.clone();
+        assert!(omit_pending_request(&mut projected, &mut fold, &id));
+        assert!(inventory::BoundThread::from_card(&projected).unwrap().busy);
+        let mut queued = Fold::default();
+        queued.open_requests.push(approval.clone());
+        queued.queued_inputs.push(QueuedInput {
+            input_id: InputId::new("input"),
+            text: "queued".into(),
+            mode: InputMode::Followup,
+            source: InputSource::User,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        });
+        let mut projected = card.clone();
+        assert!(omit_pending_request(&mut projected, &mut queued, &id));
+        assert!(inventory::BoundThread::from_card(&projected).unwrap().busy);
+        let mut active = Fold::default();
+        active.open_requests.push(approval);
+        active.active_run_id = Some(RunId::new("run"));
+        let mut projected = card;
+        assert!(omit_pending_request(&mut projected, &mut active, &id));
+        assert!(inventory::BoundThread::from_card(&projected).unwrap().busy);
+    }
 
     #[test]
     fn matching_lease_is_reused_and_unrelated_lease_is_refused() {
