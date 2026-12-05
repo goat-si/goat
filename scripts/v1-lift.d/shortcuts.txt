@@ -5,4 +5,4 @@ apps/web/src/components/settings/KeybindingPill.tsx
 apps/web/src/components/settings/keybindingsSearchEscape.ts
 apps/web/src/components/settings/useKeybindingDisplayLabel.ts
 # P6-K: default set without the rules GOAT 2 has no handler for (docs/lanes/goat2_p6_keyboard.md).
-adapted:packages/shared/src/keybindings.ts 65674543ef42c940437d47823840c9086fd923b798c383da634ab8000991b0c8
+adapted:packages/shared/src/keybindings.ts f044fc8d2b0519f678321fed115e4233415112135a46049d47fdd5001398e4fc
