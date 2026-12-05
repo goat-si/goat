@@ -2208,3 +2208,153 @@ async fn fleet_usage_machines_project_last_statuses_with_readings_only() {
     assert_eq!(a.providers[0].usage.windows[0].used_percent, 40.0);
     pen.stop();
 }
+
+#[test]
+fn machine_enabled_persists_and_failed_write_does_not_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let bindings = Arc::new(Bindings::load(dir.path()));
+    bindings.check_and_bind("device", A, T).unwrap();
+    let links = links(bindings, Arc::new(IdentityAlerts::default()));
+    assert_eq!(links.machine_enabled("device"), Some(true));
+    assert!(links.set_machine_enabled("unknown", false).is_err());
+    links.set_machine_enabled("device", false).unwrap();
+    assert_eq!(links.machine_enabled("device"), Some(false));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(false)
+    );
+    std::fs::create_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    assert!(links.set_machine_enabled("device", false).is_ok());
+    assert!(links.set_machine_enabled("device", true).is_err());
+    assert_eq!(links.machine_enabled("device"), Some(false));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(false)
+    );
+    std::fs::remove_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    links.set_machine_enabled("device", true).unwrap();
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    assert!(remote.has_link("device-a"));
+    let old_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(!remote.has_link("device-a"));
+    assert_eq!(pen.fleet_machines()[0].status.enabled, Some(false));
+    let disabled_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert_eq!(
+        pen.members.lock().unwrap().get(A).unwrap().member_gen,
+        disabled_gen
+    );
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    assert!(pen.resolve_peer("device-a").is_none());
+    assert!(
+        pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+            .is_err()
+    );
+    pen.reconcile_working();
+    assert!(!remote.has_link("device-a"));
+    pen.set_machine_enabled("device-a", true).unwrap();
+    assert!(remote.has_link("device-a"));
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    pen.stop();
+}
+
+#[tokio::test]
+async fn enabling_idle_machine_wakes_probe() {
+    struct CountingTransport(Arc<tokio::sync::Notify>);
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.0.notify_one();
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingTransport(entered.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.set_machine_enabled("device-a", false).unwrap();
+    pen.sync(&[member(A)]);
+    pen.set_machine_enabled("device-a", true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("reenable should wake a probe");
+    pen.stop();
+}
+
+#[tokio::test]
+async fn disabling_revokes_resolved_outbound_streams_but_preserves_inbound_authorization() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct EchoTransport;
+    impl PeerTransport for EchoTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            let (client, mut server) = tokio::io::duplex(1024);
+            tokio::spawn(async move {
+                let mut byte = [0u8; 1];
+                while server.read_exact(&mut byte).await.is_ok() {
+                    if server.write_all(&byte).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(EchoTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let peer = pen.resolve_peer("device-a").unwrap();
+    let mut socket = peer.transport.open(peer.target.clone()).await.unwrap();
+    socket.write_all(b"a").await.unwrap();
+    let mut byte = [0];
+    socket.read_exact(&mut byte).await.unwrap();
+    assert_eq!(&byte, b"a");
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(pen.is_authorized_bound_peer(A));
+    assert!(peer.transport.open(peer.target.clone()).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut byte))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    pen.set_machine_enabled("device-a", true).unwrap();
+    assert!(peer.transport.open(peer.target.clone()).await.is_err());
+    assert!(pen.resolve_peer("device-a").is_some());
+    pen.stop();
+}
