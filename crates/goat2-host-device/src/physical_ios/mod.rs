@@ -121,14 +121,16 @@ impl std::fmt::Display for PhysicalIosError {
     }
 }
 impl std::error::Error for PhysicalIosError {}
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ForegroundState {
     pub bundle_id: Option<String>,
     pub locked: bool,
     pub incoming_call_detected: bool,
     pub top_banner_detected: bool,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PairWifiResult {
     pub udid: String,
     pub paired: bool,
