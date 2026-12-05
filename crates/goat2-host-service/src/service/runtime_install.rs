@@ -878,12 +878,36 @@ fn bin_dir(kind: &InstallKind) -> Option<String> {
     }
 }
 
+/// Whether `token` has the shape OpenCodex's `--expect-plan` accepts (orchestrated-arguments.mjs:
+/// `[A-Za-z0-9_-]{16,128}`).
+#[must_use]
+pub fn is_plan_token(token: &str) -> bool {
+    (16..=128).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// OpenCodex's read-only plan for updating `install` to `version` (`ocx update --plan --json`),
+/// under the same PATH its update uses.
+#[must_use]
+pub fn plan_command(install: &RuntimeInstall, login_path: &str, version: &str) -> String {
+    format!(
+        "{}exec {} update --plan --json --version {} </dev/null 2>/dev/null\n",
+        path_line(bin_dir(&install.kind).as_deref(), login_path),
+        sh_quote(&install.command),
+        sh_quote(version)
+    )
+}
+
 /// The command updating `install` to `version` through its own channel, under `login_path`;
-/// Err with the reason for an install GOAT does not update.
+/// an OpenCodex package needs `plan_token` from [plan_command]. Err with the reason for an
+/// install GOAT does not update.
 pub fn update_command(
     install: &RuntimeInstall,
     login_path: &str,
     version: &str,
+    plan_token: Option<&str>,
 ) -> Result<UpdateCommand, String> {
     if let Some(why) = install.refusal() {
         return Err(why);
@@ -922,13 +946,21 @@ pub fn update_command(
         // OpenCodex's pinned update, one command through the package's own `ocx` launcher (the npm
         // prefix's bin first on PATH for an npm install); OpenCodex stops, installs, verifies,
         // restarts and rolls back itself ([OCX_PINNED_SINCE]).
-        InstallKind::OpenCodexPackage { installer, .. } => Ok(UpdateCommand {
-            label: format!("ocx update --yes --json --version {version} ({installer} install)"),
-            script: format!(
-                "{path}exec {command} update --yes --json --version {}\n",
-                sh_quote(version)
-            ),
-        }),
+        // Bound to the plan OpenCodex just made (`--expect-plan`): it refuses (plan-changed) if the
+        // install or its runtime changed since.
+        InstallKind::OpenCodexPackage { installer, .. } => {
+            let Some(token) = plan_token.filter(|t| is_plan_token(t)) else {
+                return Err("an OpenCodex update needs the token of its plan".to_owned());
+            };
+            Ok(UpdateCommand {
+                label: format!("ocx update --yes --json --version {version} ({installer} install)"),
+                script: format!(
+                    "{path}exec {command} update --yes --json --version {} --expect-plan {}\n",
+                    sh_quote(version),
+                    sh_quote(token)
+                ),
+            })
+        }
         kind => Err(kind
             .refusal()
             .unwrap_or("GOAT does not update this install.")

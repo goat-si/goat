@@ -286,7 +286,7 @@ async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
     assert!(err.contains("plan-unavailable"), "{err}");
     assert_eq!(
         m.changes(),
-        "bun-ocx update --yes --json --version 2.100.14\n"
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
     );
 }
 
@@ -363,7 +363,7 @@ async fn a_cli_and_desktop_opencodex_are_two_rows_and_only_the_cli_one_updates()
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
     assert_eq!(
         m.changes(),
-        "bun-ocx update --yes --json --version 2.100.14\n",
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n",
         "only the CLI install's own updater ran"
     );
 }
@@ -389,7 +389,7 @@ async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_is_offered(
     live.apply_runtime_update(&local(), cli).await.unwrap();
     assert_eq!(
         m.changes(),
-        "npm-ocx update --yes --json --version 2.100.14\n",
+        "npm-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n",
         "the Desktop install ran"
     );
 }
@@ -420,7 +420,7 @@ async fn an_npm_opencodex_updates_with_one_pinned_ocx_command() {
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
     assert_eq!(
         m.changes(),
-        "npm-ocx update --yes --json --version 2.100.14\n"
+        "npm-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
     );
 }
 
@@ -485,7 +485,12 @@ async fn an_opencodex_update_in_flight_is_not_started_again() {
         .await
         .unwrap_err();
     assert!(err.contains("in flight"), "{err}");
-    assert_eq!(m.changes().lines().count(), 1, "a second update ran: {}", m.changes());
+    assert_eq!(
+        m.changes().lines().count(),
+        1,
+        "a second update ran: {}",
+        m.changes()
+    );
 }
 
 /// The update is bound to the plan OpenCodex just made (`--expect-plan`), so it refuses itself
@@ -620,7 +625,7 @@ async fn a_bun_opencodex_updates_pinned_to_the_offered_version() {
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
     assert_eq!(
         m.changes(),
-        "bun-ocx update --yes --json --version 2.100.14\n"
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
     );
 }
 

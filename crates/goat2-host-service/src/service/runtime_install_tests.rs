@@ -6,6 +6,9 @@ use std::process::Command;
 
 use super::*;
 
+/// A plan token of the shape OpenCodex issues.
+const TOKEN: &str = "tok_0123456789abcdef";
+
 #[cfg(unix)]
 fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -213,13 +216,13 @@ fn npm_only_opencodex_updates_with_its_own_pinned_ocx_and_npm() {
     );
     assert_eq!(ocx.version_text, "2.100.12");
     // OpenCodex's pinned update through the package's own launcher, its npm first on PATH.
-    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
+    let update = update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)).unwrap();
     let (code, _, stderr) = m.run(&update.script);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(
         m.log(),
         format!(
-            "nvm-node-ocx update --yes --json --version 2.100.14 PATH1={}/bin\n",
+            "nvm-node-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef PATH1={}/bin\n",
             prefix.display()
         )
     );
@@ -237,7 +240,7 @@ fn app_only_opencodex_is_one_desktop_row_that_goat_never_updates() {
     assert_eq!(ocx.kind, InstallKind::OpenCodexDesktop);
     assert_eq!(ocx.version_text, "2.100.12");
     assert_eq!(
-        update_command(ocx, &m.login_path(), "2.100.14"),
+        update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)),
         Err(DESKTOP_MANAGED.to_owned())
     );
     assert_eq!(m.log(), "");
@@ -276,7 +279,7 @@ fn an_app_bundle_beside_the_cli_is_its_own_desktop_row() {
             .to_string()
     );
     assert_eq!(
-        update_command(app, &m.login_path(), "2.100.14"),
+        update_command(app, &m.login_path(), "2.100.14", Some(TOKEN)),
         Err(DESKTOP_MANAGED.to_owned())
     );
 }
@@ -316,14 +319,14 @@ fn both_installs_are_two_rows_and_neither_runs_the_others_updater() {
         assert_eq!(app.kind, InstallKind::OpenCodexDesktop);
         assert_eq!(app.version_text, "2.100.13");
         assert_eq!(
-            update_command(app, &m.login_path(), "2.100.14"),
+            update_command(app, &m.login_path(), "2.100.14", Some(TOKEN)),
             Err(DESKTOP_MANAGED.to_owned())
         );
-        let update = update_command(cli, &m.login_path(), "2.100.14").unwrap();
+        let update = update_command(cli, &m.login_path(), "2.100.14", Some(TOKEN)).unwrap();
         assert_eq!(m.run(&update.script).0, 0);
         let log = m.log();
         assert!(
-            log.starts_with("node-ocx update --yes --json --version 2.100.14 "),
+            log.starts_with("node-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef "),
             "{log}"
         );
         assert!(
@@ -380,11 +383,12 @@ fn a_bun_opencodex_updates_through_ocxs_pinned_orchestrated_update() {
             npm_prefix: None
         }
     );
-    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
+    let update = update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
     assert!(
-        m.log()
-            .starts_with("bun-ocx update --yes --json --version 2.100.14 "),
+        m.log().starts_with(
+            "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef "
+        ),
         "{}",
         m.log()
     );
@@ -435,7 +439,7 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
     );
     // An account home the host set must not redirect the standalone updater (GOAT 1
     // CodexDriver.ts:78-107).
-    let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0").unwrap();
+    let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0", None).unwrap();
     let (code, _, _) = m.run(&format!(
         "CODEX_HOME=/elsewhere/account; export CODEX_HOME\n{}",
         codex.script
@@ -472,7 +476,7 @@ fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
             package: "@openai/codex"
         }
     );
-    let update = update_command(codex, &m.login_path(), "0.168.0").unwrap();
+    let update = update_command(codex, &m.login_path(), "0.168.0", None).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
     assert_eq!(
         m.log(),
@@ -519,7 +523,7 @@ fn goat_1s_pinned_opencodex_is_left_to_goat_1() {
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.kind, InstallKind::Refused(GOAT1_MANAGED.into()));
     assert_eq!(
-        update_command(ocx, &m.login_path(), "2.100.14"),
+        update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)),
         Err(GOAT1_MANAGED.to_owned())
     );
 }
@@ -535,7 +539,7 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     let row = row(&rows, "agy");
     assert_eq!(row.kind, InstallKind::native(&["update"]));
     assert_eq!(row.version_text, "1.5.22");
-    let update = update_command(row, &m.login_path(), "1.5.24").unwrap();
+    let update = update_command(row, &m.login_path(), "1.5.24", None).unwrap();
     assert!(
         update
             .script

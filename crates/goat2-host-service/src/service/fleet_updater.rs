@@ -2213,8 +2213,6 @@ pub struct LiveFleetBackend {
     checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
     /// Installs whose update command is still running after GOAT stopped waiting for it.
     running_updates: Arc<Mutex<HashSet<RowKey>>>,
-    /// Installs whose last OpenCodex update ended unverified (exit 12), persisted in the data dir.
-    holds: Arc<UpdateHolds>,
     /// How long an update waits for its command before reporting it as still running; below the
     /// coordinator's apply_timeout (300 s) so the result says so instead of a bare timeout.
     update_wait: Duration,
@@ -2248,7 +2246,6 @@ impl LiveFleetBackend {
             runtime_app_dirs: None,
             checked_installs: Mutex::new(HashMap::new()),
             running_updates: Arc::new(Mutex::new(HashSet::new())),
-            holds: Arc::new(UpdateHolds::new(None)),
             update_wait: Duration::from_secs(240),
             // The coordinator's 30-second host deadline must fire first so an unanswered
             // probe is reported as a timeout and remains retryable in the update dialog.
@@ -2276,9 +2273,6 @@ impl LiveFleetBackend {
     /// provider binaries runtime probes and updates use ([super::runtime_install::write_record]).
     #[must_use]
     pub fn with_data_dir(mut self, data_dir: Option<PathBuf>) -> Self {
-        self.holds = Arc::new(UpdateHolds::new(
-            data_dir.as_ref().map(|dir| dir.join(HOLDS_FILE)),
-        ));
         self.data_dir = data_dir;
         self
     }
@@ -2563,7 +2557,6 @@ impl LiveFleetBackend {
         row: &str,
         script: &str,
         wait: Duration,
-        hold_if_unverified: Option<Hold>,
     ) -> Result<ScriptOutput, String> {
         let key = (target.id.clone(), row.to_owned());
         {
@@ -2600,20 +2593,8 @@ impl LiveFleetBackend {
             }
         };
         let (done, result) = tokio::sync::oneshot::channel();
-        let holds = Arc::clone(&self.holds);
-        let hold_key = hold_key(&key);
         tokio::spawn(async move {
             let output = child.wait_with_output().await;
-            // Recorded here, also when GOAT stopped waiting: OpenCodex's exit 12 (unverified or
-            // still running) holds the install until a check sees it settled.
-            if let (Some(mut hold), Ok(out)) = (hold_if_unverified, output.as_ref())
-                && out.status.code() == Some(12)
-            {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                hold.code = ocx_result_field(&ocx_result(&stdout), "error")
-                    .unwrap_or_else(|| "no error code".to_owned());
-                holds.set(&hold_key, hold);
-            }
             release();
             let _ = done.send(output);
         });
@@ -2628,50 +2609,34 @@ impl LiveFleetBackend {
         }
     }
 
-    /// The reason a held install is not offered, after clearing a hold that has settled: the
-    /// install now reports the hold's target version, or OpenCodex's read-only plan for it says
-    /// nothing is in flight and the update can apply.
-    async fn reconcile_hold(
+    /// OpenCodex's read-only plan for updating `install` to `version` (`ocx update --plan --json`):
+    /// the token to bind the update to, or why it must not start.
+    async fn opencodex_plan(
         &self,
         target: &FleetTarget,
         install: &RuntimeInstall,
-        current: Option<&str>,
-        login_path: Option<&str>,
-    ) -> Option<String> {
-        let key = hold_key(&(target.id.clone(), install.row.clone()));
-        let hold = self.holds.get(&key)?;
-        if current.is_some_and(|now| same_version(now, &hold.to)) {
-            self.holds.clear(&key);
-            return None;
+        login_path: &str,
+        version: &str,
+    ) -> Result<OcxPlan, String> {
+        let script = runtime_install::plan_command(install, login_path, version);
+        // The plan resolves the version with a registry query (OpenCodex: 12 s timeout).
+        let out = self
+            .run_runtime_script(target, &script, Duration::from_secs(60))
+            .await
+            .map_err(|e| format!("OpenCodex's update plan on {}: {e}", where_label(target)))?;
+        if out.code != Some(0) {
+            return Err(format!(
+                "OpenCodex's update plan on {} {}",
+                where_label(target),
+                out.failure()
+            ));
         }
-        if runs_ocx(install) {
-            let path = login_path
-                .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(p)))
-                .unwrap_or_default();
-            let script = format!(
-                "{path}exec {} update --plan --json --version {} </dev/null 2>/dev/null\n",
-                runtime_install::sh_quote(&install.command),
-                runtime_install::sh_quote(&hold.to)
-            );
-            if let Ok(out) = self
-                .run_runtime_script(target, &script, self.command_timeout)
-                .await
-                && out.code == Some(0)
-                && let Ok(plan) = serde_json::from_str::<serde_json::Value>(out.stdout.trim())
-            {
-                let in_flight = plan
-                    .get("updateInFlight")
-                    .and_then(serde_json::Value::as_bool);
-                let can_apply = plan.get("canApply").and_then(serde_json::Value::as_bool)
-                    == Some(true)
-                    || plan.get("reason").and_then(serde_json::Value::as_str) == Some("up-to-date");
-                if in_flight == Some(false) && can_apply {
-                    self.holds.clear(&key);
-                    return None;
-                }
-            }
-        }
-        Some(held_reason(&hold))
+        read_ocx_plan(&out.stdout).map_err(|why| {
+            format!(
+                "OpenCodex will not update on {} now: {why}",
+                where_label(target)
+            )
+        })
     }
 
     /// What the probe script found on `target`, and the login PATH updates there run under
@@ -2772,6 +2737,52 @@ impl ScriptOutput {
 
 const WINDOWS_RUNTIMES: &str = "GOAT cannot tell how runtimes are installed on Windows yet, so it does not update them there; update them on that machine.";
 
+/// What OpenCodex's plan allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OcxPlan {
+    /// Start the update, bound to this plan token.
+    Apply(String),
+    /// Already on the version.
+    UpToDate,
+}
+
+/// Reads `ocx update --plan --json` (`ocx.update.plan/1`): an update OpenCodex reports in flight, a
+/// refusal or a missing or malformed token stops it; Err is the reason, redacted and bounded.
+fn read_ocx_plan(stdout: &str) -> Result<OcxPlan, String> {
+    let plan: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|_| "its update plan was not JSON".to_owned())?;
+    let text = |key: &str| {
+        plan.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(|s| crate::ssh::host_prepare::command_output_text(s, None, 64))
+    };
+    if plan
+        .get("updateInFlight")
+        .and_then(serde_json::Value::as_bool)
+        != Some(false)
+    {
+        return Err(
+            "an OpenCodex update is in flight there (or OpenCodex cannot tell), so GOAT does not start another; check again later"
+                .to_owned(),
+        );
+    }
+    if text("reason").as_deref() == Some("up-to-date") {
+        return Ok(OcxPlan::UpToDate);
+    }
+    if plan.get("canApply").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(format!(
+            "OpenCodex refused the plan ({})",
+            text("reason").unwrap_or_else(|| "no reason given".to_owned())
+        ));
+    }
+    match plan.get("planToken").and_then(serde_json::Value::as_str) {
+        Some(token) if runtime_install::is_plan_token(token) => {
+            Ok(OcxPlan::Apply(token.to_owned()))
+        }
+        _ => Err("its update plan had no usable token".to_owned()),
+    }
+}
+
 /// The one `ocx.update.result/1` object an OpenCodex pinned update prints on stdout.
 fn ocx_result(stdout: &str) -> Option<serde_json::Value> {
     stdout
@@ -2790,134 +2801,6 @@ fn ocx_result_field(result: &Option<serde_json::Value>, key: &str) -> Option<Str
         .and_then(|v| v.get(key))
         .and_then(serde_json::Value::as_str)
         .map(|s| crate::ssh::host_prepare::command_output_text(s, None, 64))
-}
-
-/// File in the data dir holding unverified OpenCodex updates.
-const HOLDS_FILE: &str = "runtime-update-holds.json";
-
-/// An OpenCodex update that ended unverified (exit 12): the install is not offered or updated
-/// again until a check sees it on `to` or OpenCodex's plan reports nothing in flight (GOAT 1
-/// keeps uncertain update windows the same way, OpenCodexManagedUpdate.ts:115-151 @ aff016ec).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Hold {
-    from: Option<String>,
-    to: String,
-    code: String,
-}
-
-fn hold_key(key: &RowKey) -> String {
-    format!("{}\t{}", key.0, key.1)
-}
-
-fn held_reason(hold: &Hold) -> String {
-    format!(
-        "The last OpenCodex update here ({} -> {}) could not be verified ({}); GOAT holds further updates of it until OpenCodex reports it settled. Check again later.",
-        hold.from.as_deref().unwrap_or("unknown"),
-        hold.to,
-        hold.code
-    )
-}
-
-/// The holds, in memory and (with a data dir) in [HOLDS_FILE], so a restarted host keeps them.
-struct UpdateHolds {
-    path: Option<PathBuf>,
-    map: Mutex<Option<HashMap<String, Hold>>>,
-}
-
-impl UpdateHolds {
-    fn new(path: Option<PathBuf>) -> Self {
-        Self {
-            path,
-            map: Mutex::new(None),
-        }
-    }
-
-    fn with<T>(&self, change: impl FnOnce(&mut HashMap<String, Hold>) -> (T, bool)) -> T {
-        let mut guard = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        let map = guard.get_or_insert_with(|| self.load());
-        let (out, changed) = change(map);
-        if changed
-            && let Some(path) = &self.path
-            && let Err(err) = save_holds(path, map)
-        {
-            tracing::warn!(%err, "could not save runtime update holds");
-        }
-        out
-    }
-
-    fn load(&self) -> HashMap<String, Hold> {
-        let Some(text) = self
-            .path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-        else {
-            return HashMap::new();
-        };
-        let Ok(serde_json::Value::Object(entries)) = serde_json::from_str(&text) else {
-            return HashMap::new();
-        };
-        entries
-            .into_iter()
-            .filter_map(|(key, v)| {
-                let text = |k: &str| {
-                    v.get(k)
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                };
-                Some((
-                    key,
-                    Hold {
-                        from: text("from"),
-                        to: text("to")?,
-                        code: text("code").unwrap_or_default(),
-                    },
-                ))
-            })
-            .collect()
-    }
-
-    fn get(&self, key: &str) -> Option<Hold> {
-        self.with(|map| (map.get(key).cloned(), false))
-    }
-
-    fn set(&self, key: &str, hold: Hold) {
-        self.with(|map| ((), map.insert(key.to_owned(), hold.clone()) != Some(hold)));
-    }
-
-    fn clear(&self, key: &str) {
-        self.with(|map| ((), map.remove(key).is_some()));
-    }
-}
-
-/// Writes the holds atomically (a new 0600 temp file, then rename).
-fn save_holds(path: &std::path::Path, map: &HashMap<String, Hold>) -> std::io::Result<()> {
-    use std::io::Write;
-    let value: serde_json::Map<String, serde_json::Value> = map
-        .iter()
-        .map(|(key, hold)| {
-            (
-                key.clone(),
-                serde_json::json!({"from": hold.from, "to": hold.to, "code": hold.code}),
-            )
-        })
-        .collect();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let tmp = path.with_extension(format!("{}.{nanos}.tmp", std::process::id()));
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(serde_json::Value::Object(value).to_string().as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
 }
 
 /// What a failed OpenCodex pinned update means, from its exit code and its one `ocx.update.result/1`
@@ -3245,18 +3128,13 @@ impl FleetBackend for LiveFleetBackend {
             let latest = self
                 .fetch_latest_runtime_version(&install.runtime, platform)
                 .await;
-            let held = self
-                .reconcile_hold(target, install, current.as_deref(), login_path.as_deref())
-                .await;
-            let mut snapshot =
-                install_snapshot(install, current, latest, login_path.is_some(), &role);
-            if let Some(why) = held
-                && snapshot.reason.as_deref() != Some("up_to_date")
-            {
-                snapshot.selectable = false;
-                snapshot.reason = Some(why);
-            }
-            snapshots.push(snapshot);
+            snapshots.push(install_snapshot(
+                install,
+                current,
+                latest,
+                login_path.is_some(),
+                &role,
+            ));
         }
         Ok(snapshots)
     }
@@ -3430,12 +3308,6 @@ impl FleetBackend for LiveFleetBackend {
         if let Some(why) = install.refusal() {
             return Err(why);
         }
-        if let Some(hold) = self
-            .holds
-            .get(&hold_key(&(target.id.clone(), entry.runtime.clone())))
-        {
-            return Err(held_reason(&hold));
-        }
         // OpenCodex updates in Home-first order, so its role is read again: an unknown role or one
         // that is no longer the checked one stops the update.
         if install.row == OPENCODEX_RUNTIME {
@@ -3463,23 +3335,34 @@ impl FleetBackend for LiveFleetBackend {
         let Some(login_path) = login_path else {
             return Err(NO_LOGIN_PATH.to_owned());
         };
-        let command = runtime_install::update_command(&install, &login_path, version)?;
+        // OpenCodex decides from its own install-local state whether an update may start: its
+        // plan reads its on-disk update mutex, lease and marker (updateInFlight), and the update
+        // is bound to that plan (--expect-plan), so a second controller, a restarted GOAT or an
+        // earlier unverified update (exit 12) never starts another one.
+        let plan_token = if matches!(
+            install.kind,
+            runtime_install::InstallKind::OpenCodexPackage { .. }
+        ) {
+            match self
+                .opencodex_plan(target, &install, &login_path, version)
+                .await?
+            {
+                OcxPlan::Apply(token) => Some(token),
+                OcxPlan::UpToDate => {
+                    return Ok(ApplyStepOutcome {
+                        status: FleetApplyItemStatus::AlreadyCurrent,
+                        from_version: current.clone(),
+                        to_version: current.clone(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        let command =
+            runtime_install::update_command(&install, &login_path, version, plan_token.as_deref())?;
         let out = self
-            .run_update_script(
-                target,
-                &entry.runtime,
-                &command.script,
-                self.update_wait,
-                matches!(
-                    install.kind,
-                    runtime_install::InstallKind::OpenCodexPackage { .. }
-                )
-                .then(|| Hold {
-                    from: current.clone(),
-                    to: version.to_owned(),
-                    code: String::new(),
-                }),
-            )
+            .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
             .await
             .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
         if out.code != Some(0) {
