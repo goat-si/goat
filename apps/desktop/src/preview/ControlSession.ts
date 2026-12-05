@@ -39,7 +39,19 @@ export type ControlSessions = ReturnType<typeof createControlSessions>;
 export const createControlSessions = (deps: { readonly port: PreviewPort; readonly store: TabStore }) => {
   const { port, store } = deps;
   const sessions = new Map<number, BrowserControlSession>();
+  const lifecycle = new Map<number, { hidden: boolean; frozen: boolean; pending: boolean }>();
   const lock = new AsyncLock();
+
+  const resumeLocked = async (wc: Electron.WebContents): Promise<void> => {
+    const state = lifecycle.get(wc.id);
+    const control = sessions.get(wc.id);
+    if (!state?.frozen || !control) return;
+    try {
+      await control.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" });
+      state.frozen = false;
+    } catch { /* unsupported or destroyed */ }
+  };
+  const resumeIfFrozen = (wc: Electron.WebContents): Promise<void> => lock.run(() => resumeLocked(wc));
 
   // Closes a session already removed from the map. (The server can only drive a tab while the desktop holds
   // its debugger: v1 detached the relay here; GOAT 2 has no relay yet.)
@@ -51,6 +63,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     const control = await lock.run(() => {
       const current = sessions.get(webContentsId);
       sessions.delete(webContentsId);
+      lifecycle.delete(webContentsId);
       return current;
     });
     if (control) releaseControlSession(control);
@@ -59,7 +72,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
   const ensureControlSession = (wc: Electron.WebContents): Promise<BrowserControlSession> =>
     lock.run(async () => {
       const existing = sessions.get(wc.id);
-      if (existing) return existing;
+      if (existing) { await resumeLocked(wc); return existing; }
       if (wc.isDestroyed()) {
         throw new PreviewOperationError({
           operation: "ensureControlSession",
@@ -156,6 +169,8 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
         throw error;
       }
       sessions.set(webContentsId, control);
+      const state = lifecycle.get(webContentsId);
+      if (state) { state.pending = false; state.frozen = false; }
       return control;
     });
 
@@ -195,13 +210,22 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     detached: BrowserControlSession,
   ): Promise<void> => {
     try {
-      const removed = await lock.run(() => {
-        if (sessions.get(wc.id) !== detached) return false;
+      const result = await lock.run(() => {
+        if (sessions.get(wc.id) !== detached) return "superseded";
         sessions.delete(wc.id);
-        return true;
+        const tabId = store.tabIdForWebContents(wc.id);
+        const state = lifecycle.get(wc.id);
+        const tab = tabId === null ? undefined : store.get().get(tabId);
+        if (state) state.frozen = false;
+        if (state?.hidden && tab?.controller === "none" && !tab.capturing) {
+          state.pending = true;
+          return "pending";
+        }
+        return "restore";
       });
-      if (!removed) return;
+      if (result === "superseded") return;
       releaseControlSession(detached);
+      if (result === "pending") return;
       if (wc.isDestroyed()) return;
       const tabId = store.tabIdForWebContents(wc.id);
       if (tabId === null) return;
@@ -215,13 +239,80 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
    * v1 leaveBusyPage: before a navigation, end a script that holds the page (1 s probe). deadlineAt (P3-S): a
    * script is never ended once the caller's deadline has passed.
    */
-  const leaveBusyPage = (wc: Electron.WebContents, deadlineAt?: number): Promise<void> =>
-    sessions
+  const leaveBusyPage = async (wc: Electron.WebContents, deadlineAt?: number): Promise<void> => {
+    await resumeIfFrozen(wc);
+    await (sessions
       .get(wc.id)
       ?.navigation.beforeNavigation(
         () => !wc.isDestroyed() && port.fromId(wc.id) === wc,
         () => deadlineAt === undefined || deadlineClock() < deadlineAt,
-      ) ?? Promise.resolve();
+      ) ?? Promise.resolve());
+  };
+
+  const setTabHidden = async (tabId: string, wc: Electron.WebContents, hidden: boolean): Promise<void> => {
+    const restore = await lock.run(async () => {
+      const state = lifecycle.get(wc.id) ?? { hidden: false, frozen: false, pending: false };
+      lifecycle.set(wc.id, state);
+      state.hidden = hidden;
+      if (!hidden) {
+        if (state.pending) return true;
+        await resumeLocked(wc);
+        return false;
+      }
+      const tab = store.get().get(tabId);
+      const control = sessions.get(wc.id);
+      if (state.frozen || wc.isDestroyed() || !control || !control.debugger.isAttached() ||
+          tab?.webContentsId !== wc.id || tab.controller !== "none" || tab.capturing || tab.audible ||
+          wc.isCurrentlyAudible() || tab.downloading || tab.pictureInPicture || tab.navStatus.kind === "Loading" ||
+          wc.isLoadingMainFrame()) return false;
+      try {
+        await control.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" });
+        state.frozen = true;
+      } catch { /* unsupported or destroyed */ }
+      return false;
+    });
+    if (restore) await restoreControlSession(tabId, wc);
+  };
+
+  const attachGuestLifecycle = (tabId: string, wc: Electron.WebContents, getMainWindow: () => Electron.BrowserWindow | undefined): (() => void) => {
+    const win = getMainWindow();
+    let disposed = false;
+    let revision = 0;
+    const hide = () => {
+      if (disposed || wc.isDestroyed()) return;
+      if ((store.get().get(tabId)?.capturing ?? false) === false) {
+        try { wc.setBackgroundThrottling?.(true); } catch { /* guest was destroyed */ }
+      }
+      void setTabHidden(tabId, wc, true);
+    };
+    const show = () => { revision++; if (disposed === false && wc.isDestroyed() === false) void setTabHidden(tabId, wc, false); };
+    const blur = () => {
+      const current = ++revision;
+      const session = sessions.get(wc.id);
+      if (disposed || wc.isDestroyed() || session === undefined) return;
+      void (async () => {
+        try {
+          const result = await session.debugger.sendCommand("Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true });
+          if (disposed === false && current === revision && sessions.get(wc.id) === session && result?.result?.value === "hidden") hide();
+        } catch { /* session detached or guest destroyed */ }
+      })();
+    };
+    wc.on("focus", show);
+    wc.on("blur", blur);
+    const listening = win && win.isDestroyed() === false && typeof win.on === "function" && typeof win.off === "function";
+    if (listening) {
+      win.on("hide", hide); win.on("minimize", hide);
+      win.on("show", show); win.on("restore", show);
+    }
+    return () => {
+      disposed = true; revision++;
+      wc.off("focus", show); wc.off("blur", blur);
+      if (listening) {
+        win.off("hide", hide); win.off("minimize", hide);
+        win.off("show", show); win.off("restore", show);
+      }
+    };
+  };
 
   /** v1 openDevTools: DevTools needs the debugger, so the session steps aside until DevTools closes. */
   const openDevTools = async (tabId: string, wc: Electron.WebContents): Promise<void> => {
@@ -246,6 +337,9 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     restoreControlSession,
     leaveBusyPage,
     openDevTools,
+    setTabHidden,
+    attachGuestLifecycle,
+    resumeIfFrozen,
     /** Test and Screencast (slice 2) access: the live session of a guest, if any. */
     get: (webContentsId: number) => sessions.get(webContentsId),
   };

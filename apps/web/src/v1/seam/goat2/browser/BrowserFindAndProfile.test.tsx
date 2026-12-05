@@ -337,7 +337,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     const client = {
       getSnapshot: () => snapshot,
       subscribe: () => () => undefined,
-      subscribeAgentCursor: () => () => undefined,
+      subscribeAgentCursor: () => () => undefined, subscribeBrowserOwners: () => () => undefined,
       setDocumentHidden: () => undefined,
       watchSettings: () => () => undefined,
     };
@@ -417,7 +417,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     const now = Date.now();
     const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null }, [threadKey(THREAD, { nodeId: "peer" })]: { status: "running", machine: { nodeId: "peer", name: "Peer" }, activeRunId: "run" } } } };
     const client = { getSnapshot: () => snapshot,
-      subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined,
+      subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined, subscribeBrowserOwners: () => () => undefined,
       setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
     openGoat2BrowserTab(guestRef, "warm-race", "https://example.test/");
     useRightPanelStore.getState().openBrowser(guestRef, "warm-race");
@@ -571,7 +571,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     let snapshot = { state: { cards: { [THREAD]: { status: "running", activeRunId: "run", archivedAt: null } } } };
     const subscribers = new Set<() => void>();
     const client = { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { subscribers.add(fn); return () => subscribers.delete(fn); },
-      subscribeAgentCursor: () => () => undefined, setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
+      subscribeAgentCursor: () => () => undefined, subscribeBrowserOwners: () => () => undefined, setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
     const row = document.createElement("div"); document.body.append(row); const root = createRoot(row);
     cleanups.push(() => { act(() => root.unmount()); row.remove(); });
     await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
@@ -597,7 +597,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     let snapshot = { state: { cards: { [THREAD]: { status: "idle", activeRunId: undefined as never, archivedAt: null as string | null } } } };
     const subscribers = new Set<() => void>();
     const client = { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { subscribers.add(fn); return () => subscribers.delete(fn); },
-      subscribeAgentCursor: () => () => undefined, setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
+      subscribeAgentCursor: () => () => undefined, subscribeBrowserOwners: () => () => undefined, setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
     const row = document.createElement("div"); document.body.append(row); const root = createRoot(row);
     cleanups.push(() => { act(() => root.unmount()); row.remove(); });
     await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
@@ -632,7 +632,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
       getSnapshot: () => snapshot,
       subscribe: () => () => undefined,
       watchThread: () => () => undefined,
-      subscribeAgentCursor: () => () => undefined,
+      subscribeAgentCursor: () => () => undefined, subscribeBrowserOwners: () => () => undefined,
       subscribeAgentCursorReset: () => () => undefined,
       setDocumentHidden: () => undefined,
       watchSettings: () => () => undefined,
@@ -668,7 +668,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     const now = Date.now();
     const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
     const client = { getSnapshot: () => snapshot,
-      subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined,
+      subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined, subscribeBrowserOwners: () => () => undefined,
       setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
     openGoat2BrowserTab(ref, "warm-test", "https://example.test/");
     useRightPanelStore.getState().openBrowser(ref, "warm-test");

@@ -71,7 +71,8 @@ Picking a remote machine loads its options (03fe494ad0) and resets the project t
 | Slice | What a person sees | Tests |
 |---|---|---|
 | S1 | Run on is a composer control (icon + machine name) that Mod+Shift+H opens; a searchable list with each machine's status, Recent picks, disabled unreachable machines; hidden with one machine | `NewThreadMachinePicker.browser.test.tsx` (red-first 3/3 at 4e93ec4e9d), `e2e/composer-machine-picker.spec.ts`. LANDED 945caa6fb4 (light check terra xhigh APPROVE 963790f7ae; P3 composer.cycleHost open) |
-| S2 | Each row lists that machine's projects; search finds machines by project; picking a machine keeps the same project when it has it | screen test "lists each machine's projects…" (red at 9d4f911878), e2e asserts the hero stays on goat |
+| S2 | Each row lists that machine's projects; search finds machines by project; picking a machine keeps the same project when it has it | screen test "lists each machine's projects…" (red at 9d4f911878), e2e asserts the hero stays on goat. LANDED 677145a6f6 (light check terra xhigh APPROVE 45104375ef, 3 P2) |
+| S3 | S2 review P2s: the project carries over two quick machine switches; a late picker answer never replaces a newer one; at most 4 machines are asked at once across openings | `newThreadMachineRaces.test.ts` (3/4 red at 37b82111c3; the 4th guards No project) |
 
 Open (P3, no default binding in GOAT 1): `composer.cycleHost` (`ChatView.tsx:2802-2811`) is not wired.
 

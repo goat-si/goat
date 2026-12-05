@@ -151,14 +151,14 @@ function installJsdomLayoutMocks() {
 
 function renderList(
   props: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> },
-  options?: { readonly includeHeader?: boolean },
+  options?: { readonly includeHeader?: boolean; readonly client?: HostClient },
 ) {
   const container = document.createElement("div");
   container.style.height = `${VIEWPORT_HEIGHT}px`;
   document.body.appendChild(container);
   const root = createRoot(container);
   const noop = () => {};
-  const hostClient = new HostClient(new OfflineTransport(), {
+  const hostClient = options?.client ?? new HostClient(new OfflineTransport(), {
     outbox: memoryStorage(),
     cache: null,
     demo: null,
@@ -787,6 +787,57 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     act(() => { input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
     expect(calls).toEqual(["pin " + key, "settle " + key, "archive " + key, "rename " + key + " Renamed on studio"]);
     expect(toasts.filter((t) => t.includes("isn't available"))).toEqual([]);
+  });
+
+  it("a remote row's Fork thread forks it on its machine and opens the fork from there (owner 2026-12-05)", async () => {
+    // A host that forwards fork_thread to the thread's machine (host_status remoteSideChatFork).
+    class ScriptedTransport {
+      state = "open" as const;
+      sent: Array<Record<string, unknown>> = [];
+      private cbs = new Set<(frame: unknown) => void>();
+      send(frame: unknown) { this.sent.push(frame as Record<string, unknown>); }
+      onFrame(cb: (frame: unknown) => void) { this.cbs.add(cb); return () => { this.cbs.delete(cb); }; }
+      onState() { return () => {}; }
+      emit(frame: unknown) { for (const cb of this.cbs) cb(frame); }
+      close() {}
+    }
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport as never, { outbox: memoryStorage(), cache: null, demo: null });
+    const machine = { nodeId: "studio-node", name: "mac-studio" };
+    const remote = makeCard("remote-1", "Remote thread", 0, { machine, workspace: { branch: "main", worktreePath: null, preparation: null } } as Partial<Goat2SidebarCard>);
+    const key = threadKey("remote-1", machine);
+    const opened: string[] = [];
+    const view = renderList({ cards: { [key]: remote }, foldOpen: true, onOpenThread: (id) => opened.push(id) }, { client });
+    const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status");
+    expect(statusSub).toBeDefined();
+    act(() => transport.emit({ type: "host_status", subId: statusSub!.subId, remoteThreadCommands: true, remoteSideChatFork: true }));
+    const row = [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote thread"))!;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    // What the person sees: Fork is live, without "Fork thread on mac-studio isn't available yet".
+    expect(document.body.textContent).not.toContain("Fork thread on mac-studio isn't available yet");
+    const fork = items().find((b) => b.textContent?.trim().startsWith("Fork thread"));
+    expect(fork).toBeDefined();
+    expect(fork!.textContent).not.toContain("isn't available");
+    expect(fork!.disabled || fork!.getAttribute("aria-disabled") === "true").toBe(false);
+    await act(async () => { fork!.click(); await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    // Fork thread is a submenu in v1 (current / new worktree) when the thread can fork into a worktree.
+    const current = items().find((b) => /^Fork( thread)?( in same worktree)?$|^Current/.test(b.textContent?.trim() ?? "") && b !== fork);
+    if (current) await act(async () => { current.click(); });
+    const sent = transport.sent.find((f) => f.type === "fork_thread") as { reqId: string; threadId: string; machine?: { nodeId: string } } | undefined;
+    expect(sent, "fork_thread sent").toBeDefined();
+    expect(sent!.threadId).toBe("remote-1");
+    expect(sent!.machine?.nodeId).toBe("studio-node");
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: sent!.reqId, ok: true, value: { threadId: "fork-9" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(opened).toEqual([threadKey("fork-9", machine)]);
+    client.close();
   });
 
   it("a remote row's New thread on <branch> opens the new-thread draft on that machine, project and branch (S3)", async () => {

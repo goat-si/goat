@@ -178,7 +178,24 @@ async fn make_peer_with_machine(
     script: FakeScript,
     expose_machine: bool,
 ) -> PeerNodeHarness {
-    let dir = tempfile::tempdir().unwrap();
+    make_peer_at(
+        tempfile::tempdir().unwrap(),
+        node_id,
+        members,
+        script,
+        expose_machine,
+    )
+    .await
+}
+
+/// A peer on `dir` (a restart reopens the same data dir).
+async fn make_peer_at(
+    dir: tempfile::TempDir,
+    node_id: &str,
+    members: &[&str],
+    script: FakeScript,
+    expose_machine: bool,
+) -> PeerNodeHarness {
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
@@ -1208,6 +1225,120 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
         assert!(!resp.ok);
         assert_eq!(resp.error.unwrap().reason, "invalid_request");
     }
+}
+
+fn local_parent(key: &str) -> ClientFrame {
+    let mut frame = start("peer-b", key, "parent question");
+    if let ClientFrame::StartThread { machine, .. } = &mut frame {
+        *machine = None;
+    }
+    frame
+}
+
+fn side_chat(key: &str, parent: &goat2_contracts::ThreadId, title: &str) -> ClientFrame {
+    ClientFrame::StartThread {
+        interaction_mode: None,
+        attachments: None,
+        context_records: None,
+        machine: Some(MachineRef {
+            node_id: "peer-b".into(),
+            name: "peer-b".into(),
+        }),
+        req_id: "request".into(),
+        client_request_id: key.into(),
+        kind: ThreadKind::User,
+        title: Some(title.into()),
+        bot_id: None,
+        parent: None,
+        side_chat_of: Some(parent.clone()),
+        model_selection: None,
+        runtime_mode: None,
+        cwd: None,
+        text: None,
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    }
+}
+
+/// ui_thread_control.side_chat_fork/1 (review R1 P1): a person's side chat of a thread on another
+/// machine is started through the owner's peer-scoped start receipt: a repeat of the same key (a
+/// retry after a lost reply) and a restarted origin's repeat get the same side chat, changed
+/// arguments conflict, the owner's own local start with the same client key is a different request,
+/// and the outcome is in the owner's persisted UI start receipts (the store and code path a launch
+/// from another machine uses, which a reopened owner reads). An owner reopen itself is not run here.
+#[tokio::test]
+async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt() {
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let parent = b
+        .host
+        .command(local_parent("parent"))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+    let first = a
+        .host
+        .command(side_chat("side", &parent, "Side 1"))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        b.host.store().card(&first).unwrap().side_chat_of.as_ref(),
+        Some(&parent)
+    );
+    let cards = b.host.store().cards().len();
+    // The reply was lost: the same key again is the same side chat.
+    let again = a
+        .host
+        .command(side_chat("side", &parent, "Side 1"))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(again, first);
+    let err = a
+        .host
+        .command(side_chat("side", &parent, "Side 2"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "idempotency_conflict");
+    // A local start on the owner with the same client key is its own request (no replay of A's).
+    let local = b
+        .host
+        .command(local_parent("side"))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_ne!(local, first);
+    let cards = cards + 1;
+    // The origin restarted.
+    let restarted_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    restarted_a.host.set_peer_dialer(dialer.clone());
+    let replay = restarted_a
+        .host
+        .command(side_chat("side", &parent, "Side 1"))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(replay, first);
+    // The owner keeps the outcome in its persisted UI start receipts (the store a launch from
+    // another machine uses), under a key scoped to the sender.
+    let receipts =
+        std::fs::read_to_string(b._dir.path().join("remote-dispatch").join("state.json"))
+            .unwrap_or_default();
+    assert!(
+        receipts.contains("peer-a:ui-side:side"),
+        "persisted receipt: {receipts}"
+    );
+    assert_eq!(b.host.store().cards().len(), cards, "no second side chat");
 }
 
 /// GOAT 1 #3148 (P1-03.4): a phone's start of a thread on another machine, with its first message, is checked when the

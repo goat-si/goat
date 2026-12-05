@@ -139,8 +139,8 @@ export function acquireDesktopTab(
         const latest = leases.get(tabId);
         if (!latest || latest.references > 0) return;
         leases.delete(tabId);
-        if (latest.hibernated) return;
         hibernatedDefaults.delete(tabId);
+        if (latest.hibernated) return;
         void enqueueDesktopTabOperation(tabId, async () => {
           await stopBrowserRecording(tabId).catch(() => null);
           await previewBridge?.closeTab(tabId);

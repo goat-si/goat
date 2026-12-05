@@ -148,7 +148,10 @@ export function __resetNewThreadDraftForTests(): void {
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
   if (state.machine?.nodeId === machine?.nodeId) return;
-  carriedProject = carryOf(newThreadProject(state));
+  // A carry still waiting for the previous machine's answer goes on to the next machine (the person switched again
+  // before it answered); a project chosen by hand, or an answer without the project, has cleared it already.
+  const pending = state.machine !== null && state.remoteProviders === null ? carriedProject : null;
+  carriedProject = carryOf(newThreadProject(state)) ?? pending;
   workspaceExplicit = false;
   if (!state.machine && machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
   // Back on this machine, the same project here wins over the one chosen before leaving (GOAT 1 keeps the logical project).

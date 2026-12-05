@@ -10,6 +10,7 @@ pub mod brief;
 pub mod commands;
 pub mod decisions;
 pub mod expiry;
+pub mod fast_tier;
 pub mod guards;
 pub mod mcp;
 pub mod models;
@@ -26,7 +27,8 @@ mod work_ledger_tests;
 use std::sync::Mutex;
 
 use goat2_contracts::{
-    BotProfile, EngineRef, InputId, InputMode, InputSource, RunId, ThreadCard, ThreadId, ThreadKind,
+    BotProfile, EngineRef, InputId, InputMode, InputSource, LogEvent, QueuedInput, RunId,
+    ThreadCard, ThreadId, ThreadKind,
 };
 
 use crate::core::Host;
@@ -397,7 +399,9 @@ fn apply_bot_message_mapping(
 
 /// How a person's message steered into a running bot turn reaches the session (engine text
 /// only; the log keeps the person's words).
-pub const STEERED_MESSAGE: &str = "[A new message from the person arrived while you were working on the one before. Reply to it now with goat_send_to_user {kind: \"result\"}, then finish the earlier request and send its result too.]";
+/// The earlier request is never dropped: if it still needs more than a few seconds it goes to
+/// a worker (unless one already has it), so the bot answers now and stays free for the next.
+pub const STEERED_MESSAGE: &str = "[A new message from the person arrived while you were working on the one before. Reply to it now with goat_send_to_user {kind: \"result\"}. Keep the earlier request: never drop or cancel it. If it still needs more than a few seconds and no worker has it yet, hand it to one now with task.create or thread.start (mode async) and end your turn; send its result when the worker reports back. Otherwise finish it and send its result too.]";
 
 /// Hook (a person's message steered into a running turn): on a bot thread, say that it arrived
 /// mid-turn. GOAT 2 steers where v1 queued (owner decision, PROVENANCE); without this a session
@@ -410,6 +414,100 @@ pub(crate) fn frame_steer(host: &Host, thread: &ThreadId, inputs: &mut [EngineIn
     for input in inputs {
         input.prepend_context(&format!("{STEERED_MESSAGE}\n\n"));
     }
+}
+
+/// Whether a queued input is the person's own message (local UI or Slack), not an agent's send,
+/// a child's report or a routine.
+pub(crate) fn from_person(q: &QueuedInput) -> bool {
+    q.source.is_human() && q.created_by != Some(goat2_contracts::Actor::Agent)
+}
+
+/// Whether the bot's last finished run before `run` did work beyond replying (a command, a
+/// lookup, a search, a file change, a helper). A run whose items are beyond the page read counts
+/// as having used tools.
+fn prior_turn_used_tools(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+    let store = host.store();
+    let last = store.last_seq(thread).unwrap_or(0);
+    let Ok((lines, has_more)) = store.read_page(thread, last + 1, 400) else {
+        return true;
+    };
+    prior_run_used_tools(&lines, has_more, run)
+}
+
+/// [prior_turn_used_tools] on the newest page of the log (`has_more`: older lines exist). What
+/// the page cannot show counts as tools used: a previous run whose end or start is older than
+/// the page.
+fn prior_run_used_tools(lines: &[goat2_contracts::LogLine], has_more: bool, run: &RunId) -> bool {
+    let Some(prior) = lines.iter().rev().find_map(|l| match &l.event {
+        LogEvent::RunFinished(done) if &done.run_id != run => Some(done.run_id.clone()),
+        _ => None,
+    }) else {
+        // No earlier run on this page: none at all only when the page is the whole log.
+        return has_more;
+    };
+    let mut started = false;
+    for line in lines {
+        match &line.event {
+            LogEvent::RunStarted(s) if s.run_id == prior => started = true,
+            LogEvent::ItemCompleted(done)
+                if done.run_id == prior
+                    && done.item.parent_item_id.is_none()
+                    && guards::work_step(&done.item.body).is_some() =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    !started
+}
+
+/// Hook (a bot run's start, after any brief): a fast-tier message ([fast_tier]) carries the
+/// quick-reply hint in its engine text. Only a run that carries one person's message and no
+/// brief is looked at (a brief's standing rules already say the same, and its frozen text stays
+/// as built). The model and its options are never touched (S5c-C1a).
+pub(crate) fn frame_turn(
+    host: &Host,
+    card: &ThreadCard,
+    run: &RunId,
+    batch: &[QueuedInput],
+    inputs: &mut [EngineInput],
+    briefed: bool,
+) -> fast_tier::TurnTier {
+    let standard = fast_tier::TurnTier::Standard;
+    if card.kind != ThreadKind::Bot || briefed {
+        return standard;
+    }
+    let [q] = batch else {
+        return standard;
+    };
+    let Some(input) = inputs.iter_mut().find(|i| i.input_id == q.input_id) else {
+        return standard;
+    };
+    let ratio = card.context_usage.as_ref().and_then(|u| {
+        u.max_tokens
+            .filter(|max| *max > 0)
+            .map(|max| u.used_tokens as f64 / max as f64)
+    });
+    let person = from_person(q);
+    let mut signals = fast_tier::FastTierInput {
+        text: &q.text,
+        attachments: q.attachments.len() + q.context_records.len(),
+        from_person: person,
+        prior_turn_used_tools: false,
+        context_usage_ratio: ratio,
+    };
+    let mut tier = fast_tier::classify_fast_tier(&signals);
+    // The log is read only for a message that is fast tier on every other signal.
+    if tier == fast_tier::TurnTier::FastTier && prior_turn_used_tools(host, &card.id, run) {
+        signals.prior_turn_used_tools = true;
+        tier = fast_tier::classify_fast_tier(&signals);
+    }
+    if tier == fast_tier::TurnTier::FastTier {
+        // Host context before the person's words: the authored span moves with them.
+        input.prepend_context(&format!("{}\n\n", fast_tier::FAST_TIER_HINT));
+    }
+    tier
 }
 
 /// Hook: the engine accepted the briefed turn; later starts resume this session.
@@ -455,6 +553,97 @@ pub(crate) fn run_finished(
             outcome,
             if silent { "" } else { last_answer },
         );
+    }
+}
+
+#[cfg(test)]
+mod prior_run_tests {
+    use super::prior_run_used_tools;
+    use goat2_contracts::{ItemCompleted, LogEvent, LogLine, RunId, ThreadId, TurnItemBody};
+
+    fn line(seq: u64, event: serde_json::Value) -> LogLine {
+        LogLine::new(
+            seq,
+            "2026-12-05T00:00:00Z",
+            serde_json::from_value(event).expect("event"),
+        )
+    }
+    fn started(seq: u64, run: &str) -> LogLine {
+        line(
+            seq,
+            serde_json::json!({"type": "run.started", "runId": run, "inputIds": [], "generation": 1, "engineRef": null}),
+        )
+    }
+    fn finished(seq: u64, run: &str) -> LogLine {
+        line(
+            seq,
+            serde_json::json!({"type": "run.finished", "runId": run, "outcome": "completed"}),
+        )
+    }
+    fn item(seq: u64, run: &str, body: Option<TurnItemBody>) -> LogLine {
+        let mut item = crate::engine::fake::assistant_item(
+            &ThreadId::new("thr"),
+            &format!("it-{seq}").into(),
+            "turn",
+            "Hi.",
+        );
+        if let Some(body) = body {
+            item.body = body;
+        }
+        LogLine::new(
+            seq,
+            "2026-12-05T00:00:00Z",
+            LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id: run.into(),
+                item,
+                engine_locator: None,
+                blob: None,
+            })),
+        )
+    }
+    fn command() -> Option<TurnItemBody> {
+        Some(TurnItemBody::CommandExecution {
+            input: "cargo test".into(),
+            command_actions: None,
+            output: None,
+            output_omitted: None,
+            output_indicates_failure: None,
+            exit_code: Some(0),
+        })
+    }
+
+    #[test]
+    fn the_previous_run_on_the_page_decides() {
+        let now = RunId::new("run_now");
+        let talk = [
+            started(1, "r1"),
+            item(2, "r1", None),
+            finished(3, "r1"),
+            started(4, "run_now"),
+        ];
+        assert!(!prior_run_used_tools(&talk, false, &now));
+        let work = [
+            started(1, "r1"),
+            item(2, "r1", command()),
+            item(3, "r1", None),
+            finished(4, "r1"),
+        ];
+        assert!(prior_run_used_tools(&work, false, &now));
+        // The very first run of a thread (whole log on the page) used nothing before it.
+        assert!(!prior_run_used_tools(&[started(1, "run_now")], false, &now));
+    }
+
+    /// Review R1 P2: a previous run older than the page (more than 400 lines since its end) is
+    /// unknown, so it counts as tools used and the next quick message gets no fast-tier hint.
+    #[test]
+    fn a_previous_run_beyond_the_page_counts_as_tools_used() {
+        let now = RunId::new("run_now");
+        let tail: Vec<LogLine> = (500..900).map(|seq| item(seq, "other", None)).collect();
+        assert!(prior_run_used_tools(&tail, true, &now));
+        // Its end is on the page but its start (and maybe its tool calls) is not.
+        let mut cut = vec![item(500, "r1", None), finished(501, "r1")];
+        cut.push(started(502, "run_now"));
+        assert!(prior_run_used_tools(&cut, true, &now));
     }
 }
 

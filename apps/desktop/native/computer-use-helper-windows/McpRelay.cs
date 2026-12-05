@@ -300,53 +300,56 @@ public sealed class ProcessTreeJob : IDisposable
 public sealed class ParentLifetimeMonitor : IDisposable
 {
     private readonly CancellationTokenSource _cts = new();
-    private Task? _watchTask;
+    private readonly object _gate = new();
+    private bool _disposed;
+    private readonly Func<int, CancellationToken, Task> _waitForParent;
+
+    public ParentLifetimeMonitor(Func<int, CancellationToken, Task>? waitForParent = null)
+    {
+        _waitForParent = waitForParent ?? WaitForParentAsync;
+    }
+
+    private static async Task WaitForParentAsync(int parentPid, CancellationToken token)
+    {
+        using var parent = Process.GetProcessById(parentPid);
+        await parent.WaitForExitAsync(token).ConfigureAwait(false);
+    }
 
     public void Start(int parentPid, Action onParentExited)
     {
-        if (parentPid <= 0)
+        if (parentPid <= 0) return;
+        lock (_gate)
         {
-            return;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            CancellationToken token = _cts.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _waitForParent(parentPid, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                lock (_gate)
+                {
+                    if (!_disposed && !token.IsCancellationRequested) onParentExited();
+                }
+            });
         }
-
-        _watchTask = Task.Run(async () =>
-        {
-            try
-            {
-                using var parent = Process.GetProcessById(parentPid);
-                await parent.WaitForExitAsync(_cts.Token).ConfigureAwait(false);
-                if (!_cts.IsCancellationRequested)
-                {
-                    onParentExited();
-                }
-            }
-            catch (ArgumentException)
-            {
-                // Parent process has already exited.
-                if (!_cts.IsCancellationRequested)
-                {
-                    onParentExited();
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // Normal shutdown.
-            }
-            catch (InvalidOperationException)
-            {
-                if (!_cts.IsCancellationRequested)
-                {
-                    onParentExited();
-                }
-            }
-        });
     }
 
     public void Dispose()
     {
-        _cts.Cancel();
-        _cts.Dispose();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _cts.Cancel();
+            _cts.Dispose();
+        }
     }
+
 }
 
 /// <summary>
@@ -404,6 +407,34 @@ public sealed class McpRelay
             await destination.WriteAsync(Newline, cancellationToken).ConfigureAwait(false);
             await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    // These lifecycle operations are shared with tests so failures need no real driver process.
+    public static async Task EnsureJobAssignmentAsync(Func<bool> assign, Func<Task> cleanup)
+    {
+        if (assign()) return;
+        await cleanup().ConfigureAwait(false);
+        throw new InvalidOperationException("Failed to assign cua-driver.exe to the process job.");
+    }
+
+    public static async Task DrainPumpsAsync(Task toDriver, Task fromDriver, Action killDriver,
+        CancellationToken cancellationToken)
+    {
+        _ = toDriver.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        _ = fromDriver.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        Task cancelled = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        Task first = await Task.WhenAny(toDriver, fromDriver, cancelled).ConfigureAwait(false);
+        if (first == cancelled) throw new OperationCanceledException(cancellationToken);
+        Task other = first == toDriver ? fromDriver : toDriver;
+        await Task.WhenAny(other, Task.Delay(TimeSpan.FromSeconds(1)), cancelled).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+        // Bounded 1s drain grace prevents asymmetric EOF hangs (e.g. driver stdout EOF while
+        // host stdin stays open, or wedged driver after host stdin closes); when both pumps
+        // finish cleanly within the grace, let the driver exit naturally without killing it.
+        bool otherCompleted = other.IsCompleted;
+        if (!otherCompleted) killDriver();
+        await first.ConfigureAwait(false);
+        if (otherCompleted) await other.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -497,7 +528,14 @@ public sealed class McpRelay
         using var driver = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start cua-driver.exe.");
 
-        job.Assign(driver);
+        await EnsureJobAssignmentAsync(
+            () => job.Assign(driver),
+            async () =>
+            {
+                try { driver.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                await driver.WaitForExitAsync().ConfigureAwait(false);
+            }).ConfigureAwait(false);
 
         void KillDriverTree()
         {
@@ -561,7 +599,7 @@ public sealed class McpRelay
 
         try
         {
-            await Task.WhenAll(toDriver, fromDriver).ConfigureAwait(false);
+            await DrainPumpsAsync(toDriver, fromDriver, KillDriverTree, relayCts.Token).ConfigureAwait(false);
         }
         catch (McpFrameException)
         {
@@ -580,6 +618,19 @@ public sealed class McpRelay
         }
         finally
         {
+            if (!driver.HasExited)
+            {
+                using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    await driver.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Driver did not exit naturally within the grace window; terminate tree below.
+                }
+            }
+
             if (!driver.HasExited)
             {
                 KillDriverTree();

@@ -48,12 +48,24 @@ const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("
 /** What a host with remoteThreadCommands forwards to a remote thread (REMOTE_THREAD_OPS); the rest stays disabled. */
 const FORWARDED_ACTIONS = new Set<string>(["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle", "rename", "regenerate-title"]);
 const isForwardedAction = (id: string) => FORWARDED_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
+/** Created on the thread's machine by a host with remoteSideChatFork (fork_thread with machine). */
+const FORK_ACTIONS = new Set<string>(["fork", "fork:current", "fork:worktree"]);
 
-function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: { readonly name: string }, forwarded: boolean): ContextMenuItem<ThreadActionMenuId>[] {
+/** What this host forwards to a remote thread's machine (host status flags). */
+export interface RemoteThreadForwarding {
+  readonly remoteThreadCommands?: boolean;
+  readonly remoteSideChatFork?: boolean;
+}
+
+function remoteActionRuns(id: string, forwarding: RemoteThreadForwarding): boolean {
+  return (forwarding.remoteThreadCommands === true && isForwardedAction(id)) || (forwarding.remoteSideChatFork === true && FORK_ACTIONS.has(id));
+}
+
+function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: { readonly name: string }, forwarding: RemoteThreadForwarding): ContextMenuItem<ThreadActionMenuId>[] {
   return items.map((item) => ({
     ...item,
-    ...(isRemoteAction(item.id) && !(forwarded && isForwardedAction(item.id)) ? { disabled: true, detail: remoteActionDetail(item.label, machine) } : {}),
-    ...(item.children ? { children: disableRemoteActions(item.children, machine, forwarded) } : {}),
+    ...(isRemoteAction(item.id) && !remoteActionRuns(item.id, forwarding) ? { disabled: true, detail: remoteActionDetail(item.label, machine) } : {}),
+    ...(item.children ? { children: disableRemoteActions(item.children, machine, forwarding) } : {}),
   }));
 }
 
@@ -167,6 +179,8 @@ export function threadMenuItems(
     readonly fork?: ThreadForkMenuState | null;
     /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
     readonly remoteThreadCommands?: boolean;
+    /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
+    readonly remoteSideChatFork?: boolean;
   } = {},
 ): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
   const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -196,7 +210,7 @@ export function threadMenuItems(
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
     snoozePresets,
   });
-  return { items: card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options.remoteThreadCommands === true) : laterDisabled(items), snoozePresets };
+  return { items: card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items), snoozePresets };
 }
 
 /** goat-thread link markdown for "Copy > Thread" (GOAT's thread link form). */
@@ -241,9 +255,11 @@ export function runThreadMenuPick(
     readonly timestampFormat?: TimestampFormat;
     /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
     readonly remoteThreadCommands?: boolean;
+    /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
+    readonly remoteSideChatFork?: boolean;
   } = {},
 ): void {
-  if (card.machine && isRemoteAction(picked) && !(options.remoteThreadCommands === true && isForwardedAction(picked))) return;
+  if (card.machine && isRemoteAction(picked) && !remoteActionRuns(picked, options)) return;
   if (picked.startsWith("snooze:")) {
     if (picked === "snooze:custom") return actions.customSnooze();
     const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -413,7 +429,7 @@ export function openSidebarThreadMenu(input: {
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopeKeys: ReadonlyArray<string>;
   readonly setScopeKeys: (keys: ReadonlyArray<string>) => void;
-  readonly hostClient: Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands">> | null;
+  readonly hostClient: Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">> | null;
   readonly forkingRef: { current: boolean };
   readonly onOpenThread: (threadId: string) => void;
   readonly pinOrderKey: () => string | null;
@@ -446,6 +462,7 @@ export function openSidebarThreadMenu(input: {
       ? { label: threadProjectGroup.displayName, isActive: scopeKeys.includes(threadProjectGroup.projectKey) }
       : null;
   const remoteThreadCommands = hostClient?.remoteThreadCommands?.() === true;
+  const remoteSideChatFork = hostClient?.remoteSideChatFork?.() === true;
   const fork = threadForkMenuState(card, {
     connected: hostClient !== null && hostClient.getSnapshot().connection === "open",
     forking: forkingRef.current,
@@ -455,6 +472,7 @@ export function openSidebarThreadMenu(input: {
     projectFilter,
     fork,
     remoteThreadCommands,
+    remoteSideChatFork,
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -493,6 +511,6 @@ export function openSidebarThreadMenu(input: {
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,
-    }, { remoteThreadCommands });
+    }, { remoteThreadCommands, remoteSideChatFork });
   });
 }

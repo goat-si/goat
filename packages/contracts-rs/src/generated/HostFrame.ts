@@ -3,6 +3,7 @@ import type { AgentCursorSnapshot } from "./AgentCursorSnapshot.ts";
 import type { AttentionGap } from "./AttentionGap.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BrowserTabOwner } from "./BrowserTabOwner.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
@@ -115,6 +116,17 @@ remoteThreadCommands?: boolean,
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */
 remoteDeleteArchive?: boolean,
+/**
+ * This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and
+ * `fork_thread` with `machine` to the machine that owns the thread, which creates the side
+ * chat or fork there. A host before this field refuses both. Omitted when false.
+ */
+remoteSideChatFork?: boolean,
+/**
+ * This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
+ * that machine (a host before this field refuses the `machine` field). Omitted when false.
+ */
+remoteMoreThreadCommands?: boolean,
 /**
  * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
  * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
@@ -395,7 +407,15 @@ card?: ThreadCard,
  * before a checkpoint or `thread.created`, carrying active run state and open requests
  * opened before the compact tail window. Absent-only.
  */
-fold?: Fold, } | { "type": "agent_cursor",
+fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+/**
+ * True on a closing transition; the tab is absent from later replays.
+ */
+closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId,
+/**
+ * Identifies this host's owner sequence lifetime; missing on older hosts.
+ */
+ownerEpoch?: string, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */

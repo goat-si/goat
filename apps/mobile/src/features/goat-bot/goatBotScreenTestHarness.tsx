@@ -4,6 +4,7 @@ import type { GoatBotActivity, GoatBotRow } from "@goat/client-runtime/goatBot";
 import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import type { ComposerEditorProps } from "../../native/GoatComposerEditor";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
 import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
@@ -325,6 +326,25 @@ vi.mock("../threads/ComposerSurface", () => ({
     <div data-testid="goat-bot-composer-surface" data-style={JSON.stringify(props.style)}>
       {props.children}
     </div>
+  ),
+}));
+// The coding composer's native editor (the bot's message box), as an input the tests can type into.
+// Its Return setting reads the app's preferences: none saved here.
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("../../native/GoatComposerEditor", () => ({
+  ComposerEditor: (props: ComposerEditorProps) => (
+    <input
+      aria-label={
+        props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
+      }
+      data-style={JSON.stringify(props.textStyle)}
+      value={props.value}
+      readOnly={props.readOnly === true || props.editable === false}
+      onChange={(event) => props.onChangeText(event.currentTarget.value)}
+    />
   ),
 }));
 vi.mock("react-native", () => ({

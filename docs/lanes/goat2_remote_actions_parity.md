@@ -55,12 +55,19 @@ all of these work on a remote thread.
 | 24 | Version control panel for a remote new-thread draft | `goat2/forge/V1GitActionsControl.tsx:117-119` `RemoteSurfaceNotice "Version control"` | Git panels forward for a thread, not for a draft without a thread | Works | S8 |
 | 25 | Model / mode change, queue edits | `ThreadMode.tsx:1020,1496` and the model chip lock: only on a host without `remoteThreadCommands` | Fwd | Works | none |
 | 26 | Bot composer side chat | `App.tsx:1096` `sideChatAvailable: false` is the bot home composer (bots have no side chat on any machine) | n/a | Same | not a remote block |
+| 27 | Resend hold on a remote thread ("The engine could not start. Retry or drop?" / "Not sure a message reached the agent") | Coordinator report 2026-12-05 (Desk B on macmini, no Retry/Drop on this Mac). At goat2 `70683cd5635` + this branch the hold reaches the remote view and the dock offers Resend/Drop, answered on the owner: two-host test `remote_thread_view.rs a_remote_thread_s_resend_hold_reaches_the_view_and_is_answered_on_its_machine`, screen test `apps/web/src/threads/remoteResendHold.component.test.tsx` (both green on the current code, kept as regression tests; the stranded case most likely ran an older build on one side) | Fwd: `resolve_request` (Control kind, `ui_thread_control/1`) | The person answers (v1 has no agent answer for it) | S2 (tests) |
+| 28 | An agent answering a resend hold (launcher or owner, `thread.resend {threadId, host, action}`) | `crates/goat2-host-core/src/bot/decisions.rs:160-186` keeps resend holds out of agent decisions ("agents never answer them", owner O-2, docs/PROVENANCE.md:2201); `decision.answer` says decision_not_found | No MCP path | none | owner decision (O-2) before building |
 
 Phones: the phone policy (`crates/goat2-host-ws/src/ws/phone.rs:852-859`) already lets `orchestration:operate` phones send
 `StartThread` and `ForkThread` (and rename/pin/settle of remote threads through their host). S2 forwards fork and
 side-chat start of a remote thread under the same scope, so a phone that can already rename or send to a remote thread
 can also fork it or open a side chat on it. No new scope; the peer side still requires `ControlThreads` (workers and
 full peers; phones and voters never).
+
+## Status
+
+- S1 LANDED `0523c218086` (with this inventory).
+- S2 (side chat + fork on the owning machine, plus resend-hold regression tests): READY to Desk A, terra xhigh R2 APPROVE.
 
 ## Slices
 
