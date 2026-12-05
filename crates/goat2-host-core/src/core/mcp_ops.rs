@@ -11845,6 +11845,7 @@ mod paging_tests {
             machine: None,
             fenced: None,
             provider_wait: None,
+            repository_key: None,
             handoff_pending: None,
             bot_work_kind: None,
         }

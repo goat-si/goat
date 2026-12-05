@@ -28,6 +28,7 @@ pub mod production;
 pub mod provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
+pub mod repository_keys;
 mod restart_recovery_helpers;
 pub mod sched;
 pub(crate) mod secret_ledger;
@@ -654,6 +655,8 @@ pub struct Inner {
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
     /// number of marks gets them all when it resumes; it holds at most one entry per thread.
     read_refreshes: Mutex<HashMap<ThreadId, u64>>,
+    /// The repository key of each card folder, served on every card ([repository_keys]).
+    pub(crate) repository_keys: repository_keys::RepositoryKeys,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
     pub storage_cleanup: crate::worktree::storage::StorageCleanup,
     /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
@@ -893,6 +896,12 @@ impl Inner {
         let rt = runtime.get(&card.id);
         card.fenced = rt.and_then(|rt| rt.fenced.clone());
         card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
+        drop(runtime);
+        // The repository key of the card's folder ([repository_keys]), never stored. A card relayed from
+        // another machine keeps the key its owner served: its folder is on that machine.
+        if card.machine.is_none() {
+            card.repository_key = self.repository_keys.key_for(&card);
+        }
         card
     }
 
@@ -1352,6 +1361,7 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 read_refreshes: Mutex::new(HashMap::new()),
+                repository_keys: repository_keys::RepositoryKeys::default(),
                 tokens: Mutex::new(HashMap::new()),
                 client_tokens,
                 screen: Arc::new(
@@ -1851,6 +1861,7 @@ impl Host {
         }
         self.spawn_auto_pull_sweep();
         self.spawn_repository_identity_sync();
+        self.spawn_repository_keys();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
         self.start_memory_v2_subsystems();
@@ -3971,6 +3982,13 @@ impl Host {
                 projects.subscribe(),
             ),
         );
+        self.track(&task);
+    }
+
+    /// Keeps the repository key of every card folder known, for cards served to other machines
+    /// ([repository_keys]).
+    fn spawn_repository_keys(&self) {
+        let task = tokio::spawn(repository_keys::sync(Arc::downgrade(&self.inner)));
         self.track(&task);
     }
 
