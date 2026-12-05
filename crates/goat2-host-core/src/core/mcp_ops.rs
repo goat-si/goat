@@ -11958,6 +11958,7 @@ mod paging_tests {
             last_activity_at: None,
             latest_run_completed_at: None,
             latest_run_outcome: None,
+            latest_run_reason: None,
             last_snooze_wake_at: None,
             updated_at: updated_at.into(),
             epoch: Epoch::new("ep-1"),

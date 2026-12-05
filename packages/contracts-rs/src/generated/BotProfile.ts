@@ -2,6 +2,7 @@
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotRole } from "./BotRole.ts";
+import type { BotTools } from "./BotTools.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
@@ -30,4 +31,12 @@ archivedAt?: string,
  * When true, this bot is bidirectionally isolated from shared account memory
  * (`USER.md`, global `MEMORY.md`, shared topic pages, and shared episodic extraction).
  */
-excludeSharedMemory?: boolean, };
+excludeSharedMemory?: boolean,
+/**
+ * v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.
+ * Absent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1
+ * (`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its
+ * running work ends with `run.finished` `stoppedBy: "tools_changed"` and later starts are
+ * refused until its tools are all again.
+ */
+tools?: BotTools, };

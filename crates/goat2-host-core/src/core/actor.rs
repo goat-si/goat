@@ -5091,6 +5091,12 @@ impl Actor {
             self.fail_before_send(permit, &reason).await;
             return;
         }
+        // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all does
+        // not run, on its own thread or a worker's (crate::bot::tools).
+        if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
         // removal): a cleanup removing it holds it exclusively, and then the start waits, with
         // its inputs queued, and tries again shortly.
@@ -12188,6 +12194,7 @@ mod switch_blocker_tests {
 
         // Defer a switch to cursor while codex is running.
         host.command(ClientFrame::UpdateBot {
+            tools: None,
             req_id: "r".into(),
             client_request_id: "drop-ub-1".into(),
             bot_id: main.bot_id.clone(),

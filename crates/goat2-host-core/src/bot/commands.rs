@@ -148,6 +148,8 @@ pub(crate) struct BotChange {
     pub face: Option<BotFace>,
     pub default_model_selection: Option<ModelSelection>,
     pub instructions: Option<String>,
+    /// `update_bot.tools` ([super::tools]); None = unchanged.
+    pub tools: Option<goat2_contracts::BotTools>,
 }
 /// Validate and apply a bot's model/provider selection on its session thread:
 /// - Validates the target provider exists & is enabled (when changing provider) and that the
@@ -284,6 +286,7 @@ pub async fn set_bot_exclude_shared_memory(
             face: None,
             default_model_selection: None,
             instructions: None,
+            tools: None,
         },
         Some(exclude_shared_memory),
     )
@@ -318,6 +321,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
     if change.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(command_error(Reason::InvalidRequest, "a bot needs a name"));
     }
+    if let Some(tools) = &change.tools {
+        super::tools::check(tools).map_err(|e| command_error(Reason::InvalidRequest, e))?;
+    }
     let bot = host
         .bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -336,6 +342,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         None => None,
     };
+    let mut tools_narrowed = false;
     let updated = registry::update_bot(host, bot_id, |b| {
         if let Some(name) = change.name {
             b.name = name;
@@ -355,9 +362,19 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(exclude) = exclude_shared_memory {
             b.exclude_shared_memory = exclude;
         }
+        if let Some(tools) = change.tools {
+            // v1 ChannelBotProfiles.ts:326: narrowed against the stored profile, under the write.
+            tools_narrowed = goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
+            b.tools = Some(tools);
+        }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
     .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
+    // saved; its session is replaced on its next start (brief::SessionRecord::tools).
+    if tools_narrowed {
+        super::tools::stop_running(host, &updated).await;
+    }
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
@@ -1043,6 +1060,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    tools: None,
                     req_id: "r-upd-arch".into(),
                     client_request_id: "c-upd-arch".into(),
                     bot_id: bot_id.clone(),
@@ -1294,6 +1312,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    tools: None,
                     req_id: "r-upd-restored".into(),
                     client_request_id: "c-upd-restored".into(),
                     bot_id: bot_id.clone(),
@@ -1798,6 +1817,7 @@ mod tests {
 
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                tools: None,
                 req_id: "ub-iso".into(),
                 client_request_id: "ub-iso".into(),
                 bot_id: member.bot_id.clone(),
