@@ -101,7 +101,7 @@ impl Machine {
             &format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\n\
                  if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{}' 2>/dev/null || exit 1; exit 0; fi\n\
-                 if [ \"$1 $2\" = \"update --plan\" ]; then cat '{}' 2>/dev/null || echo '{{\"canApply\":true,\"updateInFlight\":false}}'; exit 0; fi\n\
+                 if [ \"$1 $2\" = \"update --plan\" ]; then cat '{}' 2>/dev/null || echo '{{\"canApply\":true,\"updateInFlight\":false,\"planToken\":\"tok_0123456789abcdef\"}}'; exit 0; fi\n\
                  echo \"{label} $*\" >> '{}'\n[ \"$1\" = update ] || exit 1\n{update}\n",
                 state.display(),
                 path.with_extension("role").display(),
@@ -459,75 +459,75 @@ async fn ocx_outcome(on_update: OnUpdate) -> String {
 
 const UNVERIFIED: &str = r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":false,"healthy":false,"rolledBack":false,"error":"outcome-unverified"}"#;
 
-/// Review P1: after exit 12 the install is held, persisted in the data dir: no later check offers
-/// it and no apply runs it (the automatic updater retries Failed rows) until OpenCodex reports it
-/// settled. GOAT 1 holds uncertain update windows the same way (OpenCodexManagedUpdate.ts:115-151).
+/// Review R2 P1 (pinned slice): OpenCodex's own install-local state decides whether an update may
+/// start (its plan's updateInFlight reads its on-disk update mutex, lease and marker,
+/// sync-update-mutex.mjs:228-234). An update OpenCodex reports in flight, for example one that
+/// ended unverified (exit 12) or that another controller started, is never started again.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_unverified_opencodex_update_holds_the_install_until_it_settles() {
+async fn an_opencodex_update_in_flight_is_not_started_again() {
     let m = Machine::new();
     let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Outcome(12, UNVERIFIED, ""));
     m.role(&entry_path, Some("{}"));
     m.record(&[&bin]);
     let live = backend(&m).await;
     let rows1 = rows(&live).await;
-    live.apply_runtime_update(&local(), entry(&rows1, OPENCODEX_RUNTIME))
-        .await
-        .unwrap_err();
-    // Still in flight: a fresh backend (a restarted host) on the same data dir keeps the hold.
+    let ocx = entry(&rows1, OPENCODEX_RUNTIME);
+    let first = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(first.contains("could not verify"), "{first}");
     m.plan(
         &entry_path,
-        r#"{"canApply":false,"updateInFlight":true,"reason":"update-in-flight"}"#,
+        r#"{"canApply":false,"updateInFlight":true,"reason":"update-in-flight","planToken":"tok_0123456789abcdef"}"#,
     );
-    let restarted = backend(&m).await;
-    let held = rows(&restarted).await;
-    let ocx = entry(&held, OPENCODEX_RUNTIME);
-    assert!(!ocx.selectable, "{ocx:?}");
-    assert!(
-        ocx.reason
-            .as_deref()
-            .unwrap_or("")
-            .contains("outcome-unverified"),
-        "{ocx:?}"
-    );
-    let err = restarted
-        .apply_runtime_update(&local(), entry(&rows1, OPENCODEX_RUNTIME))
+    let rows2 = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows2, OPENCODEX_RUNTIME))
         .await
         .unwrap_err();
-    assert!(err.contains("outcome-unverified"), "{err}");
-    assert_eq!(
-        m.changes().lines().count(),
-        1,
-        "a second update ran: {}",
-        m.changes()
-    );
-    // OpenCodex settled and can apply again: the hold clears and the row is offered.
-    m.plan(&entry_path, r#"{"canApply":true,"updateInFlight":false}"#);
-    let settled = rows(&restarted).await;
-    assert!(entry(&settled, OPENCODEX_RUNTIME).selectable);
+    assert!(err.contains("in flight"), "{err}");
+    assert_eq!(m.changes().lines().count(), 1, "a second update ran: {}", m.changes());
 }
 
-/// The hold also clears when the install reached the target version after all.
+/// The update is bound to the plan OpenCodex just made (`--expect-plan`), so it refuses itself
+/// if the install or its runtime changed in between.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_unverified_update_that_finished_clears_its_hold() {
+async fn the_opencodex_update_is_bound_to_its_plan() {
     let m = Machine::new();
-    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Outcome(12, UNVERIFIED, ""));
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
     m.role(&entry_path, Some("{}"));
     m.record(&[&bin]);
     let live = backend(&m).await;
-    let rows1 = rows(&live).await;
-    live.apply_runtime_update(&local(), entry(&rows1, OPENCODEX_RUNTIME))
+    let rows = rows(&live).await;
+    live.apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
         .await
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
+    );
+}
+
+/// A plan OpenCodex refuses starts nothing and says why.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_opencodex_plan_starts_nothing() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{}"));
     m.plan(
         &entry_path,
-        r#"{"canApply":false,"updateInFlight":true,"reason":"update-in-flight"}"#,
+        r#"{"canApply":false,"updateInFlight":false,"reason":"runtime-ownership-refused","planToken":"tok_0123456789abcdef"}"#,
     );
-    std::fs::write(entry_path.with_extension("version"), "2.100.14\n").unwrap();
-    let done = rows(&live).await;
-    let ocx = entry(&done, OPENCODEX_RUNTIME);
-    assert_eq!(ocx.reason.as_deref(), Some("up_to_date"), "{ocx:?}");
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap_err();
+    assert!(err.contains("runtime-ownership-refused"), "{err}");
+    assert_eq!(m.changes(), "");
 }
 
 /// Exit 11: the update failed and OpenCodex verified the previous version is active again.
