@@ -306,6 +306,97 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The home whose `.ssh` the system ssh reads: every ssh path GOAT uses (its pins and confs, `~/.ssh/config`, the
+/// check before each ssh) must name the same folder. Unix: `HOME`, as OpenSSH. Windows: the profile folder of this
+/// process's account, found the way OpenSSH for Windows finds `~` (contrib/win32/win32compat/pwd.c `get_passwd`,
+/// PowerShell/openssh-portable @ 588d479731d6: the token user's SID, then
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>\ProfileImagePath` with environment
+/// strings expanded); `HOME` and `USERPROFILE` are never read there. OpenSSH falls back to the Windows folder when
+/// that value is missing; GOAT refuses instead (an error, and no ssh is started). Other uses of the home (data dir,
+/// update prefix, leases) keep [home_dir].
+pub fn ssh_home_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        windows_profile_dir().map_err(|e| {
+            format!(
+                "GOAT could not find your Windows profile folder, where Windows OpenSSH keeps ~/.ssh ({e}); GOAT does \
+                 not start ssh without it."
+            )
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().ok_or_else(|| "no HOME, so GOAT cannot find ~/.ssh.".to_owned())
+    }
+}
+
+/// `ProfileImagePath` of this process's account (see [ssh_home_dir]): an existing absolute folder.
+#[cfg(windows)]
+fn windows_profile_dir() -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    };
+    let sid = goat2_host_kit::owner_acl::current_user_sid()
+        .map_err(|e| format!("this account's SID: {e}"))?;
+    let key: Vec<u16> =
+        format!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\{sid}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+    let value: Vec<u16> = "ProfileImagePath".encode_utf16().chain(Some(0)).collect();
+    // Without RRF_NOEXPAND a REG_EXPAND_SZ value is expanded and returned as REG_SZ.
+    let flags = RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY;
+    let mut len: u32 = 0;
+    // SAFETY: both strings are NUL-terminated; a null buffer asks for the size in bytes.
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut len,
+        )
+    };
+    if err != 0 {
+        return Err(format!(
+            "ProfileImagePath: {}",
+            std::io::Error::from_raw_os_error(err as i32)
+        ));
+    }
+    let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: buf holds `bytes` bytes; the strings are NUL-terminated.
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if err != 0 {
+        return Err(format!(
+            "ProfileImagePath: {}",
+            std::io::Error::from_raw_os_error(err as i32)
+        ));
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..end]));
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(format!(
+            "ProfileImagePath {} is not a folder",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

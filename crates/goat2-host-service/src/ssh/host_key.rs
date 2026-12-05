@@ -115,6 +115,8 @@ pub trait SshRunner: Send + Sync + 'static {
 pub struct ProcessSshRunner {
     /// Where the ssh program is found.
     pub client: OpenSshClient,
+    /// The home whose GOAT files are secured before each start ([crate::ssh::pin::secure_all]); None: the person's.
+    pub home: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -124,6 +126,7 @@ impl SshRunner for ProcessSshRunner {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
+        crate::ssh::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
@@ -436,7 +439,62 @@ pub async fn check_sign_in(runner: &dyn SshRunner, extra: &[String], alias: &str
 
 /// Writes a file only its owner can read, replacing it atomically: the text goes to a fresh, randomly named file
 /// created exclusively with mode 0600 (never through an existing file or link), then renamed over the path.
+///
+/// On Windows the fresh file is created with an owner-only protected DACL (goat2_host_kit::owner_acl: owner = this
+/// user, one ACE allowing this user full control), the rename keeps it, and the result is read back as owner-only.
+/// A file that inherited write access for other accounts from its folder is refused by OpenSSH for Windows ("Bad
+/// permissions") when it is an Include'd config, and would let another account change a pinned key.
 pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = write_fresh(path, text)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("could not write {}: {e}", path.display())
+    })?;
+    #[cfg(windows)]
+    if !goat2_host_kit::owner_acl::is_owner_only(path)
+        .map_err(|e| format!("could not check {}: {e}", path.display()))?
+    {
+        return Err(format!(
+            "{} is not private to this Windows account after writing it",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Replaces a file that belongs to the person (`~/.ssh/config`) atomically. A new file is written like
+/// [write_private]; an existing one keeps its own permissions on Windows (ReplaceFileW keeps the replaced file's
+/// DACL), so GOAT never changes who may use a file it did not create.
+pub fn write_user_file(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    if std::fs::symlink_metadata(path).is_ok() {
+        use std::os::windows::ffi::OsStrExt as _;
+        let tmp = write_fresh(path, text)?;
+        let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+        let (target, replacement) = (wide(path), wide(&tmp));
+        // SAFETY: both paths are NUL-terminated; no backup file, no flags, no reserved pointers.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
+                target.as_ptr(),
+                replacement.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if ok == 0 {
+            let e = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("could not write {}: {e}", path.display()));
+        }
+        return Ok(());
+    }
+    write_private(path, text)
+}
+
+/// Writes `text` to a fresh, randomly named file beside `path` that only its owner can use, and returns its path.
+fn write_fresh(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
     use std::io::Write as _;
     let mut random = [0u8; 8];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random)
@@ -447,7 +505,14 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.goat2-{suffix}"));
+    #[cfg(windows)]
+    let pinned =
+        goat2_host_kit::owner_acl::Pinned::create(&tmp, goat2_host_kit::owner_acl::Kind::File)
+            .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    options.write(true);
+    #[cfg(not(windows))]
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
@@ -458,14 +523,13 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
         file.write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
     });
+    #[cfg(windows)]
+    drop(pinned);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("could not write {}: {e}", path.display()));
     }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("could not write {}: {e}", path.display())
-    })
+    Ok(tmp)
 }
 
 /// Longest jump route GOAT follows (v1 probeOptions.ts:37).
@@ -504,6 +568,14 @@ fn quote_proxy_arg(value: &str) -> String {
 /// StrictHostKeyChecking=yes and no shared connection, so no hop can accept an unknown key on its own (OpenSSH
 /// starts ProxyJump hops as their own ssh, which does not inherit options from the command line). Ported from
 /// GOAT 1 packages/ssh/src/probeOptions.ts:26-101 @ 916b5ccc1b2. Empty when there is no route.
+///
+/// Every ssh gets only `-o ProxyCommand=...` (`none` for a hop with no route), never `ProxyJump=none`. `-o` options
+/// are read before any config file, and every OpenSSH ignores a ProxyJump read after a ProxyCommand (readconf.c
+/// parse_jump: `active &= o->proxy_command == NULL && o->jump_host == NULL`), so the ProxyCommand alone shuts out a
+/// ProxyJump from ~/.ssh/config or a GOAT alias conf. GOAT 1 put `ProxyJump=none` first. OpenSSH for Windows 9.5p2
+/// file version 9.5.5.1 (a real Windows 11 PC, 2026-12-05) keeps that "none" and drops the later ProxyCommand, so
+/// the route was never used and ssh dialed the final host directly; Ubuntu 10.2p1, Debian 9.2p1-2+deb12u10 and the
+/// windows-latest runner's 9.5p2 kept the ProxyCommand. With only a ProxyCommand every one of them uses the route.
 pub async fn jump_options(
     runner: &dyn SshRunner,
     proxy_jump: Option<&str>,
@@ -565,8 +637,6 @@ pub async fn jump_options(
             "-o".to_owned(),
             "StrictHostKeyChecking=yes".to_owned(),
             "-o".to_owned(),
-            "ProxyJump=none".to_owned(),
-            "-o".to_owned(),
             format!(
                 "ProxyCommand={}",
                 proxy
@@ -595,8 +665,6 @@ pub async fn jump_options(
         proxy = Some(parts.join(" "));
     }
     Ok(vec![
-        "-o".into(),
-        "ProxyJump=none".into(),
         "-o".into(),
         format!("ProxyCommand={}", proxy.unwrap_or_default()),
     ])
