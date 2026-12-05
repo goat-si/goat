@@ -110,7 +110,9 @@ impl PinLock {
 
     fn open(home: &Path) -> Result<std::fs::File, PinError> {
         let dir = hosts_dir(home);
-        make_hosts_dir(home)?;
+        // Only creates what is missing: the lock guards no content, and Forget (which takes it) must keep working
+        // where a write or use is refused.
+        make_hosts_dir(home, false)?;
         let path = dir.join(".lock");
         refuse_symlink(&path)?;
         let mut options = std::fs::OpenOptions::new();
@@ -134,7 +136,9 @@ pub fn hosts_dir(home: &Path) -> PathBuf {
 /// Creates `~/.ssh` and `~/.ssh/goat2-hosts` private to this user. On Unix both get mode 0700 (as GOAT 1 does). On
 /// Windows see [windows_acl]: a folder GOAT creates is owner-only, an existing `~/.ssh` that other accounts may
 /// change is refused, and an existing goat2-hosts is made owner-only once its pins and confs are found trustworthy.
-fn make_hosts_dir(home: &Path) -> Result<(), PinError> {
+/// `checked`: on Windows also refuse an unsafe ~/.ssh and secure an existing goat2-hosts (every write); without it
+/// only missing folders are created (the lock).
+fn make_hosts_dir(home: &Path, checked: bool) -> Result<(), PinError> {
     let ssh = home.join(".ssh");
     let dir = hosts_dir(home);
     refuse_symlink(&ssh)?;
@@ -145,11 +149,25 @@ fn make_hosts_dir(home: &Path) -> Result<(), PinError> {
     #[cfg(windows)]
     {
         std::fs::create_dir_all(home).map_err(|e| create_err(e, home))?;
-        windows_acl::secure_ssh_dir(&ssh, true)?;
-        windows_acl::secure_hosts_dir(&dir, true)?;
+        if checked {
+            windows_acl::secure_ssh_dir(&ssh, true)?;
+            windows_acl::secure_hosts_dir(&dir, true)?;
+        } else {
+            for path in [&ssh, &dir] {
+                match goat2_host_kit::owner_acl::Pinned::create(
+                    path,
+                    goat2_host_kit::owner_acl::Kind::Dir,
+                ) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(create_err(e, path)),
+                }
+            }
+        }
     }
     #[cfg(not(windows))]
     {
+        let _ = checked;
         std::fs::create_dir_all(&dir).map_err(|e| create_err(e, &dir))?;
         #[cfg(unix)]
         {
@@ -512,7 +530,7 @@ pub fn write_pin(
     ] {
         refuse_symlink(path)?;
     }
-    make_hosts_dir(home)?;
+    make_hosts_dir(home, true)?;
     // On Windows an existing pin and conf are made owner-only before they are read: a pin is then kept only when it
     // holds the key the person approves now, and a conf only when it is the text GOAT writes now.
     #[cfg(windows)]

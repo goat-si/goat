@@ -915,8 +915,10 @@ fn windows_a_ssh_folder_other_accounts_may_change_is_refused() {
         write_pin(&home, alias, &resolved(), &key()).map(drop),
         "write",
     );
-    refused(PinLock::acquire(&home).map(drop), "lock");
     assert!(!hosts_dir(&home).exists());
+    // The lock guards no content: Forget, which takes it, keeps working.
+    drop(PinLock::acquire(&home).unwrap());
+    assert_eq!(forget(&home, alias), Ok(false));
     assert_eq!(
         dacl(&ssh),
         ssh_dacl,
