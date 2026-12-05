@@ -27,6 +27,21 @@ const SERVER_HELPERS: [&str; 3] = ["engine-helper", "forge-helper", "browser-hel
 /// ships beside goat2-host (`.exe` on Windows).
 pub const PEN_BINARY: &str = "goat2-pen";
 
+/// Linux `cua-driver` binaries and Wayland helper files shipped beside `goat2-host`.
+pub const LINUX_CUA_ENTRIES: [&str; 5] = [
+    "cua-driver",
+    "cua-cursor-theme",
+    "wayland-helper/install.sh",
+    "wayland-helper/winrects@cua/metadata.json",
+    "wayland-helper/winrects@cua/extension.js",
+];
+/// Windows `cua-driver` binaries shipped beside `goat2-host.exe`.
+pub const WINDOWS_CUA_ENTRIES: [&str; 3] = [
+    "cua-driver.exe",
+    "cua-cursor-theme.exe",
+    "cua-driver-uia.exe",
+];
+
 /// `requiredServerArchiveEntries` (release-types.ts) for Rust's `os` and `arch`
 /// (`std::env::consts`), relative to the archive folder; folders end with `/`.
 pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
@@ -72,16 +87,25 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
         entries.push(format!("{helper}/node_modules/"));
     }
     match target {
-        "windows" => entries.extend(
-            [
-                "hc.exe",
-                "conpty/conpty.dll",
-                "conpty/x64/OpenConsole.exe",
-                "herdr-core/LICENSE",
-                "herdr-core/THIRD-PARTY-NOTICES/",
-            ]
-            .map(str::to_owned),
-        ),
+        "windows" => {
+            entries.extend(
+                [
+                    "hc.exe",
+                    "conpty/conpty.dll",
+                    "conpty/x64/OpenConsole.exe",
+                    "herdr-core/LICENSE",
+                    "herdr-core/THIRD-PARTY-NOTICES/",
+                ]
+                .map(str::to_owned),
+            );
+            entries.extend(WINDOWS_CUA_ENTRIES.map(str::to_owned));
+        }
+        "linux" => {
+            entries.extend(
+                ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
+            );
+            entries.extend(LINUX_CUA_ENTRIES.map(str::to_owned));
+        }
         _ => entries.extend(
             ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
         ),
@@ -346,6 +370,11 @@ mod tests {
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
+            "cua-driver",
+            "cua-cursor-theme",
+            "wayland-helper/install.sh",
+            "wayland-helper/winrects@cua/metadata.json",
+            "wayland-helper/winrects@cua/extension.js",
         ];
         let mut linux_expected = linux_expected;
         linux_expected.extend([
@@ -384,6 +413,9 @@ mod tests {
             "conpty/x64/OpenConsole.exe",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES/",
+            "cua-driver.exe",
+            "cua-cursor-theme.exe",
+            "cua-driver-uia.exe",
         ];
         for arch in ["x86_64", "aarch64"] {
             let mut expected = windows_expected.clone();

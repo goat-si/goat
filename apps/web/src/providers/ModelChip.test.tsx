@@ -77,6 +77,16 @@ describe("ModelChip IME guards (W7-3c)", () => {
   const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
   const initialSelection: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };
 
+  it("prompts for an explicit model and opens the picker when empty", () => {
+    const onChange = vi.fn();
+    render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={null} onChange={onChange} label="Thread" /></ProvidersProvider>);
+    const trigger = document.querySelector<HTMLButtonElement>("button[data-model-chip-trigger]");
+    expect(trigger?.textContent).toContain("Choose a model");
+    expect(onChange).not.toHaveBeenCalled();
+    act(() => trigger!.click());
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("opens the composer effort slider without a native select", () => {
     const onChange = vi.fn();
     render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);

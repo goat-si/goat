@@ -59,6 +59,12 @@ PEN
  chmod +x "$1/goat2-pen"
  printf 'Apache-2.0\n' > "$1/herdr-core/LICENSE"; printf 'notices\n' > "$1/herdr-core/THIRD-PARTY-NOTICES"
  printf 'elf\n' > "$1/libonnxruntime.so"
+ mkdir -p "$1/wayland-helper/winrects@cua"
+ printf '#!/bin/sh\necho cua-driver 0.73.1-goat.1\n' > "$1/cua-driver"; chmod +x "$1/cua-driver"
+ printf '#!/bin/sh\n' > "$1/cua-cursor-theme"; chmod +x "$1/cua-cursor-theme"
+ printf '#!/bin/sh\n' > "$1/wayland-helper/install.sh"; chmod +x "$1/wayland-helper/install.sh"
+ printf '{"uuid":"winrects@cua"}\n' > "$1/wayland-helper/winrects@cua/metadata.json"
+ printf '// extension\n' > "$1/wayland-helper/winrects@cua/extension.js"
 }
 add_server_pieces "$scratch/fixture"
 tar -czf "$scratch/host.tar.gz" -C "$scratch/fixture" .

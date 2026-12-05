@@ -33,7 +33,6 @@ export function GoatBotReplyCards(props: {
   /** Fold very long non-streaming replies in-place with a Show more toggle. */
   readonly collapsible?: boolean;
   readonly streaming?: boolean;
-  readonly hasDocumentCard?: boolean;
 }) {
   const parts = useMemo(() => splitGoatBotReply(props.text), [props.text]);
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
@@ -52,7 +51,6 @@ export function GoatBotReplyCards(props: {
           <GoatBotCollapsibleBubble
             text={props.text}
             streaming={props.streaming}
-            hasDocumentCard={props.hasDocumentCard}
             fadeSurface="bubble"
           >
             {content}
@@ -106,7 +104,6 @@ export function GoatBotReplyCards(props: {
     <GoatBotCollapsibleBubble
       text={props.text}
       streaming={props.streaming}
-      hasDocumentCard={props.hasDocumentCard}
       fadeSurface="screen"
     >
       {body}

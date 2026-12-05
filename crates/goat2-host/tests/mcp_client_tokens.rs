@@ -1774,3 +1774,267 @@ async fn outside_client_gets_the_reply_to_its_own_send_without_polling() {
         "{plain}"
     );
 }
+
+/// Reads JSON-RPC messages from an SSE response as they arrive.
+struct SseMessages {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl SseMessages {
+    async fn next(&mut self) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(end) = self.buffer.find("\n\n") {
+                    let event: String = self.buffer.drain(..end + 2).collect();
+                    let data: Vec<&str> = event
+                        .lines()
+                        .filter_map(|l| l.strip_prefix("data:").map(str::trim_start))
+                        .collect();
+                    if !data.is_empty() && !data.join("").trim().is_empty() {
+                        return serde_json::from_str(&data.join("\n")).expect("SSE data is JSON");
+                    }
+                    continue;
+                }
+                let chunk = self
+                    .response
+                    .chunk()
+                    .await
+                    .expect("SSE chunk")
+                    .expect("SSE stream ended before the next message");
+                self.buffer
+                    .push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
+            }
+        })
+        .await
+        .expect("an SSE message in time")
+    }
+}
+
+async fn listen_replies(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    token: &str,
+    uris: &[String],
+) -> SseMessages {
+    let response = client
+        .post(mcp_url)
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "subscriptions/listen")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "subscriptions/listen",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                },
+                "notifications": {"resourceSubscriptions": uris}
+            }
+        }))
+        .send()
+        .await
+        .expect("POST subscriptions/listen");
+    if response.status().as_u16() != 200 {
+        let status = response.status().as_u16();
+        panic!(
+            "listen refused with {status}: {}",
+            response.text().await.unwrap_or_default()
+        );
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    SseMessages {
+        response,
+        buffer: String::new(),
+    }
+}
+
+/// Lane goat2_mcp_reply_delivery S2: a thread's replies are an MCP resource,
+/// `goat://threads/<threadId>/replies`, on the stateless `/mcp`: `resources/read` gives where they
+/// stand, and an MCP 2026-07-28 `subscriptions/listen` streams `notifications/resources/updated`
+/// when a run ends, under `thread.read`'s authorization (a read-only client token may listen).
+#[tokio::test]
+async fn outside_client_listens_to_a_threads_replies_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running.ready.mcp_url.clone();
+    let client = reqwest::Client::new();
+    let target = create_thread(
+        &running.host,
+        "replies-target",
+        "Replies Target",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let uri = format!("goat://threads/{target}/replies");
+    let (_, full_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Replies Writer",
+            "--mode",
+            "full-access",
+            "--json",
+        ],
+    );
+    let (_, ro_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Replies Reader",
+            "--mode",
+            "read-only",
+            "--json",
+        ],
+    );
+
+    let init = mcp_rpc(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "initialize",
+        initialize_params(),
+    )
+    .await;
+    assert_eq!(
+        init["result"]["capabilities"]["resources"]["subscribe"], true,
+        "{init}"
+    );
+    let templates = mcp_rpc(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "resources/templates/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        templates["result"]["resourceTemplates"][0]["uriTemplate"],
+        "goat://threads/{threadId}/replies",
+        "{templates}"
+    );
+    let read = |token: String| {
+        let (client, url, uri) = (client.clone(), mcp_url.clone(), uri.clone());
+        async move {
+            let res = mcp_rpc(&client, &url, &token, "resources/read", json!({"uri": uri})).await;
+            let text = res["result"]["contents"][0]["text"]
+                .as_str()
+                .expect("text contents")
+                .to_owned();
+            serde_json::from_str::<Value>(&text).expect("snapshot JSON")
+        }
+    };
+    let before = read(ro_token.clone()).await;
+    assert_eq!(before["threadId"], target.as_str(), "{before}");
+    assert_eq!(before["running"], false);
+    assert!(before.get("lastReply").is_none(), "{before}");
+
+    let mut stream = listen_replies(
+        &client,
+        &mcp_url,
+        &ro_token,
+        &[uri.clone(), "file:///etc/passwd".into()],
+    )
+    .await;
+    let ack = stream.next().await;
+    assert_eq!(
+        ack["method"], "notifications/subscriptions/acknowledged",
+        "{ack}"
+    );
+    let ack_text = ack.to_string();
+    assert!(
+        ack_text.contains(&uri) && !ack_text.contains("passwd"),
+        "{ack}"
+    );
+    // Once its watches are in place the listen invalidates each uri once, so a run that ended
+    // between the acknowledgment and the watch is never lost (review round 1 P1): the client
+    // rereads.
+    let initial = stream.next().await;
+    assert_eq!(
+        initial["method"], "notifications/resources/updated",
+        "{initial}"
+    );
+    assert_eq!(initial["params"]["uri"], uri.as_str(), "{initial}");
+
+    let sent = mcp_call(
+        &client,
+        &mcp_url,
+        &full_token,
+        "thread.send",
+        json!({"threadId": target, "text": "hello"}),
+    )
+    .await;
+    assert_eq!(sent["status"], "ok", "{sent}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(&target).is_none() {
+        assert!(Instant::now() < deadline, "the message never started a run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The run's start changed "running": that is an update too (review round 1 P2).
+    let started = stream.next().await;
+    assert_eq!(
+        started["method"], "notifications/resources/updated",
+        "{started}"
+    );
+    assert_eq!(read(ro_token.clone()).await["running"], true);
+    assert!(fake.finish_turn(&target, "listened answer"));
+    let updated = stream.next().await;
+    assert_eq!(
+        updated["method"], "notifications/resources/updated",
+        "{updated}"
+    );
+    assert_eq!(updated["params"]["uri"], uri.as_str(), "{updated}");
+    let after = read(ro_token.clone()).await;
+    assert_eq!(after["lastReply"]["outcome"], "replied", "{after}");
+    assert_eq!(
+        after["lastReply"]["replyText"], "listened answer",
+        "{after}"
+    );
+    drop(stream);
+
+    // A thread this machine does not have ends the listen with an error.
+    let mut missing = listen_replies(
+        &client,
+        &mcp_url,
+        &ro_token,
+        &["goat://threads/thr_missing/replies".into()],
+    )
+    .await;
+    let first = missing.next().await;
+    let end = if first.get("error").is_some() {
+        first
+    } else {
+        missing.next().await
+    };
+    assert!(end.get("error").is_some(), "{end}");
+    assert_eq!(end["id"], 7, "{end}");
+}

@@ -19,7 +19,9 @@ export function markdownImageGallery(
   const scope =
     element.closest("[data-turn-media-gallery]") ??
     element.closest("[data-image-gallery]") ??
-    element.closest(".chat-markdown");
+    element.closest(".chat-markdown") ??
+    element.closest("[data-markdown-image-expand]")?.parentElement ??
+    null;
   const images: ExpandedImageItem[] = [];
   let index = -1;
   for (const image of scope?.querySelectorAll("img") ?? []) {

@@ -377,7 +377,8 @@ export function turnItemHasDetail(item: OrchestrationV2TurnItem): boolean {
       return (
         item.outputOmitted === true ||
         toolCallHasLines(toolCallLines({ args: item.input })) ||
-        turnItemOutputLinks(item).length > 0
+        turnItemOutputLinks(item).length > 0 ||
+        turnItemOutputImages(item).length > 0
       );
     case "approval_request":
       return Boolean(item.prompt?.trim());

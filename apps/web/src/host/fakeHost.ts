@@ -9,7 +9,7 @@ import {
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
+import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -31,6 +31,10 @@ import type {
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
+function isClientSettingsFrame(frame: FakeCommandFrame): frame is Extract<FakeCommandFrame, { type: "client_settings_get" | "client_settings_update" }> {
+  const type = (frame as { type: string }).type;
+  return type === "client_settings_get" || type === "client_settings_update";
+}
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
 type StopAgentTarget = Extract<ClientFrame, { type: "stop_agents" }>["targets"][number];
@@ -321,6 +325,7 @@ export class FakeHost implements Transport {
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
+  private clientSettings: import("../onboarding/welcomeSettings.ts").WelcomeSettings = {};
   private appearanceSyncSupported = true;
   /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
   private keybindings: KeybindingEntry[] = [];
@@ -485,6 +490,34 @@ export class FakeHost implements Transport {
   private phonePairings = new Map<string, { inviteId: string; name: string; platform: string; code: string; expiresAt: string }>();
   private phoneSeq = 0;
   private phoneId(prefix: string) { return (prefix + "a".repeat(26)).slice(0, 25) + "abcdefghijklmnopqrstuvwxyz234567"[++this.phoneSeq % 32]; }
+  /** goat2_p7_host_events S5/S2 as goat2-host serves them with GOAT2_BOT_WATCHDOG: host_status.botWorkLedger and
+   * botStallAlerts (unless advertise is false: rows from a host that does not say it keeps the ledger), then the bot's
+   * rows on the cards subscription (bot_work_changed). */
+  private botWatchdog = false;
+  private botWorkRows = new Map<string, BotWorkRow[]>();
+  /** work_stall_wait commands the host took (tests read them). */
+  readonly stallWaits: Array<{ threadId: string; runId: string; lastActivityAt: string }> = [];
+  serveBotWork(botId: string, rows: ReadonlyArray<BotWorkRow>, advertise = true) {
+    this.botWorkRows.set(botId, [...rows]);
+    if (advertise && !this.botWatchdog) {
+      this.botWatchdog = true;
+      for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    }
+    for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: [...rows] });
+  }
+  /** S2: the watchdog's notice on the bot's own thread about a worker quiet since lastActivityAt (user.notified notice,
+   * source watchdog, stall), as goat2-host writes it. */
+  notifyStall(botId: string, workerThreadId: string, lastActivityAt: string) {
+    const bot = this.world.bots.find((b) => b.botId === botId);
+    const t = bot ? this.world.threads[bot.sessionThreadId] : undefined;
+    const w = this.world.threads[workerThreadId];
+    if (!t || !w) throw new Error("no such bot or worker");
+    const runId = w.card.activeRunId ?? "r-stalled";
+    this.append(t, { type: "user.notified", runId: null, kind: "notice", source: "watchdog",
+      text: '"' + w.card.title + '" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.',
+      stall: { threadId: workerThreadId, runId, lastActivityAt } });
+    this.touch(t, {});
+  }
   servePhones() {
     this.phonesServed = true;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -535,6 +568,7 @@ export class FakeHost implements Transport {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
+      ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),
@@ -1346,6 +1380,17 @@ export class FakeHost implements Transport {
       return;
     }
     const rawFrame = frame as unknown as Record<string, unknown>;
+    if (isClientSettingsFrame(frame)) {
+      if (rawFrame["type"] === "client_settings_update") {
+        const patch = rawFrame["patch"] as Record<string, unknown>;
+        if (typeof patch["onboardingStartedAt"] === "string") this.clientSettings.onboardingStartedAt = patch["onboardingStartedAt"];
+        if (typeof patch["onboardingCompletedAt"] === "string") this.clientSettings.onboardingCompletedAt = patch["onboardingCompletedAt"];
+        if (patch["defaultModelSelection"] === null) delete this.clientSettings.defaultModelSelection;
+        else if (patch["defaultModelSelection"] !== undefined) this.clientSettings.defaultModelSelection = patch["defaultModelSelection"] as import("../providers/defaultSelection.ts").Selection;
+      }
+      this.emit({ type: "command_result", reqId: rawFrame["reqId"] as string, ok: true, value: { ...this.clientSettings } as unknown as CommandValue });
+      return;
+    }
     if (rawFrame["type"] === "read_appearance" && typeof rawFrame["reqId"] === "string") {
       this.emit({
         type: "command_result",
@@ -1595,7 +1640,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
       return this.fail("not_allowed", "Plan mode is not enabled");
@@ -2117,6 +2162,18 @@ export class FakeHost implements Transport {
         const stillOpen = this.openRequestIds(t).size > 0;
         this.touch(t, { status: stillOpen ? "needs_you" : this.activeRun(t) ? "running" : "idle", needsYou: stillOpen ? t.card.needsYou : null });
         return this.ok({ threadId: t.card.id, requestId: frame.requestId });
+      }
+      case "work_stall_wait": {
+        for (const [botId, rows] of this.botWorkRows) {
+          const i = rows.findIndex((r) => r.threadId === frame.threadId && r.state === "no_progress" && Date.parse(r.since) === Date.parse(frame.lastActivityAt));
+          if (i < 0) continue;
+          const next = rows.map((r, j) => (j === i ? { ...r, state: "working", since: this.opts.now() } : r));
+          this.botWorkRows.set(botId, next);
+          this.stallWaits.push({ threadId: frame.threadId, runId: frame.runId, lastActivityAt: frame.lastActivityAt });
+          for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: next });
+          return this.ok({});
+        }
+        return this.unavailable("stall_not_found", "not_found", "This work is not stalled any more.");
       }
       case "stop_thread": {
         const t = this.world.threads[frame.threadId];

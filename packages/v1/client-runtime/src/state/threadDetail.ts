@@ -1,15 +1,14 @@
-import {
-  type Handoff,
-  isHandoffPending,
-  OrchestrationV2AppThread,
+import type {
+  Handoff,
   OrchestrationV2ConversationMessage,
-  OrchestrationV2TurnItem,
-  type OrchestrationV2ThreadProjection,
-  type ScopedThreadRef,
+  OrchestrationV2ThreadProjection,
+  ScopedThreadRef,
 } from "@goat/contracts";
+import { isHandoffPending } from "@goat/contracts";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
+
+import { sameObjectIgnoringKeys } from "./sameData.ts";
 
 import {
   deriveThreadQueueWorkflowState,
@@ -64,6 +63,7 @@ export function deriveWorkspaceMutationId(
   latestCheckpointCompletedAt: string | null,
 ) {
   let itemId: string | null = null;
+  let runningBeforeSettled = 0;
   for (let index = visibleTurnItems.length - 1; index >= 0; index -= 1) {
     const item = visibleTurnItems[index]?.item;
     if (!item) continue;
@@ -76,14 +76,17 @@ export function deriveWorkspaceMutationId(
       continue;
     }
     if (item.status === "pending" || item.status === "running" || item.status === "waiting") {
+      if (itemId !== null) runningBeforeSettled += 1;
       continue;
     }
-    itemId = item.id;
-    break;
+    if (itemId === null) {
+      itemId = item.id;
+    }
   }
-  return itemId === null && latestCheckpointCompletedAt === null
-    ? null
-    : JSON.stringify([itemId, latestCheckpointCompletedAt]);
+  if (itemId === null && latestCheckpointCompletedAt === null) return null;
+  return runningBeforeSettled === 0
+    ? JSON.stringify([itemId, latestCheckpointCompletedAt])
+    : JSON.stringify([itemId, latestCheckpointCompletedAt, runningBeforeSettled]);
 }
 
 type TurnItem = OrchestrationV2ThreadProjection["turnItems"][number];
@@ -162,23 +165,8 @@ function toThreadStructure(projection: OrchestrationV2ThreadProjection): ThreadS
   };
 }
 
-const sameTurnItem = Schema.toEquivalence(OrchestrationV2TurnItem);
-const sameAppThread = Schema.toEquivalence(OrchestrationV2AppThread);
-const sameMessage = Schema.toEquivalence(OrchestrationV2ConversationMessage);
-
-// Overlays previous's structure on next, so the fields the strip functions
-// remove are exactly the ones ignored here.
-function sameApartFromStripped<T extends object>(
-  same: (left: T, right: T) => boolean,
-  previous: T,
-  previousStructure: object,
-  next: T,
-): boolean {
-  return (
-    Object.keys(previous).length === Object.keys(next).length &&
-    same(Object.assign({}, next, previousStructure), next)
-  );
-}
+const STREAMED_TEXT_IGNORED_KEYS: ReadonlySet<string> = new Set(["text", "updatedAt"]);
+const THREAD_STRUCTURE_IGNORED_KEYS: ReadonlySet<string> = new Set(["updatedAt", "lastVisitedAt"]);
 
 function sameTurnItemStructure(previous: TurnItem, next: TurnItem): boolean {
   if (previous === next) return true;
@@ -186,7 +174,7 @@ function sameTurnItemStructure(previous: TurnItem, next: TurnItem): boolean {
   if (previous.id !== next.id || previous.type !== next.type || structure === previous) {
     return false;
   }
-  return sameApartFromStripped(sameTurnItem, previous, structure, next);
+  return sameObjectIgnoringKeys(previous, next, STREAMED_TEXT_IGNORED_KEYS);
 }
 
 function sameMessageStructure(
@@ -195,8 +183,7 @@ function sameMessageStructure(
 ): boolean {
   if (previous === next) return true;
   if (!previous.streaming || !next.streaming || previous.id !== next.id) return false;
-  const { text: _text, updatedAt: _updatedAt, ...structure } = previous;
-  return sameApartFromStripped(sameMessage, previous, structure, next);
+  return sameObjectIgnoringKeys(previous, next, STREAMED_TEXT_IGNORED_KEYS);
 }
 
 function sameProjectionArray<T>(
@@ -271,12 +258,7 @@ export function sameThreadStructure(
   }
   if (
     previous.thread !== next.thread &&
-    !sameApartFromStripped(
-      sameAppThread,
-      previous.thread,
-      toThreadStructureThread(previous.thread),
-      next.thread,
-    )
+    !sameObjectIgnoringKeys(previous.thread, next.thread, THREAD_STRUCTURE_IGNORED_KEYS)
   ) {
     return false;
   }
