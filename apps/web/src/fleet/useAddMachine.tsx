@@ -3,6 +3,8 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
+import { useMachineIdentity } from "../identity/machineIdentity.ts";
+import { tailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { AddMachineDialog, type AddMachinePort } from "./AddMachineDialog.tsx";
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
@@ -41,7 +43,17 @@ export function useAddMachine(): { readonly available: boolean; readonly open: (
   const store = client ? capabilityStore(client) : NONE;
   const available = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [isOpen, setOpen] = useState(false);
+  // Tailscale may have been turned on or off since the host last answered: read it again when the dialog opens.
+  const identity = useMachineIdentity();
+  const tailscaleOff = tailscaleOffKey(identity.state);
   const dialog =
-    isOpen && client ? <AddMachineDialog port={hostAddMachinePort(client)} onClose={() => setOpen(false)} /> : null;
-  return { available, open: () => setOpen(true), dialog };
+    isOpen && client ? (
+      <AddMachineDialog port={hostAddMachinePort(client)} tailscaleOff={tailscaleOff} onClose={() => setOpen(false)} />
+    ) : null;
+  const open = () => {
+    setOpen(true);
+    // A read already under way may predate the change: a new read supersedes it (the store keeps the latest).
+    if (identity.state.status !== "unsupported") void identity.refresh();
+  };
+  return { available, open, dialog };
 }

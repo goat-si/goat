@@ -128,6 +128,9 @@ impl ForgeBackend for FakeBackend {
             checks_state: None,
             mergeability: None,
             rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
         })
     }
     async fn read_detail(
@@ -638,7 +641,8 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "updatedAt": null, "syncedAt": "now",
         "author": {"login": "user", "name": null, "avatarUrl": null, "isBot": false},
         "additions": 4294967295u64, "deletions": 0, "changedFiles": 1,
-        "reviewDecision": "future-review", "checksState": "future-check", "mergeability": "future-merge", "rebaseRequired": false
+        "reviewDecision": "future-review", "checksState": "future-check", "mergeability": "future-merge", "rebaseRequired": false,
+        "viewerReviewRequested": true, "mergedAt": "2026-12-04T08:00:00Z", "closedAt": "2026-12-04T08:00:00Z"
     });
     assert!(helper::validate_summary(valid.clone(), &key).is_ok());
     let mut variants: Vec<Value> = Vec::new();
@@ -668,9 +672,24 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "checksState",
         "mergeability",
         "rebaseRequired",
+        "viewerReviewRequested",
+        "mergedAt",
+        "closedAt",
     ] {
         let mut v = valid.clone();
         v[optional] = Value::Null;
+        variants.push(v);
+    }
+    for (field, bad) in [
+        ("viewerReviewRequested", json!("yes")),
+        ("mergedAt", json!("")),
+        ("mergedAt", json!("   ")),
+        ("mergedAt", json!(123)),
+        ("closedAt", json!("")),
+        ("closedAt", json!(false)),
+    ] {
+        let mut v = valid.clone();
+        v[field] = bad;
         variants.push(v);
     }
     for count in [json!(-1), json!(1.5), json!(4294967296u64)] {
@@ -719,6 +738,9 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "checksState",
         "mergeability",
         "rebaseRequired",
+        "viewerReviewRequested",
+        "mergedAt",
+        "closedAt",
     ] {
         optional_absent.as_object_mut().unwrap().remove(field);
     }
@@ -842,6 +864,9 @@ impl ScopedForgeBackend for ScopedFake {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                viewer_review_requested: None,
+                merged_at: None,
+                closed_at: None,
             })
         }
         .boxed())
@@ -1324,6 +1349,9 @@ impl ScopedForgeBackend for DetailBackend {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                viewer_review_requested: None,
+                merged_at: None,
+                closed_at: None,
             };
             Ok(ForgeRead::Detail(PullRequestDetail {
                 summary,
@@ -1675,6 +1703,9 @@ fn make_pr_summary(
         checks_state: None,
         mergeability: None,
         rebase_required: None,
+        viewer_review_requested: None,
+        merged_at: None,
+        closed_at: None,
     }
 }
 
@@ -1841,24 +1872,32 @@ async fn multi_pr_link_update_unlink_forget_and_persistence_roundtrip() {
 
     // 4. Unlinking PR #1 leaves PR #2 intact and persists.
     let mut rx = reloaded.subscribe_invalidations();
-    assert!(reloaded.unlink_thread_pr(
-        &tid,
-        &goat2_contracts::PullRequestRef {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(1).unwrap(),
-        }
-    ));
+    assert!(
+        reloaded
+            .unlink_thread_pr(
+                &tid,
+                &goat2_contracts::PullRequestRef {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: NonZeroU32::new(1).unwrap(),
+                }
+            )
+            .unwrap()
+    );
     let inv = rx.try_recv().expect("unlink should invalidate PR #1");
     assert_eq!(inv.number.get(), 1);
-    assert!(!reloaded.unlink_thread_pr(
-        &tid,
-        &goat2_contracts::PullRequestRef {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(1).unwrap(),
-        }
-    ));
+    assert!(
+        !reloaded
+            .unlink_thread_pr(
+                &tid,
+                &goat2_contracts::PullRequestRef {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: NonZeroU32::new(1).unwrap(),
+                }
+            )
+            .unwrap()
+    );
     let remaining = reloaded.linked_thread_prs(&tid);
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].summary.number.get(), 2);
@@ -1885,19 +1924,27 @@ fn legacy_single_pr_and_multi_pr_json_load_seamlessly_and_deduplicate() {
     let legacy_pr = LinkedPullRequest {
         cwd: cwd.clone(),
         summary: make_pr_summary(10, "feat/legacy", PullRequestState::Open, "Legacy"),
+        linked_at: None,
+        dismissed: false,
     };
     let dup_a = LinkedPullRequest {
         cwd: cwd.clone(),
         summary: make_pr_summary(20, "feat/a", PullRequestState::Open, "Old Title"),
+        linked_at: None,
+        dismissed: false,
     };
     let mut dup_b = LinkedPullRequest {
         cwd: cwd.clone(),
         summary: make_pr_summary(20, "feat/a", PullRequestState::Open, "New Title"),
+        linked_at: None,
+        dismissed: false,
     };
     dup_b.summary.repository = "OWNER/REPO".into();
     let other = LinkedPullRequest {
         cwd,
         summary: make_pr_summary(21, "feat/b", PullRequestState::Open, "Second"),
+        linked_at: None,
+        dismissed: false,
     };
 
     let raw = serde_json::json!({
@@ -3165,6 +3212,28 @@ fn should_scope_diff_index_enforces_both_path_count_and_windows_byte_budget() {
     // Short paths exceeding the 256-path count cap.
     let too_many: BTreeSet<String> = (0..257).map(|i| format!("f{i}")).collect();
     assert!(!should_scope_diff_index(&too_many));
+}
+#[test]
+fn pr_read_operations_are_distinct() {
+    let timeline = PrReadParams::Timeline.operation();
+    let diff = PrReadParams::Diff {
+        cursor: None,
+        commit: None,
+        path: None,
+        revision: None,
+    }
+    .operation();
+    let contents = PrReadParams::Contents {
+        commit: None,
+        change_type: "change".into(),
+        old_path: "a".into(),
+        new_path: "a".into(),
+    }
+    .operation();
+    assert_ne!(timeline, diff);
+    assert_ne!(timeline, contents);
+    assert_ne!(diff, contents);
+    assert_ne!(timeline, ForgeOperation::PullRequestActivity);
 }
 
 #[cfg(unix)]

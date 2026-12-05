@@ -57,7 +57,7 @@ import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
-import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
+import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -70,6 +70,7 @@ import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
 import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
@@ -105,6 +106,7 @@ function railTrigger(original: P.El, trigger: P.El): P.El {
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  useDesktopStrings();
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
@@ -1107,7 +1109,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const locale = useWebLocale();
-  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale("context.startBotFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
     : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
     : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
@@ -1122,6 +1124,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
@@ -1266,11 +1269,11 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;
     const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
-    if (isCompactCommand(expanded) && !hasCompactableConversation(view, bot.card ?? null)) {
-      setError(webTForLocale("context.startBotFirst", undefined, locale));
+    const sentAttachments = uploads.attachments;
+    if (isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && !hasCompactableConversation(view, bot.card ?? null)) {
+      setError(webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale));
       return;
     }
-    const sentAttachments = uploads.attachments;
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.

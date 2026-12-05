@@ -17,6 +17,7 @@ interface HudStatePayload {
   readonly canResume: boolean;
   readonly escAvailable?: boolean;
   readonly pendingAction?: "pausing" | "resuming" | "taking_over" | "stopping";
+  readonly uiStrings?: { controls: string; elapsed: string; pauseAria: string; resumeAria: string; pause: string; resume: string; takeoverAria: string; takeover: string; stopAria: string; stop: string };
 }
 
 function isHudStatePayload(value: unknown): value is HudStatePayload {
@@ -83,6 +84,19 @@ function renderState(state: HudStatePayload): void {
   const takeOverBtn = document.getElementById("btn-takeover") as HTMLButtonElement | null;
   const stopBtn = document.getElementById("btn-stop") as HTMLButtonElement | null;
   const stopEsc = document.getElementById("stop-esc");
+  const strings = state.uiStrings;
+  if (strings && typeof strings === "object") {
+    if (pill && typeof strings.controls === "string") pill.setAttribute("aria-label", strings.controls);
+    const timer = document.getElementById("timer");
+    if (timer && typeof strings.elapsed === "string") timer.setAttribute("aria-label", strings.elapsed);
+    if (toggleBtn && typeof strings.pauseAria === "string" && typeof strings.resumeAria === "string") { toggleBtn.dataset.pauseLabel = strings.pauseAria; toggleBtn.dataset.resumeLabel = strings.resumeAria; }
+    if (toggleLabel && typeof strings.pause === "string" && typeof strings.resume === "string") { toggleLabel.dataset.pauseLabel = strings.pause; toggleLabel.dataset.resumeLabel = strings.resume; }
+    if (takeOverBtn && typeof strings.takeoverAria === "string") takeOverBtn.setAttribute("aria-label", strings.takeoverAria);
+    if (takeOverBtn && typeof strings.takeover === "string") takeOverBtn.textContent = strings.takeover;
+    if (stopBtn && typeof strings.stopAria === "string") stopBtn.setAttribute("aria-label", strings.stopAria);
+    const stopLabel = document.getElementById("btn-stop-label");
+    if (stopLabel && typeof strings.stop === "string") stopLabel.textContent = strings.stop;
+  }
 
   if (pill) {
     pill.dataset.phase = state.phase;
@@ -115,10 +129,10 @@ function renderState(state: HudStatePayload): void {
   if (toggleBtn) {
     toggleBtn.dataset.action = showResume ? "resume" : "pause";
     toggleBtn.disabled = busy;
-    toggleBtn.setAttribute("aria-label", showResume ? "Resume computer use" : "Pause computer use");
+    toggleBtn.setAttribute("aria-label", showResume ? toggleBtn.dataset.resumeLabel ?? "" : toggleBtn.dataset.pauseLabel ?? "");
   }
   if (toggleLabel) {
-    toggleLabel.textContent = showResume ? "Resume" : "Pause";
+    toggleLabel.textContent = showResume ? toggleLabel.dataset.resumeLabel ?? "" : toggleLabel.dataset.pauseLabel ?? "";
   }
   if (iconPause) iconPause.style.display = showResume ? "none" : "block";
   if (iconResume) iconResume.style.display = showResume ? "block" : "none";

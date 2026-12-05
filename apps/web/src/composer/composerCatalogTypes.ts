@@ -28,6 +28,7 @@ export interface MentionUsageMetadata {
 }
 
 export interface ComposerSkillEntry {
+  readonly pickBehavior?: "provider-text" | "skill-chip" | undefined;
   readonly name: string;
   readonly displayName?: string | undefined;
   readonly description?: string | undefined;

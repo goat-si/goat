@@ -59,7 +59,7 @@ fixture() {
 3
 4
 5
-' > crates/k/src/lib.rs; git add base.txt apps crates; git commit -q -m base
+' > crates/k/src/lib.rs; cp apps/web/shared.ts apps/web/more.ts; git add base.txt apps crates; git commit -q -m base
     git push -q origin goat2
     lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
     lane goat2_a sh -c 'echo a > a.txt && git add a.txt && git commit -q -m a1 && echo a2 >> a.txt && git commit -qam a2'
@@ -77,6 +77,27 @@ fixture() {
     git checkout -q -b goat2_rst goat2; sed -i.bak 's/^5$/five/' crates/k/src/lib.rs; rm crates/k/src/lib.rs.bak; git commit -qam rst
     git checkout -q -b goat2_other goat2
     echo other > other.txt; git add other.txt; git commit -q -m other
+    # Manifest classes (Desk B 2026-12-05): a Rust manifest against a Node one is no shared risk; two Node ones are.
+    git checkout -q goat2
+    lane goat2_rman sh -c 'printf "[workspace]\n" > Cargo.toml && git add Cargo.toml && git commit -q -m rman'
+    lane goat2_nlock sh -c 'echo "lockfileVersion: 9" > pnpm-lock.yaml && git add pnpm-lock.yaml && git commit -q -m nlock'
+    lane goat2_tsm2 sh -c "sed -i.bak 's/^1\$/one/' apps/web/more.ts && rm apps/web/more.ts.bak && git commit -qam tsm2"
+    git checkout -q -b goat2_nman goat2; echo '{}' > package.json; git add package.json; git commit -q -m nman
+    git checkout -q -b goat2_nws goat2; echo 'packages: []' > pnpm-workspace.yaml; git add pnpm-workspace.yaml; git commit -q -m nws
+    git checkout -q goat2
+    lane goat2_cman sh -c 'printf "[package]\n" > crates/k/Cargo.toml && git add crates/k/Cargo.toml && git commit -q -m cman'
+    git checkout -q -b goat2_npkg2 goat2; mkdir -p packages/foo; echo '{}' > packages/foo/package.json
+    git add packages/foo/package.json; git commit -q -m npkg2
+    # The reverse direction (a Node train, a Rust manifest move) and a Node manifest Rust tests read.
+    git checkout -q goat2
+    lane goat2_wpkg sh -c 'mkdir -p apps/web && echo "{}" > apps/web/package.json && git add apps/web/package.json && git commit -q -m wpkg'
+    lane goat2_rtool sh -c 'printf "[toolchain]\n" > rust-toolchain.toml && git add rust-toolchain.toml && git commit -q -m rtool'
+    git checkout -q -b goat2_rlock goat2; echo '# lock' > Cargo.lock; git add Cargo.lock; git commit -q -m rlock
+    git checkout -q -b goat2_hpkg goat2; mkdir -p apps/engine-helper; echo '{}' > apps/engine-helper/package.json
+    git add apps/engine-helper/package.json; git commit -q -m hpkg
+    # A data-only scripts/ path (the v1 lift lists) next to a TS edit: no Rust input changes.
+    git checkout -q -b goat2_v1d goat2; sed -i.bak 's/^5$/five/' apps/web/more.ts; rm apps/web/more.ts.bak
+    mkdir -p scripts/v1-lift.d; echo lifted > scripts/v1-lift.d/lift.txt; git add -A; git commit -q -m v1d
   )
   git clone -q "$d/origin.git" "$d/desk" 2>/dev/null
   git -C "$d/desk" checkout -q goat2
@@ -228,6 +249,31 @@ GOAT2_MERGE_TEST_BASE=$G6 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rsm@$R
 expect "overlap: Rust goat2 move re-gates in full" 0 "with overlap \(paths: crates/k/src/lib.rs \): re-gating on the new goat2$"
 expect "overlap: Rust re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
 grep -q "without cargo" <<<"$OUT" && fail "overlap: Rust move skipped cargo" || ok "overlap: Rust move never skips cargo"
+# A Rust-manifest train while goat2 moved only in a Node manifest: different classes, so the fast path applies.
+RMAN=$(sha "$D" goat2_rman); G7=$(sha "$D" goat2); land_on_goat2 goat2_nman
+GOAT2_MERGE_TEST_BASE=$G7 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rman@$RMAN" "rman"
+expect "manifests: Cargo.toml train vs package.json move takes the fast path" 0 "fast path: origin moved without overlap"
+# A crate's Cargo.toml in the train while goat2 moved pnpm-workspace.yaml (Rust tests install through it): re-gate.
+CMAN=$(sha "$D" goat2_cman); G8=$(sha "$D" goat2); land_on_goat2 goat2_nws
+GOAT2_MERGE_TEST_BASE=$G8 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_cman@$CMAN" "cman"
+expect "manifests: crate Cargo.toml train vs pnpm-workspace.yaml move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
+# Two Node manifests (pnpm-lock.yaml in the train, packages/foo/package.json on goat2) still re-gate.
+NLOCK=$(sha "$D" goat2_nlock); G8b=$(sha "$D" goat2); land_on_goat2 goat2_npkg2
+GOAT2_MERGE_TEST_BASE=$G8b run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_nlock@$NLOCK" "nlock"
+expect "manifests: two Node manifests re-gate" 0 "both touch a Node manifest.*: re-gating on the new goat2"
+# A Node train (apps/web/package.json) while goat2 moved only in Cargo.lock: the fast path, too.
+WPKG=$(sha "$D" goat2_wpkg); G10=$(sha "$D" goat2); land_on_goat2 goat2_rlock
+GOAT2_MERGE_TEST_BASE=$G10 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_wpkg@$WPKG" "wpkg"
+expect "manifests: package.json train vs Cargo.lock move takes the fast path" 0 "fast path: origin moved without overlap"
+# A Rust-manifest train while goat2 moved a helper's package.json (Rust tests install from it): re-gate.
+RTOOL=$(sha "$D" goat2_rtool); G11=$(sha "$D" goat2); land_on_goat2 goat2_hpkg
+GOAT2_MERGE_TEST_BASE=$G11 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rtool@$RTOOL" "rtool"
+expect "manifests: rust-toolchain.toml train vs engine-helper package.json move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
+# goat2 moved in a TS file the train also edits plus scripts/v1-lift.d/: the re-gate skips cargo.
+TSM2=$(sha "$D" goat2_tsm2); G9=$(sha "$D" goat2); land_on_goat2 goat2_v1d
+GOAT2_MERGE_TEST_BASE=$G9 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm2@$TSM2" "tsm2"
+expect "overlap: TS + scripts/v1-lift.d/ move re-gates without cargo" 0 "re-gating on the new goat2 without cargo"
+expect "overlap: TS + v1-lift.d re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm2@$TSM2\)"
 
 # ---- gate budget (P1 backlog: host-test OOM kills on 48/64 GB Macs) ---------------------------------------------
 # The real gate runs against a fake cargo and pnpm that record what they were given. A Rust squash (crates/k) must reach

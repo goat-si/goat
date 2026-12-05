@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -364,7 +365,7 @@ export function MemoryFileView({
       >
         {error ? (
           <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-            {error}
+            <HostErrorText message={error} />
           </div>
         ) : (
           <span style={text(13, MUTED)}>{webT("settings.memory.file.selectPrompt")}</span>
@@ -578,7 +579,7 @@ export function MemoryFileView({
 
       {error ? (
         <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-          {error}
+          <HostErrorText message={error} />
         </div>
       ) : null}
 

@@ -218,6 +218,17 @@ pub struct HostSettings {
     #[ts(as = "Option<u32>", optional)]
     #[schemars(with = "u32", range(max = 86_400_000))]
     pub automatic_git_fetch_interval: u32,
+    /// Auto-settle a thread once its linked pull request merges (v1 `sidebarAutoSettleOnMerge`,
+    /// `packages/contracts/src/settings.ts:1277` @ `064e2b2814d`). Default true.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub sidebar_auto_settle_on_merge: bool,
+    /// Keep threads with a linked pull request out of inactivity auto-settlement (v1
+    /// `sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @
+    /// `064e2b2814d`). Default false.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub sidebar_auto_settle_keep_pull_requests: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -345,6 +356,8 @@ impl Default for HostSettings {
             memory_dream_require_l1_approval: true,
             memory_semantic_enabled: true,
             automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
+            sidebar_auto_settle_on_merge: true,
+            sidebar_auto_settle_keep_pull_requests: false,
         }
     }
 }
@@ -437,6 +450,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
             deserialize_with = "automatic_git_fetch_interval::deserialize"
         )]
         automatic_git_fetch_interval: u32,
+        #[serde(default = "default_true")]
+        sidebar_auto_settle_on_merge: bool,
+        #[serde(default)]
+        sidebar_auto_settle_keep_pull_requests: bool,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -471,6 +488,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_require_l1_approval: f.memory_dream_require_l1_approval,
         memory_semantic_enabled: f.memory_semantic_enabled,
         automatic_git_fetch_interval: f.automatic_git_fetch_interval,
+        sidebar_auto_settle_on_merge: f.sidebar_auto_settle_on_merge,
+        sidebar_auto_settle_keep_pull_requests: f.sidebar_auto_settle_keep_pull_requests,
     })
 }
 

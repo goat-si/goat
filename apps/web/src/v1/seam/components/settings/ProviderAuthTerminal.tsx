@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 // Seam for v1 apps/web/src/components/settings/ProviderAuthTerminal.tsx (goat 916b5ccc1b2).
 import type { ProviderAuthResponse } from "@goat/contracts";
@@ -76,7 +77,7 @@ export default function ProviderAuthTerminal({
       />
       {error ? (
         <p role="alert" className="text-destructive">
-          {error}
+          <HostErrorText message={error} />
         </p>
       ) : null}
     </>
