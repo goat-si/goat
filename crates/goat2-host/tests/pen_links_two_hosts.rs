@@ -26,6 +26,7 @@ use goat2_host::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, Surfac
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::mcp::host_status;
+use goat2_host::mcp::remote_dispatch::{PeerDialer, PenPeerDialer, RemoteDialError};
 use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
 use goat2_host::remote_links::RemoteLinks;
 use goat2_host::stall::StallRecorder;
@@ -610,6 +611,10 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
 #[tokio::test]
 async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
     let fx = setup_two_hosts().await;
+    let dialer = PenPeerDialer::new(fx.local.inner.pen_links.clone());
+    assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+    assert!(!dialer.is_bound_peer("unknown-node"));
+    assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
     let mut ws = connect_ui(&fx.local_ws_url).await;
     let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
     let remote = snapshot
@@ -654,6 +659,18 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
             .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
             .unwrap();
         assert_eq!(remote.status.enabled, Some(id == "enable"));
+        // Switching off outbound connections must not revoke inbound authority for
+        // a bound, trusted peer reporting work it already received.
+        assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+        if id != "enable" {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_none());
+            assert!(matches!(
+                dialer.open_rpc_stream(REMOTE_PEN_NODE).await,
+                Err(RemoteDialError::UnknownPeer(_))
+            ));
+        } else {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+        }
     }
 }
 
