@@ -302,6 +302,7 @@ pub struct TabOwner {
     pub owner: BrowserTabOwner,
     pub sequence: u64,
     pub closed: bool,
+    controller: Option<ScreenTabController>,
 }
 
 impl State {
@@ -657,6 +658,7 @@ impl TabRelay {
         tab_ref: ScreenTabRef,
         owner: BrowserTabOwner,
         closed: bool,
+        controller: Option<&ScreenTabController>,
     ) {
         let key = tab_key(&tab_ref);
         if !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
@@ -671,6 +673,12 @@ impl TabRelay {
         } else {
             owner
         };
+        // Future controller strings are not retained (they can be arbitrarily large); every
+        // such report advances the sequence while remaining fail-closed.
+        let future = matches!(controller, Some(ScreenTabController::Unknown(_)));
+        let controller = controller
+            .filter(|value| !matches!(value, ScreenTabController::Unknown(_)))
+            .cloned();
         if let Some(old) = state.owners.get(&key) {
             if tab_ref.generation < old.tab_ref.generation
                 || (old.closed && tab_ref.generation == old.tab_ref.generation)
@@ -680,6 +688,8 @@ impl TabRelay {
             if old.tab_ref.generation == tab_ref.generation
                 && old.owner == owner
                 && old.closed == closed
+                && old.controller == controller
+                && !future
             {
                 return;
             }
@@ -690,6 +700,7 @@ impl TabRelay {
             owner,
             sequence: state.owner_sequence,
             closed,
+            controller,
         };
         state.owners.insert(key, record.clone());
         let _ = self.owners_tx.send(record);
@@ -703,7 +714,7 @@ impl TabRelay {
             .map(|entry| entry.tab_ref.clone())
             .collect();
         for tab in live {
-            self.publish_owner(state, tab, BrowserTabOwner::Indeterminate, false);
+            self.publish_owner(state, tab, BrowserTabOwner::Indeterminate, false, None);
         }
     }
 
@@ -1009,7 +1020,7 @@ impl TabRelay {
                 Some(ScreenTabController::Human) if !closed => BrowserTabOwner::Person,
                 _ => BrowserTabOwner::Indeterminate,
             };
-            self.publish_owner(&mut state, tab_ref.clone(), owner, closed);
+            self.publish_owner(&mut state, tab_ref.clone(), owner, closed, controller);
         }
         true
     }
@@ -1297,11 +1308,26 @@ mod tests {
         let (seq, _) = holding(&relay);
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
         let tab_ref = tab("env:t", "tab", 1);
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Nobody));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Nobody
+        ));
         let first = relay.watch_owners(&ThreadId::new("t")).0[0].sequence;
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Unknown("future".into())));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Unknown("future".into())
+        ));
         let second = relay.watch_owners(&ThreadId::new("t")).0[0].sequence;
-        assert!(second > first, "controller changes must advance even when both map to unknown");
+        assert!(
+            second > first,
+            "controller changes must advance even when both map to unknown"
+        );
     }
 
     fn soon() -> Instant {
