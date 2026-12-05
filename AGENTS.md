@@ -58,6 +58,7 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
 | merge | `~/Developer/goat2` (its own `target/`) | the merge script only |
 | lane | the **GOAT-managed worktree** GOAT created when the owner launched the lane (`<GOAT data dir>/worktrees/<project>/<branch>-<id>`, e.g. `~/.goat/desktop-nightly/worktrees/goat/...` on this Mac), its own `target/` | that lane, while the lane is open; GOAT's worktree retention/cleanup owns its lifetime |
 | review | `~/Developer/goat2_review` (one detached worktree per machine) | every independent review on this machine |
+| shard | `~/Developer/goat2_shard` (one detached worktree per Mac, created by the shard tool from `~/Developer/goat2`) | the sharded desk gate only (`lane-merge.sh --batch --shard`, `scripts/lib/shard_gate.py`): another desk's candidate, one at a time (`/tmp/goat2-shard.lock`), only while no other cargo runs on that Mac |
 | dev app | `~/.cache/goat2/devbuild` (hand-over folders in `~/.cache/goat2/devbuild_out/`) | lane G's `scripts/build-dev-app.sh`; it moves a leftover `~/Developer/goat2_devbuild` there once |
 | scratch | `~/.cache/goat2/scratch/<lane>/` | e2e app copies, fixture repos, probes |
 
@@ -108,7 +109,7 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
   `~/.goat2/worktrees/<project>/goat2_<lane>-<id>` when GOAT's `worktree.remove` refuses it because the repository
   is not a registered project on that host) (dry run: shows what it would remove and why it
   would refuse), then the same with `--yes`. It refuses unless the worktree is clean, has no unpushed
-  commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review` or `goat2_devbuild`. It removes the
+  commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review`, `goat2_shard` or `goat2_devbuild`. It removes the
   worktree with `git worktree remove` through its own repository (that takes the `target/` and `node_modules/` inside it along),
   deletes the lane's scratch folder, and tells kache the target is gone.
 - The owner runs `scripts/sweep-lane.sh --list` once a day on each machine: it lists every

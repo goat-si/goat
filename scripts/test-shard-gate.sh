@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Fixture test for scripts/lib/shard_gate.py (the sharded long stage of lane-merge.sh --shard). Builds a tiny cargo
+# workspace in ~/.cache/goat2/scratch/shard-gate-test (overwritten each run, removed at the end) and checks the
+# verdict rules on this machine's own slots:
+#   green units -> exit 0; a deterministic lone red -> 3 isolated reruns, still red -> exit 1; a test that fails once
+#   and then passes -> FLAKE, exit 0; two reds -> no rerun, exit 1; exit 0 without a "test result:" line -> red;
+#   "-- --skip <test>" reaches every test binary; a wrong or dirty checkout -> the gate could not run (exit 6).
+# The fixture is a few seconds of cargo, not a load run; GOAT2_SHARD_ALLOW_THIS_HOST lets it run on any machine.
+# shellcheck disable=SC2015
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TOOL="$ROOT/scripts/lib/shard_gate.py"
+W="$HOME/.cache/goat2/scratch/shard-gate-test"
+rm -rf "$W"; mkdir -p "$W"
+trap '[ -n "${KEEP_W:-}" ] || rm -rf "$W"' EXIT   # KEEP_W=1 keeps the fixture and logs for a look
+export GOAT2_SHARD_ALLOW_THIS_HOST=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+FAILS=0
+fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
+ok() { echo "ok: $*"; }
+
+mkdir -p "$W/ws/fx/src" "$W/ws/fx/tests" "$W/ws/fy/src" "$W/ws/fy/tests"
+cat > "$W/ws/Cargo.toml" <<'EOF'
+[workspace]
+members = ["fx", "fy"]
+resolver = "2"
+EOF
+for c in fx fy; do printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n' "$c" > "$W/ws/$c/Cargo.toml"; done
+cat >> "$W/ws/fy/Cargo.toml" <<'EOF'
+
+[[test]]
+name = "noharness"
+harness = false
+EOF
+cat > "$W/ws/fx/src/lib.rs" <<'EOF'
+/// ~~~
+/// assert_eq!(fx::two(), 2);
+/// ~~~
+pub fn two() -> u32 { 2 }
+#[cfg(test)]
+mod tests { #[test] fn unit_ok() { assert_eq!(super::two(), 2); } }
+EOF
+cat > "$W/ws/fx/tests/pass.rs" <<'EOF'
+#[test] fn passes() { assert_eq!(fx::two(), 2); }
+#[test] fn sees_cargo_env() { assert!(std::env::var("CARGO_MANIFEST_DIR").unwrap().ends_with("fx")); }
+EOF
+cat > "$W/ws/fx/tests/fail.rs" <<'EOF'
+#[test] fn ok_one() {}
+#[test] fn broken() { if std::env::var("FX_BROKEN").is_ok() { panic!("deterministic red"); } }
+EOF
+cat > "$W/ws/fx/tests/flaky.rs" <<'EOF'
+#[test] fn once() {
+    let Ok(dir) = std::env::var("FX_FLAKE_DIR") else { return };
+    let seen = std::path::Path::new(&dir).join("seen");
+    if !seen.exists() { std::fs::write(&seen, b"x").unwrap(); panic!("first run fails"); }
+}
+EOF
+cat > "$W/ws/fy/src/lib.rs" <<'EOF'
+pub fn one() -> u32 { 1 }
+EOF
+cat > "$W/ws/fy/tests/other.rs" <<'EOF'
+#[test] fn second_red() { if std::env::var("FY_BROKEN").is_ok() { panic!("second red"); } }
+EOF
+cat > "$W/ws/fy/tests/noharness.rs" <<'EOF'
+fn main() { if std::env::var("FY_SILENT_FAIL").is_ok() { std::process::exit(0) } println!("test result: ok. 1 passed; 0 failed; 0 ignored"); }
+EOF
+printf 'target/\n' > "$W/ws/.gitignore"
+( cd "$W/ws" && cargo generate-lockfile -q && git init -q && git add -A && git -c user.name=f -c user.email=f@x.invalid commit -qm fixture &&
+  echo '// second commit' >> fy/src/lib.rs && git -c user.name=f -c user.email=f@x.invalid commit -qam second )
+SHA=$(git -C "$W/ws" rev-parse HEAD)
+
+run() {  # run <name> <expected exit> [VAR=value ...] -- <tool args>
+  local name=$1 want=$2; shift 2
+  local envs=(); while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  local rc=0
+  env ${envs[@]+"${envs[@]}"} python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:2 --out "$W/out-$name" "$@" > "$W/$name.log" 2>&1 || rc=$?
+  if [ "$rc" = "$want" ]; then ok "$name: exit $rc"; else fail "$name: exit $rc, want $want"; sed 's/^/    /' "$W/$name.log" | tail -40; fi
+}
+has() { grep -q -- "$2" "$W/$1.log" && ok "$1: says '$2'" || { fail "$1: missing '$2'"; sed 's/^/    /' "$W/$1.log" | tail -30; }; }
+
+run green 0 -- --crate fx --crate fy
+has green "shard verdict: GREEN (8 units)"
+[ "$(wc -l < "$W/out-green/summary.tsv")" -eq 8 ] && ok "green: summary has one line per unit" || fail "green: summary lines"
+grep -q '\*:doc:all' "$W/out-green/summary.tsv" && grep -q 'test result: ok. 1 passed' "$W/out-green/local/__doc_all.log" &&
+  ok "green: the doc tests are one unit and ran" || fail "green: no doc unit, or the doc test did not run"
+[ -f "$W/out-green/local/fx_test_pass.log" ] && ok "green: per-binary log kept" || fail "green: no per-binary log"
+
+run lone_red 1 FX_BROKEN=1 -- --crate fx
+has lone_red "rerunning it alone 3 times"
+has lone_red "isolated reruns of fx:test:fail: 0 of 3 green"
+has lone_red "RED fx:test:fail on local"
+has lone_red "failing broken"
+
+mkdir -p "$W/flake"
+run flake 0 "FX_FLAKE_DIR=$W/flake" -- --crate fx
+has flake "isolated reruns of fx:test:flaky: 3 of 3 green"
+has flake "FLAKE (not blamed): fx:test:flaky (once)"
+
+run two_reds 1 FX_BROKEN=1 FY_BROKEN=1 -- --crate fx --crate fy
+grep -q "rerunning it alone" "$W/two_reds.log" && fail "two_reds: reran" || ok "two_reds: no rerun with two reds"
+has two_reds "2 red"
+
+run silent 1 FY_SILENT_FAIL=1 -- --crate fy
+has silent "no final 'test result:' line"
+
+run skip 0 FX_BROKEN=1 -- --crate fx -- --skip broken
+has skip "shard verdict: GREEN"
+
+run wrong_sha 6 -- --crate fx --sha "$(git -C "$W/ws" rev-parse HEAD~1)"
+echo '// dirt' >> "$W/ws/fx/src/lib.rs"
+run dirty 6 -- --crate fx
+git -C "$W/ws" checkout -q -- fx/src/lib.rs
+
+# Shard-host bookkeeping, with a fake shard host (a worker on this machine the orchestrator treats as remote).
+only_local() { awk -F'\t' '$3 != "local" { bad = 1 } END { exit bad }' "$W/out-$1/summary.tsv" &&
+  ok "$1: every counted result is the desk's" || fail "$1: a result from the shard host counted"; }
+# A host whose unit list differs from the desk's is dropped; its late results (it is slow) never count.
+rm -rf "$W/out-mismatch"; mkdir -p "$W/out-mismatch"
+python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:1,test-remote-extra-unit+slow --out "$W/out-mismatch" \
+  --go-file "$W/out-mismatch/go" --crate fx > "$W/mismatch.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 120); do grep -q "test-remote-extra-unit+slow: ready" "$W/mismatch.log" && break; sleep 0.5; done
+sleep 1; : > "$W/out-mismatch/go"
+rc=0; wait "$pid" || rc=$?
+[ "$rc" = 0 ] && ok "mismatch: exit 0" || { fail "mismatch: exit $rc"; sed 's/^/    /' "$W/mismatch.log" | tail -30; }
+has mismatch "dropped (its unit list differs"
+only_local mismatch
+run remote_red 0 -- --crate fx --hosts local:1,test-remote-red
+has remote_red "running it again on the desk"
+has remote_red "shard verdict: GREEN"
+only_local remote_red
+run remote_die 0 -- --crate fx --hosts local:1,test-remote-die
+has remote_die "dropped (its link closed"
+has remote_die "shard verdict: GREEN (5 units)"
+
+[ "$FAILS" = 0 ] && { echo "test-shard-gate: all checks passed"; exit 0; }
+echo "test-shard-gate: $FAILS check(s) failed"; exit 1
+
