@@ -3,6 +3,7 @@
 // without React. Inputs are the approved wire entries (docs/part2/provider-wire.md).
 import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
+import { webT } from "../i18n/index.ts";
 import { deriveAvailableInstanceId, deriveInstanceId } from "../v1/packages/client-runtime/src/providerInstanceIds.ts";
 
 /** Board colours: green ready, blue needs you, red broken, amber update; grey for off or unknown. */
@@ -27,23 +28,24 @@ export const isUnserved = (e: ServerProviderEntry) => !e.enabled && e.probe.stat
 export function providerState(e: ServerProviderEntry): ProviderState {
   if (e.install && INSTALLING.has(e.install.phase)) {
     const pct = e.install.totalBytes ? Math.round((e.install.downloadedBytes / e.install.totalBytes) * 100) : null;
-    return { dot: "blue", word: pct === null ? "Installing" : `Installing \u00b7 ${pct}%`, need: "none", busy: "installing" };
+    return { dot: "blue", word: pct === null ? webT("providers.state.installing") : webT("providers.state.installingPercent", { percent: pct }), need: "none", busy: "installing" };
   }
-  if (!e.enabled) return { dot: "grey", word: "Off", need: "none", busy: null };
-  if (e.authFlow && SIGNING_IN.has(e.authFlow.phase)) return { dot: "blue", word: "Signing in", need: "sign-in", busy: "signing-in" };
+  if (!e.enabled) return { dot: "grey", word: webT("providers.state.off"), need: "none", busy: null };
+  if (e.authFlow && SIGNING_IN.has(e.authFlow.phase)) return { dot: "blue", word: webT("providers.state.signingIn"), need: "sign-in", busy: "signing-in" };
   const p = e.probe;
   if (!p.installed || p.cli === "missing") {
-    return e.setup?.canInstall ? { dot: "blue", word: "Not installed", need: "install", busy: null } : { dot: "red", word: "Not found on this Mac", need: "install", busy: null };
+    return e.setup?.canInstall ? { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null } : { dot: "red", word: webT("providers.state.notFound"), need: "install", busy: null };
   }
   // Not signed in comes before a failure: a driver that cannot start without sign-in reports both (Claude:
   // status error + unauthenticated, "Run `claude auth login`"); signing in is the next step.
-  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "red", word: "Needs sign-in", need: "sign-in", busy: null }; // boards 998dfa1: red
-  if (p.status === "error") return { dot: "red", word: "Needs repair", need: "repair", busy: null };
-  if (p.status === "ready") return { dot: "green", word: "Ready", need: "none", busy: null };
-  if (p.status === "disabled") return { dot: "grey", word: "Unavailable", need: "unknown", busy: null };
+  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "red", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null }; // boards 998dfa1: red
+  if (p.status === "error") return { dot: "red", word: webT("providers.state.needsRepair"), need: "repair", busy: null };
+  // Green is Ready and nothing else: callers test the dot, never the (translated) word.
+  if (p.status === "ready") return { dot: "green", word: webT("providers.state.ready"), need: "none", busy: null };
+  if (p.status === "disabled") return { dot: "grey", word: webT("providers.state.unavailable"), need: "unknown", busy: null };
   // The host keeps a turned-on provider listed while its probe runs (lane E: "Checking status…").
-  if (p.status === "warning" && /^Checking/.test(p.message ?? "")) return { dot: "grey", word: "Checking…", need: "unknown", busy: null };
-  return { dot: "grey", word: "Status unknown", need: "unknown", busy: null };
+  if (p.status === "warning" && /^Checking/.test(p.message ?? "")) return { dot: "grey", word: webT("providers.state.checking"), need: "unknown", busy: null };
+  return { dot: "grey", word: webT("providers.state.unknown"), need: "unknown", busy: null };
 }
 
 /** "Codex", or "Codex" with the account label the person gave it ("Personal"); registry agents use their name. */
@@ -64,7 +66,7 @@ export function routedVia(e: ServerProviderEntry): string | null {
 export function rowLine(e: ServerProviderEntry): string {
   const s = providerState(e);
   const routed = e.probe.auth.status === "unknown" ? routedVia(e) : null;
-  const extra = s.word === "Ready" ? e.probe.auth.label ?? (routed ? `routed through ${routed}` : undefined) : undefined;
+  const extra = s.dot === "green" ? e.probe.auth.label ?? (routed ? webT("providers.row.routedThrough", { endpoint: routed }) : undefined) : undefined;
   return extra ? `${s.word} \u00b7 ${extra}` : s.word;
 }
 
@@ -73,7 +75,7 @@ export function headerLine(e: ServerProviderEntry, now: number): string {
   const s = providerState(e);
   const parts = [s.word];
   if (e.probe.version) parts.push(`v${e.probe.version}`);
-  parts.push(`checked ${ago(e.probe.checkedAt, now)}`);
+  parts.push(webT("providers.header.checked", { ago: ago(e.probe.checkedAt, now) }));
   return parts.join(" \u00b7 ");
 }
 
@@ -81,17 +83,17 @@ export function headerLine(e: ServerProviderEntry, now: number): string {
  *  the detail of an available provider is its message, providerStatus.ts:97-107). Other states show their
  *  message in their own banner or card. */
 export function readyNote(e: ServerProviderEntry): string | null {
-  return e.enabled && providerState(e).word === "Ready" ? e.probe.message ?? null : null;
+  return e.enabled && providerState(e).dot === "green" ? e.probe.message ?? null : null;
 }
 
 
 export function ago(iso: string, now: number): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (!Number.isFinite(s) || s < 45) return "just now";
+  if (!Number.isFinite(s) || s < 45) return webT("providers.ago.justNow");
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
+  if (m < 60) return webT("providers.ago.minutes", { count: m });
   const h = Math.round(m / 60);
-  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+  return h < 24 ? webT("providers.ago.hours", { count: h }) : webT("providers.ago.days", { count: Math.round(h / 24) });
 }
 
 /** Masked account email as the boards show it (y\u2022\u2022\u2022@example.com). */
@@ -139,11 +141,10 @@ export type CatalogAction =
   | { kind: "copy"; text: string; docsUrl: string }
   | { kind: "none"; reason: string };
 export interface CatalogItem {
-  key: string; name: string; blurb: string; badge: string; section: "mac" | "more";
+  /** added: the person already added it (its badge says so in the language shown). */
+  key: string; name: string; blurb: string; badge: string; added: boolean; section: "mac" | "more";
   icon: { driver: string } | { url: string }; action: CatalogAction; cloud: boolean; installed: boolean;
 }
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>,
   registry: ReadonlyArray<AcpRegistrySearchAgent>, filter: CatalogFilter, query: string, hidden: ReadonlyArray<string> = []): CatalogItem[] {
@@ -160,42 +161,42 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
     const blurb = meta?.blurb ?? "";
     const installed = installKnown(base) && base.probe.installed && base.probe.cli !== "missing";
     if (mine.length > 0) {
-      items.push({ key: e.driver, name, blurb: mine.length > 1 ? `Already added: ${plural(mine.length, "account")}.` : "Already added.", badge: "Added",
-        section: "mac", icon: { driver: e.driver }, action: { kind: "none", reason: "" }, cloud: false, installed: true });
+      items.push({ key: e.driver, name, blurb: mine.length > 1 ? webT("providers.catalog.alreadyAddedAccounts", { count: mine.length }) : webT("providers.catalog.alreadyAdded"),
+        badge: webT("providers.badge.added"), added: true, section: "mac", icon: { driver: e.driver }, action: { kind: "none", reason: "" }, cloud: false, installed: true });
     } else if (isUnserved(base)) {
-      items.push({ key: e.driver, name, blurb, badge: "Not in this build", section: "more", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notInBuild"), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "none", reason: base.probe.message ?? "" }, cloud: false, installed: false });
     } else if (!installKnown(base)) {
-      items.push({ key: e.driver, name, blurb, badge: "Not checked", section: "more", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notChecked"), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "enable", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false });
     } else if (installed) {
-      items.push({ key: e.driver, name, blurb, badge: "Installed", section: "mac", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.installed"), added: false, section: "mac", icon: { driver: e.driver },
         action: { kind: "enable", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: true });
     } else if (base.setup?.canInstall) {
-      items.push({ key: e.driver, name, blurb, badge: "1-click install", section: "more", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.oneClick"), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "install", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false });
     } else {
-      items.push({ key: e.driver, name, blurb, badge: "Not installed", section: "more", icon: { driver: e.driver },
-        action: { kind: "none", reason: `Install ${name} on this Mac, then refresh.` }, cloud: false, installed: false });
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
+        action: { kind: "none", reason: webT("providers.catalog.installThenRefresh", { name }) }, cloud: false, installed: false });
     }
   }
   // Local kinds the host does not report: its build lacks the driver (lane E lists only built-in drivers).
   for (const driver of Object.keys(DRIVERS)) {
     if (driver === "acpRegistry" || kinds.has(driver)) continue;
     const name = driverLabel(driver);
-    items.push({ key: driver, name, blurb: DRIVERS[driver]!.blurb, badge: "Not in this build", section: "more", icon: { driver },
-      action: { kind: "none", reason: `This GOAT build does not include the ${name} driver yet.` }, cloud: false, installed: false });
+    items.push({ key: driver, name, blurb: DRIVERS[driver]!.blurb, badge: webT("providers.badge.notInBuild"), added: false, section: "more", icon: { driver },
+      action: { kind: "none", reason: webT("providers.catalog.driverMissing", { name }) }, cloud: false, installed: false });
   }
   for (const p of PRESETS) {
     const have = entries.some((e) => e.driver === "acpRegistry" && e.acpAgentId === p.id && isAdded(e, keptOff, hidden));
-    items.push({ key: `preset:${p.id}`, name: p.label, blurb: have ? "Already added." : "Local ACP agent. Install with one command, then add directly.",
-      badge: have ? "Added" : "Local preset", section: have ? "mac" : "more", icon: { url: p.iconUrl },
+    items.push({ key: `preset:${p.id}`, name: p.label, blurb: have ? webT("providers.catalog.alreadyAdded") : webT("providers.catalog.presetBlurb"),
+      badge: have ? webT("providers.badge.added") : webT("providers.badge.localPreset"), added: have, section: have ? "mac" : "more", icon: { url: p.iconUrl },
       action: have ? { kind: "none", reason: "" } : { kind: "localPreset", presetId: p.id, name: p.label, text: p.installHint, docsUrl: p.docsUrl },
       cloud: false, installed: have });
   }
   for (const a of registry) {
     const have = entries.some((e) => e.acpAgentId === a.id && isAdded(e, keptOff, hidden));
-    items.push({ key: `acp:${a.id}`, name: a.name, blurb: a.description, badge: have ? "Added" : "1-click install",
+    items.push({ key: `acp:${a.id}`, name: a.name, blurb: a.description, badge: have ? webT("providers.badge.added") : webT("providers.badge.oneClick"), added: have,
       section: have ? "mac" : "more", icon: a.icon ? { url: a.icon } : { driver: "acpRegistry" },
       action: have ? { kind: "none", reason: "" } : { kind: "registry", agentId: a.id, name: a.name }, cloud: false, installed: have });
   }
@@ -203,12 +204,12 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
   for (const [driver, c] of Object.entries(CLOUD)) {
     // Counterparts live on their local provider (principle 9) and show under Cloud or when searched for (brief).
     if (!c.platform && filter !== "cloud" && !q) continue;
-    items.push({ key: driver, name: c.label, blurb: c.blurb, badge: "Cloud", section: "more", icon: { driver },
-      action: { kind: "none", reason: "Cloud runs come in a later GOAT 2 release." }, cloud: true, installed: false });
+    items.push({ key: driver, name: c.label, blurb: c.blurb, badge: webT("providers.badge.cloud"), added: false, section: "more", icon: { driver },
+      action: { kind: "none", reason: webT("providers.cloud.later") }, cloud: true, installed: false });
   }
   return items.filter((i) => (filter === "all" || (filter === "ready" ? i.installed : i.cloud))
     && (!q || `${i.name} ${i.blurb} ${i.key.replace(/^(?:preset|acp):/, "")}`.toLowerCase().includes(q)))
-    .sort((a, b) => (a.section === b.section ? Number(a.badge === "Added") - Number(b.badge === "Added") : a.section === "mac" ? -1 : 1));
+    .sort((a, b) => (a.section === b.section ? Number(a.added) - Number(b.added) : a.section === "mac" ? -1 : 1));
 }
 
 /** Not added, switched off, not checked yet: GOAT learns whether they are installed once they are added. */
@@ -224,9 +225,9 @@ export function detected(entries: ReadonlyArray<ServerProviderEntry>, keptOff: R
 
 export function detectedLine(e: ServerProviderEntry): string {
   const a = e.probe.auth;
-  if (a.status === "authenticated") return a.email ? `Installed \u00b7 signed in as ${maskEmail(a.email)}` : "Installed \u00b7 signed in";
-  if (a.status === "unauthenticated") return "Installed \u00b7 needs sign-in";
-  return "Installed";
+  if (a.status === "authenticated") return a.email ? webT("providers.detected.signedInAs", { email: maskEmail(a.email) }) : webT("providers.detected.signedIn");
+  if (a.status === "unauthenticated") return webT("providers.detected.needsSignIn");
+  return webT("providers.badge.installed");
 }
 
 /**

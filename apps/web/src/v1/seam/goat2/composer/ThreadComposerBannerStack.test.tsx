@@ -180,6 +180,25 @@ describe("ThreadComposerBannerStack", () => {
     expect(host.textContent).toContain("The provider has not confirmed the stop yet.");
     expect(host.textContent).not.toContain("OpenCode server");
 
+    act(() => {
+      root.render(
+        createElement(ThreadComposerBannerStack, {
+          ...baseProps,
+          card: makeCard(),
+          providerDriver: "opencode",
+          runStop: {
+            state: "unresponsive",
+            runId: "run-1",
+            requestedAt: AT,
+            background: false,
+            cloud: false,
+            forceStopSupported: false,
+          },
+        }),
+      );
+    });
+    expect(host.textContent).toContain("The OpenCode server has not confirmed the stop yet.");
+
     // Fenced drops both banners even if props carry them.
     act(() => {
       root.render(

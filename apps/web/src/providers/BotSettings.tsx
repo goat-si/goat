@@ -14,39 +14,43 @@ import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkC
 import { BORDER, BotCard, CardCommandsProvider, SUBTLE } from "../settings/bot/ui.tsx";
 import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
 import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
+import { useWebT } from "../i18n/index.ts";
 
 /** The Model card: the composer's model picker, sent with update_bot (defaultModelSelection) for the bot's next turn. */
 export function BotModelCard({ name, selection, onChange, error, applying, lockedNote }: {
   name: string; selection: Selection; onChange: ((s: Selection) => void) | null; error: string | null; applying?: boolean; lockedNote?: string;
 }): ReactNode {
+  const tr = useWebT();
   return (
-    <BotCard title="Model" data="model" busy={applying === true}>
+    <BotCard title={tr("settings.bot.model.title")} data="model" busy={applying === true}>
       <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
-        <div style={{ ...text(13, MUTED), flexShrink: 0, width: 96 }}>Runs on</div>
+        <div style={{ ...text(13, MUTED), flexShrink: 0, width: 96 }}>{tr("settings.bot.model.runsOn")}</div>
         <div style={{ flex: "1 1 0%", minWidth: 0 }}>
           <ModelChip variant="field" selection={selection} onChange={onChange} label={name} error={error} {...(applying !== undefined ? { applying } : {})} locked={null} />
         </div>
       </div>
       <div style={text(12, FAINT)}>
         {onChange
-          ? "New messages to this bot use this provider and model. Running work keeps its model, and conversation history stays intact."
-          : lockedNote ?? "Connect to the host to change " + name + "'s model."}
+          ? tr("settings.bot.model.note")
+          : lockedNote ?? tr("settings.bot.model.connectToChange", { name })}
       </div>
     </BotCard>
   );
 }
 
 function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable: boolean; online: boolean }) {
+  const tr = useWebT();
   const cardSelection = useHostSelector((s) => s.state.cards[bot.sessionThreadId]?.engine.modelSelection, Object.is);
   const { change, error, selection, applying } = useBotModelChange(bot.botId, bot.sessionThreadId, cardSelection ?? bot.defaultModelSelection);
-  const lockedNote = !online ? "Connect to the host to change " + bot.name + "'s model." : "Restore " + bot.name + " to change its model.";
+  const lockedNote = !online ? tr("settings.bot.model.connectToChange", { name: bot.name }) : tr("settings.bot.model.restoreToChange", { name: bot.name });
   return <BotModelCard name={bot.name} selection={selection ?? DEFAULT_SELECTION} onChange={editable ? change : null} error={error} applying={applying} lockedNote={lockedNote} />;
 }
 
 function Skeleton() {
+  const tr = useWebT();
   const block = (h: number) => <div style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, height: h }} />;
   return (
-    <div aria-busy="true" aria-label="Loading bots" data-bot-settings-loading="" style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
+    <div aria-busy="true" aria-label={tr("settings.bot.loading")} data-bot-settings-loading="" style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
       <div style={{ flex: "0 0 240px" }}>{block(160)}</div>
       <div style={{ display: "flex", flex: "1 1 420px", flexDirection: "column", gap: 16 }}>{block(180)}{block(96)}{block(220)}</div>
     </div>
@@ -68,6 +72,7 @@ export function BotSettingsMain(props: BotSettingsProps): ReactNode {
 }
 
 function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: BotSettingsProps): ReactNode {
+  const tr = useWebT();
   const bots = useHostSelector((s) => s.state.bots, Object.is);
   const caughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
   const online = useHostSelector((s) => s.connection === "open", Object.is);
@@ -91,14 +96,14 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
       <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 20, maxWidth: 1000, paddingBlock: 28, paddingInline: 32, width: "100%" }}>
         <header style={{ alignItems: "flex-start", display: "flex", gap: 16, justifyContent: "space-between" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <h1 style={{ margin: 0, ...text(20, INK, 600) }}>Bots</h1>
-            <div style={text(13, MUTED)}>Pick a bot to change its look, model, instructions and memory.</div>
+            <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("settings.bot.title")}</h1>
+            <div style={text(13, MUTED)}>{tr("settings.bot.subtitle")}</div>
           </div>
-          <Button primary label="New bot" disabled={!online} onClick={() => setCreating(true)}><Plus />New bot</Button>
+          <Button primary label={tr("settings.bot.newBot")} disabled={!online} onClick={() => setCreating(true)}><Plus />{tr("settings.bot.newBot")}</Button>
         </header>
         {online ? null : (
           <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
-            You're offline. Reconnecting to the host… Saving is paused; edits you haven't saved stay here.
+            {tr("settings.bot.offline")}
           </div>
         )}
         {loading ? <Skeleton /> : (
