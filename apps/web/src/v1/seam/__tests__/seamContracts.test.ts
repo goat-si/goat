@@ -74,9 +74,9 @@ describe("cross-language seam contracts", () => {
     expect(frames.filter(frame => !classified.has(frame.split(":")[1]!))).toEqual([]);
     // The runtime is shared by desktop and phone. These are the only frames it may construct
     // while the paired-phone policy intentionally denies them; any new mismatch is a seam bug.
+    // git_create_branch / git_checkout_branch are phone frames under source-control:write since
+    // goat2_rp_phone_branch_ops (train 31b); branch delete stays desktop-only.
     const desktopOnly = new Set([
-      "git_checkout_branch",
-      "git_create_branch",
       "git_delete_branch",
       "native_app_icon_url",
       "resume_computer_use",
