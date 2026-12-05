@@ -24,13 +24,14 @@ import {
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Platform, Pressable, Text, type TextInputInstance, View } from "react-native";
+import { Alert, Platform, Pressable, Text, View } from "react-native";
 import {
   KeyboardAvoidingView,
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
 import { useAnimatedStyle } from "react-native-reanimated";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
@@ -481,7 +482,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [answer, clearUnread],
   );
   // Something else hands a question to the message box, which then answers it until sent.
-  const inputRef = useRef<TextInputInstance>(null);
+  const inputRef = useRef<ComposerEditorHandle>(null);
   const answering = useGoatBotAnswering(
     session.taskChips,
     JSON.stringify([member?.botId ?? null, taskId ?? null, draftOwner]),
@@ -567,7 +568,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const settingsOnDismiss = useRef<MobileBotSettingsPage | null>(null);
   const focusInput = (caret: number) => {
     inputRef.current?.focus();
-    inputRef.current?.setSelection(caret, caret);
+    inputRef.current?.setSelection({ start: caret, end: caret });
   };
   const sheetGone = () => {
     const caret = focusOnDismiss.current;
