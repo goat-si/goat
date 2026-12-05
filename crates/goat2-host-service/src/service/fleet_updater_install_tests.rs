@@ -47,6 +47,9 @@ enum OnUpdate {
     /// What OpenCodex 2.100.14 does for an npm install asked `update --yes --json`: a refusal
     /// on stdout, nothing on stderr, exit 10.
     RefuseOnStdout,
+    /// The pinned-update contract's other outcomes: exit code and result JSON (OpenCodex
+    /// `update.orchestrated/1`, `ocx.update.result/1`), plus a stderr line.
+    Outcome(i32, &'static str, &'static str),
 }
 
 struct Machine {
@@ -89,6 +92,9 @@ impl Machine {
             ),
             OnUpdate::Nothing => "exit 0".to_owned(),
             OnUpdate::RefuseOnStdout => "echo '{\"schema\":\"ocx.update.result/1\",\"applied\":false,\"error\":\"plan-unavailable\"}'; exit 10".to_owned(),
+            OnUpdate::Outcome(code, json, stderr) => {
+                format!("printf '%s\\n' '{json}'; printf '%s\\n' '{stderr}' >&2; exit {code}")
+            }
         };
         exe(
             path,
@@ -374,6 +380,88 @@ async fn npm_and_desktop_opencodex_are_two_rows_neither_updated_by_goat() {
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
     home_and_children_rows()
+}
+
+/// OpenCodex's pinned update (`update.orchestrated/1`, since 2.97.0) covers npm, pnpm and bun
+/// installs through the package's own `ocx` launcher: one command, with the npm prefix first on
+/// the recorded login PATH.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_opencodex_updates_with_one_pinned_ocx_command() {
+    let m = Machine::new();
+    let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(
+        &bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{\"link\":{\"role\":\"child\"}}"),
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.open_codex_role, Some(OpenCodexRole::Child));
+    let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(m.changes(), "npm-ocx update --yes --json --version 2.100.14\n");
+}
+
+/// An OpenCodex older than 2.97.0 cannot take an exact version: it is updated by hand once.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opencodex_before_the_pinned_update_is_updated_manually_once() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.96.4", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    let why = ocx.reason.as_deref().unwrap_or("");
+    assert!(why.contains("2.97.0") && why.contains("manually once"), "{why}");
+    assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
+    assert_eq!(m.changes(), "");
+}
+
+async fn ocx_outcome(on_update: OnUpdate) -> String {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", on_update);
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    live.apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap_err()
+}
+
+/// Exit 11: the update failed and OpenCodex verified the previous version is active again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_pinned_update_says_the_previous_version_is_active_again() {
+    let err = ocx_outcome(OnUpdate::Outcome(
+        11,
+        r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":true,"healthy":true,"rolledBack":true,"error":"runtime-unhealthy"}"#,
+        "opencodex: update failed (runtime-unhealthy): the new proxy did not answer",
+    ))
+    .await;
+    assert!(err.contains("runtime-unhealthy"), "{err}");
+    assert!(err.contains("2.100.12 is active again"), "{err}");
+    assert!(err.contains("rolled back"), "{err}");
+}
+
+/// Exit 12: unverified or still running; GOAT says so and does not call it failed or updated.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unverified_pinned_update_is_reported_as_unverified() {
+    let err = ocx_outcome(OnUpdate::Outcome(
+        12,
+        r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":false,"healthy":false,"rolledBack":false,"error":"outcome-unverified"}"#,
+        "",
+    ))
+    .await;
+    assert!(err.contains("outcome-unverified"), "{err}");
+    assert!(err.contains("could not verify"), "{err}");
 }
 
 /// Review R2 P1: `ocx update` on an npm or pnpm install always takes the newest release through
