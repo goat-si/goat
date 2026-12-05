@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { EnvironmentId } from "@goat/contracts";
 
@@ -8,6 +9,7 @@ import { Button } from "../../components/ui/Button";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   AndroidSettingsEnvironmentFilter,
   SettingsEnvironmentFilterHeader,
@@ -18,8 +20,11 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 
 export function SettingsDecisionInboxRouteScreen() {
   const { selectedTargets } = useSettingsEnvironmentFilter();
+  const { savedConnectionsById } = useSavedRemoteConnections();
+  const navigation = useNavigation();
   const [includeClosed, setIncludeClosed] = useState(false);
   const insets = useSafeAreaInsets();
+  const nothingPaired = Object.keys(savedConnectionsById).length === 0;
   return (
     <>
       <SettingsEnvironmentFilterHeader />
@@ -30,26 +35,40 @@ export function SettingsDecisionInboxRouteScreen() {
           contentContainerClassName="gap-5 px-5 pt-4"
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         >
-          <Text className="text-sm text-foreground-muted">
-            Review decisions here. Answer them from web or desktop.
-          </Text>
-          <Button
-            label={includeClosed ? "Show open only" : "Show answered and expired"}
-            onPress={() => setIncludeClosed(!includeClosed)}
-          />
           {selectedTargets.length === 0 ? (
-            <Text className="text-base text-foreground-muted">
-              Connect or select an environment to view decisions.
-            </Text>
+            nothingPaired ? (
+              <View className="gap-3">
+                <Text className="text-base text-foreground-muted">
+                  Pair a machine to see the decisions its agents ask for.
+                </Text>
+                <Button
+                  label="Pair a machine"
+                  onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "hub" })}
+                />
+              </View>
+            ) : (
+              <Text className="text-base text-foreground-muted">
+                Decisions show here when a paired machine is connected.
+              </Text>
+            )
           ) : (
-            selectedTargets.map((environment) => (
-              <EnvironmentDecisions
-                key={environment.environmentId}
-                environmentId={environment.environmentId}
-                label={environment.label}
-                includeClosed={includeClosed}
+            <>
+              <Text className="text-sm text-foreground-muted">
+                Decisions your agents asked for. Answer open decisions in the Inbox tab.
+              </Text>
+              <Button
+                label={includeClosed ? "Show open only" : "Show answered and expired"}
+                onPress={() => setIncludeClosed(!includeClosed)}
               />
-            ))
+              {selectedTargets.map((environment) => (
+                <EnvironmentDecisions
+                  key={environment.environmentId}
+                  environmentId={environment.environmentId}
+                  label={environment.label}
+                  includeClosed={includeClosed}
+                />
+              ))}
+            </>
           )}
         </ScrollView>
       </SettingsScreen>

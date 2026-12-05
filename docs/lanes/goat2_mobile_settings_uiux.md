@@ -45,14 +45,15 @@ and answer the written question), measure (harness `measureInWindow`).
 | V-7 | Machines page, nothing paired | The page shows a lone "Connect hub" row and an "Advanced · Add another server" row: no sentence says nothing is paired or what pairing gives, and "hub"/"server" are GOAT 1 words (v1 `SettingsEnvironmentsRouteScreen.tsx:189`, `:247`). | S2 | screen test: empty state names the state and offers one "Pair a machine" action; no "hub"/"server" | fix, slice B |
 | V-8 | Machines page | Entry labels do not match the pages they open: "Connect hub" opens "Pair a machine", "Change hub" opens "Change machine", "Add another server" opens "Pair another machine" (`connectHubIntent.ts:21-30`). Page title is "Environments"; the header button says "Add environment"; refresh says "Refresh cloud environments". | S2 | screen test: labels equal the destination titles; title "Machines" | fix, slice B |
 | V-9 | Notifications (no cloud config) | Footer "GOAT Connect · Unavailable. Connect with Tailscale for now." (v1 `SettingsNotificationsRouteScreen.tsx:69`) names an unshipped product on a page about alerts and gives no action there. | S2 | screen test: no GOAT Connect text on Notifications | fix, slice C |
-| V-10 | Notifications › GOAT Bot | "Show alerts from paired computers" while every other surface says machines. | S3 | screen test: "paired machines" | fix, slice C |
+| V-10 | Notifications › GOAT Bot | "Show alerts from paired computers" while pairing surfaces say machines. | S4 | — | keep: every GOAT Bot surface says computer ("Computers", "The computer where GOAT Bot answers"); changing one subtitle would split that vocabulary |
 | V-11 | GOAT Bot page, unsupported | "Update a connected server to choose where GOAT Bot runs." (v1 `SettingsGoatBotRouteScreen.tsx:52`) also shows when nothing is paired, so it asks a person to update a server they do not have. | S2 | screen test: no machine → "Pair a machine to choose where GOAT Bot runs."; paired but unsupported → update sentence with "machine" | fix, slice C |
 | V-12 | About | "Client Storage" (Title Case, internal word, v1 `SettingsAboutRouteScreen.tsx:127`) and the About rows skip `gt()`. | S3 | screen test: "Storage on this device", Korean strings | fix, slice C |
-| V-13 | Thread behavior › Legacy | "Opt into retired interfaces kept for compatibility." (v1 `SettingsThreadsRouteScreen.tsx:292`) describes our history; the person needs what the switch does. | S3 | screen test: footer says what Plan Mode adds and what happens when off | fix, slice D |
+| V-13 | Thread behavior › Legacy | "Opt into retired interfaces kept for compatibility." (v1 `SettingsThreadsRouteScreen.tsx:292`) describes our history; the person needs what the switch does. | S3 | — | resolved upstream: `6fb7f175b` (goat2_plan_off_snapshot_off) hides the Legacy section while `PLAN_MODE_ENABLED` is off |
 | V-14 | Thread behavior + GOAT Bot | The same "Show GOAT Bot threads" switch appears on both pages. | S4 | — | keep: added on purpose to GOAT Bot by `73d05d535` (S2j) with a comment naming the shared preference |
 | V-15 | Microphone, nothing paired | Footer "Choosing an environment sends this device's recordings there…" (v1 `VoiceEnvironmentSettings.tsx:74`) shows when no machine is listed to choose. | S3 | screen test: footer only when a machine choice is listed, with "machine" wording | fix, slice D |
 | V-16 | Microphone, Preferred order | "Headsets and USB microphones not li…" is cut at default text size. | S4 | capture: full subtitle visible at default size | fix, slice D |
-| V-17 | Decision inbox, nothing paired | "Connect or select an environment to view decisions." has no action and says environment; the "Show answered and expired" chip is 42 pt tall (HIG 44). | S3 | — | hand to lane goat2_decision_free_text (owns this screen now); not changed here |
+| V-17 | Decision inbox | "Connect or select an environment to view decisions." has no action and says environment; the intro "Answer them from web or desktop." is stale (phones answer in the Inbox tab); the filter button shows with nothing to filter. | S2 | screen test: nothing paired → one sentence + "Pair a machine" (opens Pair a machine); paired but none chosen → "Choose a machine in the filter above…"; intro points to the Inbox tab | fix, slice E (goat2_decision_free_text confirmed no overlap and released it) |
+| V-17b | Decision inbox | The shared `Button` measures 42 pt tall (HIG 44, WCAG 2.2 AA 24 met). | S4 | — | owner: shared component outside Settings |
 | V-18 | All lists at accessibility-extra-large | Row glyphs stay at their default size while text scales (shared `ListRowLayout`). | S4 | — | owner: shared component outside Settings |
 | V-19 | All rows | Touch targets: Settings rows 49 pt, choice rows 49-50 pt, switches native. | — | measure: ≥ 44 pt | pass (no change) |
 | V-20 | Root, Machines, Thread behavior, About in dark | No contrast or color-only state found; controls stay neutral. | — | capture | pass (no change) |
@@ -64,6 +65,7 @@ and answer the written question), measure (harness `measureInWindow`).
 - B: Machines page (V-7, V-8).
 - C: Notifications, GOAT Bot fallback, About (V-9 to V-12).
 - D: Thread behavior and Microphone copy (V-13, V-15, V-16).
+- E: Decision inbox states and copy (V-17).
 
 ## Progress
 
