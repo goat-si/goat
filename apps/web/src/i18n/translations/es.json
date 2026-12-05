@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "No se pudo cargar la pull request.",
   "forge.providersLoadFailed": "No se pudieron cargar los proveedores de forge.",
   "sideChat.numbered": "Chat lateral {number}",
-  "forge.hostTimeout": "{message}: se agotó el tiempo de espera del host."
+  "forge.hostTimeout": "{message}: se agotó el tiempo de espera del host.",
+  "usage.tokens.heroThreadOne": "tokens en {count} hilo",
+  "usage.tokens.heroThreadOther": "tokens en {count} hilos",
+  "usage.tokens.heroSessionOne": "tokens en {count} sesión",
+  "usage.tokens.heroSessionOther": "tokens en {count} sesiones"
 }

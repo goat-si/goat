@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "无法加载拉取请求。",
   "forge.providersLoadFailed": "无法加载 forge 提供商。",
   "sideChat.numbered": "侧聊 {number}",
-  "forge.hostTimeout": "{message}：等待主机响应超时。"
+  "forge.hostTimeout": "{message}：等待主机响应超时。",
+  "usage.tokens.heroThreadOne": "{count} 个线程的令牌",
+  "usage.tokens.heroThreadOther": "{count} 个线程的令牌",
+  "usage.tokens.heroSessionOne": "{count} 个会话的令牌",
+  "usage.tokens.heroSessionOther": "{count} 个会话的令牌"
 }

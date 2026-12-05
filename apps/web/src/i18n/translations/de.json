@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "Pull Request konnte nicht geladen werden.",
   "forge.providersLoadFailed": "Forge-Anbieter konnten nicht geladen werden.",
   "sideChat.numbered": "Nebenchat {number}",
-  "forge.hostTimeout": "{message}: Zeitüberschreitung beim Warten auf den Host."
+  "forge.hostTimeout": "{message}: Zeitüberschreitung beim Warten auf den Host.",
+  "usage.tokens.heroThreadOne": "Token über {count} Thread",
+  "usage.tokens.heroThreadOther": "Token über {count} Threads",
+  "usage.tokens.heroSessionOne": "Token über {count} Sitzung",
+  "usage.tokens.heroSessionOther": "Token über {count} Sitzungen"
 }

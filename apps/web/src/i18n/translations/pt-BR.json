@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "Não foi possível carregar a pull request.",
   "forge.providersLoadFailed": "Não foi possível carregar os provedores forge.",
   "sideChat.numbered": "Conversa paralela {number}",
-  "forge.hostTimeout": "{message}: tempo de espera pelo host esgotado."
+  "forge.hostTimeout": "{message}: tempo de espera pelo host esgotado.",
+  "usage.tokens.heroThreadOne": "tokens em {count} conversa",
+  "usage.tokens.heroThreadOther": "tokens em {count} conversas",
+  "usage.tokens.heroSessionOne": "tokens em {count} sessão",
+  "usage.tokens.heroSessionOther": "tokens em {count} sessões"
 }

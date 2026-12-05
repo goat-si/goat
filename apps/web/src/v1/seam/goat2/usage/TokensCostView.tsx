@@ -326,7 +326,7 @@ export function TokensCostView({
     ? breakdown.hasEstimatedCost ? (one ? "usage.tokens.estSessionOne" : "usage.tokens.estSessionOther") : (one ? "usage.tokens.reportSessionOne" : "usage.tokens.reportSessionOther")
     : breakdown.hasEstimatedCost ? (one ? "usage.tokens.estThreadOne" : "usage.tokens.estThreadOther") : (one ? "usage.tokens.reportThreadOne" : "usage.tokens.reportThreadOther");
   const heroSubtitle = metric === "tokens"
-    ? t(ledger ? (one ? "usage.header.sessionOne" : "usage.header.sessionOther") : (one ? "usage.header.threadOne" : "usage.header.threadOther"), { tokens: formatTokens(breakdown.totalTokens), count })
+    ? t(ledger ? (one ? "usage.tokens.heroSessionOne" : "usage.tokens.heroSessionOther") : (one ? "usage.tokens.heroThreadOne" : "usage.tokens.heroThreadOther"), { count })
     : breakdown.totalCostUsd === null ? t("usage.tokens.setPrices") : t(costKey, { count });
 
   const hasChart =

@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "Не удалось загрузить pull request.",
   "forge.providersLoadFailed": "Не удалось загрузить провайдеры forge.",
   "sideChat.numbered": "Боковой чат {number}",
-  "forge.hostTimeout": "{message}: время ожидания хоста истекло."
+  "forge.hostTimeout": "{message}: время ожидания хоста истекло.",
+  "usage.tokens.heroThreadOne": "токены в {count} треде",
+  "usage.tokens.heroThreadOther": "токены в {count} тредах",
+  "usage.tokens.heroSessionOne": "токены в {count} сессии",
+  "usage.tokens.heroSessionOther": "токены в {count} сессиях"
 }

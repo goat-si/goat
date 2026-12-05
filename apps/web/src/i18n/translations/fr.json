@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "Impossible de charger la pull request.",
   "forge.providersLoadFailed": "Impossible de charger les fournisseurs forge.",
   "sideChat.numbered": "Discussion parallèle {number}",
-  "forge.hostTimeout": "{message} : délai d’attente de l’hôte dépassé."
+  "forge.hostTimeout": "{message} : délai d’attente de l’hôte dépassé.",
+  "usage.tokens.heroThreadOne": "tokens dans {count} fil",
+  "usage.tokens.heroThreadOther": "tokens dans {count} fils",
+  "usage.tokens.heroSessionOne": "tokens dans {count} session",
+  "usage.tokens.heroSessionOther": "tokens dans {count} sessions"
 }

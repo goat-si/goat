@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "Could not load pull request.",
   "forge.providersLoadFailed": "Could not load forge providers.",
   "sideChat.numbered": "Side {number}",
-  "forge.hostTimeout": "{message}: timed out waiting for the host."
+  "forge.hostTimeout": "{message}: timed out waiting for the host.",
+  "usage.tokens.heroThreadOne": "tokens across {count} thread",
+  "usage.tokens.heroThreadOther": "tokens across {count} threads",
+  "usage.tokens.heroSessionOne": "tokens across {count} session",
+  "usage.tokens.heroSessionOther": "tokens across {count} sessions"
 }

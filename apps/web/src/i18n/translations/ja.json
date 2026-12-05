@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "プルリクエストを読み込めませんでした。",
   "forge.providersLoadFailed": "forge プロバイダーを読み込めませんでした。",
   "sideChat.numbered": "サイド {number}",
-  "forge.hostTimeout": "{message}: ホストの応答待ちがタイムアウトしました。"
+  "forge.hostTimeout": "{message}: ホストの応答待ちがタイムアウトしました。",
+  "usage.tokens.heroThreadOne": "{count} スレッドのトークン",
+  "usage.tokens.heroThreadOther": "{count} スレッドのトークン",
+  "usage.tokens.heroSessionOne": "{count} セッションのトークン",
+  "usage.tokens.heroSessionOther": "{count} セッションのトークン"
 }

@@ -5488,5 +5488,9 @@
   "forge.prLoadFailed": "풀 리퀘스트를 불러오지 못했어요.",
   "forge.providersLoadFailed": "forge 제공자를 불러오지 못했어요.",
   "sideChat.numbered": "사이드 {number}",
-  "forge.hostTimeout": "{message}: 호스트 응답을 기다리다 시간이 초과됐어요."
+  "forge.hostTimeout": "{message}: 호스트 응답을 기다리다 시간이 초과됐어요.",
+  "usage.tokens.heroThreadOne": "스레드 {count}개의 토큰",
+  "usage.tokens.heroThreadOther": "스레드 {count}개의 토큰",
+  "usage.tokens.heroSessionOne": "세션 {count}개의 토큰",
+  "usage.tokens.heroSessionOther": "세션 {count}개의 토큰"
 }
