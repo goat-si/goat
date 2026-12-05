@@ -867,11 +867,11 @@ impl TabRelay {
                 current.open_guides.push_back(id.to_owned());
                 // Past the bound the oldest is closed, never just forgotten.
                 while current.open_guides.len() > GUIDES_KEPT {
-                    if let Some(oldest) = current.open_guides.pop_front() {
-                        if !self.queue_close(current, &oldest) {
-                            failed = true;
-                            break;
-                        }
+                    if let Some(oldest) = current.open_guides.pop_front()
+                        && !self.queue_close(current, &oldest)
+                    {
+                        failed = true;
+                        break;
                     }
                 }
             }
