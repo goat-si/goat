@@ -41,6 +41,7 @@ type Msg struct {
 	Nonce   string    `json:"nonce,omitempty"`
 	Card    *Card     `json:"card,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
+	SignPub string    `json:"signPub,omitempty"`
 	// NotMember marks a refusal by a node that is not a member of its mesh: another member may
 	// still serve the request.
 	NotMember bool `json:"notMember,omitempty"`

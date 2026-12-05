@@ -45,6 +45,7 @@ fn tailnet(user: &str, peers: &[&str]) -> TailscaleRead {
         state: TailscaleState::Running,
         user_display_name: Some(user.into()),
         peer_host_names: peers.iter().map(|p| (*p).to_owned()).collect(),
+        peers: Vec::new(),
     }
 }
 

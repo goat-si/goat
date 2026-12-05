@@ -9,6 +9,7 @@ import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
+import type { CodeJoinRequest } from "./CodeJoinRequest.ts";
 import type { CommandError } from "./CommandError.ts";
 import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
@@ -301,6 +302,21 @@ botWorkLedger?: boolean,
  * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
  */
 sshConnect?: boolean,
+/**
+ * True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
+ * when false, as a host before this field sends.
+ */
+tailnetPeers?: boolean,
+/**
+ * True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10
+ * code join). Omitted when false, as a host before this field sends.
+ */
+codeJoin?: boolean,
+/**
+ * Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
+ * expire first; at most 4. Omitted when none.
+ */
+codeJoins?: Array<CodeJoinRequest>,
 /**
  * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
  * work when they narrow). The bot Tools editor shows only then: an older host drops the

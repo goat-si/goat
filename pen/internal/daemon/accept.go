@@ -38,6 +38,10 @@ func (d *Daemon) acceptLoop(ctx context.Context) {
 
 // admit is the responder's decision after message 1 (contract "Admission").
 func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+	if d.joiningOut.Load() != 0 && (kind == session.KindJoin || kind == session.KindAccount) {
+		// An outgoing code join is replacing this node's one-member mesh: nobody joins the old one meanwhile.
+		return nil, errNotAdmitted
+	}
 	switch kind {
 	case session.KindSession:
 		m, ok := d.view().MemberByNoise(remote)
@@ -83,7 +87,13 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 	var slot *acctSlot
 	var client *clientAdmission
 	var addrs *addrsAdmission
+	var codeJoin *codeJoinRequest
 	admit := func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+		if kind == session.KindSession && p.Stream == "join-code" {
+			var err error
+			codeJoin, err = d.reserveCodeJoin(remote, p.Name, c)
+			return nil, err
+		}
 		if kind == session.KindJoin && p.Stream == "service-pair" {
 			a, psk, err := d.admitPairing(remote, p, c)
 			if err == nil {
@@ -120,6 +130,13 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		hctx = d.opt.HandshakeContext(ctx)
 	}
 	sec, err := session.Respond(hctx, c, d.id, d.nodeID, admit)
+	if codeJoin != nil {
+		defer d.removeCodeJoin(codeJoin)
+		if err == nil {
+			d.serveCodeJoin(ctx, sec, codeJoin)
+		}
+		return
+	}
 	if addrs != nil {
 		// Taken before message 2 and held until the answer is sent (or the handshake failed).
 		defer d.svc.releasePhone(addrs.slot)
@@ -252,6 +269,19 @@ var serveJoinLink = func(l mesh.Link) mesh.Link { return l }
 
 func (d *Daemon) serveJoin(ctx context.Context, sec *session.Secure) {
 	if d.isAccountDeleting() {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
+	// This node is leaving its one-member mesh for another one (code join): nobody joins the old one. The flag is read
+	// before waiting on admitMu, so an admission never waits on a joiner that itself waits on a peer (two nodes joining
+	// each other both refuse at once instead of waiting on each other).
+	if d.joiningOut.Load() != 0 {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
+	d.admitMu.Lock()
+	defer d.admitMu.Unlock()
+	if d.joiningOut.Load() != 0 {
 		sec.Close(wire.CodeNotAdmitted)
 		return
 	}

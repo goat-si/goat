@@ -22,6 +22,9 @@ import (
 // Request is one control request line.
 type Request struct {
 	Op          string `json:"op"`
+	Address     string `json:"address,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Accept      bool   `json:"accept,omitempty"`
 	TTLMs       int64  `json:"ttlMs,omitempty"`
 	Wait        bool   `json:"wait,omitempty"`
 	Subject     string `json:"subject,omitempty"`
@@ -248,6 +251,12 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 		return
 	}
 	switch req.Op {
+	case "join.code.watch":
+		d.watchCodeJoins(ctx, c, fail)
+		return
+	case "join.code":
+		d.controlJoinCode(ctx, c, r, req, reply, fail)
+		return
 	case "watch":
 		d.controlWatch(ctx, c)
 		return
@@ -290,6 +299,8 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 // do runs one non-streaming control op; the control socket and the dashboard both call it.
 func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	switch req.Op {
+	case "join.code.answer":
+		return d.answerCodeJoin(req.ID, req.Accept), nil
 	case "status":
 		s := d.status()
 		s.Features = Features

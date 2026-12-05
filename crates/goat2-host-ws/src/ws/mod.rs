@@ -3057,6 +3057,12 @@ async fn host_status(
                         bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // This tailnet's machines not in this fleet (Part 10 #2a): tailnet_peers_list.
+                        tailnet_peers: host.serves_tailnet_peers(),
+                        // Joining with a six-digit code (Part 10 #2b, Pen v1.10): the start/finish/answer commands, and
+                        // the machines waiting to join through this one (the Home's dock).
+                        code_join: host.serves_code_join(),
+                        code_joins: host.code_joins(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.

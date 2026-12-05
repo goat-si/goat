@@ -5853,6 +5853,76 @@ pub enum ClientFrame {
         )]
         alias: String,
     },
+    /// The online devices on this machine's tailnet that are not in this fleet yet, each with whether GOAT 2 answers
+    /// there (Add a machine, first run J2). Never replayed: a repeat reads Tailscale and asks the devices again. Local
+    /// UI socket only.
+    #[serde(deserialize_with = "closed_tailnet_peers_list")]
+    #[schemars(extend("additionalProperties" = false))]
+    TailnetPeersList {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Join the fleet of the GOAT machine at a tailnet or LAN address with a six-digit code (first run J2 -> J3, Pen
+    /// v1.10 Code join): this machine's Pen reaches that machine's directly, both show the same code, and the answer
+    /// carries it. The join waits until `code_join_finish`. Refused when this machine is in a fleet with others.
+    /// Never replayed. Local UI socket only.
+    #[serde(deserialize_with = "closed_code_join_start")]
+    #[schemars(extend("additionalProperties" = false))]
+    CodeJoinStart {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        /// The other machine's address, as `tailnet_peers_list` gives it (an IP literal).
+        #[schemars(length(min = 2, max = 45), regex(pattern = r"^[0-9A-Fa-f:.]+$"))]
+        address: String,
+        /// This machine's name in the joined fleet; absent keeps its Pen name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 32),
+            regex(pattern = r"^[a-z0-9][a-z0-9._-]*$")
+        )]
+        name: Option<String>,
+    },
+    /// End a code join this machine started: `confirm` true when its person saw the same code on both screens
+    /// (then waits until the other machine's person accepts, at most 10 minutes), false when the codes differ or the
+    /// person cancels. Never replayed. Local UI socket only.
+    #[serde(deserialize_with = "closed_code_join_finish")]
+    #[schemars(extend("additionalProperties" = false))]
+    CodeJoinFinish {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 16, max = 16), regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+        join_id: String,
+        confirm: bool,
+    },
+    /// Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it
+    /// once its own person confirmed the code too. Local UI socket only.
+    #[serde(deserialize_with = "closed_code_join_answer")]
+    #[schemars(extend("additionalProperties" = false))]
+    CodeJoinAnswer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 16, max = 16), regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+        id: String,
+        accept: bool,
+    },
     /// Read this machine's owner name, machine name and how it reaches its other machines (first run, account
     /// menu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.
     #[serde(deserialize_with = "closed_identity_read")]
@@ -7080,6 +7150,18 @@ impl ClientFrame {
             | Self::SshForget {
                 client_request_id, ..
             }
+            | Self::TailnetPeersList {
+                client_request_id, ..
+            }
+            | Self::CodeJoinStart {
+                client_request_id, ..
+            }
+            | Self::CodeJoinFinish {
+                client_request_id, ..
+            }
+            | Self::CodeJoinAnswer {
+                client_request_id, ..
+            }
             | Self::IdentityRead {
                 client_request_id, ..
             }
@@ -7796,6 +7878,42 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::SshHostPrepareResult")]
     pub ssh_host_prepare: Option<Box<crate::SshHostPrepareResult>>,
+    /// Result of `code_join_start`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeJoinStarted")]
+    pub code_join_started: Option<Box<crate::CodeJoinStarted>>,
+    /// Result of `code_join_finish`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeJoinResult")]
+    pub code_join_result: Option<Box<crate::CodeJoinResult>>,
+    /// Result of `code_join_answer`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeJoinAnswer")]
+    pub code_join_answer: Option<Box<crate::CodeJoinAnswer>>,
+    /// Result of `tailnet_peers_list`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::TailnetPeerList")]
+    pub tailnet_peers: Option<Box<crate::TailnetPeerList>>,
     /// Result of `ssh_hosts_list`.
     #[serde(
         default,
@@ -8429,6 +8547,26 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
+        /// when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        tailnet_peers: bool,
+        /// True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10
+        /// code join). Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        code_join: bool,
+        /// Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
+        /// expire first; at most 4. Omitted when none.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::code_join::code_joins"
+        )]
+        #[ts(optional, as = "Option<Vec<crate::CodeJoinRequest>>")]
+        #[schemars(length(max = 4))]
+        code_joins: Vec<crate::CodeJoinRequest>,
         /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
         /// work when they narrow). The bot Tools editor shows only then: an older host drops the
         /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
@@ -9975,6 +10113,28 @@ closed_frame!(closed_ssh_forget, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] alias: String,
 }, |r: Raw| (r.req_id, r.client_request_id, r.alias));
+closed_frame!(closed_code_join_start, (String, String, String, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::code_join::join_address")] address: String,
+    #[serde(default, deserialize_with = "crate::code_join::join_name_opt")] name: Option<String>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.address, r.name));
+closed_frame!(closed_code_join_finish, (String, String, String, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::code_join::request_id")] join_id: String,
+    confirm: bool,
+}, |r: Raw| (r.req_id, r.client_request_id, r.join_id, r.confirm));
+closed_frame!(closed_code_join_answer, (String, String, String, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::code_join::request_id")] id: String,
+    accept: bool,
+}, |r: Raw| (r.req_id, r.client_request_id, r.id, r.accept));
+closed_frame!(closed_tailnet_peers_list, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+}, |r: Raw| (r.req_id, r.client_request_id));
 closed_frame!(closed_identity_read, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

@@ -1,0 +1,156 @@
+// @vitest-environment jsdom
+// Part 10 done condition 2 (PRD part10 index.md, identity.md J2-J4): a second Mac with no account finds the first on the
+// tailnet and joins with the six-digit code both screens show. On the new Mac (alone in its fleet) the J2 card lists the
+// GOAT machines tailnet_peers_list found; Connect shows the code (J3); "Codes match" waits for the other machine and
+// closes once joined; a decline brings J2 back with why. On the Home the waiting machine shows in the dock (J4) with the
+// same code; Allow answers it. The host is the FakeHost scene behind a real HostClient.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type { CodeJoinOutcome, MachineIdentity } from "@goat2/contracts-rs";
+import { HostClient } from "../host/client.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { FakeHost } from "../host/fakeHost.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import { CODE_JOIN_DISMISSED_KEY, CodeJoinGate } from "./CodeJoinGate.tsx";
+import { CodeJoinDock } from "./CodeJoinDock.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = "2026-12-05T10:00:00.000Z";
+const officeMac: MachineIdentity = {
+  ownerName: "Jun Kim",
+  machineName: "office-mac",
+  account: "anonymous",
+  tailscale: "running",
+  machines: 1,
+  needsConfirmation: false,
+};
+
+let cleanup: (() => void) | null = null;
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  localStorage.clear();
+  document.body.innerHTML = "";
+});
+
+async function settle() {
+  for (let i = 0; i < 10; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+async function mount(fake: FakeHost) {
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <HostProvider value={{ client, now: () => new Date(NOW), desktop: true, build: null }}>
+        <CodeJoinGate />
+        <CodeJoinDock />
+      </HostProvider>,
+    );
+  });
+  cleanup = () => {
+    act(() => root.unmount());
+    client.close();
+    container.remove();
+  };
+  await settle();
+  return container;
+}
+
+function newMac(outcome: CodeJoinOutcome, identity: MachineIdentity = officeMac) {
+  const fake = new FakeHost(demoWorld(), { now: () => NOW });
+  fake.serveMachineIdentity(identity);
+  fake.serveTailnetPeers({
+    tailscale: "running",
+    peers: [
+      { name: "studio", address: "100.64.0.20", goat: true },
+      { name: "nas", address: "100.64.0.30", goat: false },
+    ],
+  });
+  fake.serveCodeJoin({ code: "042917", nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", outcome });
+  return fake;
+}
+
+function click(container: HTMLElement, selector: string) {
+  const el = container.querySelector<HTMLButtonElement>(selector);
+  expect(el, selector).not.toBeNull();
+  act(() => el?.click());
+}
+
+describe("code join without an account (Part 10 #2b)", () => {
+  it("the new Mac finds the Home on the tailnet, shows the code and closes once joined", async () => {
+    const fake = newMac("joined");
+    const container = await mount(fake);
+    const j2 = container.querySelector('[data-onboarding-step="j2"]');
+    expect(j2?.textContent).toContain("studio");
+    expect(j2?.textContent).toContain("Tailscale");
+    expect(j2?.textContent, "a device without GOAT is not offered").not.toContain("nas");
+    click(container, '[data-peer-connect="100.64.0.20"]');
+    await settle();
+    expect(container.querySelector("[data-onboarding-sas-code]")?.textContent).toBe("042 917");
+    click(container, '[data-onboarding-action="sas-confirm"]');
+    await settle();
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
+    expect(fake.codeJoinCalls.map((c) => c.type)).toEqual(["code_join_start", "code_join_finish"]);
+    expect(fake.codeJoinCalls[0]).toMatchObject({ address: "100.64.0.20" });
+    expect(fake.codeJoinCalls[1]).toMatchObject({ joinId: "JJJJJJJJJJJJJJJJ", confirm: true });
+  });
+
+  it("a decline brings the list back with why, and a mismatch cancels", async () => {
+    const fake = newMac("declined");
+    const container = await mount(fake);
+    click(container, '[data-peer-connect="100.64.0.20"]');
+    await settle();
+    click(container, '[data-onboarding-action="sas-confirm"]');
+    await settle();
+    expect(container.querySelector('[data-onboarding-step="j2"]')).not.toBeNull();
+    expect(container.querySelector("[data-onboarding-notice]")?.textContent).toBe("studio did not allow this Mac. Nothing changed.");
+    click(container, '[data-peer-connect="100.64.0.20"]');
+    await settle();
+    click(container, '[data-onboarding-action="sas-mismatch"]');
+    await settle();
+    expect(fake.codeJoinCalls.at(-1)).toMatchObject({ type: "code_join_finish", confirm: false });
+    expect(container.querySelector('[data-onboarding-step="j2"]')).not.toBeNull();
+  });
+
+  it("nothing shows on a Mac already in a fleet with others, or after 'Use this Mac on its own'", async () => {
+    const inFleet = await mount(newMac("joined", { ...officeMac, machines: 3 }));
+    expect(inFleet.querySelector("[data-code-join-overlay]")).toBeNull();
+    cleanup?.();
+    cleanup = null;
+    const container = await mount(newMac("joined"));
+    click(container, '[data-onboarding-action="back"]');
+    await settle();
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
+    expect(localStorage.getItem(CODE_JOIN_DISMISSED_KEY)).toBe("1");
+  });
+
+  it("the Home shows the waiting machine with its code and allows it", async () => {
+    const fake = new FakeHost(demoWorld(), { now: () => NOW });
+    fake.serveMachineIdentity({ ...officeMac, machineName: "studio", machines: 1 });
+    fake.serveCodeJoin({ code: "042917", nodeId: "unused", outcome: "joined" });
+    const container = await mount(fake);
+    expect(container.querySelector("[data-code-join-dock]")).toBeNull();
+    act(() => fake.setCodeJoinWaiting([
+      { id: "AAAAAAAAAAAAAAAA", name: "office-mac", code: "042917", expiresAt: "2026-12-05T10:10:00Z", confirmed: false },
+    ]));
+    await settle();
+    const card = container.querySelector('[data-admission-request-id="AAAAAAAAAAAAAAAA"]');
+    expect(card?.textContent).toContain("office-mac wants to join your Home");
+    expect(card?.querySelector("[data-admission-sas-code]")?.textContent).toBe("042 917");
+    const allow = [...(card?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Allow");
+    act(() => allow?.click());
+    await settle();
+    expect(fake.codeJoinCalls).toEqual([expect.objectContaining({ type: "code_join_answer", id: "AAAAAAAAAAAAAAAA", accept: true })]);
+    expect(container.querySelector("[data-code-join-dock]")).toBeNull();
+  });
+});

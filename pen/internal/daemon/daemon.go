@@ -27,8 +27,10 @@ import (
 
 // Options configure a daemon. Zero values pick the production defaults.
 type Options struct {
-	Store *state.Store
-	Logf  func(format string, args ...any)
+	// CodeJoinTTL bounds a pending code join; zero uses ten minutes.
+	CodeJoinTTL time.Duration
+	Store       *state.Store
+	Logf        func(format string, args ...any)
 	// HostKeyGlob finds the local sshd public keys; "none" disables host key records.
 	HostKeyGlob string
 	// KnownHosts is the known_hosts file written from the view; "none" disables it.
@@ -175,7 +177,16 @@ type Daemon struct {
 	logoutMu sync.Mutex
 	cfg      state.Config
 
-	direct directState
+	direct    directState
+	codeJoins codeJoinBook
+	// joiningOut is 1 while this node runs an outgoing join (invite or code, beginOutgoingJoin): it admits nobody,
+	// binds no account and adopts no other mesh meanwhile, so the one-member mesh it is about to replace stays as it is.
+	joiningOut atomic.Int32
+	// admitMu is held by every invite and code admission while it runs, by bindings and adoptions while they commit,
+	// and by an outgoing join only around its own (local) adoption and once, empty, to wait out admissions under way.
+	admitMu sync.Mutex
+	// accountAdmissions counts account sessions and approvals under way, which an outgoing join waits out at its start.
+	accountAdmissions atomic.Int32
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState

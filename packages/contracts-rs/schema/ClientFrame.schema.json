@@ -12218,6 +12218,147 @@
     },
     {
       "additionalProperties": false,
+      "description": "The online devices on this machine's tailnet that are not in this fleet yet, each with whether GOAT 2 answers\nthere (Add a machine, first run J2). Never replayed: a repeat reads Tailscale and asks the devices again. Local\nUI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "tailnet_peers_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Join the fleet of the GOAT machine at a tailnet or LAN address with a six-digit code (first run J2 -> J3, Pen\nv1.10 Code join): this machine's Pen reaches that machine's directly, both show the same code, and the answer\ncarries it. The join waits until `code_join_finish`. Refused when this machine is in a fleet with others.\nNever replayed. Local UI socket only.",
+      "properties": {
+        "address": {
+          "description": "The other machine's address, as `tailnet_peers_list` gives it (an IP literal).",
+          "maxLength": 45,
+          "minLength": 2,
+          "pattern": "^[0-9A-Fa-f:.]+$",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "This machine's name in the joined fleet; absent keeps its Pen name.",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "code_join_start",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "address"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "End a code join this machine started: `confirm` true when its person saw the same code on both screens\n(then waits until the other machine's person accepts, at most 10 minutes), false when the codes differ or the\nperson cancels. Never replayed. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "joinId": {
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "code_join_finish",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "joinId",
+        "confirm"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it\nonce its own person confirmed the code too. Local UI socket only.",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "code_join_answer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id",
+        "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read this machine's owner name, machine name and how it reaches its other machines (first run, account\nmenu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.",
       "properties": {
         "clientRequestId": {

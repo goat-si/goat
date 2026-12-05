@@ -1,0 +1,192 @@
+// Part 10 #2b (PRD part10 identity.md J2 "코드로 들어가기" and J3, index.md done condition 2): this machine, alone in
+// its fleet, finds another GOAT machine on the tailnet (tailnet_peers_list) and joins it with the six-digit code both
+// screens show (code_join_start / code_join_finish, Pen v1.10 code join): no account, no relay. The other machine's
+// person allows it in its dock (CodeJoinDock). Shown over the app once first run named this machine, while it is the
+// only machine in its fleet and a GOAT machine answers on the tailnet; "Use this Mac on its own" puts it away for good
+// on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { TailnetPeer } from "@goat2/contracts-rs";
+import type { HostClient } from "../host/client";
+import { useOptionalHostClient } from "../host/HostProvider";
+import { useWebT } from "../i18n/index.ts";
+import { useMachineIdentity } from "../identity/machineIdentity.ts";
+import { OnboardingJoinPeer, type DiscoveredPeer } from "./OnboardingJoinPeer.tsx";
+import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
+
+export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
+
+function readDismissed(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(CODE_JOIN_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
+const capabilityStores = new WeakMap<HostClient, Record<string, CapabilityStore>>();
+const NONE: CapabilityStore = { subscribe: () => () => {}, get: () => false };
+
+/** host_status.codeJoin / tailnetPeers as an external store per client (as useAddMachine reads sshConnect). */
+function capabilityStore(client: HostClient, field: "codeJoin" | "tailnetPeers"): CapabilityStore {
+  const byField = capabilityStores.get(client) ?? {};
+  capabilityStores.set(client, byField);
+  const existing = byField[field];
+  if (existing) return existing;
+  let enabled = false;
+  const store: CapabilityStore = {
+    subscribe: (cb) => {
+      const watch = field === "codeJoin" ? client.watchCodeJoinCapability.bind(client) : client.watchTailnetPeersCapability.bind(client);
+      return watch((value) => {
+        enabled = value === true;
+        cb();
+      });
+    },
+    get: () => enabled,
+  };
+  byField[field] = store;
+  return store;
+}
+
+function useCapability(client: HostClient | null, field: "codeJoin" | "tailnetPeers"): boolean {
+  const store = client ? capabilityStore(client, field) : NONE;
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+type Phase =
+  | { readonly kind: "list" }
+  | { readonly kind: "code"; readonly joinId: string; readonly code: string; readonly peerName: string }
+  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string };
+
+export function CodeJoinGate() {
+  const webT = useWebT();
+  const client = useOptionalHostClient();
+  const { state, refresh } = useMachineIdentity();
+  const codeJoin = useCapability(client, "codeJoin");
+  const tailnet = useCapability(client, "tailnetPeers");
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const [joined, setJoined] = useState(false);
+  const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [phase, setPhase] = useState<Phase>({ kind: "list" });
+  const [notice, setNotice] = useState<string | null>(null);
+  const alone =
+    state.status === "ready" && !state.identity.needsConfirmation && state.identity.machines <= 1 && state.identity.machineName != null;
+  const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined;
+  // ratchet-allow react-effect-hooks -- Reads the tailnet once when this machine becomes eligible to join another (a host command, not render state).
+  useEffect(() => {
+    if (!eligible || peers !== null || client === null) return;
+    let live = true;
+    void client.tailnetPeersList().then((answer) => {
+      if (!live) return;
+      setPeers(answer.ok ? answer.value.peers.filter((peer) => peer.goat) : []);
+    });
+    return () => {
+      live = false;
+    };
+  }, [eligible, peers, client]);
+  // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later is still offered.
+  useEffect(() => {
+    if (!eligible || peers === null || peers.length > 0) return;
+    const timer = setTimeout(() => setPeers(null), 30_000);
+    return () => clearTimeout(timer);
+  }, [eligible, peers]);
+  if (!eligible || client === null || peers === null) return null;
+  if (peers.length === 0 && phase.kind === "list") return null;
+
+  const dismiss = () => {
+    try {
+      globalThis.localStorage?.setItem(CODE_JOIN_DISMISSED_KEY, "1");
+    } catch {
+      // Private mode: put away for this window only.
+    }
+    setDismissed(true);
+  };
+  const discovered: ReadonlyArray<DiscoveredPeer> = peers.map((peer) => ({
+    id: peer.address,
+    name: peer.name,
+    source: "tailnet",
+    online: true,
+    addressHint: peer.address,
+  }));
+  const connect = async (peer: DiscoveredPeer) => {
+    setNotice(null);
+    setConnecting(peer.id);
+    const started = await client.codeJoinStart({ address: peer.id });
+    setConnecting(null);
+    if (!started.ok) {
+      setNotice(webT("onboarding.j3.failed", { message: started.message }));
+      return;
+    }
+    setPhase({ kind: "code", joinId: started.value.joinId, code: started.value.code, peerName: peer.name });
+  };
+  const confirm = async () => {
+    if (phase.kind !== "code") return;
+    setPhase({ ...phase, kind: "waiting" });
+    const done = await client.codeJoinFinish(phase.joinId, true);
+    if (done.ok && done.value.outcome === "joined") {
+      setJoined(true);
+      void refresh();
+      return;
+    }
+    setPhase({ kind: "list" });
+    if (!done.ok) {
+      setNotice(webT("onboarding.j3.failed", { message: done.message }));
+    } else if (done.value.outcome === "declined") {
+      setNotice(webT("onboarding.j3.declined", { peerName: phase.peerName }));
+    } else if (done.value.outcome === "expired") {
+      setNotice(webT("onboarding.j3.expired", { peerName: phase.peerName }));
+    } else if (done.value.outcome === "failed") {
+      setNotice(webT("onboarding.j3.failed", { message: done.value.message ?? "" }));
+    }
+  };
+  const cancelWaiting = () => {
+    if (phase.kind !== "waiting") return;
+    // The confirm still waiting on the host ends as cancelled; this machine's person sees the list again at once.
+    void client.codeJoinFinish(phase.joinId, false);
+    setPhase({ kind: "list" });
+  };
+  const mismatch = () => {
+    if (phase.kind !== "code") return;
+    void client.codeJoinFinish(phase.joinId, false);
+    setPhase({ kind: "list" });
+  };
+
+  return (
+    <div
+      data-code-join-overlay=""
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1000,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+        backgroundColor: "var(--goat2-backdrop-scrim, rgba(16, 16, 18, 0.32))",
+      }}
+    >
+      {phase.kind === "list" ? (
+        <OnboardingJoinPeer
+          peers={discovered}
+          connectingPeerId={connecting}
+          subtitle={webT("onboarding.j2.tailnetSubtitle")}
+          backLabel={webT("onboarding.j2.standalone")}
+          notice={notice}
+          onConnectPeer={(peer) => void connect(peer)}
+          onBack={dismiss}
+        />
+      ) : (
+        <OnboardingSasVerify
+          peerName={phase.peerName}
+          sasCode={phase.code}
+          busy={phase.kind === "waiting"}
+          notice={phase.kind === "waiting" ? webT("onboarding.j3.waiting", { peerName: phase.peerName }) : null}
+          onCancel={phase.kind === "waiting" ? cancelWaiting : undefined}
+          onConfirm={() => void confirm()}
+          onMismatch={mismatch}
+        />
+      )}
+    </div>
+  );
+}

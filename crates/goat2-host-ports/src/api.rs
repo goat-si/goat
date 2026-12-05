@@ -522,6 +522,20 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host answers `code_join_start`, `code_join_finish` and `code_join_answer`: sent as
+    /// `host_status.codeJoin`.
+    fn serves_code_join(&self) -> bool {
+        false
+    }
+    /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
+    /// status feed when the list changes).
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        Vec::new()
+    }
+    /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
+    fn serves_tailnet_peers(&self) -> bool {
+        false
+    }
     /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
     /// `host_status.botTools`.
     fn serves_bot_tools(&self) -> bool {

@@ -1646,6 +1646,176 @@
       ],
       "type": "object"
     },
+    "CodeJoinAnswer": {
+      "additionalProperties": false,
+      "description": "Result of `code_join_answer`.",
+      "properties": {
+        "id": {
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CodeJoinAnswerState"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CodeJoinAnswerState": {
+      "description": "What `code_join_answer` did.",
+      "oneOf": [
+        {
+          "enum": [
+            "accepted",
+            "declined"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "No such request any more (answered, cancelled or expired).",
+          "type": "string"
+        }
+      ]
+    },
+    "CodeJoinOutcome": {
+      "description": "How a code join ended for the new machine.",
+      "oneOf": [
+        {
+          "const": "joined",
+          "description": "This machine is a member now.",
+          "type": "string"
+        },
+        {
+          "const": "declined",
+          "description": "The other machine's person declined.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "Nobody accepted within 10 minutes.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "This machine's person said the codes differ, or cancelled.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Anything else; `message` says what.",
+          "type": "string"
+        }
+      ]
+    },
+    "CodeJoinRequest": {
+      "additionalProperties": false,
+      "description": "A machine waiting to join this fleet through this machine, as the Home's dock (J4) shows it.",
+      "properties": {
+        "code": {
+          "description": "The six-digit code both screens show.",
+          "pattern": "^[0-9]{6}$",
+          "type": "string"
+        },
+        "confirmed": {
+          "description": "The joining machine's person already confirmed that the codes match.",
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "description": "When the request ends unanswered (RFC 3339, 10 minutes after it came).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "id": {
+          "description": "Pen's id for the request (canonical b64 of 12 bytes): what `code_join_answer.id` takes.",
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The joining machine's Pen name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "code",
+        "expiresAt",
+        "confirmed"
+      ],
+      "type": "object"
+    },
+    "CodeJoinResult": {
+      "additionalProperties": false,
+      "description": "Result of `code_join_finish`.",
+      "properties": {
+        "machines": {
+          "description": "Machines in the fleet now, this one included (joined only).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What went wrong (failed only), at most 300 characters.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/CodeJoinOutcome"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "CodeJoinStarted": {
+      "additionalProperties": false,
+      "description": "Result of `code_join_start`: the code to show on the new machine (J3).",
+      "properties": {
+        "code": {
+          "pattern": "^[0-9]{6}$",
+          "type": "string"
+        },
+        "joinId": {
+          "description": "This host's handle for the waiting join: what `code_join_finish.joinId` takes.",
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "nodeId": {
+          "description": "The Pen node id of the machine joined through.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "joinId",
+        "code",
+        "nodeId"
+      ],
+      "type": "object"
+    },
     "CodeRunInnerCall": {
       "additionalProperties": true,
       "description": "One inner GOAT tool invocation recorded inside a Universal Code Mode (`goat_run`) cell.",
@@ -1835,6 +2005,18 @@
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
+        },
+        "codeJoinAnswer": {
+          "$ref": "#/$defs/CodeJoinAnswer",
+          "description": "Result of `code_join_answer`."
+        },
+        "codeJoinResult": {
+          "$ref": "#/$defs/CodeJoinResult",
+          "description": "Result of `code_join_finish`."
+        },
+        "codeJoinStarted": {
+          "$ref": "#/$defs/CodeJoinStarted",
+          "description": "Result of `code_join_start`."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",
@@ -2452,6 +2634,10 @@
         "subagentActivity": {
           "$ref": "#/$defs/SubagentActivity",
           "description": "Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live."
+        },
+        "tailnetPeers": {
+          "$ref": "#/$defs/TailnetPeerList",
+          "description": "Result of `tailnet_peers_list`."
         },
         "terminal": {
           "anyOf": [
@@ -19826,6 +20012,59 @@
         }
       ]
     },
+    "TailnetPeer": {
+      "additionalProperties": false,
+      "description": "One online tailnet device that is not a member of this fleet.",
+      "properties": {
+        "address": {
+          "description": "Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it. Serde takes\nonly an IP literal in Rust's canonical form; the schema checks only its length and characters (an IP grammar in a\nregex would be unreadable), so a non-IP like \":::\" passes the schema and is refused on read.",
+          "maxLength": 45,
+          "minLength": 2,
+          "pattern": "^[0-9A-Fa-f:.]+$",
+          "type": "string"
+        },
+        "goat": {
+          "description": "GOAT 2 answers there: its Pen node's direct listener on this channel's port says it is one.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its Tailscale host name.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "address",
+        "goat"
+      ],
+      "type": "object"
+    },
+    "TailnetPeerList": {
+      "additionalProperties": false,
+      "description": "Result of `tailnet_peers_list`.",
+      "properties": {
+        "peers": {
+          "description": "Online peers that are not members of this fleet: GOAT machines first, then by name, then by address.",
+          "items": {
+            "$ref": "#/$defs/TailnetPeer"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/TailscaleState",
+          "description": "Tailscale on this machine; `peers` is empty unless it is running."
+        }
+      },
+      "required": [
+        "tailscale",
+        "peers"
+      ],
+      "type": "object"
+    },
     "TailscaleState": {
       "description": "Tailscale on this machine, as \"tailscale status --json\" says.",
       "oneOf": [
@@ -24975,6 +25214,18 @@
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
         },
+        "codeJoin": {
+          "description": "True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10\ncode join). Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "codeJoins": {
+          "description": "Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to\nexpire first; at most 4. Omitted when none.",
+          "items": {
+            "$ref": "#/$defs/CodeJoinRequest"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
         "computerUseApps": {
           "description": "True when this host runs the real computer-use engine.",
           "type": "boolean"
@@ -25143,6 +25394,10 @@
         },
         "subId": {
           "type": "string"
+        },
+        "tailnetPeers": {
+          "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
         },
         "threadPrTracking": {
           "description": "True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,\n`subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.",

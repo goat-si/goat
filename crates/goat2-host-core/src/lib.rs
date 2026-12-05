@@ -15,6 +15,7 @@ pub mod assets;
 pub mod bot;
 pub mod channels;
 pub mod checkpoint;
+pub mod code_join;
 pub mod config;
 pub mod control;
 pub mod control_plane;
@@ -61,6 +62,7 @@ pub mod ssh;
 pub mod ssh_connect;
 pub mod stall;
 pub mod store;
+pub mod tailnet;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_store;

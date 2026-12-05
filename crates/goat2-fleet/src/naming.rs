@@ -107,6 +107,20 @@ pub struct TailscaleRead {
     pub user_display_name: Option<String>,
     /// The other tailnet devices' host names.
     pub peer_host_names: Vec<String>,
+    /// The other tailnet devices with their tailnet addresses and whether Tailscale sees them online
+    /// (tailnet_peers_list).
+    pub peers: Vec<TailnetDevice>,
+}
+
+/// One other device on this machine's tailnet ("Peer" in "tailscale status --json").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailnetDevice {
+    /// Its "HostName" (may be empty).
+    pub host_name: String,
+    /// Its "TailscaleIPs" that parse, in Tailscale's order.
+    pub ips: Vec<std::net::IpAddr>,
+    /// Its "Online" (absent reads as offline).
+    pub online: bool,
 }
 
 impl TailscaleRead {
@@ -115,6 +129,7 @@ impl TailscaleRead {
             state: TailscaleState::Missing,
             user_display_name: None,
             peer_host_names: Vec::new(),
+            peers: Vec::new(),
         }
     }
 }
@@ -127,6 +142,7 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
             state: TailscaleState::Stopped,
             user_display_name: None,
             peer_host_names: Vec::new(),
+            peers: Vec::new(),
         };
     };
     let running = v.get("BackendState").and_then(|s| s.as_str()) == Some("Running");
@@ -158,6 +174,30 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
                 .collect()
         })
         .unwrap_or_default();
+    let peers = v
+        .get("Peer")
+        .and_then(|p| p.as_object())
+        .map(|peers| {
+            peers
+                .values()
+                .map(|p| TailnetDevice {
+                    host_name: p
+                        .get("HostName")
+                        .and_then(|h| h.as_str())
+                        .map(|h| h.trim().to_owned())
+                        .unwrap_or_default(),
+                    ips: p
+                        .get("TailscaleIPs")
+                        .and_then(|ips| ips.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|ip| ip.as_str()?.parse().ok())
+                        .collect(),
+                    online: p.get("Online").and_then(|o| o.as_bool()) == Some(true),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     TailscaleRead {
         state: if running {
             TailscaleState::Running
@@ -166,6 +206,7 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
         },
         user_display_name: if running { user_display_name } else { None },
         peer_host_names: if running { peer_host_names } else { Vec::new() },
+        peers: if running { peers } else { Vec::new() },
     }
 }
 
@@ -379,6 +420,40 @@ mod tests {
             suggested_owner_name(&read, Some("OS Name".into())).as_deref(),
             Some("Jun Kim")
         );
+    }
+
+    /// tailnet_peers_list reads every peer's addresses and online state; a stopped Tailscale lists none.
+    #[test]
+    fn tailscale_status_gives_each_peers_addresses_and_online_state() {
+        let raw = r#"{"BackendState":"Running","Self":{"HostName":"cursor"},
+            "Peer":{"k1":{"HostName":" mac-studio ","TailscaleIPs":["100.64.0.20","fd7a:115c:a1e0::20"],"Online":true},
+                    "k2":{"HostName":"phone","TailscaleIPs":["100.64.0.40","bogus"],"Online":false},
+                    "k3":{"TailscaleIPs":["100.64.0.50"]}}}"#;
+        let mut peers = parse_tailscale_status(raw).peers;
+        peers.sort_by(|a, b| a.ips.cmp(&b.ips));
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(
+            peers,
+            vec![
+                TailnetDevice {
+                    host_name: "mac-studio".into(),
+                    ips: vec![ip("100.64.0.20"), ip("fd7a:115c:a1e0::20")],
+                    online: true,
+                },
+                TailnetDevice {
+                    host_name: "phone".into(),
+                    ips: vec![ip("100.64.0.40")],
+                    online: false,
+                },
+                TailnetDevice {
+                    host_name: String::new(),
+                    ips: vec![ip("100.64.0.50")],
+                    online: false,
+                },
+            ]
+        );
+        let stopped = raw.replace("\"Running\"", "\"Stopped\"");
+        assert!(parse_tailscale_status(&stopped).peers.is_empty());
     }
 
     #[test]
