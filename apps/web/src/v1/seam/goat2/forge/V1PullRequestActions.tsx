@@ -43,7 +43,7 @@ export function PrApproveWorkflows({ detail, state, port }: { detail: PullReques
 export function PrActionMenu({ detail, state, port, onDelete, selected }: { detail: PullRequestDetail; state: State; port: ForgePort; onDelete: () => void; selected: PullRequestMergeMethod }) {
   const policy = actionPolicy(detail, state, port);
   const [armed, setArmed] = useState<PullRequestAction | null>(null);
-  const item = (label: string, input: PullRequestActionWireInput, confirm = false) => <MenuItem key={`${input.action}:${input.updateMethod ?? ""}`} disabled={state.pending} closeOnClick={!confirm || armed === input.action} onClick={() => { if (confirm && armed !== input.action) { setArmed(input.action); return; } setArmed(null); void state.perform("action", input); }}>{armed === input.action && confirm ? `Confirm ${input.action}?` : label}</MenuItem>;
+  const item = (label: string, input: PullRequestActionWireInput, confirm = false) => <MenuItem key={`${input.action}:${input.updateMethod ?? ""}`} disabled={state.pending} closeOnClick={!confirm || armed === input.action} onClick={() => { if (confirm && armed !== input.action) { setArmed(input.action); return; } setArmed(null); void state.perform("action", input); }}>{armed === input.action && confirm ? input.action === "enable-auto-merge" ? "Confirm auto-merge?" : `Confirm ${input.action}?` : label}</MenuItem>;
   const open = detail.summary.state === "open", closed = detail.summary.state === "closed", merged = detail.summary.state === "merged";
   const method = policy.methods.includes(selected) ? selected : policy.methods[0];
   const auto = state.permissions?.autoMergeEnabled;

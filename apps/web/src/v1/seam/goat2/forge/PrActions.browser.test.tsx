@@ -348,7 +348,7 @@ it("enables auto-merge with the selected method and approves pending workflows",
   await page.getByLabelText("Merge method").selectOptions("squash");
   await page.getByRole("button", { name: "More pull request actions" }).click();
   await page.getByRole("menuitem", { name: "Enable auto-merge" }).click();
-  await page.getByRole("menuitem", { name: "Confirm enable-auto-merge?" }).click();
+  await page.getByRole("menuitem", { name: "Confirm auto-merge?" }).click();
   await expect.poll(() => action.mock.calls.length).toBe(1);
   expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "enable-auto-merge", mergeMethod: "squash" } });
   await expect.element(page.getByText(/2 workflows/i)).toBeVisible();
@@ -369,6 +369,13 @@ it("shows the armed auto-merge method and disables it when permitted", async () 
 });
 it("hides reported auto-merge and workflow actions when permissions do not allow them", async () => {
   show({ caps: { ...permissions, autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 2, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "disable-auto-merge", "approve-workflows"] } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  expect(document.body.textContent).not.toMatch(/auto-merge|approve workflows|awaiting approval/i);
+});
+it("hides reported auto-merge and workflow actions when the host does not advertise writes", async () => {
+  const added = ["enable-auto-merge", "disable-auto-merge", "approve-workflows"];
+  show({ methods: ["pull_request_capabilities"], caps: { ...permissions, autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 2, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } } });
+  await expect.element(page.getByText("Pull request actions unavailable on this host.")).toBeVisible();
   await page.getByRole("button", { name: "More pull request actions" }).click();
   expect(document.body.textContent).not.toMatch(/auto-merge|approve workflows|awaiting approval/i);
 });
