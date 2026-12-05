@@ -524,6 +524,79 @@ async fn remote_replay_live_page_and_unsubscribe() {
     mesh.close().await;
 }
 
+/// P0 remote dispatch visible, review r2 P1: a person opens, through their own host A, a
+/// coordinator that runs on B and launched a child on machine C. A keeps a card link to C while the
+/// view is open (B links C only on its own host), from the thread_created item's targetMachine.
+#[tokio::test]
+async fn viewing_a_remote_coordinator_keeps_its_child_machines_linked_on_the_viewer_s_host() {
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let mesh = Mesh::new().await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "device-c",
+            "cccccccccccccccccccccccccc",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+
+    // The coordinator on B launched a child on C: its log holds the thread_created item.
+    let id = start_thread(&mesh.b.host).await;
+    let store = mesh.b.host.store();
+    let epoch = store.thread_epoch(&id).unwrap();
+    let base = store.read_after(&id, 0).unwrap().last().unwrap().seq;
+    let mut line: Value = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/log_line/item_thread_created.json"
+    ))
+    .unwrap();
+    line["item"]["threadId"] = json!(id.as_str());
+    line["item"]["targetMachine"] = json!({"nodeId": "device-c", "name": "cc-02"});
+    line["item"]["targetPeerNodeId"] = json!("cccccccccccccccccccccccccc");
+    let line: goat2_contracts::LogLine = serde_json::from_value(line).unwrap();
+    store.append(&id, vec![line.event]).unwrap();
+
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":{"epoch":epoch,"seq":base}})).await;
+    let caught = caught_up(&mut ws, "s").await;
+    assert_eq!(caught["machine"]["nodeId"], "device-b");
+    until("A wants C while the coordinator is open", || {
+        (links.child_machines() == ["device-c"]).then_some(())
+    })
+    .await;
+    assert_eq!(
+        links.interest_level("device-c"),
+        goat2_contracts::MachineInterest::Visible
+    );
+
+    send(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
+    until("A releases C when the view closes", || {
+        links.child_machines().is_empty().then_some(())
+    })
+    .await;
+    drop(ws);
+    links.stop();
+    mesh.close().await;
+}
+
 /// Opening a thread on another machine dials its owner once: the thread stream's own mesh_hello says whether the
 /// owner serves remote thread views. A second dial only to read the capability list cost about 1 s per open over
 /// the relay (owner P0, 2026-12-04: cc-06 first frame 2.33 s, of which 1.07 s was a /mesh/cards dial).

@@ -42,6 +42,12 @@ pub(super) async fn forward(
         } => (None, Some(req_id.clone()), thread_id.to_string()),
         _ => return,
     };
+    // A thread subscription is a person viewing the thread: the machines it started children on
+    // keep a card link on this host while it is open (the owner links them only on its own host).
+    let view = sub
+        .is_some()
+        .then(|| host.open_remote_thread_view())
+        .flatten();
     if let Some(cards) = host.remote_cards() {
         let thread_id = match &frame {
             ClientFrame::SubscribeThread { thread_id, .. }
@@ -103,7 +109,17 @@ pub(super) async fn forward(
                 }
             },
         };
-        match relay(&tx, opened, &encoded, &want, &mut resync, from_spare).await {
+        match relay(
+            &tx,
+            opened,
+            &encoded,
+            &want,
+            &mut resync,
+            from_spare,
+            view.as_deref(),
+        )
+        .await
+        {
             Relayed::Ended => return,
             Relayed::Lost { answered: false } if from_spare => continue,
             Relayed::Lost { .. } => {
@@ -132,6 +148,38 @@ enum Relayed {
 /// 0.3 s over the relay).
 const SPARE_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
+/// Each machine a relayed `thread_event` / `thread_event_batch` frame's `thread_created` items name
+/// (`targetMachine`, a valid [MachineRef]), with the line's time as written (`at`, RFC 3339).
+fn launched_machines(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
+    let lines: Vec<&serde_json::Value> = match frame.get("type").and_then(|v| v.as_str()) {
+        Some("thread_event") => frame.get("line").into_iter().collect(),
+        Some("thread_event_batch") => frame
+            .get("lines")
+            .and_then(|v| v.as_array())
+            .map(|lines| lines.iter().collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    lines
+        .into_iter()
+        .filter(|line| line.get("type").and_then(|v| v.as_str()) == Some("item.completed"))
+        .filter_map(|line| {
+            let item = line.get("item")?;
+            if item.get("type").and_then(|v| v.as_str()) != Some("thread_created") {
+                return None;
+            }
+            let machine: MachineRef =
+                serde_json::from_value(item.get("targetMachine")?.clone()).ok()?;
+            let at = line
+                .get("at")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            Some((machine, at))
+        })
+        .collect()
+}
+
 async fn relay(
     tx: &Tx,
     opened: CapableStream,
@@ -139,6 +187,7 @@ async fn relay(
     want: &Want<'_>,
     resync: &mut Option<mpsc::UnboundedReceiver<ItemId>>,
     from_spare: bool,
+    view: Option<&dyn crate::api::RemoteThreadView>,
 ) -> Relayed {
     let CapableStream {
         mut socket, hello, ..
@@ -191,6 +240,11 @@ async fn relay(
                 let terminal_error = kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
                 let done = want.req.is_some() || terminal_error || (kind == "thread_reset" && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
                 if kind != "error" { value["machine"] = serde_json::to_value(&actual_machine).expect("machine serializes"); }
+                if let Some(view) = view {
+                    for (machine, at) in launched_machines(&value) {
+                        view.launched_on(&machine, &at);
+                    }
+                }
                 got_first |= kind == "thread_caught_up";
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(if got_first { 75 } else { 10 }));
                 // Backpressure the peer rather than dropping a replay or live frame silently.
@@ -200,5 +254,42 @@ async fn relay(
                 if done { return Relayed::Ended; }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launched_machines;
+    use serde_json::json;
+
+    fn created(machine: serde_json::Value) -> serde_json::Value {
+        json!({"type": "item.completed", "at": "2026-12-05T01:00:00Z", "item": {"type": "thread_created", "targetThreadId": "t", "targetMachine": machine}})
+    }
+
+    #[test]
+    fn reads_the_launched_machines_of_relayed_thread_events_only() {
+        let c = json!({"nodeId": "device-c", "name": "cc-02"});
+        let one = json!({"type": "thread_event", "line": created(c.clone())});
+        let found = launched_machines(&one);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.node_id, "device-c");
+        assert_eq!(found[0].1, "2026-12-05T01:00:00Z");
+        let batch = json!({"type": "thread_event_batch", "lines": [
+            created(c.clone()),
+            {"type": "item.completed", "item": {"type": "assistant_message"}},
+            created(json!({"nodeId": "bad id with spaces", "name": "x"})),
+            {"type": "thread.changed"},
+            created(json!({"nodeId": "device-d", "name": "cc-08"})),
+        ]});
+        let nodes: Vec<String> = launched_machines(&batch)
+            .into_iter()
+            .map(|(m, _)| m.node_id)
+            .collect();
+        assert_eq!(nodes, ["device-c", "device-d"]);
+        // A local launch's item names no machine; other frames carry no lines.
+        assert!(launched_machines(&json!({"type": "thread_event", "line": {"type": "item.completed", "item": {"type": "thread_created"}}})).is_empty());
+        assert!(
+            launched_machines(&json!({"type": "thread_caught_up", "line": created(c)})).is_empty()
+        );
     }
 }
