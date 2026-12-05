@@ -346,6 +346,49 @@ async fn a_tool_the_turn_waits_on_without_an_item_is_not_silence() {
     assert!(running(&t, &id));
 }
 
+/// A tool wait whose end never comes (light check P2) is settled once the model writes again:
+/// a turn the model answers in waits on no tool, so a later real stall still shows.
+#[tokio::test]
+async fn model_text_settles_a_tool_wait_whose_end_never_came() {
+    let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
+    let id = start_user_thread(&t, "pw-sleep-lost", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let waits = Waits::new(&t, &id);
+    let turn = t.fake.active_turn(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ToolWait {
+            turn_id: turn.clone(),
+            item_id: "sleep-lost".into(),
+            waiting: true,
+        },
+    ));
+    // Command output is no model text: the wait stays open.
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ContentDelta {
+            turn_id: turn.clone(),
+            item_id: "cmd-1".into(),
+            stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
+            text: "compiling".into(),
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(waits.state(), None, "still waiting on the sleep");
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::TextDelta {
+            turn_id: turn,
+            item_id: "answer".into(),
+            text: "back".into(),
+        },
+    ));
+    eventually("silent after the model went quiet again", || {
+        waits.state() == Some(ProviderWaitState::Silent)
+    })
+    .await;
+}
+
 /// Any event of the thread is a sign of life (v1 ProviderRetryStallWatch.ts:34-53): an engine
 /// event of another turn (a late item, a native subagent's) ends the silence notice.
 #[tokio::test]

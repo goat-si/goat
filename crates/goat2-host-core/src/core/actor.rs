@@ -7185,6 +7185,9 @@ impl Actor {
                 &'a goat2_contracts::ProviderRetry,
             ),
             Output,
+            /// The model writes text (assistant, reasoning, plan): output, and the turn waits on
+            /// no tool any more.
+            Text,
             Activity,
             /// A tool call without an item of its own started (true) or ended.
             ToolWait(&'a ItemId, bool),
@@ -7195,8 +7198,17 @@ impl Actor {
                 failure,
                 retry,
             } => (Some(turn_id.as_str()), Signal::Retry(failure, retry)),
-            EngineEvent::TextDelta { turn_id, .. }
-            | EngineEvent::ContentDelta { turn_id, .. }
+            EngineEvent::TextDelta { turn_id, .. } => (Some(turn_id.as_str()), Signal::Text),
+            EngineEvent::ContentDelta {
+                turn_id,
+                stream_kind:
+                    goat2_contracts::ContentStreamKind::AssistantText
+                    | goat2_contracts::ContentStreamKind::ReasoningText
+                    | goat2_contracts::ContentStreamKind::ReasoningSummaryText
+                    | goat2_contracts::ContentStreamKind::PlanText,
+                ..
+            } => (Some(turn_id.as_str()), Signal::Text),
+            EngineEvent::ContentDelta { turn_id, .. }
             | EngineEvent::ItemStarted { turn_id, .. }
             | EngineEvent::RequestOpened { turn_id, .. } => {
                 (Some(turn_id.as_str()), Signal::Output)
@@ -7236,11 +7248,12 @@ impl Actor {
         if run.turn_id.is_empty() {
             return;
         }
-        // Another turn's event: alive, never a retry, recovery or wait of this run.
-        let signal = if turn.is_some_and(|t| t != run.turn_id) {
-            Signal::Activity
-        } else {
-            signal
+        // Another turn's event: alive, never a retry, recovery or wait of this run; a wait's end
+        // still settles it (a late end named by the turn that started it).
+        let signal = match signal {
+            Signal::ToolWait(id, false) => Signal::ToolWait(id, false),
+            _ if turn.is_some_and(|t| t != run.turn_id) => Signal::Activity,
+            other => other,
         };
         let now = super::provider_wait::Now::read();
         // Republished only when something was or is shown (a delta is the common case).
@@ -7269,6 +7282,7 @@ impl Actor {
                 None
             }
             Signal::Output => run.wait.on_output(now),
+            Signal::Text => run.wait.on_model_text(now),
             Signal::ToolWait(item_id, waiting) => {
                 run.wait.tool_wait(now, item_id.as_str(), waiting)
             }

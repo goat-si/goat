@@ -270,6 +270,13 @@ impl ProviderWatch {
         }
     }
 
+    /// The model writes (assistant, reasoning or plan text): output as [Self::on_output], and no
+    /// tool call holds the turn any more, so a tool wait whose end never came is settled.
+    pub fn on_model_text(&mut self, now: Now) -> Option<RetryEnd> {
+        self.waiting_tools.clear();
+        self.on_output(now)
+    }
+
     /// When [Self::check] should run next: the retry's deadline, the end of the silence window,
     /// or a later look while something is pending. None once silence is shown (the next engine
     /// event ends it) or the host gave up. Never a time a check already passed.
@@ -640,5 +647,21 @@ mod tests {
         );
         assert!(r.tool_wait(at(base, 20), "sleep-2", true).is_some());
         assert!(r.view().is_none());
+    }
+
+    #[test]
+    fn model_text_settles_a_tool_wait_whose_end_never_came() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.tool_wait(at(base, 10), "sleep-1", true);
+        // Other signs of life leave it open.
+        w.on_activity(at(base, 20));
+        w.on_output(at(base, 30));
+        assert_eq!(w.check(at(base, 400), false), Check::Unchanged);
+        assert!(w.view().is_none());
+        // The model writes: no tool holds the turn any more.
+        w.on_model_text(at(base, 500));
+        assert_eq!(w.check(at(base, 800), false), Check::Changed);
+        assert_eq!(w.view().unwrap().since, iso(at(base, 500).wall_ms));
     }
 }
