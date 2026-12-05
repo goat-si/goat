@@ -85,6 +85,12 @@ export function CodeJoinGate() {
       live = false;
     };
   }, [eligible, peers, client]);
+  // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later is still offered.
+  useEffect(() => {
+    if (!eligible || peers === null || peers.length > 0) return;
+    const timer = setTimeout(() => setPeers(null), 30_000);
+    return () => clearTimeout(timer);
+  }, [eligible, peers]);
   if (!eligible || client === null || peers === null) return null;
   if (peers.length === 0 && phase.kind === "list") return null;
 
@@ -134,6 +140,12 @@ export function CodeJoinGate() {
       setNotice(webT("onboarding.j3.failed", { message: done.value.message ?? "" }));
     }
   };
+  const cancelWaiting = () => {
+    if (phase.kind !== "waiting") return;
+    // The confirm still waiting on the host ends as cancelled; this machine's person sees the list again at once.
+    void client.codeJoinFinish(phase.joinId, false);
+    setPhase({ kind: "list" });
+  };
   const mismatch = () => {
     if (phase.kind !== "code") return;
     void client.codeJoinFinish(phase.joinId, false);
@@ -170,6 +182,7 @@ export function CodeJoinGate() {
           sasCode={phase.code}
           busy={phase.kind === "waiting"}
           notice={phase.kind === "waiting" ? webT("onboarding.j3.waiting", { peerName: phase.peerName }) : null}
+          onCancel={phase.kind === "waiting" ? cancelWaiting : undefined}
           onConfirm={() => void confirm()}
           onMismatch={mismatch}
         />

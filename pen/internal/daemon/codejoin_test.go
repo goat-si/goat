@@ -249,3 +249,87 @@ func TestCodeJoinWithoutRelays(t *testing.T) {
 		t.Fatalf("multi-member join: %v", err)
 	}
 }
+
+// Review R1 P1: while a node waits in an outgoing code join it admits nobody, so the one-member mesh it is about to
+// replace cannot grow: an invite join to it is refused, as is a second code join from it; once the join ends (here,
+// cancelled) its own invites work again.
+func TestCodeJoinBlocksAdmissionsWhileWaiting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "member")
+	if _, err := mesh.Found(st, id, "member", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.InterfaceAddrs = noInterfaces
+	})
+	bst := shortDir(t)
+	bid := identity(t, bst, rs.URL, "joiner")
+	if _, err := mesh.Found(bst, bid, "joiner", 1); err != nil {
+		t.Fatal(err)
+	}
+	b := start(t, ctx, rs, bst, nil)
+	join, err := Dial(b.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer join.Close()
+	join.SetDeadline(time.Now().Add(30 * time.Second))
+	if err = join.Send(Request{Op: "join.code", Address: a.d.DirectAddr(), Name: "joiner"}); err != nil {
+		t.Fatal(err)
+	}
+	var code struct{ T, Code, Node string }
+	if err = join.Next(&code); err != nil {
+		t.Fatal(err)
+	}
+	// b waits for a's person: an invite b made must not let a third machine into b's mesh now.
+	parsed := b.invite(t, time.Minute)
+	cst := shortDir(t)
+	cid := identity(t, cst, rs.URL, "third")
+	jctx, jcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer jcancel()
+	if _, err := Join(jctx, cst, cid, parsed, "third"); err == nil {
+		t.Fatal("a machine joined a node that was waiting in an outgoing code join")
+	}
+	if n := len(b.ls(t).Members); n != 1 {
+		t.Fatalf("b's mesh has %d members while it waits to join, want 1", n)
+	}
+	second, err := Dial(b.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	second.SetDeadline(time.Now().Add(15 * time.Second))
+	if err = second.Send(Request{Op: "join.code", Address: a.d.DirectAddr(), Name: "joiner"}); err != nil {
+		t.Fatal(err)
+	}
+	var none struct{ T string }
+	if err = second.Next(&none); err == nil || !strings.Contains(err.Error(), "another code join") {
+		t.Fatalf("a second code join: %v, want refused", err)
+	}
+	if err = join.Send(Request{Op: "cancel"}); err != nil {
+		t.Fatal(err)
+	}
+	var ls LsReply
+	if err = join.Next(&ls); err == nil || !strings.HasPrefix(err.Error(), "cancelled") {
+		t.Fatalf("cancel: %v", err)
+	}
+	// The join ended: b admits again.
+	parsed = b.invite(t, time.Minute)
+	jctx2, jcancel2 := context.WithTimeout(ctx, 20*time.Second)
+	defer jcancel2()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err = Join(jctx2, cst, cid, parsed, "third"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the code join ended, the invite join still failed: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

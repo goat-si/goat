@@ -38,6 +38,10 @@ func (d *Daemon) acceptLoop(ctx context.Context) {
 
 // admit is the responder's decision after message 1 (contract "Admission").
 func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+	if d.joiningOut.Load() != 0 && (kind == session.KindJoin || kind == session.KindAccount) {
+		// An outgoing code join is replacing this node's one-member mesh: nobody joins the old one meanwhile.
+		return nil, errNotAdmitted
+	}
 	switch kind {
 	case session.KindSession:
 		m, ok := d.view().MemberByNoise(remote)

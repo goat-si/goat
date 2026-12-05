@@ -132,3 +132,14 @@ once joined; a decline or the deadline brings J2 back with why; "Codes do not ma
 puts the offer away on this computer (`localStorage`). `CodeJoinDock`: each waiting machine as the J4 card at the
 bottom of the window with its code; Allow / Deny answer it. Both mount next to `FirstRunIdentityGate`.
 
+
+**Review round 1** (codex gpt-6.1-terra xhigh, REQUEST CHANGES @ `066f84e4bc`): P1 the joiner checked "alone in my mesh"
+only when the ten-minute join started, so an admission meanwhile could be orphaned by `replaceMesh`: now an outgoing
+code join blocks every admission path on that node (invite and account joins, approvals, incoming code joins; one
+outgoing join at a time), and the joiner checks again before its card goes out (the card is what lets the other machine
+sign the admit) and before adopting (red-first `TestCodeJoinBlocksAdmissionsWhileWaiting`: a third machine was admitted
+before). P2s: the new Mac can cancel while it waits on the other machine (J3 Cancel; host `code_join_finish` without
+confirm ends a waiting confirm); discovery reads the tailnet again every 30 s while no GOAT machine answered; abandoned
+starts expire on their own timer. Left as fix forward: withdrawing an Allow on the Home before the joiner confirms
+(Pen keeps the first answer).
+

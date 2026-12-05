@@ -397,6 +397,9 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "pending":
 		return map[string]any{"pending": d.pending.all(d.now())}, nil
 	case "approve":
+		if d.joiningOut.Load() != 0 {
+			return nil, errors.New("this node is joining another mesh with a code; approve after that ends")
+		}
 		return d.approve(ctx, req.Subject)
 	case "deny":
 		p, err := d.deny(req.Subject)
