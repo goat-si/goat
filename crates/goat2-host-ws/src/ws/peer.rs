@@ -1390,6 +1390,25 @@ async fn panel_stream_connection(
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
 }
 
+/// A peer's `{"type": "child_machines", "subId", "threadId"}` ask on a thread stream
+/// ([MESH_CAP_UI_THREAD_CHILD_MACHINES]), or None for any other message.
+fn child_machines_ask(text: &str) -> Option<(String, goat2_contracts::ThreadId)> {
+    if !text.contains("\"child_machines\"") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "child_machines" {
+        return None;
+    }
+    let sub_id = value.get("subId")?.as_str()?;
+    if sub_id.is_empty() || sub_id.len() > 256 {
+        return None;
+    }
+    let thread_id: goat2_contracts::ThreadId =
+        serde_json::from_value(value.get("threadId")?.clone()).ok()?;
+    Some((sub_id.to_owned(), thread_id))
+}
+
 async fn upgrade_thread(
     State(app): State<PeerApp>,
     ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
@@ -1452,6 +1471,14 @@ async fn thread_peer_connection(
                 let Some(Ok(msg)) = incoming else { break };
                 last_seen = Instant::now();
                 match msg {
+                    // A peer showing one of this host's threads asks for every machine the thread
+                    // launched children on (MESH_CAP_UI_THREAD_CHILD_MACHINES; this connection already
+                    // holds ReadThreads). Peer-only: a UI connection never sends or receives it.
+                    Message::Text(text) if child_machines_ask(&text).is_some() => {
+                        let Some((sub_id, thread_id)) = child_machines_ask(&text) else { continue };
+                        let machines = app.host.thread_child_machines(&thread_id);
+                        send(&tx, serde_json::json!({"type": "thread_child_machines", "subId": sub_id, "threadId": thread_id, "machines": machines}));
+                    }
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
                         Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited }) => {
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {

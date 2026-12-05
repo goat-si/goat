@@ -39,12 +39,17 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 struct BoundHost {
     host: Host,
     binding: Mutex<Option<String>>,
+    /// What this owner answers a viewer's child_machines ask with.
+    child_machines: Mutex<Vec<Value>>,
     cards: Arc<goat2_mesh::remote::RemoteCards>,
     fleet_machines: Arc<Mutex<Vec<MachineRef>>>,
 }
 
 #[async_trait]
 impl WsHost for BoundHost {
+    fn thread_child_machines(&self, _thread_id: &ThreadId) -> Vec<Value> {
+        self.child_machines.lock().unwrap().clone()
+    }
     fn ui_token(&self) -> String {
         self.host.ui_token()
     }
@@ -306,6 +311,7 @@ impl Mesh {
             cards: cards.clone(),
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
+            child_machines: Mutex::new(Vec::new()),
         });
         let access = PeerAccess::new("node-b");
         access.set_members(
@@ -336,6 +342,7 @@ impl Mesh {
                 cards: cards.clone(),
                 host: a.host.clone(),
                 binding: Mutex::new(None),
+                child_machines: Mutex::new(Vec::new()),
             })
         } else {
             Arc::new(a.host.clone())
@@ -586,6 +593,70 @@ async fn viewing_a_remote_coordinator_keeps_its_child_machines_linked_on_the_vie
         links.interest_level("device-c"),
         goat2_contracts::MachineInterest::Visible
     );
+
+    send(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
+    until("A releases C when the view closes", || {
+        links.child_machines().is_empty().then_some(())
+    })
+    .await;
+    drop(ws);
+    links.stop();
+    mesh.close().await;
+}
+
+/// P0 remote dispatch visible 2, review r1 P1: the viewer's host asks the owner, on the open
+/// thread stream, for every machine the coordinator launched onto (its dispatch ledger), so a
+/// launch older than the replayed tail, or before a resumed subscription's cursor, still keeps a
+/// link; a machine the viewer's mesh has no binding for is ignored, and the answer never reaches
+/// the UI.
+#[tokio::test]
+async fn a_remote_view_asks_the_owner_for_every_machine_the_coordinator_launched_onto() {
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let mesh = Mesh::new().await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "device-c",
+            "cccccccccccccccccccccccccc",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    // B's ledger: launches onto C (bound on A) and Z (unknown to A); B's history names neither.
+    *mesh.bound.child_machines.lock().unwrap() = vec![
+        json!({"machine": {"nodeId": "device-z", "name": "Z"}, "at": "2026-12-05T01:00:00Z"}),
+        json!({"machine": {"nodeId": "device-c", "name": "cc-02"}, "at": "2026-11-20T00:00:00Z"}),
+    ];
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    caught_up(&mut ws, "s").await;
+    until("A learns C from B's ledger", || {
+        (links.child_machines() == ["device-c"]).then_some(())
+    })
+    .await;
+    // The answer stays between the hosts: the next frame the UI sees is the page it asks for.
+    send(&mut ws, json!({"type":"read_page","reqId":"page","threadId":id,"machine":remote(),"before":2,"limit":1})).await;
+    let page = receive(&mut ws).await;
+    assert_eq!(page["type"], "page", "{page}");
 
     send(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
     until("A releases C when the view closes", || {

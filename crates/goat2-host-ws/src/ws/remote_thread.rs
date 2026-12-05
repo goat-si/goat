@@ -1,7 +1,9 @@
 //! Read-only thread subscriptions forwarded over authenticated, bound Pen peers.
 use super::peer_open::{CapableStream, OpenRefusal, open_capable};
 use super::{Tx, WsHost, error, send, warm_thread};
-use crate::ws::peer::{MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH};
+use crate::ws::peer::{
+    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
+};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, ItemId, MachineRef};
 use std::{sync::Arc, time::Duration};
@@ -180,6 +182,27 @@ fn launched_machines(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
         .collect()
 }
 
+/// The machines in an owner's `thread_child_machines` answer (at most 64 read), each with its launch
+/// time as written; entries that are not a valid [MachineRef] are skipped.
+fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
+    frame
+        .get("machines")
+        .and_then(|v| v.as_array())
+        .map(|machines| {
+            machines
+                .iter()
+                .take(64)
+                .filter_map(|entry| {
+                    let machine: MachineRef =
+                        serde_json::from_value(entry.get("machine")?.clone()).ok()?;
+                    let at = entry.get("at").and_then(|v| v.as_str()).unwrap_or_default();
+                    Some((machine, at.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 async fn relay(
     tx: &Tx,
     opened: CapableStream,
@@ -196,6 +219,16 @@ async fn relay(
     if !write(&mut socket, encoded.to_owned()).await {
         return lost(false);
     }
+    // The owner's whole launch list for a viewed thread, asked once per stream after its replay (the
+    // replay holds only the last turns, and a resumed subscription replays none of them).
+    let ask_children = view.is_some()
+        && want.sub.is_some()
+        && hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_THREAD_CHILD_MACHINES);
+    let mut asked_children = false;
     let actual_machine = hello.machine;
     let deadline = tokio::time::sleep(if from_spare {
         SPARE_ANSWER_WAIT
@@ -226,6 +259,16 @@ async fn relay(
                     if got_first { deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75)); }
                     continue;
                 }
+                if kind == "thread_child_machines" {
+                    // Peer-only answer to our child_machines ask: never forwarded to the UI.
+                    if !asked_children || value.get("subId").and_then(|v| v.as_str()) != want.sub || value.get("threadId").and_then(|v| v.as_str()) != Some(want.thread) { return lost(answered); }
+                    if let Some(view) = view {
+                        for (machine, at) in child_machines_answer(&value) {
+                            view.launched_on(&machine, &at);
+                        }
+                    }
+                    continue;
+                }
                 let valid = if kind == "error" {
                     value.get("subId").and_then(|v| v.as_str()) == want.sub && value.get("reqId").and_then(|v| v.as_str()) == want.req
                 } else if want.req.is_some() {
@@ -252,6 +295,11 @@ async fn relay(
                 send(&tx.unbounded(), value);
                 tx.burst_done();
                 if done { return Relayed::Ended; }
+                if kind == "thread_caught_up" && ask_children && !asked_children {
+                    asked_children = true;
+                    let ask = serde_json::json!({"type": "child_machines", "subId": want.sub, "threadId": want.thread});
+                    if !write(&mut socket, ask.to_string()).await { return lost(answered); }
+                }
             }
         }
     }

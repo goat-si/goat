@@ -1715,6 +1715,11 @@ impl PenLinks {
         self.bindings.device_of(node_id)
     }
 
+    /// Whether this host's mesh has a binding for `device_id` (only a bound machine is ever linked).
+    pub fn is_bound_device(&self, device_id: &str) -> bool {
+        self.bindings.node_of(device_id).is_some()
+    }
+
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding
     /// stays, see the module doc).
     pub fn sync(self: &Arc<Self>, members: &[SnapshotMember]) {

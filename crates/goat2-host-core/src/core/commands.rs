@@ -8956,6 +8956,11 @@ impl WsHost for Host {
     fn open_remote_thread_view(&self) -> Option<Box<dyn crate::api::RemoteThreadView>> {
         Some(Box::new(self.inner.remote_dispatch.open_remote_view(self)))
     }
+    fn thread_child_machines(&self, thread_id: &ThreadId) -> Vec<serde_json::Value> {
+        self.inner
+            .remote_dispatch
+            .thread_child_machines(self, thread_id)
+    }
 
     fn live_streams(
         &self,

@@ -74,6 +74,13 @@ pub trait WsHost: Send + Sync + 'static {
     fn open_remote_thread_view(&self) -> Option<Box<dyn RemoteThreadView>> {
         None
     }
+    /// The machines `thread_id` (a thread of this host) launched children on, newest first, at
+    /// most 64, each as `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows
+    /// the thread and asks on its thread stream (`ui_thread_view.child_machines/1`). The default is a
+    /// host that launched none.
+    fn thread_child_machines(&self, _thread_id: &ThreadId) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
     /// Which of `streams` (stream ids of the thread) are still live now. A stream leaves the
     /// live set before the line that ends it (its item.completed, or the run's run.finished) is
     /// appended, so text sent for a stream found live here always reaches the subscriber before
