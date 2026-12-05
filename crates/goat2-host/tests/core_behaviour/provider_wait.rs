@@ -334,7 +334,10 @@ async fn a_tool_the_turn_waits_on_without_an_item_is_not_silence() {
     assert!(t.fake.emit(&id, wait(true)));
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     assert_eq!(waits.state(), None, "a sleeping turn is not silent");
-    assert!(t.host.running_items(&id).is_empty(), "never a row of its own");
+    assert!(
+        t.host.running_items(&id).is_empty(),
+        "never a row of its own"
+    );
     assert!(t.fake.emit(&id, wait(false)));
     eventually("silent after the sleep", || {
         waits.state() == Some(ProviderWaitState::Silent)

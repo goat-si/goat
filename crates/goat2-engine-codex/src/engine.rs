@@ -842,7 +842,16 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         EngineEvent::StartHoldChanged { run_id, hold } => {
             EngineEvent::StartHoldChanged { run_id, hold }
         }
-        e @ EngineEvent::ToolWait { .. } => e,
+        // Ids and a flag: no text to redact.
+        EngineEvent::ToolWait {
+            turn_id,
+            item_id,
+            waiting,
+        } => EngineEvent::ToolWait {
+            turn_id,
+            item_id,
+            waiting,
+        },
         EngineEvent::Exited { reason } => EngineEvent::Exited {
             reason: diagnostic(reason),
         },
@@ -3657,6 +3666,13 @@ impl Actor {
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
                 }
+                if let crate::protocol::server::ThreadItem::Sleep { id, .. } = &n.item {
+                    self.emit(EngineEvent::ToolWait {
+                        turn_id: n.turn_id.clone(),
+                        item_id: ItemId::new(id.as_str()),
+                        waiting: false,
+                    });
+                }
                 // What the command printed last streams before its completed item.
                 if let Some(id) = n.item.id().map(str::to_string) {
                     self.finish_output(&n.turn_id, &id);
@@ -3849,6 +3865,16 @@ impl Actor {
                 ordinal
             }
         };
+        // A `sleep` is no item of its own (v1 shows nothing for it), but the turn waits on it,
+        // up to minutes: the host counts it as in flight until its item/completed.
+        if matches!(n.item, ThreadItem::Sleep { .. }) {
+            self.emit(EngineEvent::ToolWait {
+                turn_id: n.turn_id.clone(),
+                item_id: ItemId::new(id),
+                waiting: true,
+            });
+            return;
+        }
         if !running {
             return;
         }

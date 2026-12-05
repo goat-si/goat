@@ -1216,9 +1216,15 @@ async fn a_sleep_is_a_tool_wait_and_never_an_item() {
     let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
     let sleep = json!({"type": "sleep", "id": "sleep-1", "durationMs": 840_000});
     let note = |method: &str, turn: &str, item: Value| {
-        emit(json!({"method": method, "params": {"threadId": thread, "turnId": turn, "startedAtMs": 1_795_953_000_000_i64, "completedAtMs": 1_795_953_840_000_i64, "item": item}}))
+        emit(
+            json!({"method": method, "params": {"threadId": thread, "turnId": turn, "startedAtMs": 1_795_953_000_000_i64, "completedAtMs": 1_795_953_840_000_i64, "item": item}}),
+        )
     };
-    entries.push(note("item/started", "someone-elses-turn", json!({"type": "sleep", "id": "sleep-other", "durationMs": 1000})));
+    entries.push(note(
+        "item/started",
+        "someone-elses-turn",
+        json!({"type": "sleep", "id": "sleep-other", "durationMs": 1000}),
+    ));
     entries.push(note("item/started", &turn, sleep.clone()));
     entries.push(note("item/completed", &turn, sleep));
     entries.push(turn_completed(&thread, &turn, "completed"));
