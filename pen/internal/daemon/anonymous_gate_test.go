@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,6 +64,84 @@ func halted(n *node) string {
 	n.d.upMu.Lock()
 	defer n.d.upMu.Unlock()
 	return n.d.halted
+}
+
+// Review r1 P2: a sign-out no daemon answered (goat2-pen logout, RequestSignOut) runs at the next start as a full
+// AccountLogout: the push devices of the account it removes are revoked, and no uplink dials before it.
+func TestAPendingSignOutRevokesThePushDevicesAndDialsNoUplinkAtTheNextStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	url, dials := countingRelay(t, rs)
+	st := shortDir(t)
+	id := identity(t, st, url, "solo")
+	if _, err := mesh.Found(st, id, "solo", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteJSON(accountStateFile, LocalAccountState{AccountID: testSub, PushDeviceIDs: []string{"dev-1"}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequestSignOut(st); err != nil {
+		t.Fatal(err)
+	}
+	revoked := make(chan []string, 1)
+	n := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, ZeroRelayAnonymous: true, ReachEvery: 20 * time.Millisecond,
+		OnPushRevoke: func(_ context.Context, accountID string, devices []string) error {
+			if accountID != testSub {
+				t.Errorf("revoked under %q", accountID)
+			}
+			revoked <- devices
+			return nil
+		}})
+	select {
+	case devices := <-revoked:
+		if len(devices) != 1 || devices[0] != "dev-1" {
+			t.Fatalf("revoked %v", devices)
+		}
+	default:
+		t.Fatal("the start-time sign-out did not revoke the push devices before the daemon was ready")
+	}
+	if n.d.signedIn() || halted(n) != "signed-out" {
+		t.Fatalf("after the pending sign-out: signed in %v, halted %q", n.d.signedIn(), halted(n))
+	}
+	for _, name := range []string{accountStateFile, signOutRequestFile} {
+		if _, err := os.Stat(st.Path(name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s left: %v", name, err)
+		}
+	}
+	noNewDials(t, n, dials, "after the start-time sign-out")
+	if dials.Load() != 0 {
+		t.Fatalf("%d uplink dial(s) before the sign-out", dials.Load())
+	}
+}
+
+// A sign-in after a goat2-pen logout that is still pending ends the request, so a later restart keeps the sign-in.
+func TestASignInEndsAPendingSignOutSoARestartKeepsIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "solo")
+	if _, err := mesh.Found(st, id, "solo", 1); err != nil {
+		t.Fatal(err)
+	}
+	n := gatedOn(t, ctx, st, 20*time.Millisecond)
+	if err := RequestSignOut(st); err != nil { // a logout that wrote it as this daemon passed its check
+		t.Fatal(err)
+	}
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub})
+	if _, err := os.Stat(st.Path(signOutRequestFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the sign-in left the request: %v", err)
+	}
+	n = restartGated(t, ctx, n)
+	if !n.d.signedIn() {
+		t.Fatal("a restart signed out a node that signed in after the logout")
+	}
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestASoloAnonymousNodeMakesNoRelayUplinkAttemptAtStartAfterLogoutUnbindOrRestart(t *testing.T) {

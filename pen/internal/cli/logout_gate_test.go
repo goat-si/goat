@@ -96,29 +96,97 @@ func TestLogoutSignsTheDaemonOutAndASoloGatedNodeLeavesTheRelay(t *testing.T) {
 		t.Fatalf("logout: %s", errOut.String())
 	}
 	signedOutFiles(t, st)
-	deadline := time.Now().Add(10 * time.Second)
-	for rs.Online(nodeID) {
-		if time.Now().After(deadline) {
-			t.Fatal("the signed-out solo node stayed on the relay")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	offRelay(t, rs, nodeID, "the signed-out solo node stayed on the relay")
 	if ls := lsOf(t, st); len(ls.Members) != 1 {
 		t.Fatalf("the logout changed the mesh: %d members", len(ls.Members))
 	}
 }
 
-// With no daemon running, goat2-pen logout clears the daemon's account files, so its next start is signed out.
-func TestLogoutWithNoDaemonRunningClearsTheDaemonsAccount(t *testing.T) {
+// uplinkOf is the daemon's uplink state on st ("signed-out" or "anonymous" while the gate holds it).
+func uplinkOf(t *testing.T, st *state.Store) string {
+	t.Helper()
+	var s daemon.Status
+	if err := daemon.Call(st, daemon.Request{Op: "status"}, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.Uplink
+}
+
+// offRelay waits, bounded, until the relay no longer holds nodeID's uplink (a stopped daemon's socket ends there
+// a moment after the daemon itself).
+func offRelay(t *testing.T, rs *relaytest.Server, nodeID, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for rs.Online(nodeID) {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// With no daemon running, goat2-pen logout leaves a sign-out request; the next start honours it before any uplink.
+func TestLogoutWithNoDaemonRunningSignsTheDaemonOutAtItsNextStart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
-	st, _, stop := gatedLogin(t, ctx, rs)
+	st, nodeID, stop := gatedLogin(t, ctx, rs)
 	(*stop)()
+	offRelay(t, rs, nodeID, "the stopped daemon stayed on the relay")
 	var out, errOut strings.Builder
 	if code := RunLogout(nil, &out, &errOut); code != 0 {
 		t.Fatalf("logout: %s", errOut.String())
 	}
+	if !strings.Contains(out.String(), "signs out when it next starts") {
+		t.Fatalf("logout output: %s", out.String())
+	}
+	if _, err := os.Stat(st.Path(loginFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("login.json left: %v", err)
+	}
+	startGatedNode(t, ctx, st)
+	if u := uplinkOf(t, st); u != "signed-out" {
+		t.Fatalf("the next start came up %q, want signed out", u)
+	}
 	signedOutFiles(t, st)
+	if _, err := os.Stat(st.Path("signout.pending")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the honoured request stayed: %v", err)
+	}
+	if rs.Online(nodeID) {
+		t.Fatal("the signed-out solo node is on the relay")
+	}
+}
+
+// Review r1 P1: a daemon loads its account in New, before Run takes daemon.lock and opens its socket. A logout that
+// finds no socket in that window must still sign that daemon out before its first uplink.
+func TestLogoutWhileTheDaemonIsStartingSignsItOutBeforeItsFirstUplink(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st, nodeID, stop := gatedLogin(t, ctx, rs)
+	(*stop)()
+	offRelay(t, rs, nodeID, "the stopped daemon stayed on the relay")
+	ready := make(chan struct{})
+	d, err := daemon.New(daemon.Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", ZeroRelayAnonymous: true, MDNSDisabled: true,
+		ReachEvery: 20 * time.Millisecond, Ready: func() { close(ready) }, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The account is loaded; the socket does not exist yet.
+	var out, errOut strings.Builder
+	if code := RunLogout(nil, &out, &errOut); code != 0 {
+		t.Fatalf("logout: %s", errOut.String())
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	t.Cleanup(func() { d.Stop(); <-done })
+	<-ready
+	if u := uplinkOf(t, st); u != "signed-out" {
+		t.Fatalf("the starting daemon came up %q with the account it loaded before the logout", u)
+	}
+	signedOutFiles(t, st)
+	if rs.Online(nodeID) {
+		t.Fatal("the signed-out solo node is on the relay")
+	}
 }

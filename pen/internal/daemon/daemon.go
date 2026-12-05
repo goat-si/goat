@@ -496,6 +496,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		ln.Close()
 		os.Remove(d.st.Path("control.sock"))
 	}()
+	// After the socket exists and before the first uplink: a goat2-pen logout that found no socket left this request
+	// (signout.go), and this daemon loaded its account in New, maybe before that logout ran.
+	d.honourSignOutRequest(ctx)
 	started := d.now()
 	d.writeDaemonJSON(started)
 	// A redirect file left by a daemon that died holds a token nobody serves.

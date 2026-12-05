@@ -63,7 +63,7 @@ for now; land the fixes below. The strict PRD flip is a follow-up (next section 
 
 | Path | Before | After |
 |---|---|---|
-| `goat2-pen logout` (`cli/login.go:432`, `signOutDaemon` `:473`) | deletes `login.json`; daemon stays signed in and on the relay | also signs the daemon out (`account.logout` op); with no daemon running it removes `account_state.json` and `entitlement.token` (`daemon.ClearLocalAccount`, `daemon/account.go:738`). `login.json` goes last, so a refused logout can run again. A solo gated node leaves the relay |
+| `goat2-pen logout` (`cli/login.go:432`, `signOutDaemon`) | deletes `login.json`; daemon stays signed in and on the relay | also signs the daemon out (`account.logout` op). With no socket answering it writes `signout.pending` (`daemon.RequestSignOut`, `daemon/signout.go`) and asks the socket once more; every daemon `Run` honours the request after its socket exists and before its first uplink (`daemon/daemon.go:501`), as a full `AccountLogout` (push devices revoked). A sign-in on the node, or any successful sign-out, removes the request. `login.json` goes last, so a refused logout can run again. Without `login.json` it still signs the daemon out and says so when the daemon held an account (`AccountLogoutResult.hadAccount`). A solo gated node leaves the relay |
 | daemon logout / unbind, gated (`daemon/account.go:1326-1340`) | stops every uplink, recheck reopens them | stops them only when the node is no longer allowed the relay; a member still meant to be reached keeps them (and redials once without the entitlement when it had one) |
 | env-only daemon options (`cli/common.go:156`) | gate off unless the env says on | gate on unless the env says off (same default as the flag and the host) |
 | `startDetached` helper (`cli/up.go:215`) | gate off | gate on (the `up` default) |
@@ -81,7 +81,13 @@ Red first (fail on the base, pass after):
 - `daemon/anonymous_gate_test.go` `TestALogoutKeepsTheRelayUplinksOfAMemberThatIsMeantToBeReached`: 5/5 red on the
   base (`1 new dial(s)`: the logout closed the uplink and the recheck dialed it again).
 - `cli/logout_gate_test.go` `TestLogoutSignsTheDaemonOutAndASoloGatedNodeLeavesTheRelay` and
-  `TestLogoutWithNoDaemonRunningClearsTheDaemonsAccount`: red on the base (`goat2-pen logout left account_state.json`).
+  `TestLogoutWithNoDaemonRunningSignsTheDaemonOutAtItsNextStart`: red on the base (`goat2-pen logout left
+  account_state.json`).
+- Review r1 P1: `TestLogoutWhileTheDaemonIsStartingSignsItOutBeforeItsFirstUplink` (a daemon that loaded its account in
+  `New` before the logout, socket not yet open): red on the round 1 head `b3b9467b31` (`came up "connecting" with the
+  account it loaded before the logout`).
+- Review r1 P2: `daemon/anonymous_gate_test.go` `TestAPendingSignOutRevokesThePushDevicesAndDialsNoUplinkAtTheNextStart`
+  and `TestASignInEndsAPendingSignOutSoARestartKeepsIt` (new API; no base to fail on).
 - `cli/up_test.go` `TestDaemonOptionsWiresZeroRelayAnonymousAndPushRevoker`: red on the base (`ZeroRelayAnonymous
   defaulted to false`).
 
@@ -104,4 +110,8 @@ An unbound mesh then gets zero relay whatever its size. It lands only after all 
 
 ## Results
 
-(filled at the end of the lane)
+Review round 1 (gpt-6.1-terra xhigh, fresh): CHANGES at `b3b9467b31`. P1: `ErrNotRunning` only means the socket dial
+failed; a daemon loads its account in `New` before `Run` takes `daemon.lock` and opens the socket, so an offline file
+cleanup could leave a starting daemon signed in with its relay uplink. P2: the offline cleanup dropped
+`PushDeviceIDs` without `OnPushRevoke`. P3: "not signed in" printed after a real sign-out. All three fixed as above
+(the persisted request replaces the offline cleanup).

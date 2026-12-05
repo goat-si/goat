@@ -454,29 +454,46 @@ func RunLogout(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	// Before login.json goes, so a logout the daemon refused can be run again.
-	if err := signOutDaemon(st); err != nil {
+	hadAccount, pending, err := signOutDaemon(st)
+	if err != nil {
 		return fail(stderr, fmt.Errorf("the daemon did not sign out: %w", err))
 	}
-	if !ok {
+	if ok {
+		if err := os.Remove(st.Path(loginFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(stderr, err)
+		}
+		fmt.Fprintf(stdout, "signed out of %s; this node stays in mesh %s (goat2-pen leave leaves it)\n", safe(ls.Email), ls.MeshID)
+	} else if hadAccount {
+		fmt.Fprintln(stdout, "signed out on this machine; this node stays in its mesh (goat2-pen leave leaves it)")
+	} else if !pending {
 		fmt.Fprintln(stdout, "not signed in")
-		return 0
 	}
-	if err := os.Remove(st.Path(loginFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fail(stderr, err)
+	if pending {
+		fmt.Fprintln(stdout, "the pen daemon is not running; it signs out when it next starts")
 	}
-	fmt.Fprintf(stdout, "signed out of %s; this node stays in mesh %s (goat2-pen leave leaves it)\n", safe(ls.Email), ls.MeshID)
 	return 0
 }
 
-// signOutDaemon ends the daemon's own sign-in (its account and entitlement), or with no daemon running clears them
-// on disk: left alone, the daemon stayed signed in and kept its relay uplinks after goat2-pen logout.
-func signOutDaemon(st *state.Store) error {
-	var r daemon.AccountLogoutResult
-	err := daemon.CallWithin(st, daemon.Request{Op: "account.logout"}, &r, opTimeout)
-	if errors.Is(err, daemon.ErrNotRunning) {
-		return daemon.ClearLocalAccount(st)
+// signOutDaemon ends the daemon's own sign-in (its account and entitlement): left alone, the daemon stayed signed in
+// and kept its relay uplinks after goat2-pen logout. With no daemon answering it leaves a request every daemon start
+// honours before its first uplink (pending), then asks once more, for a daemon that started serving meanwhile.
+func signOutDaemon(st *state.Store) (hadAccount, pending bool, err error) {
+	call := func() error {
+		var r daemon.AccountLogoutResult
+		err := daemon.CallWithin(st, daemon.Request{Op: "account.logout"}, &r, opTimeout)
+		hadAccount = hadAccount || r.HadAccount
+		return err
 	}
-	return err
+	if err := call(); !errors.Is(err, daemon.ErrNotRunning) {
+		return hadAccount, false, err
+	}
+	if err := daemon.RequestSignOut(st); err != nil {
+		return false, false, err
+	}
+	if err := call(); !errors.Is(err, daemon.ErrNotRunning) {
+		return hadAccount, false, err // that daemon answered; its sign-out removed the request (a failed one keeps it)
+	}
+	return false, true, nil
 }
 
 // noMembers explains the ways on when the account's mesh has no machine to join through: the

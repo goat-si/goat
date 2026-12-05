@@ -25,7 +25,6 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
-	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -733,18 +732,6 @@ func (d *Daemon) persistLocalAccountState(st *LocalAccountState) error {
 	return d.st.WriteJSON(accountStateFile, st, 0o600)
 }
 
-// ClearLocalAccount signs a stopped daemon out on disk: it removes the account state and entitlement its next start
-// would load, as AccountLogout does for a running one (goat2-pen logout with no daemon answering).
-func ClearLocalAccount(st *state.Store) error {
-	var errs []error
-	for _, name := range []string{accountStateFile, entitlementTokenFile} {
-		if err := os.Remove(st.Path(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
 func (d *Daemon) persistEntitlementToken(raw []byte) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -893,7 +880,11 @@ func (d *Daemon) setDeletionHold(on bool) error {
 // that saw the account before a deletion ran finds the node signed out (or a deletion running) and leaves that
 // deletion's hold alone.
 func (d *Daemon) liftDeletionHold() {
-	if !d.deletionHold.Load() || !d.signedIn() {
+	if !d.signedIn() {
+		return
+	}
+	d.dropSignOutRequest() // a sign-in here comes after any goat2-pen logout still pending (signout.go)
+	if !d.deletionHold.Load() {
 		return
 	}
 	if h := d.testHooks.holdLift.Load(); h != nil {
@@ -1269,10 +1260,12 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 
 // AccountLogoutResult is the reply for control op "account.logout".
 type AccountLogoutResult struct {
-	SignedOut bool          `json:"signedOut"`
-	MeshBound bool          `json:"meshBound"`
-	RelayMode string        `json:"relayMode"`
-	Account   AccountStatus `json:"account"`
+	SignedOut bool `json:"signedOut"`
+	// HadAccount reports that this node was signed in (an account or an entitlement) before the logout.
+	HadAccount bool          `json:"hadAccount,omitempty"`
+	MeshBound  bool          `json:"meshBound"`
+	RelayMode  string        `json:"relayMode"`
+	Account    AccountStatus `json:"account"`
 }
 
 // AccountLogout clears local cached account state and secrets, removes account_state.json,
@@ -1286,13 +1279,14 @@ func (d *Daemon) AccountLogout() (AccountLogoutResult, error) {
 func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult, error) {
 	var accountID string
 	var pushDevices []string
-	var hadEnt bool
+	var hadEnt, hadAccount bool
 	d.acctSave.Lock()
 	d.mu.Lock()
 	if prev := d.localAcct; prev != nil {
 		accountID = prev.AccountID
 		pushDevices = slices.Clone(prev.PushDeviceIDs)
 		hadEnt = len(prev.EntitlementRaw) > 0
+		hadAccount = hadEnt || strings.TrimSpace(prev.AccountID) != ""
 		zeroSecretBytes(prev.EntitlementRaw)
 		zeroSecretBytes(prev.RoomKey)
 		prev.Identities = nil
@@ -1306,6 +1300,7 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 	if err := errors.Join(acctErr, entErr); err != nil {
 		return AccountLogoutResult{}, err
 	}
+	d.dropSignOutRequest() // this sign-out answers a goat2-pen logout still pending (signout.go)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -1341,10 +1336,11 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 		d.redialUplinks()
 	}
 	return AccountLogoutResult{
-		SignedOut: true,
-		MeshBound: d.view().Account != nil,
-		RelayMode: relayMode,
-		Account:   d.AccountStatus(),
+		SignedOut:  true,
+		HadAccount: hadAccount,
+		MeshBound:  d.view().Account != nil,
+		RelayMode:  relayMode,
+		Account:    d.AccountStatus(),
 	}, nil
 }
 
