@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "{kind} als Entwurf erstellen",
   "forge.commitNewBranch": "Auf neuem Branch committen",
   "forge.push": "Push",
-  "forge.createDraftButton": "Entwurf {kind} erstellen"
+  "forge.createDraftButton": "Entwurf {kind} erstellen",
+  "forge.hookRunning": "{hook} wird ausgeführt...",
+  "forge.openedExisting": "Bestehenden {kind} #{number} geöffnet",
+  "forge.openedNumber": "{kind} #{number} geöffnet",
+  "forge.openedKind": "{kind} geöffnet",
+  "forge.pushedBranch": "{branch} gepusht",
+  "forge.pushedCommits": "Commits gepusht",
+  "forge.changesCommitted": "Änderungen committet",
+  "forge.actionCompleted": "Git-Aktion abgeschlossen"
 }

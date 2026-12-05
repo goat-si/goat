@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "Créer {kind} comme brouillon",
   "forge.commitNewBranch": "Commiter sur une nouvelle branche",
   "forge.push": "Pousser",
-  "forge.createDraftButton": "Créer {kind} en brouillon"
+  "forge.createDraftButton": "Créer {kind} en brouillon",
+  "forge.hookRunning": "Exécution de {hook}...",
+  "forge.openedExisting": "{kind} existant #{number} ouvert",
+  "forge.openedNumber": "{kind} #{number} ouvert",
+  "forge.openedKind": "{kind} ouvert",
+  "forge.pushedBranch": "{branch} poussé",
+  "forge.pushedCommits": "Commits poussés",
+  "forge.changesCommitted": "Modifications commitées",
+  "forge.actionCompleted": "Action Git terminée"
 }

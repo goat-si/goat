@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "{kind} をドラフトとして作成",
   "forge.commitNewBranch": "新しいブランチにコミット",
   "forge.push": "プッシュ",
-  "forge.createDraftButton": "ドラフト {kind} を作成"
+  "forge.createDraftButton": "ドラフト {kind} を作成",
+  "forge.hookRunning": "{hook} を実行中...",
+  "forge.openedExisting": "既存の {kind} #{number} を開きました",
+  "forge.openedNumber": "{kind} #{number} を開きました",
+  "forge.openedKind": "{kind} を開きました",
+  "forge.pushedBranch": "{branch} をプッシュしました",
+  "forge.pushedCommits": "コミットをプッシュしました",
+  "forge.changesCommitted": "変更をコミットしました",
+  "forge.actionCompleted": "Git 操作が完了しました"
 }

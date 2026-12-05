@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "将 {kind} 创建为草稿",
   "forge.commitNewBranch": "在新分支上提交",
   "forge.push": "推送",
-  "forge.createDraftButton": "创建 {kind} 草稿"
+  "forge.createDraftButton": "创建 {kind} 草稿",
+  "forge.hookRunning": "正在运行 {hook}...",
+  "forge.openedExisting": "已打开现有 {kind} #{number}",
+  "forge.openedNumber": "已打开 {kind} #{number}",
+  "forge.openedKind": "已打开 {kind}",
+  "forge.pushedBranch": "已推送 {branch}",
+  "forge.pushedCommits": "已推送提交",
+  "forge.changesCommitted": "已提交更改",
+  "forge.actionCompleted": "Git 操作已完成"
 }

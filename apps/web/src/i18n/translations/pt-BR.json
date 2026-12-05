@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "Criar {kind} como rascunho",
   "forge.commitNewBranch": "Fazer commit em nova branch",
   "forge.push": "Enviar",
-  "forge.createDraftButton": "Criar rascunho de {kind}"
+  "forge.createDraftButton": "Criar rascunho de {kind}",
+  "forge.hookRunning": "Executando {hook}...",
+  "forge.openedExisting": "{kind} existente #{number} aberto",
+  "forge.openedNumber": "{kind} #{number} aberto",
+  "forge.openedKind": "{kind} aberto",
+  "forge.pushedBranch": "{branch} enviado",
+  "forge.pushedCommits": "Commits enviados",
+  "forge.changesCommitted": "Alterações commitadas",
+  "forge.actionCompleted": "Ação do Git concluída"
 }

@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "Crear {kind} como borrador",
   "forge.commitNewBranch": "Hacer commit en una rama nueva",
   "forge.push": "Enviar",
-  "forge.createDraftButton": "Crear borrador de {kind}"
+  "forge.createDraftButton": "Crear borrador de {kind}",
+  "forge.hookRunning": "Ejecutando {hook}...",
+  "forge.openedExisting": "Se abrió {kind} existente #{number}",
+  "forge.openedNumber": "Se abrió {kind} #{number}",
+  "forge.openedKind": "Se abrió {kind}",
+  "forge.pushedBranch": "Se envió {branch}",
+  "forge.pushedCommits": "Commits enviados",
+  "forge.changesCommitted": "Cambios confirmados",
+  "forge.actionCompleted": "Acción de Git completada"
 }

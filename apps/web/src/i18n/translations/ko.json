@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "{kind}을(를) 초안으로 만들기",
   "forge.commitNewBranch": "새 브랜치에 커밋",
   "forge.push": "푸시",
-  "forge.createDraftButton": "초안 {kind} 만들기"
+  "forge.createDraftButton": "초안 {kind} 만들기",
+  "forge.hookRunning": "{hook} 실행 중...",
+  "forge.openedExisting": "기존 {kind} #{number}을(를) 열었어요",
+  "forge.openedNumber": "{kind} #{number}을(를) 열었어요",
+  "forge.openedKind": "{kind}을(를) 열었어요",
+  "forge.pushedBranch": "{branch}을(를) 푸시했어요",
+  "forge.pushedCommits": "커밋을 푸시했어요",
+  "forge.changesCommitted": "변경 사항을 커밋했어요",
+  "forge.actionCompleted": "Git 작업이 완료됐어요"
 }

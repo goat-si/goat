@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "Создать {kind} как черновик",
   "forge.commitNewBranch": "Создать коммит в новой ветке",
   "forge.push": "Отправить",
-  "forge.createDraftButton": "Создать черновик {kind}"
+  "forge.createDraftButton": "Создать черновик {kind}",
+  "forge.hookRunning": "Выполняется {hook}...",
+  "forge.openedExisting": "Открыт существующий {kind} #{number}",
+  "forge.openedNumber": "Открыт {kind} #{number}",
+  "forge.openedKind": "Открыт {kind}",
+  "forge.pushedBranch": "Отправлено: {branch}",
+  "forge.pushedCommits": "Коммиты отправлены",
+  "forge.changesCommitted": "Изменения закоммичены",
+  "forge.actionCompleted": "Действие Git выполнено"
 }

@@ -4607,5 +4607,13 @@
   "forge.createDraftKind": "Create as draft {kind}",
   "forge.commitNewBranch": "Commit on new branch",
   "forge.push": "Push",
-  "forge.createDraftButton": "Create draft {kind}"
+  "forge.createDraftButton": "Create draft {kind}",
+  "forge.hookRunning": "Running {hook}...",
+  "forge.openedExisting": "Opened existing {kind} #{number}",
+  "forge.openedNumber": "Opened {kind} #{number}",
+  "forge.openedKind": "Opened {kind}",
+  "forge.pushedBranch": "Pushed {branch}",
+  "forge.pushedCommits": "Pushed commits",
+  "forge.changesCommitted": "Changes committed",
+  "forge.actionCompleted": "Git action completed"
 }
