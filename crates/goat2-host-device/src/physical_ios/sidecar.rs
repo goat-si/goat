@@ -22,7 +22,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, Command},
-    sync::Mutex,
+    sync::watch,
 };
 use uuid::Uuid;
 
@@ -54,28 +54,30 @@ pub struct UsbmuxdStatus {
 }
 pub fn detect_usbmuxd() -> UsbmuxdStatus {
     #[cfg(windows)]
-    let available = std::net::TcpStream::connect_timeout(
-        &([127, 0, 0, 1], 27015).into(),
-        Duration::from_millis(300),
-    )
-    .is_ok();
-    #[cfg(not(windows))]
-    let available = Path::new("/var/run/usbmuxd").exists();
-    #[cfg(windows)]
-    let (transport_hint, missing) = (
+    let (available, transport_hint, missing) = (
+        std::net::TcpStream::connect_timeout(
+            &([127, 0, 0, 1], 27015).into(),
+            Duration::from_millis(300),
+        )
+        .is_ok(),
         "tcp",
         "Apple Mobile Device Support / classic iTunes Win64 (127.0.0.1:27015) is required for USB and Windows Wi-Fi usbmuxd discovery",
     );
     #[cfg(not(windows))]
-    let (transport_hint, missing) = ("unix", "usbmuxd socket /var/run/usbmuxd is unavailable");
+    let (available, transport_hint, missing) = (
+        Path::new("/var/run/usbmuxd").exists(),
+        "unix",
+        "usbmuxd socket /var/run/usbmuxd is unavailable",
+    );
     UsbmuxdStatus {
         available,
         transport_hint,
         diagnostic: if available {
-            "usbmuxd available".into()
+            "usbmuxd available"
         } else {
-            missing.into()
-        },
+            missing
+        }
+        .into(),
     }
 }
 
@@ -209,19 +211,24 @@ impl Drop for Running {
         let _ = self.child.start_kill();
     }
 }
+type SpawnedChild = (
+    u64,
+    tokio::process::ChildStdout,
+    Option<tokio::process::ChildStderr>,
+);
 #[derive(Default)]
 struct SpawnGate {
     sealed: bool,
     next_id: u64,
     starting: HashMap<u64, Child>,
+    running: Option<Running>,
 }
 pub struct SidecarBackend {
     config: SidecarConfig,
     client: reqwest::Client,
-    running: Mutex<Option<Running>>,
     spawn_gate: StdMutex<SpawnGate>,
     stop_epoch: AtomicU64,
-    stop_tx: tokio::sync::watch::Sender<u64>,
+    stop_tx: watch::Sender<u64>,
     wifi_hosts: StdMutex<HashMap<String, String>>,
     #[cfg(test)]
     pre_spawn_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -276,10 +283,9 @@ impl SidecarBackend {
         Ok(Self {
             config,
             client,
-            running: Mutex::new(None),
             spawn_gate: StdMutex::new(SpawnGate::default()),
             stop_epoch: AtomicU64::new(0),
-            stop_tx: tokio::sync::watch::channel(0).0,
+            stop_tx: watch::channel(0).0,
             wifi_hosts: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             pre_spawn_barrier: None,
@@ -294,48 +300,66 @@ impl SidecarBackend {
         self.pre_spawn_barrier = Some((entered, release));
         self
     }
-    fn spawn_gated(
+    fn gate(&self) -> std::sync::MutexGuard<'_, SpawnGate> {
+        self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn spawn_tracked(
         &self,
         cmd: &mut Command,
         start_epoch: u64,
         err_msg: &str,
-    ) -> Result<Child, PhysicalIosError> {
-        let gate = self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner());
+    ) -> Result<SpawnedChild, PhysicalIosError> {
+        let mut gate = self.gate();
         if gate.sealed || self.stop_epoch.load(Ordering::Acquire) != start_epoch {
             return Err(unavailable("Sidecar stopped during startup"));
         }
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-            .map_err(|_| unavailable(err_msg))
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map_err(|_| unavailable(err_msg))?;
+        let stdout = child.stdout.take().ok_or_else(|| unavailable(err_msg))?;
+        let stderr = child.stderr.take();
+        let id = gate.next_id;
+        gate.next_id = gate.next_id.wrapping_add(1);
+        gate.starting.insert(id, child);
+        Ok((id, stdout, stderr))
     }
     async fn run_cancellable(
         &self,
         cmd: &mut Command,
         start_epoch: u64,
-        rx: &mut tokio::sync::watch::Receiver<u64>,
+        rx: &mut watch::Receiver<u64>,
     ) -> Result<std::process::ExitStatus, PhysicalIosError> {
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = self.spawn_gated(cmd, start_epoch, "Sidecar installer could not start")?;
+        let (id, mut stdout, _) =
+            self.spawn_tracked(cmd, start_epoch, "Sidecar installer could not start")?;
+        let mut sink = tokio::io::sink();
         tokio::select! {
             biased;
-            _ = rx.changed() => { kill_and_reap(&mut child).await; Err(unavailable("Sidecar stopped during startup")) }
-            status = child.wait() => status.map_err(|_| unavailable("Sidecar installer failed")),
+            _ = rx.changed() => { self.abort_starting(id).await; return Err(unavailable("Sidecar stopped during startup")); }
+            _ = tokio::io::copy(&mut stdout, &mut sink) => {}
         }
+        let Some(mut child) = self.gate().starting.remove(&id) else {
+            return Err(unavailable("Sidecar stopped during startup"));
+        };
+        child
+            .wait()
+            .await
+            .map_err(|_| unavailable("Sidecar installer failed"))
     }
     async fn execute(
         &self,
         cmd: &mut Command,
         start_epoch: u64,
-        rx: &mut tokio::sync::watch::Receiver<u64>,
+        rx: &mut watch::Receiver<u64>,
     ) -> Result<(), PhysicalIosError> {
-        if self.run_cancellable(cmd, start_epoch, rx).await?.success() {
-            Ok(())
-        } else {
-            Err(unavailable("Sidecar installation failed"))
-        }
+        self.run_cancellable(cmd, start_epoch, rx)
+            .await?
+            .success()
+            .then_some(())
+            .ok_or_else(|| unavailable("Sidecar installation failed"))
     }
     fn tools_dir(&self) -> PathBuf {
         self.config.data_dir.join("tools/physical-ios")
@@ -371,7 +395,7 @@ impl SidecarBackend {
     }
     async fn ensure_installed_cancellable(
         &self,
-        rx: &mut tokio::sync::watch::Receiver<u64>,
+        rx: &mut watch::Receiver<u64>,
     ) -> Result<PathBuf, PhysicalIosError> {
         if rx.has_changed().unwrap_or(true) {
             return Err(unavailable("Sidecar stopped during startup"));
@@ -433,7 +457,7 @@ impl SidecarBackend {
         &self,
         stage: &Path,
         manifest: &serde_json::Value,
-        rx: &mut tokio::sync::watch::Receiver<u64>,
+        rx: &mut watch::Receiver<u64>,
     ) -> Result<(), PhysicalIosError> {
         if rx.has_changed().unwrap_or(true) {
             return Err(unavailable("Sidecar stopped during startup"));
@@ -506,24 +530,20 @@ impl SidecarBackend {
     async fn ensure_running(&self) -> Result<(u16, String), PhysicalIosError> {
         let mut rx = self.stop_tx.subscribe();
         let start_epoch = *rx.borrow_and_update();
-        let mut guard = self.running.lock().await;
-        if let Some(r) = guard.as_mut()
-            && r.child
-                .try_wait()
-                .map_err(|_| unavailable("Cannot inspect sidecar"))?
-                .is_none()
         {
-            return Ok((r.port, r.token.token.clone()));
-        }
-        *guard = None;
-        drop(guard);
-        if self
-            .spawn_gate
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .sealed
-        {
-            return Err(unavailable("Sidecar shut down"));
+            let mut gate = self.gate();
+            if let Some(r) = gate.running.as_mut()
+                && r.child
+                    .try_wait()
+                    .map_err(|_| unavailable("Cannot inspect sidecar"))?
+                    .is_none()
+            {
+                return Ok((r.port, r.token.token.clone()));
+            }
+            gate.running = None;
+            if gate.sealed {
+                return Err(unavailable("Sidecar shut down"));
+            }
         }
         let python = match &self.config.python_override {
             Some(p) => p.clone(),
@@ -554,23 +574,8 @@ impl SidecarBackend {
         }
         cmd.env("GOAT_PHYSICAL_IOS_TOKEN_FILE", &token.path)
             .env("GOAT_PHYSICAL_IOS_READY_NONCE", &nonce);
-        let (start_id, stdout, stderr) = {
-            let mut gate = self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner());
-            if gate.sealed || self.stop_epoch.load(Ordering::Acquire) != start_epoch {
-                return Err(unavailable("Sidecar stopped during startup"));
-            }
-            let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-                .map_err(|_| unavailable("Cannot start sidecar"))?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| unavailable("Cannot read sidecar readiness"))?;
-            let stderr = child.stderr.take();
-            let id = gate.next_id;
-            gate.next_id = gate.next_id.wrapping_add(1);
-            gate.starting.insert(id, child);
-            (id, stdout, stderr)
-        };
+        let (start_id, stdout, stderr) =
+            self.spawn_tracked(&mut cmd, start_epoch, "Cannot start sidecar")?;
         if let Some(mut stderr) = stderr {
             tokio::spawn(async move {
                 let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
@@ -611,40 +616,44 @@ impl SidecarBackend {
             self.abort_starting(start_id).await;
             return Err(unavailable("Sidecar health check failed"));
         }
-        let mut guard = self.running.lock().await;
-        let (child, stopped) = {
-            let mut gate = self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner());
+        let outcome = {
+            let mut gate = self.gate();
             let stopped = gate.sealed || self.stop_epoch.load(Ordering::Acquire) != start_epoch;
-            (gate.starting.remove(&start_id), stopped)
+            match gate.starting.remove(&start_id) {
+                Some(child) if !stopped => {
+                    if let Some(r) = gate.running.as_mut()
+                        && r.child
+                            .try_wait()
+                            .map_err(|_| unavailable("Cannot inspect sidecar"))?
+                            .is_none()
+                    {
+                        Ok(((r.port, r.token.token.clone()), Some(child)))
+                    } else {
+                        let result = (port, token.token.clone());
+                        gate.running = Some(Running { child, token, port });
+                        Ok((result, None))
+                    }
+                }
+                other => Err(other),
+            }
         };
-        let Some(mut child) = child else {
-            return Err(unavailable("Sidecar stopped during startup"));
-        };
-        if stopped {
-            kill_and_reap(&mut child).await;
-            return Err(unavailable("Sidecar stopped during startup"));
+        match outcome {
+            Ok((result, dup)) => {
+                if let Some(mut dup) = dup {
+                    kill_and_reap(&mut dup).await;
+                }
+                Ok(result)
+            }
+            Err(child) => {
+                if let Some(mut child) = child {
+                    kill_and_reap(&mut child).await;
+                }
+                Err(unavailable("Sidecar stopped during startup"))
+            }
         }
-        if let Some(r) = guard.as_mut()
-            && r.child
-                .try_wait()
-                .map_err(|_| unavailable("Cannot inspect sidecar"))?
-                .is_none()
-        {
-            let result = (r.port, r.token.token.clone());
-            kill_and_reap(&mut child).await;
-            return Ok(result);
-        }
-        let result = (port, token.token.clone());
-        *guard = Some(Running { child, token, port });
-        Ok(result)
     }
     async fn abort_starting(&self, id: u64) {
-        let child = self
-            .spawn_gate
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .starting
-            .remove(&id);
+        let child = self.gate().starting.remove(&id);
         if let Some(mut child) = child {
             kill_and_reap(&mut child).await;
         }
@@ -890,8 +899,8 @@ impl PhysicalIosBackend for SidecarBackend {
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
         // Only notify if sidecar is already running; never cold-start a stopped sidecar just to revoke.
         let running_info = {
-            let mut guard = self.running.lock().await;
-            guard.as_mut().and_then(|r| {
+            let mut gate = self.gate();
+            gate.running.as_mut().and_then(|r| {
                 r.child
                     .try_wait()
                     .ok()
@@ -940,7 +949,7 @@ impl PhysicalIosBackend for SidecarBackend {
         self.post_device(udid, "close-tunnel", None).await
     }
     fn seal_shutdown(&self) {
-        let mut gate = self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner());
+        let mut gate = self.gate();
         gate.sealed = true;
         self.bump_stop_epoch();
         for child in gate.starting.values_mut() {
@@ -949,21 +958,21 @@ impl PhysicalIosBackend for SidecarBackend {
     }
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
         self.bump_stop_epoch();
-        let starting: Vec<Child> = {
-            let mut gate = self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner());
-            gate.starting.drain().map(|(_, c)| c).collect()
+        let (starting, running) = {
+            let mut gate = self.gate();
+            (
+                gate.starting.drain().map(|(_, c)| c).collect::<Vec<_>>(),
+                gate.running.take(),
+            )
         };
         for mut child in starting {
             kill_and_reap(&mut child).await;
         }
-        let mut guard = self.running.lock().await;
-        if let Some(mut running) = guard.take() {
+        if let Some(mut running) = running {
+            let url = format!("http://127.0.0.1:{}/internal/shutdown", running.port);
             let _ = self
                 .client
-                .post(format!(
-                    "http://127.0.0.1:{}/internal/shutdown",
-                    running.port
-                ))
+                .post(url)
                 .bearer_auth(&running.token.token)
                 .timeout(Duration::from_secs(3))
                 .send()
