@@ -2336,7 +2336,13 @@ impl Actor {
                         .is_some_and(|instance| instance.enabled)
                     && providers
                         .model_elsewhere(selection.instance_id.as_str(), &selection.model)
-                        .is_none();
+                        .is_none()
+                    // The catalog may have changed since the pass checked it: the selection must
+                    // still run as chosen (no stripped options, no other model).
+                    && matches!(
+                        crate::bot::models::deferred_selection(&self.host, &selection),
+                        Ok(Some(ref valid)) if *valid == selection
+                    );
                 let result = if still_wanted {
                     Box::pin(self.switch_provider(selection, true, None, None)).await
                 } else {
@@ -4758,6 +4764,24 @@ impl Actor {
             self.deferred_bot_switch = None;
             let _ = self.persist_deferred_bot_switch(None);
             return false;
+        };
+        // No silent downgrade (PRD v3 invariant 1): the pending selection is applied only as the
+        // current catalog can run it (same model or a same-or-newer one, every option kept).
+        // Otherwise it stays pending (here, on disk and as the bot's default) and the catalog
+        // pass reports why; a later catalog change or turn end tries again.
+        let selection = match crate::bot::models::deferred_selection(&self.host, &selection) {
+            Ok(Some(valid)) => valid,
+            Ok(None) => return false,
+            Err(refusal) => {
+                tracing::warn!(
+                    thread = %self.id,
+                    target = %selection.instance_id,
+                    model = %selection.model,
+                    refusal = ?refusal,
+                    "deferred bot provider switch waits: {refusal}"
+                );
+                return false;
+            }
         };
         if card.engine.provider_instance_id == selection.instance_id {
             self.deferred_bot_switch = None;

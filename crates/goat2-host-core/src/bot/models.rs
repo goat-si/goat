@@ -685,7 +685,7 @@ fn deferred_candidates(host: &Host) -> Vec<goat2_contracts::BotProfile> {
 /// (alias or same-or-newer family normalized, every option kept), `Ok(None)` while its provider
 /// is still being probed, or why it waits. Without a catalog for the target (none loaded, no
 /// entry, no models) the selection goes as it is: nothing is substituted or stripped.
-fn deferred_selection(
+pub(crate) fn deferred_selection(
     host: &Host,
     selection: &ModelSelection,
 ) -> Result<Option<ModelSelection>, ModelRefusal> {

@@ -931,7 +931,84 @@ async fn a_deferred_switch_waits_instead_of_losing_options_after_a_catalog_chang
         host.bot(&main.bot_id).unwrap().default_model_selection,
         chosen
     );
+    // The turn ends: the thread's actor must not apply the switch either (stripped or as is).
+    // The next message starts on Codex, which proves the switch did not land.
     assert!(codex.finish_turn(&tid, "done"));
+    eventually("turn finished", || {
+        codex.active_turn(&tid).is_none()
+            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+    command(
+        &host,
+        serde_json::json!({
+            "type":"send_input", "reqId":"r", "clientRequestId":"after", "threadId":tid, "text":"after", "mode":"followup"
+        }),
+    )
+    .await;
+    eventually("next turn runs on codex", || {
+        codex.active_turn(&tid).is_some()
+    })
+    .await;
+    assert_eq!(
+        host.store()
+            .card(&tid)
+            .unwrap()
+            .engine
+            .provider_instance_id
+            .as_str(),
+        "codex"
+    );
+    assert_eq!(pending(), Some(chosen.clone()), "pending switch lost");
+    assert_eq!(
+        host.bot(&main.bot_id).unwrap().default_model_selection,
+        chosen
+    );
+    assert!(codex.finish_turn(&tid, "done"));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_same_value_pick_through_the_thread_model_picker_is_the_persons_choice() {
+    use crate::engine::fake::FakeEngine;
+    let dir = tempfile::tempdir().unwrap();
+    let codex = FakeEngine::new(Default::default());
+    codex.set_probe(Ok(probe(serde_json::json!([]))));
+    let claude = FakeEngine::new(Default::default());
+    claude.set_probe(Ok(probe(effort_models(&[("claude-sonnet-4-6", true)]))));
+    let host = catalog_host(
+        dir.path(),
+        &[("codex", codex.clone()), ("claudeAgent", claude.clone())],
+    )
+    .await;
+    let main = host.bots_snapshot().into_iter().next().unwrap();
+    refresh(&host, "rp-1", |list| {
+        models_of(list, "codex").is_some_and(|m| m.is_empty())
+            && models_of(list, "claudeAgent").is_some_and(|m| m.len() == 1)
+    })
+    .await;
+    reconcile_locked(&host).await;
+    let picked = sel("claudeAgent", "claude-sonnet-4-6", &[]);
+    assert_kept(&host, &main, &picked);
+    // The person picks the host's own model on the bot's thread, before the first message.
+    command(
+        &host,
+        serde_json::json!({
+            "type": "change_thread", "reqId": "r", "clientRequestId": "ct-pick",
+            "threadId": main.session_thread_id,
+            "modelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6"},
+        }),
+    )
+    .await;
+    codex.set_probe(Ok(probe(effort_models(&[("gpt-6.1-terra", true)]))));
+    claude.set_probe(Ok(probe(serde_json::json!([]))));
+    refresh(&host, "rp-2", |list| {
+        models_of(list, "codex").is_some_and(|m| m.len() == 1)
+            && models_of(list, "claudeAgent").is_some_and(|m| m.is_empty())
+    })
+    .await;
+    reconcile_locked(&host).await;
+    assert_kept(&host, &main, &picked);
     host.shutdown().await;
 }
 
