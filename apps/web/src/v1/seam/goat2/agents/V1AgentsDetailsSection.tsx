@@ -3,14 +3,13 @@
 // live running agents (clicking opens focused in right panel), split-action Previous agents
 // (left opens right panel, right count + chevron toggles inline list with pagination), and
 // a folded Launched row with running/needs-you status and paginated inline expansion.
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
-import { newId, type HostClient } from "../../../../host/client.ts";
-import type { LogLine } from "../../../../host/wire.ts";
+import { MergeBackControl } from "./MergeBackControl";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 
@@ -46,78 +45,6 @@ import { cn } from "../../../lib/utils";
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
-const NO_SUBSCRIBE = () => () => {};
-const EMPTY_LINES: LogLine[] = [];
-type MergeRequest = { requestId: string; target: string; runId: string };
-const uncertainMerges = new WeakMap<HostClient, Map<string, MergeRequest>>();
-
-function MergeBackControl({ threadId, card, onOpen }: {
-  threadId: string;
-  card: ThreadCard;
-  onOpen: (id: string) => void;
-}) {
-  const client = useOptionalHostClient();
-  const t = useWebT();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const view = useSyncExternalStore(
-    client?.subscribe ?? NO_SUBSCRIBE,
-    () => client?.getSnapshot().state.threads[threadId] ?? null,
-    () => null,
-  );
-  const lines = view?.lines ?? EMPTY_LINES;
-  const completed = lines.findLast(line => line.type === "run.finished" && line.outcome === "completed");
-  const lastStarted = lines.findLast(line => line.type === "run.started");
-  const running = card.activeRunId || (lastStarted?.type === "run.started" &&
-    !lines.some(line => line.type === "run.finished" && line.runId === lastStarted.runId));
-  const runId = !running && completed?.type === "run.finished" ? completed.runId : null;
-  const target = card.forkedFrom ? threadKey(card.forkedFrom.threadId, card.machine) : null;
-  const requestScope = JSON.stringify([threadId, card.epoch, target, card.forkedFrom?.epoch]);
-  const pending = client && uncertainMerges.get(client)?.get(requestScope);
-
-  useEffect(() => {
-    if (client && !running && !completed && view?.caughtUp && view.hasOlder && !view.pageReqId && !view.pageError) {
-      client.readOlder(threadId);
-    }
-  }, [client, completed, running, threadId, view?.caughtUp, view?.hasOlder, view?.pageReqId, view?.pageError]);
-
-  if (!target) return null;
-  const merge = async () => {
-    if (!client || busy) return;
-    const requests = uncertainMerges.get(client) ?? new Map<string, MergeRequest>();
-    const prior = requests.get(requestScope);
-    const request = prior ?? (runId ? { requestId: newId(), target, runId } : null);
-    if (!request) return;
-    requests.set(requestScope, request);
-    uncertainMerges.set(client, requests);
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await client.command({
-        type: "merge_back", threadId, targetThreadId: request.target, runId: request.runId,
-      }, request.requestId);
-      if (result.ok) {
-        requests.delete(requestScope);
-        onOpen(request.target);
-      } else {
-        const uncertain = result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome";
-        if (!uncertain && !(prior && result.error?.reason === "not_connected")) requests.delete(requestScope);
-        setError(result.error?.message ?? t("lineage.mergeFailed"));
-      }
-    } catch {
-      setError(t("lineage.mergeFailed"));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <div>
-    <ThreadDetailsControl size="sm" variant="ghost" part="row" disabled={busy || !client || (!runId && !pending)} onClick={() => void merge()}>
-      {t("lineage.mergeBack")}
-    </ThreadDetailsControl>
-    {error && <p role="alert">{error}</p>}
-  </div>;
-}
-
 // Owner 2026-12-04 (docs/parity/failed-marks.md): failed rows sink to the bottom and the "N failed" counts name only
 // failures the person has not read. GOAT 1 orders lineage newest first with no status rank (threadRelationships.ts:230-255)
 // and keeps running agents in their own list above Previous agents (ThreadRelationshipsControl.tsx:478-505).
@@ -814,7 +741,7 @@ export function V1AgentsDetailsSection({
       }
       data-thread-relationships-panel=""
     >
-      {card.forkedFrom && <MergeBackControl threadId={threadId} card={card} onOpen={openThreadAndClose} />}
+      {card.forkedFrom && <MergeBackControl threadId={threadKey(card.id, card.machine)} card={card} onOpen={openThreadAndClose} />}
       {delegatedFrom ? (
         <ul aria-label={webT("agents.delegatedFromFallback")} data-lineage-delegated-from="" className="m-0 list-none p-0">
           <li className="group relative flex items-center rounded-lg">

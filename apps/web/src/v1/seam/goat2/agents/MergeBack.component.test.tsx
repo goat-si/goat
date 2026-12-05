@@ -56,6 +56,17 @@ it("merges a completed fork run into its recorded origin and opens it after succ
     if (!retry || retry.type !== "merge_back") throw new Error("missing retry");
     await act(async () => { transport.emit({ type: "command_result", reqId: retry.reqId, ok: true } as HostFrame); });
     expect(onOpenThread).toHaveBeenCalledWith("origin");
+    await act(async () => {
+      transport.emit({ type: "thread_event", subId: sub.subId, threadId: "fork", line: {
+        v: 1, seq: 2, at: "2026-12-01T00:01:00Z", type: "run.finished", runId: "later", outcome: "failed",
+      } } as HostFrame);
+      transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: "fork", cursor: { epoch: "e1", seq: 2 } } as HostFrame);
+    });
+    await vi.waitFor(() => {
+      expect(client.getSnapshot().state.threads.fork?.lines.at(-1)?.seq).toBe(2);
+      const merge = [...container.querySelectorAll("button")].find(item => item.textContent?.includes("Merge back"));
+      expect(merge?.matches(":disabled, [aria-disabled=true]")).toBe(true);
+    });
   } finally { act(() => root.unmount()); container.remove(); client.close(); }
 });
 
