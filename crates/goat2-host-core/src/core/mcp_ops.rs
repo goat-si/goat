@@ -120,6 +120,70 @@ fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResu
     SurfaceResult::err(code, reason, message, false)
 }
 
+/// Read an owner-scoped approval ledger record without returning its ticket or paths.
+fn storage_receipt(
+    host: &Host,
+    caller: &Caller,
+    key: &str,
+    token: Option<&str>,
+) -> Result<serde_json::Value, SurfaceResult> {
+    use goat2_host_diagnostics::storage_approval::{ConsentLedger, ExecutionState, file_store};
+    if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
+        return Err(err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "Invalid client request ID",
+        ));
+    }
+    let unavailable = || {
+        err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "Storage receipt is unavailable",
+        )
+    };
+    let identity = std::fs::read_to_string(
+        host.inner
+            .opts
+            .data_dir
+            .join(goat2_fleet::identity::DEVICE_ID_FILE),
+    )
+    .map_err(|_| unavailable())?;
+    let environment = identity.trim_matches(goat2_contracts::serde_util::is_ecmascript_whitespace);
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).map_err(|_| unavailable())?;
+    let (request, items, state, results) = file_store::inspect::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
+        let view = ledger.lookup_by_client_key(environment, key, Some(caller.thread_id.as_str()), now)
+            .map_err(std::io::Error::other)?.ok_or_else(|| std::io::Error::other("receipt unavailable"))?;
+        if token.is_some_and(|candidate| candidate != view.token) {
+            return Err(std::io::Error::other("receipt unavailable"));
+        }
+        let (state, results) = match view.plan.state {
+            ExecutionState::Issued => ("issued", None),
+            ExecutionState::Executing => ("executing", None),
+            ExecutionState::Finished(results) => ("finished", Some(results.iter().map(|r| json!({"itemId":r.item_id, "outcome":r.outcome, "measuredBytes":r.measured_bytes, "recoverableBytes":r.recoverable_bytes})).collect::<Vec<_>>())),
+            ExecutionState::FinishedWithoutResults => ("finished_without_results", None),
+        };
+        Ok((view.plan.request_id.to_owned(), view.plan.items.to_vec(), state, results))
+    }).map_err(|_| unavailable())?;
+    let status = if state == "issued" {
+        match crate::diagnostics::storage_resolution::lookup(
+            host,
+            environment,
+            &caller.thread_id,
+            &goat2_contracts::RequestId::new(&request),
+            &items,
+        ) {
+            Ok(_) => "approved",
+            Err(crate::diagnostics::storage_resolution::LookupError::Pending) => "pending",
+            Err(crate::diagnostics::storage_resolution::LookupError::Rejected) => "rejected",
+            Err(_) => return Err(unavailable()),
+        }
+    } else {
+        state
+    };
+    Ok(json!({"requestId":request, "status":status, "results":results}))
+}
+
 fn internal(e: impl std::fmt::Display) -> SurfaceResult {
     err(ErrorCode::Internal, "internal", e.to_string())
 }
@@ -7694,7 +7758,7 @@ impl McpHost for Host {
     async fn storage_usage(
         &self,
         caller: &Caller,
-        _args: crate::api::StorageUsageArgs,
+        args: crate::api::StorageUsageArgs,
     ) -> SurfaceResult {
         if outside_client_for_caller(caller).is_some() {
             return err(
@@ -7702,6 +7766,12 @@ impl McpHost for Host {
                 "not_allowed",
                 "Storage inventory requires a local thread",
             );
+        }
+        if let Some(key) = args.client_request_id.as_deref() {
+            return match storage_receipt(self, caller, key, None) {
+                Ok(receipt) => SurfaceResult::ok(json!({"receipt":receipt})),
+                Err(error) => error,
+            };
         }
         let measurement = match goat2_host_ports::storage_measure::measure(Some(
             self.inner.opts.data_dir.clone(),
@@ -7809,56 +7879,63 @@ impl McpHost for Host {
                 }
                 .into(),
             },
-            (None, Some(token)) => match crate::diagnostics::storage_execute::execute(
-                self,
-                &args.client_request_id,
-                &token,
-                Some(&caller.thread_id),
-            )
-            .await
-            {
-                Ok(result) => SurfaceResult::ok(result),
-                Err(e) => {
-                    if let Ok(Some(pending)) =
-                        crate::diagnostics::storage_execute::pending_approval(
-                            self,
-                            &token,
-                            Some(&caller.thread_id),
-                        )
-                        .await
-                    {
-                        let expires_at = i64::try_from(pending.expires_at_ms)
-                            .ok()
-                            .and_then(chrono::DateTime::from_timestamp_millis)
-                            .map(|t| t.to_rfc3339());
-                        return SurfaceResult::needs_human(
-                            Handoff {
-                                handoff_id: pending.request_id,
-                                kind: "approval".into(),
-                                title: "Approve storage cleanup".into(),
-                                state: "open".into(),
-                                expires_at,
-                                target_path: "storage.clean".into(),
-                            },
-                            Some(NextCall {
-                                after: "approval".into(),
-                                path: "storage.clean".into(),
-                                args: Some(
-                                    json!({"clientRequestId": args.client_request_id, "approvalToken": token}),
-                                ),
-                            }),
-                        );
-                    }
-                    SurfaceError {
-                        code: e.code,
-                        reason: e.reason,
-                        message: e.message,
-                        retryable: e.retryable,
-                        details: e.details,
-                    }
-                    .into()
+            (None, Some(token)) => {
+                if let Err(error) =
+                    storage_receipt(self, caller, &args.client_request_id, Some(&token))
+                {
+                    return error;
                 }
-            },
+                match crate::diagnostics::storage_execute::execute(
+                    self,
+                    &args.client_request_id,
+                    &token,
+                    Some(&caller.thread_id),
+                )
+                .await
+                {
+                    Ok(result) => SurfaceResult::ok(result),
+                    Err(e) => {
+                        if let Ok(Some(pending)) =
+                            crate::diagnostics::storage_execute::pending_approval(
+                                self,
+                                &token,
+                                Some(&caller.thread_id),
+                            )
+                            .await
+                        {
+                            let expires_at = i64::try_from(pending.expires_at_ms)
+                                .ok()
+                                .and_then(chrono::DateTime::from_timestamp_millis)
+                                .map(|t| t.to_rfc3339());
+                            return SurfaceResult::needs_human(
+                                Handoff {
+                                    handoff_id: pending.request_id,
+                                    kind: "approval".into(),
+                                    title: "Approve storage cleanup".into(),
+                                    state: "open".into(),
+                                    expires_at,
+                                    target_path: "storage.clean".into(),
+                                },
+                                Some(NextCall {
+                                    after: "approval".into(),
+                                    path: "storage.clean".into(),
+                                    args: Some(
+                                        json!({"clientRequestId": args.client_request_id, "approvalToken": token}),
+                                    ),
+                                }),
+                            );
+                        }
+                        SurfaceError {
+                            code: e.code,
+                            reason: e.reason,
+                            message: e.message,
+                            retryable: e.retryable,
+                            details: e.details,
+                        }
+                        .into()
+                    }
+                }
+            }
             _ => err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
@@ -13919,7 +13996,7 @@ mod mcp3b_contract_tests {
         let (_dir, host, _thread, caller) = make_host();
         assert!(!host.serves_storage_cleanup_approval());
         let SurfaceResult::Ok { value, .. } = host
-            .storage_usage(&caller, crate::api::StorageUsageArgs {})
+            .storage_usage(&caller, crate::api::StorageUsageArgs::default())
             .await
         else {
             panic!("read-only storage inventory must remain available");
@@ -13927,6 +14004,179 @@ mod mcp3b_contract_tests {
         assert!(value["measurement"]["categories"].is_object());
         assert!(value["measurement"]["threads"].is_object());
         assert!(value["candidates"]["items"].is_array());
+        host.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn storage_receipt_uses_real_approval_and_enforces_key_thread_and_ticket() {
+        use super::storage_receipt;
+        use crate::api::WsHost;
+        use goat2_contracts::{
+            LogEvent, RequestId, RequestOutcome, RequestResolved, RunId, ThreadId, ThreadKind,
+        };
+        let fixture = crate::diagnostics::storage_cleanup::tests::storage_fixture();
+        let host = &fixture.host;
+        let owner = &fixture.owner;
+        let rows = crate::diagnostics::storage_cleanup::candidates(host)
+            .await
+            .unwrap();
+        let row = rows
+            .items
+            .iter()
+            .find(|row| row.thread_id.as_ref() == Some(owner) && row.eligible)
+            .expect("eligible fixture checkout");
+        let approval = host
+            .storage_cleanup_request(
+                "receipt-key".into(),
+                vec![row.item_id.clone()],
+                Some(owner.clone()),
+            )
+            .await
+            .unwrap();
+        let caller = Caller {
+            thread_id: owner.clone(),
+            run_id: RunId::new("fixture-run"),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let SurfaceResult::Error { error } = host
+            .storage_clean(
+                &caller,
+                crate::api::StorageCleanArgs {
+                    client_request_id: "receipt-key".into(),
+                    item_ids: None,
+                    approval_token: Some(approval.approval_token.clone()),
+                },
+            )
+            .await
+        else {
+            panic!("inactive caller must be refused");
+        };
+        assert_eq!(error.reason, "no_active_run");
+        use std::os::unix::fs::MetadataExt;
+        let ledger = fixture.data.join("runtime/storage-approvals.json");
+        let before = std::fs::metadata(&ledger).unwrap();
+        let pending =
+            storage_receipt(host, &caller, "receipt-key", Some(&approval.approval_token)).unwrap();
+        let after = std::fs::metadata(&ledger).unwrap();
+        assert_eq!(
+            (before.ino(), before.mtime(), before.mtime_nsec()),
+            (after.ino(), after.mtime(), after.mtime_nsec())
+        );
+        assert_eq!(pending["status"], "pending");
+        let serialized = pending.to_string();
+        assert!(!serialized.contains(&approval.approval_token));
+        assert!(!serialized.contains(fixture.worktree.to_str().unwrap()));
+        let SurfaceResult::Ok { value, .. } = host
+            .storage_usage(
+                &caller,
+                crate::api::StorageUsageArgs {
+                    client_request_id: Some("receipt-key".into()),
+                },
+            )
+            .await
+        else {
+            panic!("receipt must be available through MCP");
+        };
+        assert_eq!(value["receipt"]["status"], "pending");
+        assert!(!value.to_string().contains(&approval.approval_token));
+        assert!(
+            storage_receipt(host, &caller, "wrong-key", Some(&approval.approval_token)).is_err()
+        );
+        assert!(storage_receipt(host, &caller, "receipt-key", Some("wrong-ticket")).is_err());
+        let identity_path = fixture.data.join(goat2_fleet::identity::DEVICE_ID_FILE);
+        let identity = std::fs::read(&identity_path).unwrap();
+        std::fs::write(&identity_path, b"another-fixture-host").unwrap();
+        assert!(
+            storage_receipt(host, &caller, "receipt-key", Some(&approval.approval_token)).is_err()
+        );
+        std::fs::write(&identity_path, identity).unwrap();
+        let other = Caller {
+            thread_id: ThreadId::new("other"),
+            ..caller.clone()
+        };
+        assert!(
+            storage_receipt(host, &other, "receipt-key", Some(&approval.approval_token)).is_err()
+        );
+        host.runtime_update(owner, |rt| {
+            rt.active_run = Some(caller.run_id.clone());
+            rt.process_generation = caller.process_generation;
+            rt.kind = Some(ThreadKind::User);
+        });
+        let denied = host
+            .storage_clean(
+                &caller,
+                crate::api::StorageCleanArgs {
+                    client_request_id: "receipt-key".into(),
+                    item_ids: None,
+                    approval_token: Some(approval.approval_token.clone()),
+                },
+            )
+            .await;
+        assert!(matches!(denied, SurfaceResult::Error { error } if error.reason == "not_allowed"));
+        host.inner
+            .store
+            .append(
+                owner,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .unwrap();
+        for (key, token) in [
+            ("wrong-key", approval.approval_token.as_str()),
+            ("receipt-key", "wrong-ticket"),
+        ] {
+            let denied = host
+                .storage_clean(
+                    &caller,
+                    crate::api::StorageCleanArgs {
+                        client_request_id: key.into(),
+                        item_ids: None,
+                        approval_token: Some(token.into()),
+                    },
+                )
+                .await;
+            assert!(matches!(denied, SurfaceResult::Error { .. }));
+            assert!(fixture.worktree.exists());
+        }
+        host.runtime_update(owner, |rt| rt.active_run = None);
+        host.inner
+            .store
+            .append(
+                owner,
+                vec![LogEvent::RequestResolved(RequestResolved {
+                    request_id: RequestId::new(&approval.request_id),
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                })],
+            )
+            .unwrap();
+        assert_eq!(
+            storage_receipt(host, &caller, "receipt-key", None).unwrap()["status"],
+            "approved"
+        );
+        let outcome = crate::diagnostics::storage_execute::execute(
+            host,
+            "receipt-key",
+            &approval.approval_token,
+            Some(owner),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.items.len(), 1);
+        let finished =
+            storage_receipt(host, &caller, "receipt-key", Some(&approval.approval_token)).unwrap();
+        assert_eq!(finished["status"], "finished");
+        assert_eq!(finished["results"].as_array().unwrap().len(), 1);
+        assert!(!finished.to_string().contains(&approval.approval_token));
+        assert!(!finished.to_string().contains(fixture.worktree.to_str().unwrap()));
         host.shutdown().await;
     }
 

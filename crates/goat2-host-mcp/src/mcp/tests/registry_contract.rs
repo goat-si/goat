@@ -235,6 +235,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     "handoff.create" => Some("card"),
                     "operation.cancel" => Some("operation_cancel"),
                     "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
+                    "storage.clean" => Some("approval"),
                     // C5-36: the calling thread's uploads.json keeps each key and its answer.
                     "attachment.prepare_upload" => Some("upload record"),
                     "origin.report" => Some("origin_report"),
@@ -539,6 +540,23 @@ fn invalid_contract_metadata_is_rejected() {
     let mut e = original.clone();
     e[2]["listing"] = json!("core");
     check(e, "wrong core entries");
+}
+
+#[test]
+fn storage_cleanup_requires_domain_receipt_and_key() {
+    let mut entries = registry().clone();
+    assert!(validate(&entries).is_ok());
+    let index = entries
+        .iter()
+        .position(|e| e["path"] == "storage.clean")
+        .unwrap();
+    assert_eq!(entries[index]["reconcile"], "storage.usage");
+    entries[index].as_object_mut().unwrap().remove("reconcile");
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("invalid domain declaration")
+    );
 }
 
 #[test]

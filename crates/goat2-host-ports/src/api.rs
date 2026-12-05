@@ -682,7 +682,10 @@ pub struct HostDiagnosticsArgs {
 /// Local storage inventory; no peer or filesystem path can be supplied.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct StorageUsageArgs {}
+pub struct StorageUsageArgs {
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
 
 /// Request approval for selected host-issued IDs, or execute an approved ticket.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

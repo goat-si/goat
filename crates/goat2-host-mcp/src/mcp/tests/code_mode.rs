@@ -1909,6 +1909,8 @@ async fn storage_clean_ticket_is_omitted_from_inner_call_progress() {
         .iter()
         .find(|c| c.path == "storage.clean")
         .expect("cleanup call recorded");
+    assert_eq!(call.status, "failed");
+    assert_eq!(call.error_code.as_deref(), Some("invalid_argument"));
     assert!(call.args_summary.is_none());
     assert!(
         call.summary

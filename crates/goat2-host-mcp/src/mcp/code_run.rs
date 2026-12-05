@@ -415,6 +415,14 @@ impl GoatCallPort for ServiceGoatCallPort {
                 }
                 Err(err) => Self::surface_to_outcome(err.into(), true),
             }
+        } else if canonical_path == "storage.clean" {
+            GoatCallOutcome::Error {
+                code: "invalid_argument".to_owned(),
+                reason: "not_callable_in_code_cell".to_owned(),
+                message: "Call storage.clean directly with goat_call; cleanup tickets must not be placed in code cells.".to_owned(),
+                retryable: false,
+                effect_started: false,
+            }
         } else if canonical_path == "html.preview" {
             GoatCallOutcome::Error {
                 code: "invalid_argument".to_owned(),
