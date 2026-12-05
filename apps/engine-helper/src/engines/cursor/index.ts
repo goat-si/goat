@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { InteractionUpdate, Run, SDKAgent, CursorAgentPlatform, SDKImage } from "@cursor/sdk";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
-import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, type ProbeParams, type ProbeResult, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
+import { HelperError, type EngineInput, type InitializeParams, type Instructions, type LaunchSpec, type ProbeParams, type ProbeResult, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
 import { containRejections } from "../../rejections.ts";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { classifyCursorRejection } from "./rejections.ts";
@@ -208,6 +208,8 @@ class CursorSession implements EngineSession {
   private active: { run: Run; projection: CursorProjection; interrupted: boolean; prompt: string; finalized: boolean; cancelPending?: Promise<boolean> } | undefined;
   private starting = false;
   private preamble: string;
+  /** The first accepted turn carried the preamble; withdrawMemory never adds it back. */
+  private preambleSent = false;
   private interruptedPrompt: string | undefined;
   private readonly agent: SDKAgent;
   private readonly params: InitializeParams;
@@ -233,10 +235,17 @@ class CursorSession implements EngineSession {
     // Cursor has no separate persistent system-prompt slot on resumed sessions, so always preserve
     // appendSystemPrompt on the first turn of both fresh and resumed sessions while gating
     // firstMessagePreamble strictly to brand-new sessions.
-    this.preamble = (params.resume !== null
-      ? [params.instructions?.appendSystemPrompt]
-      : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble]
+    this.preamble = this.composePreamble(params.instructions ?? null);
+  }
+  private composePreamble(instructions: Instructions | null) {
+    return (this.params.resume !== null
+      ? [instructions?.appendSystemPrompt]
+      : [instructions?.appendSystemPrompt, instructions?.firstMessagePreamble]
     ).filter(Boolean).join("\n\n");
+  }
+  /** P0-01.8: the next first prompt carries the replacement; nothing to call. */
+  async withdrawMemory(instructions: Instructions | null) {
+    if (!this.preambleSent) this.preamble = this.composePreamble(instructions);
   }
   startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
     // Refused before anything changes, so an overlapping start never replaces the admission shutdown waits for.
@@ -325,7 +334,7 @@ class CursorSession implements EngineSession {
       const active: NonNullable<CursorSession["active"]> = { run, projection, interrupted: false, prompt: message, finalized: false };
       activeRef = active;
       this.active = active;
-      this.preamble = "";
+      this.preamble = ""; this.preambleSent = true;
       if (this.configured === turnSettings) this.configured = undefined;
       this.interruptedPrompt = undefined;
       for (const update of pending) projection.update(update);

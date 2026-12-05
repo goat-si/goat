@@ -187,6 +187,7 @@ export const VcsRemoveWorktreeInput = Schema.Struct({
 export type VcsRemoveWorktreeInput = typeof VcsRemoveWorktreeInput.Type;
 
 export const VcsCreateRefInput = Schema.Struct({
+  threadId: Schema.optional(ThreadId),
   cwd: TrimmedNonEmptyStringSchema,
   refName: GitRefName,
   switchRef: Schema.optional(Schema.Boolean),
@@ -199,6 +200,7 @@ export const VcsCreateRefResult = Schema.Struct({
 export type VcsCreateRefResult = typeof VcsCreateRefResult.Type;
 
 export const VcsSwitchRefInput = Schema.Struct({
+  threadId: Schema.optional(ThreadId),
   cwd: TrimmedNonEmptyStringSchema,
   refName: GitRefName,
 });

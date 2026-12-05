@@ -2,6 +2,6 @@
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 
 /**
- * Versioned envelope for `<dataDir>/settings/keybindings.json`.
+ * Versioned envelope for `<dataDir>/keybindings.json`.
  */
 export type KeybindingsFile = { version: 1, bindings: Array<KeybindingEntry>, };

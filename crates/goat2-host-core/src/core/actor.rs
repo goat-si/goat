@@ -52,9 +52,95 @@ use crate::util::new_id;
 
 /// True when a queued input is locally authored by a person or explicitly sent by an agent via
 /// GOAT tools, and therefore allowed to carry `$skill` expansions and structured composer context.
-fn is_trusted_context_input(q: &QueuedInput) -> bool {
+pub(super) fn is_trusted_context_input(q: &QueuedInput) -> bool {
     matches!(q.source, InputSource::User)
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
+}
+
+/// True when the queued text is its author's own words, so a `$name` in it may run a provider's
+/// native skill: a local person's message, or one a local GOAT agent sent naming its own thread.
+/// A peer's launch or send and an outside MCP client's message name no local sender thread, and
+/// a peer's text carries host-added notes (the reporting note, the sender note), so their
+/// mentions never dispatch natively; the host still injects its own skills for them.
+pub(super) fn is_native_skill_author(q: &QueuedInput) -> bool {
+    match q.created_by {
+        Some(goat2_contracts::Actor::Agent) => q.sender_thread_id.is_some(),
+        _ => matches!(q.source, InputSource::User),
+    }
+}
+
+#[cfg(test)]
+mod native_skill_author_tests {
+    use super::*;
+
+    fn queued(
+        source: InputSource,
+        created_by: Option<goat2_contracts::Actor>,
+        sender: Option<&str>,
+    ) -> QueuedInput {
+        QueuedInput {
+            input_id: InputId::new("input"),
+            text: "check with $review".into(),
+            mode: InputMode::Followup,
+            source,
+            attachments: vec![],
+            context_records: vec![],
+            created_by,
+            sender_thread_id: sender.map(ThreadId::from),
+            creation_source: None,
+        }
+    }
+
+    #[test]
+    fn only_local_people_and_local_agents_author_native_skill_mentions() {
+        use goat2_contracts::Actor;
+        let authored = |q: &QueuedInput| {
+            super::super::side_chat::queued_engine_input(q, "")
+                .authored_text
+                .is_some()
+        };
+        // A person typing in this host's composer.
+        assert!(authored(&queued(InputSource::User, None, None)));
+        // A local agent's thread.start / thread.send names its own thread.
+        assert!(authored(&queued(
+            InputSource::User,
+            Some(Actor::Agent),
+            Some("thr_local")
+        )));
+        assert!(authored(&queued(
+            InputSource::System,
+            Some(Actor::Agent),
+            Some("thr_local")
+        )));
+        // A peer's remote launch (remote_dispatch.rs: User + Agent, no local sender) and a
+        // peer's remote send (System + Agent, no local sender, sender note in the text).
+        assert!(!authored(&queued(
+            InputSource::User,
+            Some(Actor::Agent),
+            None
+        )));
+        assert!(!authored(&queued(
+            InputSource::System,
+            Some(Actor::Agent),
+            None
+        )));
+    }
+}
+
+fn prepare_turn_source(
+    input: &mut crate::engine::EngineInput,
+    original: &str,
+) -> (Option<std::ops::Range<usize>>, bool) {
+    let range = input
+        .source_range
+        .clone()
+        .filter(|range| input.text.get(range.clone()) == Some(original));
+    let can_dispatch = range.is_some() && input.verified_authored_range().ok().flatten().is_some();
+    if !can_dispatch {
+        input.authored_range = None;
+        input.authored_text = None;
+    }
+    (range, can_dispatch)
 }
 
 pub(super) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
@@ -582,11 +668,13 @@ mod screen_driver_tests {
                 true,
             ),
             ("acpRegistry", registry.factory("test-agent"), true),
-            ("pi", sdk["pi"].clone(), false),
-            ("omo", sdk["omo"].clone(), false),
-            ("cursor", sdk["cursor"].clone(), false),
-            ("opencode", sdk["opencode"].clone(), false),
-            ("muse", sdk["muse"].clone(), false),
+            ("pi", sdk["pi"].clone(), true),
+            ("omo", sdk["omo"].clone(), true),
+            ("cursor", sdk["cursor"].clone(), true),
+            // OpenCode is gated since the host withdraws the memory a live session keeps in the
+            // OpenCode 2 server's 'goat' instructions entry (EngineSession::withdraw_memory).
+            ("opencode", sdk["opencode"].clone(), true),
+            ("muse", sdk["muse"].clone(), true),
         ];
         for (driver, factory, gated) in built_ins {
             assert_eq!(factory.send_gate_support(), gated, "{driver}");
@@ -846,6 +934,9 @@ pub enum Msg {
         resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
         /// P0-01.8: the memory policy `frozen_l1` was built under (see [Session::memory_policy]).
         memory_policy: Option<MemoryPolicy>,
+        /// P0-01.8: the session's instructions built without `<goat_memory>` (Some only with
+        /// `frozen_l1`; see [Session::memory_free_instructions]).
+        memory_free_instructions: Option<crate::engine::Instructions>,
     },
     Engine {
         pgen: u64,
@@ -880,6 +971,14 @@ pub enum Msg {
     MemoryLimit {
         pgen: u64,
         bytes: u64,
+    },
+    /// P0-01.8: memory went off, or this thread's memory ceiling changed, and that change has
+    /// committed: withdraw the live session's memory if its policy no longer holds
+    /// ([crate::core::memory_withdraw]).
+    WithdrawMemory,
+    /// P0-01.8: the withdrawal of session `pgen` failed or timed out: stop that session.
+    MemoryWithdrawalFailed {
+        pgen: u64,
     },
 }
 
@@ -925,6 +1024,8 @@ impl std::fmt::Debug for Msg {
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
+            Msg::WithdrawMemory => "withdraw_memory",
+            Msg::MemoryWithdrawalFailed { .. } => "memory_withdrawal_failed",
         })
     }
 }
@@ -1074,11 +1175,143 @@ fn portable_fork_input(
     let text = super::fork::history::portable_context(store, lineage, &lines, None)
         .map_err(|err| err.message.clone())?;
     Ok(Some(crate::engine::EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::new(new_id("fork_context")),
         text,
         attachments: Vec::new(),
     }))
 }
+
+fn classify_engine_inputs(
+    driver: &goat2_contracts::EngineDriver,
+    queued: &[QueuedInput],
+    inputs: &mut [crate::engine::EngineInput],
+) {
+    for (source, input) in queued.iter().zip(inputs) {
+        input.kind = queued_input_kind(driver, source);
+    }
+}
+
+fn queued_input_kind(
+    driver: &goat2_contracts::EngineDriver,
+    input: &QueuedInput,
+) -> goat2_engine_api::EngineInputKind {
+    goat2_engine_api::classify_input(
+        driver,
+        &input.text,
+        !input.attachments.is_empty() || !input.context_records.is_empty(),
+    )
+}
+
+fn is_native_compaction(
+    driver: &goat2_contracts::EngineDriver,
+    batch: &[QueuedInput],
+    continuation: bool,
+) -> bool {
+    !continuation
+        && matches!(batch, [input] if matches!(queued_input_kind(driver, input), goat2_engine_api::EngineInputKind::Compact { .. }))
+}
+
+#[cfg(test)]
+mod compact_input_classification_tests {
+    use super::*;
+    use goat2_engine_api::EngineInputKind;
+
+    fn queued() -> QueuedInput {
+        QueuedInput {
+            input_id: InputId::new("compact"),
+            text: "/compact".into(),
+            mode: InputMode::Followup,
+            source: InputSource::User,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        }
+    }
+    fn engine(q: &QueuedInput) -> crate::engine::EngineInput {
+        crate::engine::EngineInput {
+            kind: EngineInputKind::Prompt,
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            input_id: q.input_id.clone(),
+            text: q.text.clone(),
+            attachments: q.attachments.clone(),
+        }
+    }
+    #[test]
+    fn classifies_raw_queued_input_before_rendering_for_both_drivers() {
+        for driver in [
+            goat2_contracts::EngineDriver::Codex,
+            goat2_contracts::EngineDriver::Pi,
+            goat2_contracts::EngineDriver::Omo,
+        ] {
+            let plain = queued();
+            let mut context = queued();
+            context
+                .context_records
+                .push(goat2_contracts::ComposerContextRecord::App {
+                    mention_id: "m".into(),
+                    app_bundle_id: "test.app".into(),
+                    name: None,
+                });
+            let mut attachment = queued();
+            attachment
+                .attachments
+                .push(goat2_contracts::ChatAttachment {
+                    kind: goat2_contracts::ChatAttachmentType::Image,
+                    id: "a".into(),
+                    name: "a.png".into(),
+                    mime_type: "image/png".into(),
+                    size_bytes: 3,
+                    blob: None,
+                });
+            let batch = [plain, context, attachment];
+            let mut inputs: Vec<_> = batch.iter().map(engine).collect();
+            classify_engine_inputs(&driver, &batch, &mut inputs);
+            assert!(matches!(inputs[0].kind, EngineInputKind::Compact { .. }));
+            assert_eq!(inputs[1].kind, EngineInputKind::Prompt);
+            assert_eq!(inputs[2].kind, EngineInputKind::Prompt);
+            inputs[1].text.push_str("\n\nrendered context");
+            assert_eq!(inputs[1].kind, EngineInputKind::Prompt);
+            assert!(is_native_compaction(&driver, &batch[..1], false));
+            assert!(!is_native_compaction(&driver, &batch[..1], true));
+            assert!(!is_native_compaction(&driver, &batch[1..2], false));
+            assert!(!is_native_compaction(&driver, &batch[2..3], false));
+        }
+    }
+
+    #[test]
+    fn leading_space_is_native_for_pi_and_omo_but_literal_for_codex() {
+        let mut input = queued();
+        input.text = "  /compact keep details".into();
+        for driver in [
+            goat2_contracts::EngineDriver::Pi,
+            goat2_contracts::EngineDriver::Omo,
+        ] {
+            assert!(is_native_compaction(
+                &driver,
+                std::slice::from_ref(&input),
+                false
+            ));
+        }
+        assert!(!is_native_compaction(
+            &goat2_contracts::EngineDriver::Codex,
+            &[input],
+            false
+        ));
+    }
+}
+
+/// How long a turn waits for the engine's native skill list before it goes out as written.
+const NATIVE_SKILL_DISCOVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Test-only fault injection: the next preparation task of each listed thread panics.
 #[cfg(test)]
@@ -1154,6 +1387,7 @@ struct StartedPayload {
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
     memory_policy: Option<MemoryPolicy>,
+    memory_free_instructions: Option<crate::engine::Instructions>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1224,6 +1458,13 @@ struct Session {
     /// changed) the session is not used again: the next turn goes on a fresh session without
     /// that memory ([Actor::session_memory_withdrawn]).
     memory_policy: Option<MemoryPolicy>,
+    /// P0-01.8: the instructions this session started with, built without `<goat_memory>` (Some
+    /// only with `frozen_l1`): what [EngineSession::withdraw_memory] replaces the engine's copy
+    /// with once that memory is withdrawn.
+    memory_free_instructions: Option<crate::engine::Instructions>,
+    /// P0-01.8: the [EngineSession::withdraw_memory] call of this session (at most one per
+    /// session), once asked.
+    memory_withdrawal: Option<SessionWithdrawal>,
     /// True once this session's `Provided` L1 memory receipt has been recorded.
     provided_receipt_recorded: bool,
     /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
@@ -1454,6 +1695,9 @@ struct Actor {
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
     continuations: Vec<(InputId, String)>,
+    /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
+    /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
+    progress_wake_inputs: std::collections::HashSet<InputId>,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1557,6 +1801,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         deleted: false,
         forgotten: false,
         continuations: Vec::new(),
+        progress_wake_inputs: std::collections::HashSet::new(),
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -1953,7 +2198,7 @@ impl Actor {
                 .collect(),
             None => {
                 let batch = super::queue_policy::take_batch(pending);
-                let codex = self
+                let driver = self
                     .host
                     .inner
                     .store
@@ -1964,11 +2209,15 @@ impl Actor {
                             .providers
                             .instance(card.engine.provider_instance_id.as_str())
                     })
-                    .is_some_and(|instance| instance.driver == "codex");
-                if codex {
-                    super::queue_policy::split_codex_controls(batch)
-                } else {
-                    batch
+                    .and_then(|instance| match instance.driver.as_str() {
+                        "codex" => Some(goat2_contracts::EngineDriver::Codex),
+                        "pi" => Some(goat2_contracts::EngineDriver::Pi),
+                        "omo" => Some(goat2_contracts::EngineDriver::Omo),
+                        _ => None,
+                    });
+                match driver {
+                    Some(driver) => super::queue_policy::split_compact_controls(batch, &driver),
+                    None => batch,
                 }
             }
         }
@@ -2218,6 +2467,7 @@ impl Actor {
                     frozen_l1,
                     resumed_memory_state,
                     memory_policy,
+                    memory_free_instructions,
                 } => {
                     self.on_started(StartedPayload {
                         pgen,
@@ -2230,6 +2480,7 @@ impl Actor {
                         frozen_l1,
                         resumed_memory_state,
                         memory_policy,
+                        memory_free_instructions,
                     })
                     .await;
                     self.pending_starts -= 1;
@@ -2260,6 +2511,7 @@ impl Actor {
                     Phase::Idle => {}
                 }
                 self.stop_session("deleted").await;
+                self.host.inner.memory_withdrawals.forget(&self.id);
                 self.set_held(false);
                 // A queued start still deciding (its engine start admitted) never starts now:
                 // answer it here, since a deleted actor answers nothing else until it ends, which
@@ -2331,6 +2583,7 @@ impl Actor {
             }
             Msg::Wake(input, reply) => {
                 let automatic = input.client_request_id.starts_with("pr-watch:");
+                let is_progress_wake = input.client_request_id.starts_with("pr-watch:progress:");
                 // Concurrent sweeps can both find the same persisted pending wake. The actor
                 // serializes this check with admission, so replay never appends it twice.
                 let prior = if automatic {
@@ -2367,6 +2620,9 @@ impl Actor {
                     Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
                     Err(error) => Err(error),
                 };
+                if is_progress_wake && let Ok(ref ack) = result {
+                    self.progress_wake_inputs.insert(ack.input_id.clone());
+                }
                 let _ = reply.send(result);
             }
             Msg::CancelWatchWakes(ids, reply) => {
@@ -2689,6 +2945,7 @@ impl Actor {
                 frozen_l1,
                 resumed_memory_state,
                 memory_policy,
+                memory_free_instructions,
             } => {
                 self.on_started(StartedPayload {
                     pgen,
@@ -2701,6 +2958,7 @@ impl Actor {
                     frozen_l1,
                     resumed_memory_state,
                     memory_policy,
+                    memory_free_instructions,
                 })
                 .await;
                 self.pending_starts -= 1;
@@ -2827,6 +3085,19 @@ impl Actor {
                     if matches!(self.phase, Phase::Running(_)) {
                         self.finish_run(RunOutcome::Failed, Some("memory_limit".to_owned()))
                             .await;
+                    }
+                }
+            }
+            Msg::WithdrawMemory => self.withdraw_session_memory(),
+            Msg::MemoryWithdrawalFailed { pgen } => {
+                if pgen == self.pgen && self.session.is_some() {
+                    self.stop_session(MEMORY_WITHDRAWAL_FAILED).await;
+                    if matches!(self.phase, Phase::Running(_)) {
+                        self.finish_run(
+                            RunOutcome::Failed,
+                            Some(MEMORY_WITHDRAWAL_FAILED.to_owned()),
+                        )
+                        .await;
                     }
                 }
             }
@@ -3596,6 +3867,9 @@ impl Actor {
             live_answers(host, parent)
         })
         .await;
+        if let Some(session) = &self.session {
+            classify_engine_inputs(&session.driver, std::slice::from_ref(q), &mut inputs);
+        }
         self.apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
             .await;
         if q.source.is_human() {
@@ -3626,8 +3900,13 @@ impl Actor {
                 {
                     run.steered.push(q.input_id.clone());
                     run.steers.accepted += 1;
-                    if q.source.is_human() && !q.text.trim().is_empty() {
-                        run.digest_capture.user_messages.push(q.text.clone());
+                    if q.source.is_human() {
+                        self.host.runtime_update(&self.id, |rt| {
+                            rt.latest_run_background_wake = false;
+                        });
+                        if !q.text.trim().is_empty() {
+                            run.digest_capture.user_messages.push(q.text.clone());
+                        }
                     }
                 }
                 Ok(Some(run_id))
@@ -5190,6 +5469,7 @@ impl Actor {
         let pgen = self.pgen;
         let spec_cwd = engine.cwd.clone();
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: self.id.clone(),
             engine,
             resume: if rotate.is_some() || pending_handoff_fresh {
@@ -5248,12 +5528,14 @@ impl Actor {
                     frozen_l1: None,
                     resumed_memory_state: None,
                     memory_policy: None,
+                    memory_free_instructions: None,
                 });
                 return;
             }
             // Read before the settings: a write in between makes this session's rate limits stale
             // (dropped), never the other way round.
             let usage_epoch = host.inner.providers.usage_epoch(&instance);
+            let provider_catalog_epoch = host.inner.providers.workspace_epoch(&instance);
             let mut approval_guards: Vec<
                 crate::secrets::approval_values::ApprovalValueRegistration,
             > = Vec::new();
@@ -5262,6 +5544,7 @@ impl Actor {
                 crate::memory::context::PersistedSessionMemoryState,
             > = None;
             let mut memory_policy: Option<MemoryPolicy> = None;
+            let mut memory_free_instructions: Option<crate::engine::Instructions> = None;
             let mut started_caps = StartedSessionCapabilities {
                 provider_instance_id: instance.clone(),
                 ..Default::default()
@@ -5270,6 +5553,7 @@ impl Actor {
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
+                    spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
@@ -5545,6 +5829,21 @@ impl Actor {
                                 first_message_preamble: None,
                             });
                         }
+                        // P0-01.8: the same instructions without `<goat_memory>`, built the way the
+                        // check above builds them: what the engine's own copy is replaced with if
+                        // this memory is withdrawn while the session lives.
+                        memory_free_instructions = frozen_l1.is_some().then(|| {
+                            let block = instr_ctx.memory_block.take();
+                            let text = super::instructions::compose_session_instructions(
+                                &instr_ctx,
+                                crate::mcp::listed,
+                            );
+                            instr_ctx.memory_block = block;
+                            crate::engine::Instructions {
+                                append_system_prompt: Some(text),
+                                first_message_preamble: None,
+                            }
+                        });
                         // Still allowed: a driver that supports it passes its write of these
                         // instructions through a gate that checks the policy again under the memory
                         // send fence; for the others the check above is the last one.
@@ -5563,6 +5862,7 @@ impl Actor {
                                 {
                                     frozen_l1 = None;
                                     resumed_memory_state = None;
+                                    memory_free_instructions = None;
                                     instr_ctx.memory_block = None;
                                     spec.instructions = Some(crate::engine::Instructions {
                                         append_system_prompt: Some(
@@ -5610,6 +5910,7 @@ impl Actor {
                     frozen_l1: None,
                     resumed_memory_state: None,
                     memory_policy: None,
+                    memory_free_instructions: None,
                 });
                 return;
             }
@@ -5624,6 +5925,7 @@ impl Actor {
                 frozen_l1,
                 resumed_memory_state,
                 memory_policy,
+                memory_free_instructions,
             });
         });
         self.host.start_task(start, task.abort_handle());
@@ -5641,6 +5943,7 @@ impl Actor {
             frozen_l1,
             resumed_memory_state,
             memory_policy,
+            memory_free_instructions,
         } = started;
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -5736,6 +6039,9 @@ impl Actor {
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
                         memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),
+                        memory_free_instructions: memory_free_instructions
+                            .filter(|_| frozen_l1.is_some()),
+                        memory_withdrawal: None,
                         frozen_l1,
                         provided_receipt_recorded,
                         recalled_chunks,
@@ -5772,13 +6078,71 @@ impl Actor {
                         });
                     }
                 });
+                self.host
+                    .inner
+                    .memory_withdrawals
+                    .session_started(&self.id, pgen);
                 self.begin_run(permit, Some(handle.engine_ref)).await;
+                // P0-01.8: a memory-off or ceiling change that committed while this session was
+                // starting found no session here to withdraw from. A run on a withdrawn session
+                // stops it above; one still live withdraws now.
+                if self.session.as_ref().is_some_and(|s| s.pgen == pgen) {
+                    self.withdraw_session_memory();
+                }
             }
             Err(reason) => {
                 self.host.revoke_tokens(&self.id);
                 self.fail_before_send(permit, &reason).await;
             }
         }
+    }
+
+    /// True iff `batch` is non-empty and consists exclusively of non-terminal PR watch progress
+    /// wakes (`pr-watch:progress:`). Uses the in-memory set on the hot path and falls back to
+    /// durable `LogEvent::InputAccepted` lines so a host restart between input acceptance and
+    /// run start preserves `backgroundWake`.
+    async fn classify_background_wake_batch(&mut self, batch: &[QueuedInput]) -> bool {
+        let result = if batch.is_empty()
+            || !batch
+                .iter()
+                .all(|q| q.source == goat2_contracts::InputSource::System)
+        {
+            false
+        } else if batch
+            .iter()
+            .all(|q| self.progress_wake_inputs.contains(&q.input_id))
+        {
+            true
+        } else {
+            let store = self.host.store().clone();
+            let thread = self.id.clone();
+            let missing: std::collections::HashSet<InputId> = batch
+                .iter()
+                .filter(|q| !self.progress_wake_inputs.contains(&q.input_id))
+                .map(|q| q.input_id.clone())
+                .collect();
+            tokio::task::spawn_blocking(move || {
+                let Ok(lines) = store.read_after(&thread, 0) else {
+                    return false;
+                };
+                let mut matched = std::collections::HashSet::new();
+                for line in lines {
+                    if let LogEvent::InputAccepted(accepted) = line.event
+                        && missing.contains(&accepted.input_id)
+                        && accepted.client_request_id.starts_with("pr-watch:progress:")
+                    {
+                        matched.insert(accepted.input_id);
+                    }
+                }
+                matched.len() == missing.len()
+            })
+            .await
+            .unwrap_or(false)
+        };
+        for q in batch {
+            self.progress_wake_inputs.remove(&q.input_id);
+        }
+        result
     }
 
     /// The engine never got the inputs: record a failed run whose inputs wait behind a resend
@@ -5796,6 +6160,10 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        let is_background_wake = self.classify_background_wake_batch(&batch).await;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.latest_run_background_wake = is_background_wake;
+        });
         // Held behind a resend request the person answers: no guard line for them.
         crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
         // Clear any live running items so no pending handoff card ever dangles, while preserving
@@ -5853,6 +6221,29 @@ impl Actor {
         if batch.is_empty() || inputs.is_empty() {
             return;
         }
+        // Capture the trusted original before skill bodies, sender notes, screen context, or
+        // side-chat/fork material can be interpreted as part of the author's message.
+        let snapshot = if let Some(session) = self.session.as_ref() {
+            // Discovery failing or stalling (a hung network folder) leaves the input as written,
+            // with no native dispatch: the turn never waits on it past the deadline.
+            tokio::time::timeout(
+                NATIVE_SKILL_DISCOVERY_DEADLINE,
+                session.session.native_skill_snapshot(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+        } else {
+            None
+        };
+        let native_names: Vec<String> = snapshot
+            .as_ref()
+            .map(|s| s.0.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        for input in inputs.iter_mut() {
+            input.native_skills = snapshot.clone();
+        }
         let settings = self.host.inner.settings.get();
         let skills = self.host.inner.skills.clone();
         let data_dir = self.host.inner.opts.data_dir.clone();
@@ -5898,15 +6289,11 @@ impl Actor {
                 &trusted_record_slices,
             )
             .await;
-        let pairs: Vec<(
-            QueuedInput,
-            String,
-            std::collections::HashMap<String, crate::screen::ResolvedRemoteThreadContext>,
-        )> = batch
+        let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| (q.clone(), eng.text.clone(), resolved))
+            .map(|((q, eng), resolved)| (q.clone(), eng.clone(), resolved))
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
@@ -5927,54 +6314,68 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, eng_text, resolved_threads)| {
-                    let prefix_len = if eng_text.ends_with(&q.text) {
-                        eng_text.len() - q.text.len()
+                .map(|(q, mut eng, resolved_threads)| {
+                    let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
+                    let allow = is_trusted_context_input(&q);
+                    let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
+                        .into_iter()
+                        .filter(|(_, name)| {
+                            can_dispatch && native_names.iter().any(|native| native == name)
+                        })
+                        .map(|(_, name)| name.to_owned())
+                        .collect();
+                    let skill_text = if allow {
+                        skills.turn_skill_prefix_excluding(
+                            &q.text,
+                            &ctx,
+                            crate::mcp::listed,
+                            &eligible,
+                        )
                     } else {
-                        0
+                        String::new()
                     };
-                    let leading_prefix = &eng_text[..prefix_len];
-                    // Only locally authored user prompts (`InputSource::User`) or explicit
-                    // agent-sent prompts may trigger `$skill` injection; remote Slack messages
-                    // (`InputSource::Slack`), child completion wakes (`InputSource::Child`), and
-                    // host-generated system wakes (`InputSource::System` with `created_by: None`)
-                    // embed untrusted text and must never expand `$skill` tokens.
-                    let allow_skills = is_trusted_context_input(&q);
-                    let with_skills = if allow_skills {
-                        skills.prepare_turn_text(&q.text, &ctx, crate::mcp::listed)
-                    } else {
-                        q.text.clone()
-                    };
-                    let with_context = if allow_skills
+                    let note = super::instructions::with_message_sender_note(
+                        &super::instructions::MessageSender::from_queued(&q),
+                        "",
+                    );
+                    let mut added = String::new();
+                    if !note.is_empty() {
+                        added.push_str(&note);
+                        added.push_str("\n\n");
+                    }
+                    if !skill_text.is_empty() {
+                        added.push_str(&skill_text);
+                        added.push_str("\n\n");
+                    }
+                    let insertion = range.as_ref().map_or(0, |range| range.start);
+                    eng.text.insert_str(insertion, &added);
+                    if let Some(authored) = &mut eng.authored_range {
+                        authored.start += added.len();
+                        authored.end += added.len();
+                    }
+                    eng.source_range =
+                        range.map(|range| range.start + added.len()..range.end + added.len());
+                    if allow
                         && !q.context_records.is_empty()
                         && let Some(block) =
                             crate::screen::format_context_records_for_prompt_with_threads(
                                 &q.context_records,
                                 &resolved_threads,
-                            ) {
-                        if with_skills.is_empty() {
-                            block
-                        } else {
-                            format!("{with_skills}\n\n{block}")
+                            )
+                    {
+                        if !eng.text.is_empty() {
+                            eng.text.push_str("\n\n");
                         }
-                    } else {
-                        with_skills
-                    };
-                    let sender = super::instructions::MessageSender::from_queued(&q);
-                    let framed =
-                        super::instructions::with_message_sender_note(&sender, &with_context);
-                    if leading_prefix.is_empty() {
-                        framed
-                    } else {
-                        format!("{leading_prefix}{framed}")
+                        eng.text.push_str(&block);
                     }
+                    eng
                 })
-                .collect::<Vec<String>>()
+                .collect::<Vec<_>>()
         })
         .await;
         if let Ok(texts) = transformed {
-            for (eng, text) in inputs.iter_mut().zip(texts) {
-                eng.text = text;
+            for (eng, updated) in inputs.iter_mut().zip(texts) {
+                *eng = updated;
             }
         }
     }
@@ -6042,6 +6443,10 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        let is_background_wake = self.classify_background_wake_batch(&batch).await;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.latest_run_background_wake = is_background_wake;
+        });
         // The run before this one by the durable log, read before this run's run.started: only its
         // own checkpoint may be this run's start (lane P3-D, final review r5).
         let previous_run = match self.host.inner.store.latest_run_started(&self.id) {
@@ -6105,13 +6510,9 @@ impl Actor {
                 goat2_contracts::ProviderInteractionMode::Default
             },
         };
-        // A native Codex compaction has no prompt payload. Keep a pending bot/worker brief for
+        // Native compaction has no prompt payload. Keep a pending bot/worker brief for
         // the next regular turn instead of turning the command into ordinary model text.
-        let native_compact = continuation.is_none()
-            && driver == goat2_contracts::EngineDriver::Codex
-            && matches!(batch.as_slice(), [input] if input.attachments.is_empty()
-                && input.context_records.is_empty()
-                && goat2_engine_api::codex_compact_arguments(&input.text).is_some());
+        let native_compact = is_native_compaction(&driver, &batch, continuation.is_some());
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = if !self.portable_delivered
@@ -6149,6 +6550,7 @@ impl Actor {
             |parent| live_answers(host, parent),
         )
         .await;
+        classify_engine_inputs(&driver, &batch, &mut inputs);
         let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
         self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
             .await;
@@ -6164,6 +6566,7 @@ impl Actor {
         // for the next regular turn.
         let pending_handoff = if continuation.is_none()
             && portable.is_ok()
+            && !native_compact
             && !super::handoff::is_deferred_slash_command(&batch)
         {
             self.host
@@ -6299,6 +6702,7 @@ impl Actor {
         let mut pending_caps_update: Option<crate::skills::builtin::SessionCapabilityMask> = None;
         if continuation.is_none()
             && portable.is_ok()
+            && !native_compact
             && !super::handoff::is_deferred_slash_command(&batch)
             && !inputs.is_empty()
             && let Some(sess) = self.session.as_ref()
@@ -6331,7 +6735,7 @@ impl Actor {
                         if inputs[0].text.is_empty() {
                             inputs[0].text = delta_block;
                         } else {
-                            inputs[0].text = format!("{delta_block}\n\n{}", inputs[0].text);
+                            inputs[0].prepend_context(&format!("{delta_block}\n\n"));
                         }
                         pending_caps_update = Some(current_caps);
                     }
@@ -6448,7 +6852,8 @@ impl Actor {
             if let Some(current_msg) = raw_user_query.as_deref() {
                 let bot_profile = resolve_owning_bot(&self.host, &card);
                 let memory_settings = self.host.inner.settings.get();
-                let is_slash = super::handoff::is_deferred_slash_command(&batch)
+                let is_slash = native_compact
+                    || super::handoff::is_deferred_slash_command(&batch)
                     || crate::memory::recall::is_bare_slash_input(current_msg);
                 let brief_included_bot_notes = brief.is_some()
                     && inputs.first().is_some_and(|i| {
@@ -6559,7 +6964,7 @@ impl Actor {
             if let Some((_, pending)) = brief.as_mut()
                 && let Some(first) = inputs.first_mut()
             {
-                pending.withhold_notes(&mut first.text);
+                pending.withhold_notes_in(first);
             }
         }
         #[cfg(test)]
@@ -6701,9 +7106,9 @@ impl Actor {
                             if let Some((_, pending)) = brief.as_mut()
                                 && let Some(first) = inputs.first_mut()
                             {
-                                pending.withhold_notes(&mut first.text);
+                                pending.withhold_notes_in(first);
                             }
-                            if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
+                            let resent = if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
                                 TurnStartResult::Declined {
                                     reason: "stopped".into(),
                                 }
@@ -6724,6 +7129,23 @@ impl Actor {
                                     },
                                 )
                                 .await
+                            };
+                            match resent {
+                                // ACP review R1 P3: the resend has no gate of ours, yet an engine
+                                // passes a turn that carries the session's own memory through the
+                                // gate it was started with (ACP's first prompt with the preamble,
+                                // the SDK helper's and Pi's turn starts). Refused there, the
+                                // session's memory was withdrawn meanwhile: like the arm above,
+                                // the inputs go to a fresh session, never the declined-resend
+                                // hold.
+                                TurnStartResult::Declined { reason }
+                                    if crate::engine::is_send_refused(&reason)
+                                        && self.session_memory_withdrawn() =>
+                                {
+                                    withdraw_session = true;
+                                    TurnStartResult::Declined { reason }
+                                }
+                                resent => resent,
                             }
                         }
                         first => first,
@@ -7207,6 +7629,7 @@ impl Actor {
             EngineEvent::TurnFinished { .. }
             | EngineEvent::TurnStarted { .. }
             | EngineEvent::ProviderUsage { .. }
+            | EngineEvent::ProviderCatalog { .. }
             | EngineEvent::SessionRequestOpened { .. }
             | EngineEvent::RequestClosed { .. }
             | EngineEvent::ContinuationRequested { .. }
@@ -7744,6 +8167,32 @@ impl Actor {
                     epoch,
                     crate::providers::UsageProducer::new(self.id.clone(), pgen),
                     usage,
+                );
+            }
+            EngineEvent::ProviderCatalog {
+                instance_id,
+                session_id,
+                config_epoch,
+                slash_commands,
+                skills,
+            } => {
+                let Some(session) = self.session.as_ref() else {
+                    return;
+                };
+                if session.provider_instance_id != instance_id.as_str()
+                    || session.engine_ref.id != session_id
+                {
+                    return;
+                }
+                self.host.inner.providers.record_live_catalog(
+                    &self.host,
+                    instance_id.as_str(),
+                    &session.cwd,
+                    config_epoch,
+                    crate::providers::UsageProducer::new(self.id.clone(), session.pgen),
+                    session_id,
+                    slash_commands,
+                    skills,
                 );
             }
             EngineEvent::AuthRequired {
@@ -9257,7 +9706,12 @@ impl Actor {
                     matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
                 }
                 RequestKind::Decision => {
-                    matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
+                    // `answered`: the answer in the answerer's own words (lane
+                    // goat2_decision_free_text), checked below.
+                    matches!(
+                        r.outcome,
+                        RequestOutcome::Decided | RequestOutcome::Answered | RequestOutcome::Cancel
+                    )
                 }
                 RequestKind::Approval => {
                     if request.code_cell_approval.is_some() {
@@ -9310,6 +9764,31 @@ impl Actor {
                     r.outcome, request.kind
                 ),
             ));
+        }
+        // A typed answer to a decision: words in `text` (trimmed, 1 to DECISION_ANSWER_MAX_CHARS
+        // characters, as `decision.answer`'s `text`), never with an option or structured answers,
+        // so the log and the asking thread read one answer.
+        let mut r = r;
+        if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Answered {
+            let words = r
+                .text
+                .as_deref()
+                .map(|t| t.trim_matches(goat2_contracts::serde_util::is_ecmascript_whitespace))
+                .unwrap_or_default();
+            let max = goat2_contracts::limits::DECISION_ANSWER_MAX_CHARS;
+            if r.option_id.is_some()
+                || r.answers.is_some()
+                || words.is_empty()
+                || words.chars().nth(max).is_some()
+            {
+                return Err(Refusal::new(
+                    Reason::InvalidRequest,
+                    format!(
+                        "a typed answer to a decision is text of 1 to {max} characters, without optionId or answers"
+                    ),
+                ));
+            }
+            r.text = Some(words.to_owned());
         }
         let chosen =
             if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Decided {
@@ -10102,6 +10581,109 @@ impl Actor {
         })
     }
 
+    /// P0-01.8 (v1 #3973; [crate::core::memory_withdraw]): the live session carries withdrawn
+    /// memory ([Self::session_memory_withdrawn]) and the engine may keep a copy of it outside the
+    /// host's gated writes (OpenCode 2's server-side instructions entry): replace that copy with
+    /// the instructions built without memory, once per session. The call runs on its own task,
+    /// bounded, so this actor and every other session go on meanwhile; on an error or no answer
+    /// in time the session is stopped ([Msg::MemoryWithdrawalFailed]). The session is restarted
+    /// before its next turn either way.
+    fn withdraw_session_memory(&mut self) {
+        if !self.session_memory_withdrawn() {
+            return;
+        }
+        let Some(live) = self.session.as_mut() else {
+            return;
+        };
+        if live.memory_withdrawal.is_some() {
+            return;
+        }
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
+        let host_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        live.memory_withdrawal = Some(SessionWithdrawal {
+            ended,
+            host_stopped: host_stopped.clone(),
+        });
+        let (session, replacement, pgen) = (
+            live.session.clone(),
+            live.memory_free_instructions.clone(),
+            live.pgen,
+        );
+        let (host, thread, tx) = (self.host.clone(), self.id.clone(), self.tx.clone());
+        let withdrawals = &self.host.inner.memory_withdrawals;
+        let bound = withdrawals.bound();
+        withdrawals.begin(&thread, pgen);
+        tokio::spawn(async move {
+            let failure =
+                match tokio::time::timeout(bound, session.withdraw_memory(replacement)).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => Some(format!("no answer within {} ms", bound.as_millis())),
+                };
+            // Review R1 P3: a failure that follows the host's own shutdown of the session (sent
+            // only once a stop gave up waiting for this call) is that stop's doing, not the
+            // engine's: not counted.
+            let cut_by_stop =
+                failure.is_some() && host_stopped.load(std::sync::atomic::Ordering::SeqCst);
+            host.inner
+                .memory_withdrawals
+                .ended(&thread, pgen, failure.is_none() || cut_by_stop);
+            let _ = ended_tx.send(true);
+            match failure {
+                Some(why) if cut_by_stop => tracing::info!(
+                    thread = %thread,
+                    why,
+                    "the memory withdrawal ended with the host's stop of the engine session"
+                ),
+                Some(why) => {
+                    tracing::warn!(
+                        thread = %thread,
+                        why,
+                        "could not withdraw memory from the engine session"
+                    );
+                    // Stops the session if it is still the live one.
+                    let _ = tx.send(Msg::MemoryWithdrawalFailed { pgen });
+                }
+                None => {}
+            }
+        });
+    }
+
+    /// P0-01.8 (review R1 P2-1): a session whose memory is withdrawn is about to stop. A stop
+    /// (the restart before the next turn, a refused turn, idle, delete, ...) can reach this actor
+    /// before [Msg::WithdrawMemory], and the engine's shutdown cancels a withdrawal still in
+    /// flight (OpenCode 2 aborts its entry write), leaving an external server's copy with the
+    /// memory. So: start the withdrawal if none was asked for this session, and wait for its
+    /// verdict (bounded by [crate::core::memory_withdraw::MemoryWithdrawals::bound], which the
+    /// call itself also obeys) before the caller sends the shutdown. An error or timeout is
+    /// counted failed by the call and the stop goes on.
+    async fn withdraw_before_stop(&mut self) {
+        if !self.session_memory_withdrawn() {
+            return;
+        }
+        self.withdraw_session_memory();
+        let Some(SessionWithdrawal {
+            ended,
+            host_stopped,
+        }) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.memory_withdrawal.clone())
+        else {
+            return;
+        };
+        let mut ended = ended;
+        // The call answers within the bound; the margin only covers a call task that never got
+        // to run. A wait that ends there marks the stop as the cause of any later failure.
+        let wait = self.host.inner.memory_withdrawals.bound() + std::time::Duration::from_secs(1);
+        if tokio::time::timeout(wait, ended.wait_for(|ended| *ended))
+            .await
+            .is_err()
+        {
+            host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     fn stale_session_restartable(&mut self) -> bool {
         let Some(s) = &self.session else {
             return false;
@@ -10118,6 +10700,8 @@ impl Actor {
     }
 
     async fn stop_session(&mut self, why: &str) {
+        // P0-01.8: withdrawn memory leaves the engine's copy before the engine stops.
+        self.withdraw_before_stop().await;
         // Last chance for declines that failed earlier; the session ends after this.
         self.retry_undeclined_signin_keys().await;
         if let Some(s) = &self.session {
@@ -10196,11 +10780,26 @@ impl crate::engine::SendGate for MemorySendGate {
 /// P0-01.8: the memory policy (generation, ceiling) some memory was gathered under.
 type MemoryPolicy = (u64, crate::memory::LaunchMemoryCeiling);
 
+/// P0-01.8: a session's [EngineSession::withdraw_memory] call, running on its own task.
+#[derive(Clone)]
+struct SessionWithdrawal {
+    /// Turns true once the call has answered (or failed, or reached its bound) and its result is
+    /// recorded in [crate::core::memory_withdraw::MemoryWithdrawals].
+    ended: tokio::sync::watch::Receiver<bool>,
+    /// Set when a stop sent the engine's shutdown while the call still ran: its failure is then
+    /// the stop's doing and is not counted.
+    host_stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// P0-01.8: why a session whose frozen memory was withdrawn stops, and why a run that found it
 /// out in its send window ends without sending (its inputs go back to the queue and run on the
 /// fresh session).
 const MEMORY_WITHDRAWN_RESTART: &str =
     "memory was turned off: the engine session restarts without its memory before the next turn";
+/// P0-01.8: why a session whose memory withdrawal failed or timed out is stopped (and a run on it
+/// ends).
+const MEMORY_WITHDRAWAL_FAILED: &str =
+    "memory was turned off and the engine session could not drop it: the session stopped";
 
 /// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
 /// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
@@ -10465,6 +11064,90 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
+}
+
+#[cfg(test)]
+mod authored_input_tests {
+    use super::*;
+
+    fn queued(source: InputSource, text: &str) -> QueuedInput {
+        QueuedInput {
+            input_id: "input".into(),
+            text: text.into(),
+            mode: InputMode::Followup,
+            source,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        }
+    }
+
+    #[test]
+    fn authored_text_excludes_reference_context_and_untrusted_inputs() {
+        let user = queued(InputSource::User, "Question $chosen");
+        let system = queued(InputSource::System, "Wake $untrusted");
+        let child = queued(
+            InputSource::Child {
+                thread_id: "child".into(),
+            },
+            "Report $child",
+        );
+        let mut inputs = [
+            crate::core::side_chat::queued_engine_input(
+                &user,
+                "<parent_thread>Question $chosen</parent_thread>\n",
+            ),
+            crate::core::side_chat::queued_engine_input(&system, ""),
+            crate::core::side_chat::queued_engine_input(&child, ""),
+        ];
+        assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+        assert_eq!(inputs[1].authored_text, None);
+        assert_eq!(inputs[2].authored_text, None);
+        // Subsequent injected or appended content cannot change the captured original.
+        inputs[0]
+            .text
+            .push_str("\n<goat_skill>$injected</goat_skill>");
+        assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+        assert_eq!(
+            inputs[0]
+                .verified_authored_range()
+                .unwrap()
+                .map(|r| &inputs[0].text[r]),
+            Some("Question $chosen")
+        );
+    }
+
+    #[test]
+    fn batched_unicode_ranges_ignore_duplicate_injected_suffix() {
+        let one = queued(InputSource::User, "한글 $review");
+        let two = queued(InputSource::User, "둘 $finish");
+        let mut inputs = [
+            crate::core::side_chat::queued_engine_input(&one, "한글 $review\n"),
+            crate::core::side_chat::queued_engine_input(&two, "둘 $finish\n"),
+        ];
+        inputs[0].text.push_str("\n한글 $review");
+        inputs[1].text.push_str("\n둘 $finish");
+        for (input, expected) in inputs.iter().zip(["한글 $review", "둘 $finish"]) {
+            let range = input.verified_authored_range().unwrap().unwrap();
+            assert_eq!(&input.text[range.clone()], expected);
+            assert!(range.end < input.text.len());
+        }
+    }
+
+    #[test]
+    fn unmapped_source_disables_native_dispatch_without_discarding_the_prompt() {
+        let original = queued(InputSource::User, "ordinary $review");
+        let mut input = crate::core::side_chat::queued_engine_input(&original, "context\n");
+        let prompt = input.text.clone();
+        input.source_range = Some(0..7);
+        let (range, can_dispatch) = prepare_turn_source(&mut input, &original.text);
+        assert_eq!(range, None);
+        assert!(!can_dispatch);
+        assert_eq!(input.text, prompt);
+        assert_eq!(input.verified_authored_range(), Ok(None));
+    }
 }
 
 #[cfg(test)]
@@ -12858,6 +13541,124 @@ kind: project
         }
     }
 
+    /// P0-01.8, ACP review R1 P3: a refusal for the turn's own memory is resent without it on
+    /// the same session, through the ungated start_turn. An engine that passes that turn through
+    /// the session's own gate (ACP's first prompt carrying the preamble, the SDK helper's and
+    /// Pi's turn starts) refuses the resend too when memory went off in between: the session's
+    /// memory is then withdrawn, so the run ends unsent, its inputs go back to the queue and
+    /// run on a fresh session without memory (never the generic declined-resend hold).
+    #[tokio::test]
+    async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(&mem_root).unwrap();
+        std::fs::write(
+            mem_root.join("USER.md"),
+            "- Prefers Rust and strict gates.\n",
+        )
+        .unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        fake.ungated_turns_use_the_session_gate();
+        // The first (gated) turn start is refused for its own memory only.
+        fake.refuse_next_gated_turn();
+        let resend_hold = fake.hold_ungated_turns();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+        let created = host
+            .command(ClientFrame::StartThread {
+                context_records: None,
+                interaction_mode: None,
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "resend-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Resend refused".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = created.thread_id.unwrap();
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: "resend-in-1".into(),
+            thread_id: tid.clone(),
+            text: "hello".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.ungated_turns_held() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the resend without the turn's memory reached the engine");
+        // The person turns memory off while the engine holds the resend before its session gate.
+        let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r",
+            "clientRequestId": "resend-memory-off",
+            "memoryEnabled": false
+        }))
+        .unwrap();
+        host.command(memory_off).await.unwrap();
+        resend_hold.release();
+        let ran = tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            ran.is_ok(),
+            "the inputs never ran on a fresh session: {:?}",
+            fake.calls()
+        );
+        assert_eq!(
+            fake.refused_sends(),
+            2,
+            "the turn's refusal and the resend's"
+        );
+        assert_turn_on_a_fresh_session_without_memory(&fake, &tid);
+        host.shutdown().await;
+    }
+
     /// P0-01.8 (coordinator decision 2026-12-04): the thread's only turn went out on a second
     /// engine session, started after the first one (which carried `<goat_memory>`) was shut
     /// down, resuming the same conversation without that memory.
@@ -14605,19 +15406,20 @@ kind: project
         host.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_driver() {
-        use crate::api::WsHost;
+    /// A started host with one fake claudeAgent instance; runner replaces the platform's
+    /// start-time sandbox probe when set.
+    async fn claude_code_mode_host(
+        dir: &std::path::Path,
+        runner: Option<crate::core::SandboxProbeRunner>,
+    ) -> (Host, crate::engine::fake::FakeEngine) {
         use crate::engine::EngineFactory;
         use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
-        use goat2_contracts::{ClientFrame, ModelSelection};
         use std::collections::BTreeMap;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let (store, _) = LaneAStore::open(dir).unwrap();
         let claude = FakeEngine::new(FakeScript::default());
         let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [(
             "claudeAgent".to_owned(),
@@ -14626,17 +15428,29 @@ kind: project
         .into_iter()
         .collect();
         let mut opts =
-            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
         opts.memory_sample = Duration::from_secs(3600);
+        opts.sandbox_probe_runner = runner;
         let host = crate::core::Host::open_with_factories(
             opts,
             Arc::new(store),
             factories,
-            StallRecorder::open(dir.path()).unwrap(),
+            StallRecorder::open(dir).unwrap(),
         )
         .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
+        (host, claude)
+    }
+
+    /// Starts a claudeAgent thread and returns the system prompt its session started with.
+    async fn start_claude_code_mode_thread(
+        host: &Host,
+        claude: &crate::engine::fake::FakeEngine,
+    ) -> String {
+        use crate::api::WsHost;
+        use goat2_contracts::{ClientFrame, ModelSelection};
+        use std::time::Duration;
 
         let _resp = host
             .command(ClientFrame::StartThread {
@@ -14666,7 +15480,7 @@ kind: project
             .await
             .unwrap();
 
-        let prompt = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Some(first) = claude.start_instructions().into_iter().next() {
                     return first
@@ -14677,7 +15491,31 @@ kind: project
             }
         })
         .await
-        .expect("claude session start");
+        .expect("claude session start")
+    }
+
+    #[tokio::test]
+    async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_driver() {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        // Windows lists code mode only after the AppContainer first-run probe passed, and the
+        // probe spawns the real helper.
+        #[cfg(windows)]
+        crate::screen::test_support::ensure_helper();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, claude) = claude_code_mode_host(dir.path(), None).await;
+        // The start-time probe runs off the request path; wait for its recorded outcome (the
+        // timeout only guards against a hang, the probe has its own deadline).
+        tokio::time::timeout(
+            Duration::from_secs(180),
+            host.sandbox_probe().wait_settled(),
+        )
+        .await
+        .expect("sandbox probe settles");
+        assert_eq!(host.sandbox_probe().gate_reason(), None);
+
+        let prompt = start_claude_code_mode_thread(&host, &claude).await;
 
         let skills = claude.start_skills();
         assert_eq!(skills.len(), 1);
@@ -14702,6 +15540,127 @@ kind: project
                 || prompt.contains("Guide: [r0]/code-mode/SKILL.md (when needed)."),
             "{prompt}"
         );
+
+        host.shutdown().await;
+    }
+
+    /// A sandbox_probe.json left in the data dir (what an earlier build wrote, or a forgery) does
+    /// not turn code mode on: the host deletes it, and until this start's probe passes the gate
+    /// says pending and no code-mode skill is offered.
+    #[tokio::test]
+    async fn a_forged_probe_file_does_not_enable_code_mode_before_the_probe_passes() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let forged = dir
+            .path()
+            .join(crate::screen::win_sandbox::LEGACY_PROBE_CACHE_FILE);
+        std::fs::write(
+            &forged,
+            r#"{"version":1,"sandbox":"win-appcontainer-v1","helperSha256":"x","osBuild":"y"}"#,
+        )
+        .unwrap();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let release_rx = std::sync::Mutex::new(Some(release_rx));
+        let runner: crate::core::SandboxProbeRunner = Arc::new(move |state, _helper| {
+            let release = release_rx.lock().unwrap().take();
+            Box::pin(async move {
+                let run = state
+                    .probe_once(Duration::from_secs(3600), move || async move {
+                        if let Some(release) = release {
+                            let _ = release.await;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                match run.outcome {
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Failed(reason) => Err(reason),
+                }
+            })
+        });
+        let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
+        assert!(
+            !forged.exists(),
+            "the old probe file is deleted at host open"
+        );
+        assert_eq!(
+            host.sandbox_probe().gate_reason().as_deref(),
+            Some(crate::screen::win_sandbox::PROBE_PENDING_REASON)
+        );
+        let prompt = start_claude_code_mode_thread(&host, &claude).await;
+        assert_eq!(claude.start_skills()[0].code_mode_skill_path, None);
+        assert!(!prompt.contains("<code_mode>"), "{prompt}");
+
+        // The probe passes: now the gate opens.
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), host.sandbox_probe().wait_settled())
+            .await
+            .expect("sandbox probe settles");
+        assert_eq!(host.sandbox_probe().gate_reason(), None);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn failed_sandbox_probe_keeps_code_mode_off_and_surfaces_its_reason() {
+        use std::time::Duration;
+
+        const REASON: &str = "appcontainer_verify_failed: injected";
+        let runner: crate::core::SandboxProbeRunner = Arc::new(|state, _helper| {
+            Box::pin(async move {
+                let run = state
+                    .probe_once(Duration::from_secs(60), || async { Err(REASON.to_owned()) })
+                    .await;
+                match run.outcome {
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Failed(reason) => Err(reason),
+                }
+            })
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
+        tokio::time::timeout(Duration::from_secs(30), host.sandbox_probe().wait_settled())
+            .await
+            .expect("sandbox probe settles");
+        assert_eq!(host.sandbox_probe().gate_reason().as_deref(), Some(REASON));
+
+        // Code mode is not offered: no skill, no pointer, no code_mode guidance.
+        let prompt = start_claude_code_mode_thread(&host, &claude).await;
+        let skills = claude.start_skills();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].code_mode_skill_path, None);
+        assert!(!prompt.contains("<code_mode>"), "{prompt}");
+
+        // The reason shows on the provider row (Auto code mode note)...
+        let providers = host.providers_ready(Duration::from_secs(10)).await;
+        let claude_row = providers
+            .iter()
+            .flatten()
+            .find(|p| p.instance_id.as_str() == "claudeAgent")
+            .expect("claudeAgent row");
+        assert_eq!(
+            claude_row.code_mode_note.as_deref(),
+            Some(format!("Auto (currently Off: {REASON})").as_str())
+        );
+
+        // ...and in the host diagnostics log, written right after the outcome is recorded.
+        let diag = host.diagnostics().expect("host diagnostics");
+        let entry = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let found = diag
+                    .host_log()
+                    .recent(50, None, Some("sandbox"))
+                    .into_iter()
+                    .find(|e| e.level == crate::diagnostics::HostLogLevel::Warn);
+                if let Some(entry) = found {
+                    return entry;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("sandbox probe failure in the host log");
+        assert_eq!(entry.fields.unwrap()["reason"], REASON);
 
         host.shutdown().await;
     }

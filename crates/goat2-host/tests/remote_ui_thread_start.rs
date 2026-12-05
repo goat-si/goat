@@ -1209,3 +1209,36 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
         assert_eq!(resp.error.unwrap().reason, "invalid_request");
     }
 }
+
+/// GOAT 1 #3148 (P1-03.4): a phone's start of a thread on another machine, with its first message, is checked when the
+/// frame arrives and sent after the dial. A phone whose access ended meanwhile creates nothing there.
+#[tokio::test]
+async fn a_remote_start_from_a_caller_whose_authority_ended_creates_nothing() {
+    use goat2_host_mesh::caller_authority::CallerAuthority;
+    let peer_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let peer_b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let before = peer_b.host.store().cards().len();
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer);
+    let refused = CallerAuthority::new(|| false)
+        .scope(
+            peer_a
+                .host
+                .command(start("peer-b", "ui-start-revoked", "from a removed phone")),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(refused.reason, "not_allowed", "{refused:?}");
+    assert_eq!(peer_b.host.store().cards().len(), before);
+    // Still allowed: the start goes through.
+    CallerAuthority::new(|| true)
+        .scope(
+            peer_a
+                .host
+                .command(start("peer-b", "ui-start-allowed", "from a listed phone")),
+        )
+        .await
+        .expect("allowed start");
+    assert_eq!(peer_b.host.store().cards().len(), before + 1);
+}

@@ -1,15 +1,24 @@
 import { webT } from "../../../../i18n/index.ts";
 // Seam: replaces v1 apps/web/src/components/chat/ComposerVoiceButton.tsx with an honest,
 // accessible GOAT 2 microphone button wired to GET /api/speech/status & POST /api/speech/transcribe.
+// When the host has a speech engine but no model yet (status `catalog`), the button opens the voice model dialog, and a
+// right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat/contracts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { VoiceModelDialog } from "../../speech/VoiceModelDialog.tsx";
 
 export interface ComposerSpeechCapability {
   readonly backendAttached: boolean;
   readonly state: "ready" | "unavailable";
   readonly reason?: string;
+  /** The host manages local speech models (GET /api/speech/catalog). */
+  readonly catalog?: boolean;
+  /** The host has its speech engine (the bundled speech helper). */
+  readonly helperAvailable?: boolean;
+  /** The host is downloading or checking a model; the status is read again until it is done. */
+  readonly downloading?: boolean;
 }
 
 export interface SpeechTranscribeRequest {
@@ -77,10 +86,15 @@ function parseCapability(raw: unknown): ComposerSpeechCapability | null {
   if (typeof record["backendAttached"] !== "boolean") return null;
   if (record["state"] !== "ready" && record["state"] !== "unavailable") return null;
   const reason = typeof record["reason"] === "string" ? record["reason"] : undefined;
+  const download = record["download"];
+  const downloadState = typeof download === "object" && download !== null ? (download as Record<string, unknown>)["state"] : undefined;
   return {
     backendAttached: record["backendAttached"],
     state: record["state"],
     ...(reason !== undefined ? { reason } : {}),
+    ...(record["catalog"] === true ? { catalog: true } : {}),
+    ...(record["helperAvailable"] === true ? { helperAvailable: true } : {}),
+    ...(downloadState === "downloading" || downloadState === "verifying" ? { downloading: true } : {}),
   };
 }
 
@@ -142,6 +156,9 @@ export async function transcribeSpeechAudio(
 
 let probeState: ComposerSpeechProbeState = { phase: "idle" };
 let probeInFlight: Promise<void> | null = null;
+/** Re-reads the status while the host downloads a model, so the microphone turns ready even with the dialog closed. */
+let downloadFollowUp: ReturnType<typeof setTimeout> | null = null;
+const DOWNLOAD_FOLLOW_UP_MS = 2_000;
 const probeListeners = new Set<() => void>();
 
 function notifyProbeListeners(): void {
@@ -158,8 +175,11 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
     notifyProbeListeners();
     return Promise.resolve();
   }
-  probeState = { phase: "loading" };
-  notifyProbeListeners();
+  // A re-read keeps showing the last answer instead of flashing "checking".
+  if (probeState.phase !== "resolved") {
+    probeState = { phase: "loading" };
+    notifyProbeListeners();
+  }
 
   const token = resolveHostToken();
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -177,6 +197,12 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
         phase: "resolved",
         capability: parsed ?? UNAVAILABLE_CAPABILITY,
       };
+      if (parsed?.downloading && downloadFollowUp === null && probeListeners.size > 0) {
+        downloadFollowUp = setTimeout(() => {
+          downloadFollowUp = null;
+          void refreshComposerSpeechCapability(fetchImpl);
+        }, DOWNLOAD_FOLLOW_UP_MS);
+      }
     })
     .catch(() => {
       probeState = { phase: "resolved", capability: UNAVAILABLE_CAPABILITY };
@@ -190,6 +216,8 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
 }
 
 export function resetComposerSpeechCapabilityForTest(): void {
+  if (downloadFollowUp !== null) clearTimeout(downloadFollowUp);
+  downloadFollowUp = null;
   probeState = { phase: "idle" };
   probeInFlight = null;
   notifyProbeListeners();
@@ -225,6 +253,7 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
   const webT = useWebT();
   const tooltipId = useId();
   const [tooltipVisible, setTooltipVisible] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
   const state = useComposerSpeechCapability(props.speechStatusOverride);
 
   const isChecking = state.phase === "idle" || state.phase === "loading";
@@ -232,15 +261,20 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
     state.phase === "resolved" &&
     state.capability.state === "ready" &&
     state.capability.backendAttached;
-  const isInteractive = isReady && !props.disabled;
+  const managesModels = state.phase === "resolved" && state.capability.catalog === true && state.capability.helperAvailable === true;
+  const needsModel = managesModels && !isReady;
+  const isInteractive = (isReady || needsModel) && !props.disabled;
+  const local = isLocalHost(hostHttpBase());
 
   const tooltipText = isChecking
     ? webT("composer.voice.checkingTooltip")
     : isReady
       ? webT("composer.voice.readyTooltip")
-      : webT("composer.voice.unavailableTooltip");
+      : needsModel
+        ? webT("composer.voice.needsModelTooltip")
+        : webT("composer.voice.unavailableTooltip");
 
-  const voiceStateAttr = isChecking ? "checking" : isReady ? "ready" : "unavailable";
+  const voiceStateAttr = isChecking ? "checking" : isReady ? "ready" : needsModel ? "needs-model" : "unavailable";
 
   return (
     <span
@@ -266,7 +300,18 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
             setTooltipVisible(true);
             return;
           }
+          if (needsModel) {
+            setTooltipVisible(false);
+            setModelsOpen(true);
+            return;
+          }
           props.onClick();
+        }}
+        onContextMenu={(event) => {
+          if (!managesModels || props.disabled) return;
+          event.preventDefault();
+          setTooltipVisible(false);
+          setModelsOpen(true);
         }}
         style={{
           display: "inline-flex",
@@ -329,8 +374,34 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
           }}
         >
           {tooltipText}
+          {managesModels && isReady ? (
+            <span style={{ display: "block", opacity: 0.7 }}>{webT("composer.voice.manageHint")}</span>
+          ) : null}
         </span>
+      ) : null}
+      {modelsOpen ? (
+        <VoiceModelDialog
+          open
+          local={local}
+          onOpenChange={(open) => {
+            setModelsOpen(open);
+            // A download started in the dialog keeps going after it closes; the status follows it.
+            if (!open) void refreshComposerSpeechCapability();
+          }}
+          onModelsChanged={() => void refreshComposerSpeechCapability()}
+        />
       ) : null}
     </span>
   );
+}
+
+/** The host runs on this computer when the page reaches it over loopback (the desktop app). */
+function isLocalHost(base: string | null): boolean {
+  if (!base) return false;
+  try {
+    const name = new URL(base).hostname;
+    return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
+  } catch {
+    return false;
+  }
 }

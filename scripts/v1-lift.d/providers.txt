@@ -84,7 +84,7 @@ apps/web/src/notes/notesPageVisibility.ts
 apps/web/src/projectScripts.ts
 apps/web/src/components/chat/composerEventScope.ts
 pkg:@goat/client-runtime/providerSkills
-adapted:packages/client-runtime/src/providerSkills.ts a1af89b68b4df01fec1fce8f316c33f9b50c810016e2d4876f2ed8ff5aeacc5c
+adapted:packages/client-runtime/src/providerSkills.ts 03d5e6a131e848c00ffa791fd99c9744ceb8d3525e351f963dac9d454e8d654e
 packages/client-runtime/src/providerWorkspaceRefreshKey.ts
 
 # wp02 providers settings + wp03 registry dialog

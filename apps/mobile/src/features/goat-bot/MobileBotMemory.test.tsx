@@ -50,6 +50,15 @@ const state = vi.hoisted(() => ({
   requested: vi.fn(),
   copy: vi.fn(async (_text: string) => true),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: state.copy }));
 vi.mock("../../state/channels", () => ({
   channelEnvironment: {
@@ -636,4 +645,5 @@ it("offers no forget request for a note whose text another note shares, and stil
   // A note with text of its own still drafts its forget request.
   await act(async () => forgets()[0]?.click());
   expect(onDraft).toHaveBeenCalledWith(goatBotForgetNoteMessage("Use metric units"));
+  expect(container.querySelector('[data-testid="bot-memory-icon"]')).not.toBeNull();
 });

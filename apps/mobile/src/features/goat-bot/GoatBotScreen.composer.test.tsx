@@ -144,3 +144,26 @@ it("shows picked files inside the surface and keeps the answering chip above it"
     await chat.view.unmount();
   }
 });
+
+it("fills the empty composer from a starter chip without overwriting existing user text", async () => {
+  const chat = await open(<GoatBotScreen visible />, []);
+  try {
+    const starter = chat.view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Research & summarize"]',
+    );
+    expect(starter).not.toBeNull();
+    await act(async () => starter?.click());
+    expect(chat.box()?.value).toBe("Research and summarize ");
+
+    // With text already in the box, tapping another starter keeps the user's draft intact.
+    await typeInto(chat.view.container, "My existing note");
+    const codingStarter = chat.view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start a coding task"]',
+    );
+    expect(codingStarter).not.toBeNull();
+    await act(async () => codingStarter?.click());
+    expect(chat.box()?.value).toBe("My existing note");
+  } finally {
+    await chat.view.unmount();
+  }
+});

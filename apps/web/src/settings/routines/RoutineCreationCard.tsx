@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties } from "react";
 import { useWebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
@@ -180,7 +181,7 @@ export function RoutineCreationCard({
 
       {error ? (
         <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-          {error}
+          <HostErrorText message={error} />
         </div>
       ) : null}
 

@@ -187,6 +187,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
     };
     let mut handle = factory
         .start(SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -214,6 +215,11 @@ async fn agent_reaches_goat_mcp_over_acp() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],
@@ -278,6 +284,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
     };
     let mut handle = factory
         .start(SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -305,6 +312,11 @@ async fn interrupt_stops_mcp_calls_in_flight() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],
@@ -359,6 +371,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
     };
     let mut handle = factory
         .start(SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -386,6 +399,11 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],

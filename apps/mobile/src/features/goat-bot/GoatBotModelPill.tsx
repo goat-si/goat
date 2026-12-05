@@ -15,9 +15,12 @@ const SHRINK = { flexShrink: 1, minWidth: 0 } as const;
  * The composer's model control, drawn as a coding thread's (ComposerInlineControl): the model's
  * provider icon, its name and a chevron, which open the bot's model menu.
  */
-export function GoatBotModelPill(props: { readonly menu: GoatBotModelPillMenu }) {
+export function GoatBotModelPill(props: {
+  readonly menu: GoatBotModelPillMenu;
+  readonly iconOnly?: boolean;
+}) {
   const { menu } = props;
-  const provider = menu.provider;
+  const provider = menu.provider ?? null;
   const actions: MenuAction[] = menu.items.map((item) => ({
     id: item.id,
     title: item.title,
@@ -32,6 +35,7 @@ export function GoatBotModelPill(props: { readonly menu: GoatBotModelPillMenu })
       label={menu.label}
       emphasized
       disabled={!menu.opens}
+      iconOnly={props.iconOnly === true && provider !== null}
       renderIcon={
         provider === null ? undefined : (size) => <ProviderIcon provider={provider} size={size} />
       }

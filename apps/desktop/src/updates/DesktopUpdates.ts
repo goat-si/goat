@@ -1,3 +1,5 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText, subscribeDesktopUiStrings } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/DesktopUpdates.ts:291-510,750-930,970-1219,1298-1456 @ 916b5ccc1b2.
 import { compareSemverVersions } from "./semver.ts";
 import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
@@ -34,7 +36,7 @@ export interface DesktopUpdatesOptions {
   log?: (line: string) => void;
 }
 export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
-class UpdateCheckTimeout extends Error {}
+class UpdateCheckTimeout extends UpdateDiagnostic { constructor() { super("updateServerTimeout"); } }
 const STARTUP_DELAY = 15_000;
 const POLL_INTERVAL = 4 * 60 * 60_000;
 const DEFAULT_IDLE_INSTALL_DELAY_MS = 60_000;
@@ -66,20 +68,46 @@ export class DesktopUpdates {
   private configured = false;
   private disposed = false;
   private readonly options: DesktopUpdatesOptions;
+  private readonly stopLocale: (() => void) | undefined;
+  private retainedDiagnostic: { value: string; render: () => string } | null = null;
   constructor(options: DesktopUpdatesOptions) {
     this.options = options;
+    const noticeIds = ["updateInstallTranslocated", "updateInstallReadOnly", "updateInstallNeedsAdmin"] as const;
+    const noticeId = noticeIds.find((id) => DESKTOP_TEXT_EN[id] === options.installationNotice);
     this.state = {
       ...initialState(options.currentVersion, options.channel),
       ...(options.installPolicy !== undefined ? { installPolicy: options.installPolicy } : {}),
       ...options.runtimeInfo,
-      ...(options.installationNotice ? { installationNotice: options.installationNotice } : {}),
+      ...(options.installationNotice ? { installationNotice: noticeId ? desktopText(noticeId) : options.installationNotice } : {}),
     };
+    this.stopLocale = subscribeDesktopUiStrings((previous) => {
+      if (this.disposed) return;
+      const installationNotice = noticeId ? desktopText(noticeId) : this.state.installationNotice;
+      const message = this.state.message === null ? null : this.retainedDiagnostic && this.state.message === this.retainedDiagnostic.value
+        ? this.retainedDiagnostic.render() : relocalizeDesktopText(this.state.message, [
+        "updateArtifactSwap", "updateBackgroundError", "updateRestoreFailed", "updateRefreshFailed", "updateConfirmFailed",
+        "updateCheckReason", "updateAccessDenied", "updateReadOnly", "updateDownloadStopped", "updateDownloadFailed",
+      ], previous);
+      if (this.retainedDiagnostic && message !== null && this.state.message === this.retainedDiagnostic.value) this.retainedDiagnostic.value = message;
+      if (this.state.installationNotice !== installationNotice || this.state.message !== message) {
+        this.set({ ...this.state, ...(installationNotice === undefined ? {} : { installationNotice }), message });
+      }
+    });
   }
   getState(): DesktopUpdateState { return this.state; }
   subscribe(listener: (state: DesktopUpdateState) => void): () => void {
     this.listeners.add(listener); return () => this.listeners.delete(listener);
   }
-  private set(state: DesktopUpdateState) { this.state = state; for (const listener of this.listeners) listener(state); }
+  private set(state: DesktopUpdateState) {
+    if (this.retainedDiagnostic && state.message !== this.retainedDiagnostic.value) this.retainedDiagnostic = null;
+    this.state = state;
+    for (const listener of this.listeners) listener(state);
+  }
+  private failureMessage(error: unknown, render: () => string): string {
+    const value = render();
+    this.retainedDiagnostic = error instanceof UpdateDiagnostic ? { value, render } : null;
+    return value;
+  }
   private timestamp() { return (this.options.now?.() ?? new Date()).toISOString(); }
   private result(accepted: boolean, completed = false): UpdateActionResult { return { accepted, completed, state: this.state }; }
   private attach(event: UpdaterEvent, handler: UpdaterListener) { this.options.updater.on(event, handler); this.handlers.push([event, handler]); }
@@ -192,7 +220,7 @@ export class DesktopUpdates {
           ...this.state,
           status: "available",
           downloadedVersion: null,
-          message: "Update aborted: detected unexpected bundle or artifact swap before installation.",
+          message: desktopText("updateArtifactSwap"),
           errorContext: "install",
           canRetry: true,
         });
@@ -232,7 +260,7 @@ export class DesktopUpdates {
     });
     this.attach("error", (error, detail) => {
       if (this.action || (typeof detail === "string" && detail.startsWith("Cannot check for updates"))) return;
-      this.set({ ...this.state, status: "error", message: `Desktop updater background operation reported an error. ${describeUpdateErrorCause(error)}`, checkedAt: this.timestamp(), downloadPercent: null });
+      this.set({ ...this.state, status: "error", message: this.failureMessage(error, () => desktopText("updateBackgroundError", { error: describeUpdateErrorCause(error) })), checkedAt: this.timestamp(), downloadPercent: null });
     });
     this.timers.push(setTimeout(() => { void this.check("startup"); }, STARTUP_DELAY));
     const poll = () => { if (this.disposed) return; void this.check("poll"); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
@@ -281,12 +309,14 @@ export class DesktopUpdates {
       }
       this.set({ ...this.state, pendingUpdate: usable, recoveryStatus: usable ? "restoring" : null, ...(notApplied ? { notAppliedVersion: notApplied } : {}) });
     } catch (error) {
-      this.set({ ...this.state, status: "error", message: `Could not restore pending update: ${describeUpdateErrorCause(error)}`, errorContext: "check", canRetry: true });
+      this.set({ ...this.state, status: "error", message: this.failureMessage(error, () => desktopText("updateRestoreFailed", { error: describeUpdateErrorCause(error) })), errorContext: "check", canRetry: true });
       throw error;
     }
   }
   dispose(): void {
     this.disposed = true;
+    this.retainedDiagnostic = null;
+    this.stopLocale?.();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
     this.clearIdleInstallSchedule();
@@ -304,7 +334,7 @@ export class DesktopUpdates {
     try {
       await Promise.race([
         this.options.updater.checkForUpdates(),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new UpdateCheckTimeout("the update server did not answer within 2 minutes.")), this.options.checkTimeoutMs ?? 120_000); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new UpdateCheckTimeout()), this.options.checkTimeoutMs ?? 120_000); }),
       ]);
       const offer = this.checkOffer as UpdateInfo | "none" | null;
       if (offer === "none") {
@@ -312,13 +342,13 @@ export class DesktopUpdates {
         this.set({ ...noUpdate(this.state, this.timestamp()), ...(this.state.downloadedVersion ? {} : { pendingUpdate: null, recoveryStatus: null, pendingRestartReason: null }) });
       }
       else if (offer) {
-        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new Error("Update offer does not match the selected channel.");
+        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new UpdateDiagnostic("updateChannelMismatch");
         if (!this.isVersionTransitionAllowed(offer.version)) {
           this.set(noUpdate(this.state, this.timestamp())); return;
         }
         const notes = normalizeDesktopUpdateReleaseNotes(releaseNotesOfOfferedVersion(offer), offer.version, this.state.channel, offer.releaseDate);
         this.set(available(this.state, offer.version, this.timestamp(), notes.releaseNotes, notes.omittedReleaseCount));
-      } else throw new Error("Update feed did not report an available or unavailable update.");
+      } else throw new UpdateDiagnostic("updateFeedNoOffer");
     } finally {
       this.options.updater.allowDowngrade = prevAllowDowngrade;
       if (timer) clearTimeout(timer);
@@ -331,14 +361,14 @@ export class DesktopUpdates {
     this.options.log?.(`updates: checking for updates (${reason})`);
     this.set(checkStart(this.state, this.timestamp()));
     try { await this.checkFeed(); }
-    catch (error) { this.set({ ...checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null }); }
+    catch (error) { this.set({ ...checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null }); }
     finally { this.action = null; }
     if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return { checked: true, state: this.state };
   }
   async setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
     await this.ready;
-    if (this.action) throw new Error(`Cannot change the desktop update channel while an update ${this.action} action is in progress.`);
+    if (this.action) throw new UpdateDiagnostic("updateChannelBusy", { action: this.action });
     if (this.state.channel === channel) return this.state;
     this.clearIdleInstallSchedule();
     await this.options.storage.writePendingUpdate(null);
@@ -348,7 +378,7 @@ export class DesktopUpdates {
     if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
     this.action = "channel"; this.options.updater.allowDowngrade = true;
     try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
-    catch (error) { this.set(checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp())); }
+    catch (error) { this.set(checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp())); }
     finally { this.options.updater.allowDowngrade = false; this.action = null; }
     if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return this.state;
@@ -380,7 +410,7 @@ export class DesktopUpdates {
     this.set({ ...this.state, status: "downloading", downloadedVersion: null, downloadPercent: 0, message: null, errorContext: null, canRetry: false });
     try {
       const files = await this.options.updater.downloadUpdate();
-      if (!attempt.received || !attempt.file || !files.includes(attempt.file)) throw new Error("Could not confirm the downloaded update. Retry the download.");
+      if (!attempt.received || !attempt.file || !files.includes(attempt.file)) throw new UpdateDiagnostic("updateConfirmFailed");
       const pending = { version, channel: this.state.channel, downloadedAt: this.timestamp() };
       await this.options.storage.writePendingUpdate(pending);
       this.downloadedFile = attempt.file;
@@ -403,7 +433,7 @@ export class DesktopUpdates {
       });
       return this.result(true, true);
     } catch (error) {
-      this.set(downloadFailure(this.state, downloadFailureMessage(error)));
+      this.set(downloadFailure(this.state, this.failureMessage(error, () => downloadFailureMessage(error))));
       return this.result(true);
     } finally {
       this.activeDownload = null;
@@ -468,7 +498,7 @@ export class DesktopUpdates {
       try { await this.checkFeed(); }
       catch (error) {
         if (error instanceof UpdateCheckTimeout) {
-          this.set({ ...retained, installPolicy: this.state.installPolicy, message: `Could not refresh update: ${describeUpdateErrorCause(error)}`, errorContext: "install", canRetry: true });
+          this.set({ ...retained, installPolicy: this.state.installPolicy, message: this.failureMessage(error, () => desktopText("updateRefreshFailed", { error: describeUpdateErrorCause(error) })), errorContext: "install", canRetry: true });
           return this.result(true);
         }
         this.set({ ...retained, installPolicy: this.state.installPolicy });
@@ -485,7 +515,7 @@ export class DesktopUpdates {
         this.action = "install";
       }
       if (!this.downloadedFile || !(await this.options.storage.downloadedFileExists(this.downloadedFile))) {
-        this.set({ ...this.state, message: "Could not confirm the downloaded update. Retry the download.", errorContext: "install", canRetry: true });
+        this.set({ ...this.state, message: desktopText("updateConfirmFailed"), errorContext: "install", canRetry: true });
         return this.result(true);
       }
       const postDownloadWork = await this.refreshRunningWorkCount();
@@ -540,7 +570,7 @@ export class DesktopUpdates {
           ...this.state,
           status: "available",
           downloadedVersion: null,
-          message: "Update aborted: detected unexpected bundle or artifact swap before installation.",
+          message: desktopText("updateArtifactSwap"),
           errorContext: "install",
           canRetry: true,
         });
@@ -549,8 +579,8 @@ export class DesktopUpdates {
       await this.options.updater.quitAndInstall();
       return this.result(true, true);
     } catch (error) {
-      try { await this.options.storage.removeInstallRecord(); } catch (cleanupError) { this.set({ ...this.state, message: describeUpdateErrorCause(cleanupError), errorContext: "install", canRetry: true }); return this.result(true); }
-      this.set({ ...this.state, status: "downloaded", message: installFailureMessage(error, describeUpdateErrorCause(error)), errorContext: "install", canRetry: true });
+      try { await this.options.storage.removeInstallRecord(); } catch (cleanupError) { this.set({ ...this.state, message: this.failureMessage(cleanupError, () => describeUpdateErrorCause(cleanupError)), errorContext: "install", canRetry: true }); return this.result(true); }
+      this.set({ ...this.state, status: "downloaded", message: this.failureMessage(error, () => installFailureMessage(error, describeUpdateErrorCause(error))), errorContext: "install", canRetry: true });
       return this.result(true);
     } finally {
       this.action = null;

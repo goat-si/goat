@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "PullRequestAction": {
+      "enum": [
+        "merge",
+        "ready",
+        "draft",
+        "close",
+        "reopen",
+        "delete-branch",
+        "update-branch",
+        "enable-auto-merge",
+        "disable-auto-merge",
+        "revert",
+        "approve-workflows"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeMethod": {
+      "enum": [
+        "merge",
+        "squash",
+        "rebase",
+        "fast-forward"
+      ],
+      "type": "string"
+    },
+    "PullRequestStackHead": {
+      "additionalProperties": false,
+      "properties": {
+        "headSha": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestUpdateMethod": {
+      "enum": [
+        "merge",
+        "rebase"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/PullRequestAction"
+    },
+    "allowStale": {
+      "type": "boolean"
+    },
+    "expectedAccountId": {
+      "type": "string"
+    },
+    "expectedStackHeads": {
+      "items": {
+        "$ref": "#/$defs/PullRequestStackHead"
+      },
+      "type": "array"
+    },
+    "headSha": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "mergeMethod": {
+      "$ref": "#/$defs/PullRequestMergeMethod"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "replyWithSummary": {
+      "const": true
+    },
+    "repository": {
+      "type": "string"
+    },
+    "stackNumber": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "updateMethod": {
+      "$ref": "#/$defs/PullRequestUpdateMethod"
+    }
+  },
+  "required": [
+    "projectId",
+    "repository",
+    "number",
+    "action"
+  ],
+  "title": "PullRequestActionInput",
+  "type": "object"
+}

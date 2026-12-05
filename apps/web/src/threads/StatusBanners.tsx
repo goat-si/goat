@@ -217,6 +217,7 @@ export function ComposerUsageChip(props: {
   readonly usage: UsageSelection | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
 }) {
+  useWebT();
   const state = deriveComposerUsageThreshold(props.usage);
   if (!state) return null;
   const handleSwitchModel = (event: MouseEvent<HTMLButtonElement>) =>

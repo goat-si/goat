@@ -305,6 +305,16 @@ pub(crate) async fn proxy_device_hub(
         let stop_rx = auth.stop_rx;
         let ws_ping_interval = state.ws_ping_interval;
         let ws_pong_timeout = state.ws_pong_timeout;
+        let emu_viewer = if hub_path == "/vendor/serve-emu/ws" {
+            Some(
+                state
+                    .serve_emu_idle
+                    .acquire(screenshot_device.as_deref(), state.service.clone())
+                    .await,
+            )
+        } else {
+            None
+        };
         return ws_upgrade.on_upgrade(move |socket| {
             proxy_websocket(
                 socket,
@@ -313,6 +323,7 @@ pub(crate) async fn proxy_device_hub(
                 hub_lease,
                 ws_ping_interval,
                 ws_pong_timeout,
+                emu_viewer,
             )
         });
     }
@@ -436,6 +447,16 @@ async fn handle_webrtc_signal(
         );
     }
 
+    let emu_viewer = if is_offer && hub_path.starts_with("/vendor/serve-emu/") {
+        Some(
+            state
+                .serve_emu_idle
+                .acquire(device_param, state.service.clone())
+                .await,
+        )
+    } else {
+        None
+    };
     let response = proxy_http_request(
         state,
         method,
@@ -460,6 +481,7 @@ async fn handle_webrtc_signal(
                 auth.stop_rx,
                 state.http.clone(),
                 Some(hub_lease),
+                emu_viewer,
             );
             None
         }
@@ -639,6 +661,7 @@ async fn proxy_websocket(
     _hub_lease: HubLeaseGuard,
     ws_ping_interval: Duration,
     ws_pong_timeout: Duration,
+    _emu_viewer: Option<super::serve_emu_idle::ServeEmuViewerGuard>,
 ) {
     if *stop_rx.borrow() {
         let _ = client.close().await;

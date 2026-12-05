@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Dedicated Settings > Computer use page:
 // Wires HostSettings computer-use & cursor options, ComputerUsePermissions helper readiness,
 // macOS permission setup guidance, and per-thread Allowed Apps management.
@@ -804,7 +805,7 @@ export function ComputerUseSettingsMain({
             ) : null}
             {actionError ? (
               <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-                {actionError}
+                <HostErrorText message={actionError} />
               </p>
             ) : null}
             {!helper.helperUnreachable && permissions?.nextStep?.trim() ? (
