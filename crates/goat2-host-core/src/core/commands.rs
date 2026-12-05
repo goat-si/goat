@@ -4293,6 +4293,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RestoreThreadWorkspace { .. }
         | Command::RevertCheckpoint { .. }
         | Command::RunStorageCleanup { .. }
+        | Command::StorageCleanupCandidates { .. }
+        | Command::StorageCleanupRequest { .. }
+        | Command::StorageCleanupExecute { .. }
         | Command::TerminalOpenTui { .. } => 2,
         Command::ResumeQueue { .. }
         | Command::SendInput { .. }
@@ -9751,6 +9754,26 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    async fn storage_cleanup_candidates(
+        &self,
+        client_request_id: String,
+    ) -> Result<goat2_contracts::StorageCleanupCandidates, Box<goat2_contracts::CommandError>> {
+        self.reserve_read(
+            &client_request_id,
+            serde_json::json!({"type": "storage_cleanup_candidates"}),
+        )
+        .await
+        .map_err(Box::new)?;
+        crate::diagnostics::storage_cleanup::candidates(self)
+            .await
+            .map_err(|_| {
+                Box::new(command_error(
+                    Reason::NotAvailable,
+                    "Storage inventory is unavailable",
+                ))
+            })
+    }
+
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
