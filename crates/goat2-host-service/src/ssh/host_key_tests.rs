@@ -366,6 +366,7 @@ async fn every_ssh_start_fails_closed_without_windows_openssh() {
     let client = OpenSshClient::WindowsSystemDir(system.path().to_path_buf());
     let runner = ProcessSshRunner {
         client: client.clone(),
+        home: Some(system.path().to_path_buf()),
     };
     assert!(
         matches!(
@@ -376,6 +377,7 @@ async fn every_ssh_start_fails_closed_without_windows_openssh() {
     );
     let transport = ProcessSshTransport {
         client: client.clone(),
+        home: Some(system.path().to_path_buf()),
         ..ProcessSshTransport::default()
     };
     assert!(

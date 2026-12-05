@@ -31,7 +31,7 @@ use super::host_key::{
 };
 use super::pin::{
     PinError, PinLock, check_effective, forget, has_managed_files, managed_alias, pin_path,
-    pinned_key, publish_pin, rollback, secure_managed, verify_managed,
+    pinned_key, publish_pin, rollback, secure_all, secure_managed, verify_managed,
 };
 
 /// How long a review token stays usable (the person reads a fingerprint and decides).
@@ -268,6 +268,17 @@ impl SshConnector {
         port: Option<u16>,
         trust_token: Option<&str>,
     ) -> SshConnectResult {
+        // Before the first ssh: ~/.ssh/config's Include makes every ssh read all of GOAT's confs, so they are made
+        // owner-only (or refused with GOAT's reason) first, never left for OpenSSH to refuse or read (R2 P1-a).
+        if let Err(PinError::Conflict(m) | PinError::Io(m)) = secure_all(&self.home) {
+            return failed(
+                target,
+                None,
+                SshConnectStep::HostKey,
+                SshConnectFailure::SshConfigConflict,
+                m,
+            );
+        }
         let dest = match parse_ssh_destination(target, user, port) {
             Ok(d) => d,
             Err(message) => {

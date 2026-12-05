@@ -115,6 +115,8 @@ pub trait SshRunner: Send + Sync + 'static {
 pub struct ProcessSshRunner {
     /// Where the ssh program is found.
     pub client: OpenSshClient,
+    /// The home whose GOAT files are secured before each start ([crate::ssh::pin::secure_all]); None: the person's.
+    pub home: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -124,6 +126,7 @@ impl SshRunner for ProcessSshRunner {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
+        crate::ssh::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())

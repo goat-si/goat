@@ -595,7 +595,11 @@ async fn goats_ssh_runner_resolves_the_pin_options_with_real_openssh() {
         "ssh-ed25519",
     ));
     args.extend(["--".to_owned(), alias.to_owned()]);
-    let out = match ProcessSshRunner::default().ssh(args, PROBE_TIMEOUT).await {
+    let runner = ProcessSshRunner {
+        home: Some(home.path().to_path_buf()),
+        ..ProcessSshRunner::default()
+    };
+    let out = match runner.ssh(args, PROBE_TIMEOUT).await {
         Ok(out) => out,
         Err(e) => {
             eprintln!("no ssh to start ({e}); skipped");
@@ -848,8 +852,9 @@ fn windows_older_loose_pins_are_refused_or_made_owner_only_before_use() {
     );
     assert!(!owner_only(&pin_path(&home, alias)));
 
-    // 3. An unchanged conf with an explicit Modify entry for Everyone: using it is refused, publishing the same
-    // approval again makes it owner-only.
+    // 3. An unchanged conf with an explicit Modify entry for Everyone: using it and publishing the same approval
+    // again are both refused (another account could have changed it, and ssh would read it first); after Forget the
+    // approval writes an owner-only conf.
     let home = profile(root.path(), "loose-conf");
     write_pin(&home, alias, &resolved(), &key()).unwrap();
     icacls(&conf_path(&home, alias), &["/grant", "*S-1-1-0:M"]);
@@ -857,6 +862,11 @@ fn windows_older_loose_pins_are_refused_or_made_owner_only_before_use() {
         verify_managed(&home, alias, &ResolvedSsh::default()),
         "loose conf",
     );
+    assert!(matches!(
+        write_pin(&home, alias, &resolved(), &key()),
+        Err(PinError::Conflict(_))
+    ));
+    assert_eq!(forget(&home, alias), Ok(true));
     write_pin(&home, alias, &resolved(), &key()).unwrap();
     assert!(
         owner_only(&conf_path(&home, alias)),
@@ -887,6 +897,47 @@ fn windows_older_loose_pins_are_refused_or_made_owner_only_before_use() {
         );
     }
     assert_eq!(pinned_key(&home, alias), Some(key()));
+}
+
+/// R2 item 2, Windows: the scan of a goat2-hosts folder others may still add to holds every pin and conf it checked
+/// (none can be moved or deleted meanwhile), and a file added before the folder is made owner-only is caught when the
+/// folder is listed again: the call is refused.
+#[cfg(windows)]
+#[test]
+fn windows_a_change_during_the_scan_is_refused() {
+    use win::*;
+    let root = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    let home = profile(root.path(), "race");
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    let hosts = hosts_dir(&home);
+    // As an older build could leave it: Everyone may add files and folders (an entry its files do not inherit).
+    icacls(&hosts, &["/grant", "*S-1-1-0:(WD,AD)"]);
+    assert!(!owner_only(&hosts));
+    let conf = conf_path(&home, alias);
+    let moved = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = moved.clone();
+    let conf_in_hook = conf.clone();
+    super::windows_acl::SCAN_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |dir: &Path| {
+            seen.set(Some(
+                std::fs::rename(&conf_in_hook, dir.join("moved.txt")).is_ok(),
+            ));
+            std::fs::write(dir.join("goat2-added-00000000.conf"), "Host *\n").unwrap();
+        }));
+    });
+    let result = secure_all(&home);
+    super::windows_acl::SCAN_HOOK.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(
+        moved.get(),
+        Some(false),
+        "a held conf cannot be moved during the scan"
+    );
+    assert!(conf.exists());
+    match result {
+        Err(PinError::Conflict(m)) => assert!(m.contains("changed while GOAT checked it"), "{m}"),
+        other => panic!("a file added during the scan must be refused, got {other:?}"),
+    }
 }
 
 /// R1 P1-2 (parent swap), Windows: an existing ~/.ssh that another account may change is refused for every write and

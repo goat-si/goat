@@ -2596,6 +2596,7 @@ impl LiveFleetBackend {
         if !is_valid_ssh_host_alias(host) {
             return Err(format!("invalid SSH host alias: {host}"));
         }
+        crate::ssh::pin::secure_all_in(None)?;
         let mut cmd = Command::new("ssh");
         cmd.args([
             "-o",
@@ -2648,6 +2649,7 @@ impl LiveFleetBackend {
             if !is_valid_ssh_host_alias(&target.host) {
                 return Err(format!("invalid SSH host alias: {}", target.host));
             }
+            crate::ssh::pin::secure_all_in(None)?;
             // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
             let remote = format!("sh -c {}", runtime_install::sh_quote(script));
             let mut cmd = Command::new("ssh");
