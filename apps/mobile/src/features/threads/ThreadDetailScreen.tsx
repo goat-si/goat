@@ -1439,6 +1439,7 @@ function ThreadDetailBody(
                 usesAutomaticContentInsets={props.usesAutomaticContentInsets}
                 onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                 onEndFollowEnabledChange={handleEndFollowEnabledChange}
+                catchingUp={props.threadCatchingUp}
                 skills={selectedProviderSkills}
                 onUseArtifactTemplate={handleUseArtifactTemplate}
               />

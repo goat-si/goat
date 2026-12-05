@@ -5,7 +5,7 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
+import type { ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
@@ -318,6 +318,8 @@ type PullRequestWatch = {
 };
 export type PreviewFrameSubscribeInput = {
   readonly threadId: ThreadId;
+  /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
+  readonly machine?: MachineRef | null;
   readonly bundleId?: string;
   readonly target?: string;
   readonly maxWidth?: number;
@@ -325,6 +327,8 @@ export type PreviewFrameSubscribeInput = {
 };
 type PreviewFrameWatch = PreviewFrameSubscribeInput & {
   subId: string | null;
+  /** Set for a thread on another machine: subscribed there only while this host relays (remotePreview). */
+  readonly remoteMachine: MachineRef | null;
   readonly cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void;
   readonly onDisconnect?: () => void;
 };
@@ -444,6 +448,8 @@ export class HostClient {
   private remoteSkillsSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
+  /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
+  private remotePreviewSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -562,7 +568,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -596,6 +602,11 @@ export class HostClient {
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
+      this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
+      // A remote card's preview that waited for this host's status starts once the host relays it.
+      if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
+        for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
+      }
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1313,6 +1324,9 @@ export class HostClient {
       this.previewFrameSubs.delete(frame.subId);
       if (watch) {
         if (watch.subId === frame.subId) watch.subId = null;
+        // A preview whose stream failed (for a remote thread: its link to that machine) keeps no
+        // picture from before it (fail closed), until a fresh frame.
+        watch.onDisconnect?.();
         watch.cb({ type: "unavailable", reason: "unsupported" });
       }
       return;
@@ -2075,7 +2089,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -2912,6 +2926,8 @@ export class HostClient {
   hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
+  /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
+  watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
@@ -2976,11 +2992,12 @@ export class HostClient {
     cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void,
     onDisconnect?: () => void,
   ): () => void {
-    // A thread on another machine: the host has no stream route for its preview frames (REMOTE_THREAD_OPS
-    // subscribe_preview_frames), and this host would answer for its own desktop. No subscription, no frames.
-    if (remoteThreadOp("subscribe_preview_frames")?.remote !== "owner" && this.resolveThreadTarget(input.threadId).machine) return () => {};
+    // A thread on another machine: its machine captures and gates the frames and this host relays them
+    // (REMOTE_THREAD_OPS subscribe_preview_frames since remotePreview). Never this host's own desktop for it.
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
     const watch: PreviewFrameWatch = {
-      threadId: input.threadId,
+      threadId: target.threadId,
+      remoteMachine: target.machine ?? null,
       ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
       ...(input.target !== undefined ? { target: input.target } : {}),
       ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
@@ -3001,6 +3018,7 @@ export class HostClient {
     };
   }
   private subscribePreviewFrameWatch(watch: PreviewFrameWatch) {
+    if (watch.remoteMachine && remoteThreadOp("subscribe_preview_frames", this.remoteHostCapabilities())?.remote !== "owner") return;
     const subId = `pf-${++this.subCounter}`;
     watch.subId = subId;
     this.previewFrameSubs.set(subId, watch);
@@ -3008,6 +3026,7 @@ export class HostClient {
       type: "subscribe_preview_frames",
       subId,
       threadId: watch.threadId,
+      ...(watch.remoteMachine ? { machine: watch.remoteMachine } : {}),
       ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
       ...(watch.target !== undefined ? { target: watch.target } : {}),
       ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),
@@ -3445,6 +3464,35 @@ export class HostClient {
       };
     }
     return { ok: true, value: parsed };
+  }
+
+  /** The SSH hosts a person can pick in Add a machine (ssh_hosts_list; never replayed by the host). */
+  async sshHostsList(): Promise<{ readonly ok: true; readonly value: SshHostList } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "ssh_hosts_list" } as CommandBody, newId(), { readOnly: true });
+    const value = (result.value as { sshHosts?: SshHostList } | undefined)?.sshHosts;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not list SSH hosts." };
+    return { ok: true, value };
+  }
+
+  /** Connect a machine over SSH (ssh_connect): checks, installs GOAT and joins it; can take minutes. */
+  async sshConnect(input: {
+    readonly target: string;
+    readonly user?: string;
+    readonly port?: number;
+    readonly trustToken?: string;
+  }): Promise<{ readonly ok: true; readonly value: SshConnectResult } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "ssh_connect", ...input } as CommandBody, newId(), { timeoutMs: 6 * 60_000, retainWhileConnected: true });
+    const value = (result.value as { sshConnect?: SshConnectResult } | undefined)?.sshConnect;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** Forget GOAT's alias and pinned key for an SSH host (ssh_forget). */
+  async sshForget(alias: string): Promise<{ readonly ok: true; readonly value: SshForgetResult } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "ssh_forget", alias } as CommandBody);
+    const value = (result.value as { sshForget?: SshForgetResult } | undefined)?.sshForget;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
   }
 
   /** Install and verify the GOAT server on an SSH host (`ssh_host_prepare`). */

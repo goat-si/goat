@@ -1246,6 +1246,9 @@ function ThreadRouteContent(
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}
         connectionStateLabel={routeConnectionState}
+        threadCatchingUp={
+          routeConnectionState !== "connected" || selectedThreadDetailState.status !== "live"
+        }
         historyControls={historyControls}
         activeThreadBusy={composer.activeThreadBusy}
         canStopThread={awaitingBootstrapTurn || composer.canStopTurn}

@@ -1,0 +1,1047 @@
+//! Bot work ledger (Wave 3 S3b): what each bot delegated, so the host can supervise it.
+//!
+//! One entry per piece of delegated work, keyed by `(bot_id, work_key)`: the worker thread once
+//! it exists, the machine it runs on, when it started and when it last made progress. Every
+//! decision takes the time as an argument (`now_ms`), so a test drives it with a fake clock and
+//! gets the same answer every run.
+//!
+//! - **maxLanes**: a bot runs at most `max_lanes` pieces of work at once (default 4, per bot
+//!   configurable). Past it a request waits in a first-in first-out queue; when a running piece
+//!   ends, is stopped or is abandoned, exactly one queued piece is promoted.
+//! - **STOPPED_AGAIN**: when the person stops a piece of work, its key is blocked for 24 hours.
+//!   A bot's retry or a routine asking for the same key gets `StoppedAgain { until_ms }`. Only
+//!   the person's explicit resume (`origin: Person, resume: true`, or [WorkLedger::resume])
+//!   lifts it early.
+//! - **JOINED_NOTE**: a request for a key that is already queued or running starts nothing; it
+//!   returns `JoinedNote { existing_thread_id }` so the caller adds its text to that work.
+//! - **Runaway fan-out**: more than `fanout_limit` new pieces of work inside `fanout_window_ms`
+//!   pauses the bot's automatic delegation for `fanout_pause_ms` (the person's own requests
+//!   still pass). [super::watchdog::scan] reports it once.
+//!
+//! GOAT 1 has no work ledger: its channel tasks (`apps/server/src/channels/ChannelChildWork.ts`
+//! @ 916b5ccc1b2) start every child at once and its only cap is the per-parent lane budget
+//! (`goatclaw/PermissionProfiles.ts:237-240`, GOAT 2 `core::DEFAULT_MAX_CHILDREN_PER_PARENT`),
+//! which refuses instead of queueing. The ledger is stored in `<dataDir>/bot-work-ledger.json`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use goat2_contracts::{BotId, ThreadId};
+use serde::{Deserialize, Serialize};
+
+use super::watchdog::Outgoing;
+use crate::core::Host;
+
+pub const FILE: &str = "bot-work-ledger.json";
+pub const DEFAULT_MAX_LANES: u32 = 4;
+const MINUTE_MS: i64 = 60_000;
+pub const STOP_COOLDOWN_MS: i64 = 24 * 60 * MINUTE_MS;
+pub const DEFAULT_STALL_MS: i64 = 15 * MINUTE_MS;
+pub const DEFAULT_ASK_ORPHAN_MS: i64 = 30 * MINUTE_MS;
+pub const DEFAULT_SILENT_GRACE_MS: i64 = 2 * MINUTE_MS;
+pub const DEFAULT_FANOUT_WINDOW_MS: i64 = 10 * MINUTE_MS;
+pub const DEFAULT_FANOUT_LIMIT: u32 = 12;
+pub const DEFAULT_FANOUT_PAUSE_MS: i64 = 30 * MINUTE_MS;
+pub const WORK_KEY_MAX_CHARS: usize = 200;
+pub const TASK_MAX_CHARS: usize = 8_000;
+pub const NOTE_MAX_CHARS: usize = 2_000;
+/// Notes kept on a piece of work that has no thread yet; older ones are dropped first.
+pub const NOTES_MAX: usize = 20;
+
+/// Limits and thresholds. Stored with the ledger, so a value set once survives a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkConfig {
+    pub max_lanes: u32,
+    pub stop_cooldown_ms: i64,
+    pub stall_ms: i64,
+    pub ask_orphan_ms: i64,
+    pub silent_grace_ms: i64,
+    pub fanout_window_ms: i64,
+    pub fanout_limit: u32,
+    pub fanout_pause_ms: i64,
+}
+
+impl Default for WorkConfig {
+    fn default() -> Self {
+        Self {
+            max_lanes: DEFAULT_MAX_LANES,
+            stop_cooldown_ms: STOP_COOLDOWN_MS,
+            stall_ms: DEFAULT_STALL_MS,
+            ask_orphan_ms: DEFAULT_ASK_ORPHAN_MS,
+            silent_grace_ms: DEFAULT_SILENT_GRACE_MS,
+            fanout_window_ms: DEFAULT_FANOUT_WINDOW_MS,
+            fanout_limit: DEFAULT_FANOUT_LIMIT,
+            fanout_pause_ms: DEFAULT_FANOUT_PAUSE_MS,
+        }
+    }
+}
+
+/// Who asked for the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkOrigin {
+    /// The bot's own delegation (including its retries).
+    Bot,
+    /// A scheduled routine.
+    Routine,
+    /// The person, directly.
+    Person,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    /// Waiting for a free lane.
+    Queued,
+    /// Holds a lane: started (or about to be, while `thread_id` is None).
+    Running,
+    /// The worker's run ended; kept until its report is seen or the watchdog calls it a silent
+    /// death. Holds no lane.
+    Ended,
+}
+
+/// An open question or approval of a worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskWatch {
+    pub opened_at_ms: i64,
+    #[serde(default)]
+    pub alerted: bool,
+}
+
+/// One piece of delegated work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkEntry {
+    /// Arrival order (the FIFO queue order).
+    pub seq: u64,
+    pub work_key: String,
+    pub bot_id: BotId,
+    pub thread_id: Option<ThreadId>,
+    pub target_machine: Option<String>,
+    pub origin: WorkOrigin,
+    /// The task text a queued piece starts with (at most [TASK_MAX_CHARS]).
+    pub task: String,
+    /// Joined notes waiting for a thread (at most [NOTES_MAX]).
+    #[serde(default)]
+    pub notes: Vec<String>,
+    pub state: WorkState,
+    pub requested_at_ms: i64,
+    pub started_at_ms: Option<i64>,
+    pub last_progress_at_ms: i64,
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
+    #[serde(default)]
+    pub stall_alerted: bool,
+    #[serde(default)]
+    pub silent_alerted: bool,
+    #[serde(default)]
+    pub asks: BTreeMap<String, AskWatch>,
+    /// The worker's current run, as its card showed it: a launched worker's report must belong
+    /// to it ([super::watchdog]).
+    #[serde(default)]
+    pub run: Option<RunWatch>,
+    /// The newest card version of the worker seen (only a newer one is progress).
+    #[serde(default)]
+    pub last_card_seq: u64,
+    /// Launcher log lines up to this seq were already searched for this run's report.
+    #[serde(default)]
+    pub report_checked_seq: u64,
+}
+
+/// The run a worker's report must belong to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunWatch {
+    pub run_id: String,
+    /// The run's `run.started` time (None when the card did not carry it).
+    pub started_at_ms: Option<i64>,
+    /// `started_at_ms` is the run's own start. False when it is unknown or only a lower bound
+    /// (the run before it ended then): a report tied to the run by time alone does not count.
+    #[serde(default = "exact_by_default")]
+    pub start_exact: bool,
+    /// When the worker's next run started (set once one did): a report tied to this run by
+    /// time alone must be older than that, or it is the later run's.
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+}
+
+fn exact_by_default() -> bool {
+    true
+}
+
+/// The person stopped this work: blocked until `until_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopRecord {
+    pub bot_id: BotId,
+    pub work_key: String,
+    pub stopped_at_ms: i64,
+    pub until_ms: i64,
+}
+
+/// A bot's recent delegations and its fan-out pause.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FanoutState {
+    /// When each new piece of work inside the current window was admitted.
+    #[serde(default)]
+    pub recent: Vec<i64>,
+    #[serde(default)]
+    pub paused_until_ms: Option<i64>,
+    /// How many delegations were asked for in the window that tripped the pause (a refused one
+    /// included).
+    #[serde(default)]
+    pub tripped_at_count: u32,
+    #[serde(default)]
+    pub alerted: bool,
+}
+
+/// A request to delegate work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkRequest {
+    pub bot_id: BotId,
+    pub work_key: String,
+    pub target_machine: Option<String>,
+    pub task: String,
+    pub origin: WorkOrigin,
+    /// The person's explicit resume of work they stopped (ignored unless origin is Person).
+    pub resume: bool,
+}
+
+/// What the ledger decided for a [WorkRequest].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Admission {
+    /// A lane is reserved: start the worker now, then [WorkLedger::bind] its thread (or
+    /// [WorkLedger::abandon] when it could not start).
+    Start { work_key: String },
+    /// Waiting in the bot's queue (1 = next).
+    Queued { position: usize },
+    /// The same work is already queued or running: nothing new starts. With a thread, send the
+    /// request's text to it; without one the note is kept and delivered with the work.
+    JoinedNote {
+        existing_thread_id: Option<ThreadId>,
+    },
+    /// The person stopped this work; it stays stopped until `until_ms`.
+    StoppedAgain { until_ms: i64 },
+    /// The bot delegated too much too fast; automatic delegation waits until `until_ms`.
+    FanoutPaused { until_ms: i64 },
+}
+
+/// A queued piece of work that just got a lane: start it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Promotion {
+    pub seq: u64,
+    pub bot_id: BotId,
+    pub work_key: String,
+    pub task: String,
+    pub notes: Vec<String>,
+    pub target_machine: Option<String>,
+}
+
+/// What [WorkLedger::observe_worker] made of a worker the host saw running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Observed {
+    /// Already tracked under this thread.
+    Known,
+    /// Took the lane a [Admission::Start] or a queued entry reserved for this key.
+    Bound,
+    /// New work the ledger did not admit (started outside [WorkLedger::request]).
+    New {
+        /// Another thread already runs this key (advisory JOINED_NOTE).
+        duplicate_of: Option<ThreadId>,
+        /// This start tripped the bot's fan-out pause.
+        tripped_fanout: bool,
+    },
+    /// New work (tracked like [Observed::New]) that repeats a key the person stopped less than
+    /// 24 hours ago (advisory STOPPED_AGAIN).
+    StoppedAgain { until_ms: i64 },
+}
+
+/// The ledger. Pure state: no clock, no disk, no host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkLedger {
+    #[serde(default)]
+    pub config: WorkConfig,
+    /// Per-bot lane limits that differ from `config.max_lanes`.
+    #[serde(default)]
+    pub max_lanes: BTreeMap<BotId, u32>,
+    #[serde(default)]
+    pub(crate) next_seq: u64,
+    #[serde(default)]
+    pub entries: Vec<WorkEntry>,
+    #[serde(default)]
+    pub stops: Vec<StopRecord>,
+    #[serde(default)]
+    pub fanout: BTreeMap<BotId, FanoutState>,
+    /// Notices the host still has to deliver ([super::watchdog]).
+    #[serde(default)]
+    pub outbox: Vec<Outgoing>,
+    /// Ids of the notices delivered last (at most [super::watchdog::SENT_MAX]), so a notice is
+    /// never queued twice.
+    #[serde(default)]
+    pub sent: Vec<String>,
+    /// Every card up to this `cardSeq` was seen by the supervisor (None: never ran).
+    #[serde(default)]
+    pub card_cursor: Option<u64>,
+    /// When `card_cursor` last moved.
+    #[serde(default)]
+    pub card_cursor_at_ms: Option<i64>,
+    /// Run ends already handled (`<thread>:<runId>`, at most [RUN_ENDS_MAX]), so a run end is
+    /// never handled twice when the supervisor catches up after a lag or a restart.
+    #[serde(default)]
+    pub ended_runs: Vec<String>,
+    /// A catch-up could not read a worker's log: the cursor stays where it is and the next
+    /// tick reconciles again.
+    #[serde(default)]
+    pub catch_up_retry: bool,
+}
+
+/// Run ends remembered ([WorkLedger::ended_runs]).
+pub const RUN_ENDS_MAX: usize = 500;
+
+/// The ledger's key for a piece of work: trimmed, lower case, inner whitespace collapsed, at
+/// most [WORK_KEY_MAX_CHARS] characters.
+pub fn normalize_work_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .chars()
+        .take(WORK_KEY_MAX_CHARS)
+        .collect()
+}
+
+fn cap(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+impl WorkLedger {
+    pub fn new(config: WorkConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    /// The bot's lane limit (at least 1).
+    pub fn lanes_for(&self, bot: &BotId) -> u32 {
+        self.max_lanes
+            .get(bot)
+            .copied()
+            .unwrap_or(self.config.max_lanes)
+            .max(1)
+    }
+
+    /// Set a bot's lane limit; 0 returns it to the default.
+    pub fn set_max_lanes(&mut self, bot: &BotId, lanes: u32) {
+        if lanes == 0 {
+            self.max_lanes.remove(bot);
+        } else {
+            self.max_lanes.insert(bot.clone(), lanes);
+        }
+    }
+
+    /// Pieces of work holding one of the bot's lanes.
+    pub fn running(&self, bot: &BotId) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| &e.bot_id == bot && e.state == WorkState::Running)
+            .count()
+    }
+
+    /// The bot's queue, first in first.
+    pub fn queued(&self, bot: &BotId) -> Vec<&WorkEntry> {
+        let mut q: Vec<&WorkEntry> = self
+            .entries
+            .iter()
+            .filter(|e| &e.bot_id == bot && e.state == WorkState::Queued)
+            .collect();
+        q.sort_by_key(|e| e.seq);
+        q
+    }
+
+    pub fn entry_for_thread(&self, thread: &ThreadId) -> Option<&WorkEntry> {
+        self.index_of(thread).map(|i| &self.entries[i])
+    }
+
+    /// The thread's queued or running entry (at most one per thread).
+    fn live_index(&self, thread: &ThreadId) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            e.thread_id.as_ref() == Some(thread)
+                && matches!(e.state, WorkState::Queued | WorkState::Running)
+        })
+    }
+
+    /// The thread's live entry, else its newest ended one. A worker can hold several ended
+    /// entries, one per run that still waits for its report ([Self::record_ended]).
+    fn index_of(&self, thread: &ThreadId) -> Option<usize> {
+        self.live_index(thread).or_else(|| {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.thread_id.as_ref() == Some(thread))
+                .max_by_key(|(_, e)| e.seq)
+                .map(|(i, _)| i)
+        })
+    }
+
+    /// Whether the thread has a queued or running entry.
+    pub fn has_live(&self, thread: &ThreadId) -> bool {
+        self.live_index(thread).is_some()
+    }
+
+    /// A run of the worker started at `started_at_ms`: every earlier run of it that still
+    /// waits for its report is bounded there ([RunWatch::until_ms]).
+    pub fn bound_older_runs(&mut self, thread: &ThreadId, started_at_ms: i64) {
+        for e in &mut self.entries {
+            if e.thread_id.as_ref() != Some(thread) || e.state != WorkState::Ended {
+                continue;
+            }
+            if let Some(run) = &mut e.run
+                && run.until_ms.is_none()
+                && run.started_at_ms.is_none_or(|s| s < started_at_ms)
+            {
+                run.until_ms = Some(started_at_ms);
+            }
+        }
+    }
+
+    /// Until when the person's stop blocks this key (None = not blocked at `now_ms`).
+    pub fn stopped_until(&self, bot: &BotId, work_key: &str, now_ms: i64) -> Option<i64> {
+        let key = normalize_work_key(work_key);
+        self.stops
+            .iter()
+            .filter(|s| &s.bot_id == bot && s.work_key == key && s.until_ms > now_ms)
+            .map(|s| s.until_ms)
+            .max()
+    }
+
+    fn active_index(&self, bot: &BotId, key: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                &e.bot_id == bot
+                    && e.work_key == key
+                    && matches!(e.state, WorkState::Queued | WorkState::Running)
+            })
+            .min_by_key(|(_, e)| e.seq)
+            .map(|(i, _)| i)
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    /// The bot's fan-out state with expired pauses and old timestamps dropped.
+    fn fanout_now(&mut self, bot: &BotId, now_ms: i64) -> &mut FanoutState {
+        let window = self.config.fanout_window_ms;
+        let f = self.fanout.entry(bot.clone()).or_default();
+        if f.paused_until_ms.is_some_and(|until| until <= now_ms) {
+            *f = FanoutState::default();
+        }
+        f.recent.retain(|at| now_ms - at < window);
+        f
+    }
+
+    /// Count one new piece of work toward the bot's fan-out window. Returns true when this one
+    /// tripped the pause.
+    fn count_fanout(&mut self, bot: &BotId, now_ms: i64) -> bool {
+        let limit = self.config.fanout_limit as usize;
+        let pause = self.config.fanout_pause_ms;
+        let f = self.fanout_now(bot, now_ms);
+        f.recent.push(now_ms);
+        if f.paused_until_ms.is_none() && f.recent.len() > limit {
+            f.paused_until_ms = Some(now_ms + pause);
+            f.tripped_at_count = u32::try_from(f.recent.len()).unwrap_or(u32::MAX);
+            f.alerted = false;
+            return true;
+        }
+        false
+    }
+
+    /// Decide a delegation request at `now_ms`.
+    pub fn request(&mut self, req: WorkRequest, now_ms: i64) -> Admission {
+        let key = normalize_work_key(&req.work_key);
+        let bot = req.bot_id.clone();
+        if req.resume && req.origin == WorkOrigin::Person {
+            self.stops
+                .retain(|s| !(s.bot_id == bot && s.work_key == key));
+        } else if let Some(until_ms) = self.stopped_until(&bot, &key, now_ms) {
+            return Admission::StoppedAgain { until_ms };
+        }
+        if let Some(i) = self.active_index(&bot, &key) {
+            let e = &mut self.entries[i];
+            let existing_thread_id = e.thread_id.clone();
+            if existing_thread_id.is_none() && !req.task.trim().is_empty() {
+                e.notes.push(cap(&req.task, NOTE_MAX_CHARS));
+                let over = e.notes.len().saturating_sub(NOTES_MAX);
+                e.notes.drain(..over);
+            }
+            return Admission::JoinedNote { existing_thread_id };
+        }
+        let limit = self.config.fanout_limit as usize;
+        let pause = self.config.fanout_pause_ms;
+        if req.origin != WorkOrigin::Person {
+            let f = self.fanout_now(&bot, now_ms);
+            if let Some(until_ms) = f.paused_until_ms {
+                return Admission::FanoutPaused { until_ms };
+            }
+            if f.recent.len() >= limit {
+                let until_ms = now_ms + pause;
+                f.paused_until_ms = Some(until_ms);
+                f.tripped_at_count = u32::try_from(f.recent.len() + 1).unwrap_or(u32::MAX);
+                f.alerted = false;
+                return Admission::FanoutPaused { until_ms };
+            }
+        }
+        self.count_fanout(&bot, now_ms);
+        let running = self.running(&bot);
+        let lanes = self.lanes_for(&bot) as usize;
+        let seq = self.next_seq();
+        let start = running < lanes;
+        self.entries.push(WorkEntry {
+            seq,
+            work_key: key.clone(),
+            bot_id: bot.clone(),
+            thread_id: None,
+            target_machine: req.target_machine,
+            origin: req.origin,
+            task: cap(&req.task, TASK_MAX_CHARS),
+            notes: Vec::new(),
+            state: if start {
+                WorkState::Running
+            } else {
+                WorkState::Queued
+            },
+            requested_at_ms: now_ms,
+            started_at_ms: start.then_some(now_ms),
+            last_progress_at_ms: now_ms,
+            ended_at_ms: None,
+            stall_alerted: false,
+            silent_alerted: false,
+            asks: BTreeMap::new(),
+            run: None,
+            last_card_seq: 0,
+            report_checked_seq: 0,
+        });
+        if start {
+            Admission::Start { work_key: key }
+        } else {
+            Admission::Queued {
+                position: self.queued(&bot).len(),
+            }
+        }
+    }
+
+    /// The worker for a started (or promoted) piece of work exists now.
+    pub fn bind(&mut self, bot: &BotId, work_key: &str, thread: &ThreadId, now_ms: i64) -> bool {
+        let key = normalize_work_key(work_key);
+        let Some(e) = self.entries.iter_mut().find(|e| {
+            &e.bot_id == bot
+                && e.work_key == key
+                && e.state == WorkState::Running
+                && e.thread_id.is_none()
+        }) else {
+            return false;
+        };
+        e.thread_id = Some(thread.clone());
+        e.last_progress_at_ms = now_ms;
+        e.notes.clear();
+        true
+    }
+
+    /// A started piece of work could not start after all: free its lane.
+    pub fn abandon(&mut self, bot: &BotId, work_key: &str, now_ms: i64) -> Option<Promotion> {
+        let key = normalize_work_key(work_key);
+        let i = self.entries.iter().position(|e| {
+            &e.bot_id == bot
+                && e.work_key == key
+                && e.state == WorkState::Running
+                && e.thread_id.is_none()
+        })?;
+        self.entries.remove(i);
+        self.promote(bot, now_ms)
+    }
+
+    /// Give the oldest queued piece of the bot a lane, if one is free. One per call.
+    pub fn promote(&mut self, bot: &BotId, now_ms: i64) -> Option<Promotion> {
+        if self.running(bot) >= self.lanes_for(bot) as usize {
+            return None;
+        }
+        let i = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| &e.bot_id == bot && e.state == WorkState::Queued)
+            .min_by_key(|(_, e)| e.seq)
+            .map(|(i, _)| i)?;
+        let e = &mut self.entries[i];
+        e.state = WorkState::Running;
+        e.started_at_ms = Some(now_ms);
+        e.last_progress_at_ms = now_ms;
+        Some(Promotion {
+            seq: e.seq,
+            bot_id: e.bot_id.clone(),
+            work_key: e.work_key.clone(),
+            task: e.task.clone(),
+            notes: e.notes.clone(),
+            target_machine: e.target_machine.clone(),
+        })
+    }
+
+    /// A bot's worker the host saw running. Work the ledger reserved for this key takes it;
+    /// otherwise it is tracked as new work (it still counts toward the fan-out window).
+    pub fn observe_worker(
+        &mut self,
+        bot: &BotId,
+        work_key: &str,
+        thread: &ThreadId,
+        target_machine: Option<String>,
+        now_ms: i64,
+    ) -> Observed {
+        if let Some(i) = self.live_index(thread) {
+            self.entries[i].state = WorkState::Running;
+            return Observed::Known;
+        }
+        if let Some(i) = self.index_of(thread) {
+            // The worker runs again. Its earlier runs that still wait for their reports keep
+            // their own entries; this run gets a new one (a continuation: no fan-out count).
+            let before = self.entries[i].clone();
+            let seq = self.next_seq();
+            self.entries.push(WorkEntry {
+                seq,
+                state: WorkState::Running,
+                requested_at_ms: now_ms,
+                started_at_ms: Some(now_ms),
+                last_progress_at_ms: now_ms,
+                ended_at_ms: None,
+                stall_alerted: false,
+                silent_alerted: false,
+                asks: BTreeMap::new(),
+                run: None,
+                last_card_seq: 0,
+                report_checked_seq: 0,
+                notes: Vec::new(),
+                ..before
+            });
+            return Observed::Known;
+        }
+        let key = normalize_work_key(work_key);
+        if let Some(e) = self.entries.iter_mut().find(|e| {
+            &e.bot_id == bot
+                && e.work_key == key
+                && e.thread_id.is_none()
+                && matches!(e.state, WorkState::Queued | WorkState::Running)
+        }) {
+            e.state = WorkState::Running;
+            e.thread_id = Some(thread.clone());
+            e.started_at_ms.get_or_insert(now_ms);
+            e.last_progress_at_ms = now_ms;
+            e.notes.clear();
+            return Observed::Bound;
+        }
+        let stopped = self.stopped_until(bot, &key, now_ms);
+        let duplicate_of = self
+            .active_index(bot, &key)
+            .and_then(|i| self.entries[i].thread_id.clone());
+        let tripped_fanout = self.count_fanout(bot, now_ms);
+        let seq = self.next_seq();
+        self.entries.push(WorkEntry {
+            seq,
+            work_key: key,
+            bot_id: bot.clone(),
+            thread_id: Some(thread.clone()),
+            target_machine,
+            origin: WorkOrigin::Bot,
+            task: String::new(),
+            notes: Vec::new(),
+            state: WorkState::Running,
+            requested_at_ms: now_ms,
+            started_at_ms: Some(now_ms),
+            last_progress_at_ms: now_ms,
+            ended_at_ms: None,
+            stall_alerted: false,
+            silent_alerted: false,
+            asks: BTreeMap::new(),
+            run: None,
+            last_card_seq: 0,
+            report_checked_seq: 0,
+        });
+        match stopped {
+            Some(until_ms) => Observed::StoppedAgain { until_ms },
+            None => Observed::New {
+                duplicate_of,
+                tripped_fanout,
+            },
+        }
+    }
+
+    /// The worker's current run ([WorkEntry::run]). Returns whether it changed. A new run starts
+    /// its report search from scratch: the launcher lines searched for the run before may hold
+    /// this run's report.
+    pub fn set_run(&mut self, thread: &ThreadId, run: RunWatch) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
+        let e = &mut self.entries[i];
+        if e.run.as_ref() == Some(&run) {
+            return false;
+        }
+        if e.run.as_ref().is_some_and(|r| r.run_id != run.run_id) {
+            e.report_checked_seq = 0;
+        }
+        e.run = Some(run);
+        true
+    }
+
+    /// A card version of a tracked worker: true when it is newer than the last one seen.
+    pub fn note_card(&mut self, thread: &ThreadId, card_seq: u64) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
+        let e = &mut self.entries[i];
+        if card_seq <= e.last_card_seq {
+            return false;
+        }
+        e.last_card_seq = card_seq;
+        true
+    }
+
+    /// The supervisor saw every card up to `card_seq` at `now_ms`.
+    pub fn advance_cursor(&mut self, card_seq: u64, now_ms: i64) -> bool {
+        if self.card_cursor.is_some_and(|c| c >= card_seq) {
+            return false;
+        }
+        self.card_cursor = Some(card_seq);
+        self.card_cursor_at_ms = Some(now_ms);
+        true
+    }
+
+    pub fn run_end_seen(&self, thread: &ThreadId, run_id: &str) -> bool {
+        let key = format!("{thread}:{run_id}");
+        self.ended_runs.iter().any(|k| k == &key)
+    }
+
+    pub fn remember_run_end(&mut self, thread: &ThreadId, run_id: &str) {
+        if self.run_end_seen(thread, run_id) {
+            return;
+        }
+        self.ended_runs.push(format!("{thread}:{run_id}"));
+        let over = self.ended_runs.len().saturating_sub(RUN_ENDS_MAX);
+        self.ended_runs.drain(..over);
+    }
+
+    /// A worker run that ended unseen (stream lag) or after another run of the same worker, and
+    /// whose report is missing: its own ended entry (keyed by thread and run), so the
+    /// silent-death grace applies to it until its report or its alert.
+    pub fn record_ended(
+        &mut self,
+        bot: &BotId,
+        work_key: &str,
+        thread: &ThreadId,
+        run: RunWatch,
+        ended_at_ms: i64,
+    ) {
+        if self.entries.iter().any(|e| {
+            e.thread_id.as_ref() == Some(thread)
+                && e.run.as_ref().is_some_and(|r| r.run_id == run.run_id)
+        }) {
+            return;
+        }
+        let seq = self.next_seq();
+        self.entries.push(WorkEntry {
+            seq,
+            work_key: normalize_work_key(work_key),
+            bot_id: bot.clone(),
+            thread_id: Some(thread.clone()),
+            target_machine: None,
+            origin: WorkOrigin::Bot,
+            task: String::new(),
+            notes: Vec::new(),
+            state: WorkState::Ended,
+            requested_at_ms: ended_at_ms,
+            started_at_ms: run.started_at_ms,
+            last_progress_at_ms: ended_at_ms,
+            ended_at_ms: Some(ended_at_ms),
+            stall_alerted: false,
+            silent_alerted: false,
+            asks: BTreeMap::new(),
+            run: Some(run),
+            last_card_seq: 0,
+            report_checked_seq: 0,
+        });
+    }
+
+    pub fn set_report_checked(&mut self, thread: &ThreadId, seq: u64) {
+        if let Some(i) = self.index_of(thread) {
+            let e = &mut self.entries[i];
+            e.report_checked_seq = e.report_checked_seq.max(seq);
+        }
+    }
+
+    /// An ended entry (by its seq) was checked for its report: done when `reported`, else
+    /// searched up to `scanned`.
+    pub fn settle_ended(&mut self, seq: u64, reported: bool, scanned: u64) {
+        if reported {
+            self.entries
+                .retain(|e| !(e.seq == seq && e.state == WorkState::Ended));
+        } else if let Some(e) = self.entries.iter_mut().find(|e| e.seq == seq) {
+            e.report_checked_seq = e.report_checked_seq.max(scanned);
+        }
+    }
+
+    /// The worker made progress: resets its stall clock and its stall alert.
+    pub fn progress(&mut self, thread: &ThreadId, now_ms: i64) -> bool {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.thread_id.as_ref() == Some(thread) && e.state == WorkState::Running)
+        else {
+            return false;
+        };
+        e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
+        e.stall_alerted = false;
+        true
+    }
+
+    /// Set the worker's open asks to `open`: new ones start their clock at `now_ms`, closed
+    /// ones are dropped. Returns whether anything changed.
+    pub fn sync_asks(&mut self, thread: &ThreadId, open: &[String], now_ms: i64) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
+        let e = &mut self.entries[i];
+        let before = e.asks.len();
+        e.asks.retain(|id, _| open.contains(id));
+        let mut changed = e.asks.len() != before;
+        for id in open {
+            if !e.asks.contains_key(id) {
+                e.asks.insert(
+                    id.clone(),
+                    AskWatch {
+                        opened_at_ms: now_ms,
+                        alerted: false,
+                    },
+                );
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The worker's run ended. `reported` = its result reached the bot: the work is done and
+    /// leaves the ledger. Otherwise it waits for the report ([Self::reported]) until the
+    /// watchdog's silent-death grace runs out. Either way its lane is free.
+    pub fn ended(&mut self, thread: &ThreadId, reported: bool, now_ms: i64) -> Option<Promotion> {
+        let i = self.live_index(thread)?;
+        let bot = self.entries[i].bot_id.clone();
+        let held_lane = self.entries[i].state == WorkState::Running;
+        if reported {
+            self.entries.remove(i);
+        } else {
+            let e = &mut self.entries[i];
+            e.state = WorkState::Ended;
+            e.ended_at_ms.get_or_insert(now_ms);
+            e.asks.clear();
+        }
+        if held_lane {
+            self.promote(&bot, now_ms)
+        } else {
+            None
+        }
+    }
+
+    /// The report of the worker's run `run_id` (None: a run the ledger never knew the id of)
+    /// reached the bot: that run's ended entry is done; other runs still wait for theirs.
+    pub fn reported(&mut self, thread: &ThreadId, run_id: Option<&str>) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| {
+            !(e.thread_id.as_ref() == Some(thread)
+                && e.state == WorkState::Ended
+                && e.run.as_ref().map(|r| r.run_id.as_str()) == run_id)
+        });
+        self.entries.len() != before
+    }
+
+    /// The worker's thread is gone (deleted).
+    pub fn removed(&mut self, thread: &ThreadId, now_ms: i64) -> Option<Promotion> {
+        self.ended(thread, false, now_ms)
+    }
+
+    /// The person stopped work: its key is blocked for `config.stop_cooldown_ms`. With
+    /// `thread`, only that worker's queued or running entry leaves the ledger (another worker
+    /// on the same key stays tracked, and an earlier run of this worker that ended and still
+    /// waits for its report keeps waiting: its silent-death watch is not the stopped run's);
+    /// without, every piece of the key does. Each lane freed goes to the next queued piece.
+    pub fn stop_by_person(
+        &mut self,
+        bot: &BotId,
+        work_key: &str,
+        thread: Option<&ThreadId>,
+        now_ms: i64,
+    ) -> Vec<Promotion> {
+        let key = normalize_work_key(work_key);
+        let until_ms = now_ms + self.config.stop_cooldown_ms;
+        self.stops
+            .retain(|s| !(&s.bot_id == bot && s.work_key == key));
+        self.stops.push(StopRecord {
+            bot_id: bot.clone(),
+            work_key: key.clone(),
+            stopped_at_ms: now_ms,
+            until_ms,
+        });
+        let before = self.running(bot);
+        self.entries.retain(|e| match thread {
+            Some(t) => e.thread_id.as_ref() != Some(t) || e.state == WorkState::Ended,
+            None => !(&e.bot_id == bot && e.work_key == key),
+        });
+        let freed = before.saturating_sub(self.running(bot));
+        (0..freed)
+            .map_while(|_| self.promote(bot, now_ms))
+            .collect()
+    }
+
+    /// The person resumed work they stopped: the key is no longer blocked.
+    pub fn resume(&mut self, bot: &BotId, work_key: &str) -> bool {
+        let key = normalize_work_key(work_key);
+        let before = self.stops.len();
+        self.stops
+            .retain(|s| !(&s.bot_id == bot && s.work_key == key));
+        self.stops.len() != before
+    }
+
+    /// Drop stop records that ran out.
+    pub fn prune(&mut self, now_ms: i64) {
+        self.stops.retain(|s| s.until_ms > now_ms);
+    }
+
+    /// Read the ledger; a missing file is an empty ledger.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Write the ledger whole (a unique temp file, then rename).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+        std::fs::write(&tmp, bytes)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+    }
+}
+
+// --- On the host -----------------------------------------------------------------------------
+
+/// The ledger in memory ([super::BotState]), read from disk on first use.
+#[derive(Debug, Default)]
+pub struct Book {
+    loaded: bool,
+    /// Changed since the last write (progress clocks are written on the next tick).
+    pub(crate) dirty: bool,
+    pub(crate) ledger: WorkLedger,
+}
+
+pub fn path(host: &Host) -> PathBuf {
+    host.options().data_dir.join(FILE)
+}
+
+/// Run `f` on the host's ledger (loaded on first use). A ledger file that cannot be read is
+/// kept aside as `bot-work-ledger.json.bad` and the ledger starts empty.
+fn book(host: &Host) -> std::sync::MutexGuard<'_, Book> {
+    let mut book = host.inner.bot.work.lock().expect("work ledger");
+    if !book.loaded {
+        book.loaded = true;
+        let file = path(host);
+        match WorkLedger::load(&file) {
+            Ok(ledger) => book.ledger = ledger,
+            Err(err) => {
+                tracing::warn!(%err, "bot work ledger unreadable, starting empty");
+                let _ = std::fs::rename(&file, file.with_extension("json.bad"));
+            }
+        }
+    }
+    book
+}
+
+pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
+    f(&mut book(host).ledger)
+}
+
+/// Write the host's ledger now.
+pub fn save(host: &Host) -> std::io::Result<()> {
+    let file = path(host);
+    let mut book = host.inner.bot.work.lock().expect("work ledger");
+    if !book.loaded {
+        return Ok(());
+    }
+    book.ledger.save(&file)?;
+    book.dirty = false;
+    Ok(())
+}
+
+/// Change the ledger and write it at once (decisions must survive a restart). All or nothing:
+/// the change is made on a copy, and the copy replaces the ledger only once it is on disk, so a
+/// failed write leaves no decision behind (no lane reserved for a request that got an error).
+pub fn change<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> std::io::Result<T> {
+    let mut book = book(host);
+    let mut next = book.ledger.clone();
+    let out = f(&mut next);
+    next.save(&path(host))?;
+    book.ledger = next;
+    book.dirty = false;
+    Ok(out)
+}
+
+/// Host integration point for a bot's delegation (the bot's `task.create` / `thread.start`
+/// path): decide a request against the host's ledger and keep the decision on disk. A
+/// [Promotion] that a later stop, end or abandon makes is delivered to the bot by the watchdog.
+pub fn admit(host: &Host, req: WorkRequest, now_ms: i64) -> std::io::Result<Admission> {
+    change(host, |l| l.request(req, now_ms))
+}
+
+/// The worker for an admitted piece of work exists.
+pub fn bind(
+    host: &Host,
+    bot: &BotId,
+    work_key: &str,
+    thread: &ThreadId,
+    now_ms: i64,
+) -> std::io::Result<bool> {
+    change(host, |l| l.bind(bot, work_key, thread, now_ms))
+}
+
+/// An admitted piece of work could not start; the next queued one is promoted.
+pub fn abandon(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::Result<()> {
+    change(host, |l| {
+        if let Some(p) = l.abandon(bot, work_key, now_ms) {
+            super::watchdog::enqueue_promotion(l, p, now_ms);
+        }
+    })
+}
+
+/// The person stopped a bot's work (24-hour STOPPED_AGAIN block).
+pub fn stop(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::Result<()> {
+    change(host, |l| {
+        for p in l.stop_by_person(bot, work_key, None, now_ms) {
+            super::watchdog::enqueue_promotion(l, p, now_ms);
+        }
+    })
+}
+
+/// The person resumed work they stopped.
+pub fn resume(host: &Host, bot: &BotId, work_key: &str) -> std::io::Result<bool> {
+    change(host, |l| l.resume(bot, work_key))
+}

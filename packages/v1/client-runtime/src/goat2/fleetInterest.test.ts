@@ -8,6 +8,7 @@ import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import {
   FleetInterestSession,
+  holdMobileMachineInterest,
   selectMobileFleetMachine,
   setMobileFleetHidden,
 } from "./fleetInterest.ts";
@@ -158,4 +159,28 @@ it("keeps a remote machine visible while its fleet state flaps online/offline", 
   // no demotion and no duplicate frames while the peer flaps
   expect(sent.slice(before)).toEqual([]);
   session.close();
+});
+
+it("holds a screen's machine through its environment's socket, again after a reconnect, and releases it", () => {
+  const frames: string[] = [];
+  const sink = (tag: string) => ({
+    openMachine: (machine: { nodeId: string }) => void frames.push(`${tag} open ${machine.nodeId}`),
+    setMachineInterest: (machine: { nodeId: string }, level: string) =>
+      void frames.push(`${tag} ${level} ${machine.nodeId}`),
+  });
+  setMobileFleetHidden(false);
+  const first = new FleetInterestSession("env-hub", "node-hub", sink("first"));
+  const other = new FleetInterestSession("env-other", "node-other", sink("other"));
+  const release = holdMobileMachineInterest("env-hub", { nodeId: "peer-c3", name: "cc-03" }, "visible", { open: true });
+  expect(frames).toEqual(["first open peer-c3", "first visible peer-c3"]);
+  // The socket closes and a new one opens while the card is still shown: the hold comes back on it.
+  first.close();
+  const second = new FleetInterestSession("env-hub", "node-hub", sink("second"));
+  expect(frames.slice(2)).toEqual(["second open peer-c3", "second visible peer-c3"]);
+  release();
+  expect(frames.slice(4)).toEqual(["second summary peer-c3"]);
+  release();
+  expect(frames).toHaveLength(5);
+  second.close();
+  other.close();
 });

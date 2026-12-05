@@ -10,7 +10,7 @@ import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { providerUsageToV1Limits } from "@goat2/usage-model";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { BranchToolbar, LockedRunContextRow } from "../../../components/BranchToolbar";
+import { BranchToolbar } from "../../../components/BranchToolbar";
 import type { EnvironmentOption } from "../../../components/BranchToolbar.logic";
 import GitActionsControl from "../../../components/GitActionsControl";
 import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
@@ -50,6 +50,7 @@ import { tryToServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
+import { RemoteRunContextRow } from "./RemoteRunContextRow";
 import { useNavigate } from "../../npm/tanstack-react-router";
 
 const noop = () => {};
@@ -195,7 +196,7 @@ function Details({ card, threadId, agents, density, stamp }: {
       {density === "full" ? (card.machine ? (
         // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
         // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover.
-        <LockedRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
+        <RemoteRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
           workspaceRoot={card.workspace?.root || workspacePath || ""} />
       ) : project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}

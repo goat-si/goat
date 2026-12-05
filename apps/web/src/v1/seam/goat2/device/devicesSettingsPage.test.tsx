@@ -1,0 +1,276 @@
+// @vitest-environment jsdom
+// Settings › Devices (lane goat2_device_settings_page): what a person sees and what the page sends. GOAT 1's Devices
+// section (IntegrationsSettings.tsx:674-948 @ 916b5ccc1b2) is the reference for the rows and the configure inputs.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeviceServiceState } from "@goat/contracts";
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld, withProjectScripts } from "../../../../host/demoWorld.ts";
+import { FakeHost } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import { resetDeviceStateStoreForTests } from "../../state/device.ts";
+import { SETTINGS_DEVICES_PATH } from "../../../../settings/SettingsMode.tsx";
+import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav } from "../../../../settings/SettingsNav.tsx";
+import { DevicesSettingsMain, deviceSettingsTarget } from "../../../../settings/DevicesSettingsPage.tsx";
+import type { SettingsMachineScopeContextValue } from "../../../../settings/settingsScope.tsx";
+
+let grantSettings = true;
+vi.mock("../../state/session.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/session.ts")>();
+  return {
+    ...actual,
+    useEnvironmentScope: (...args: Parameters<typeof actual.useEnvironmentScope>) => grantSettings && actual.useEnvironmentScope(...args),
+    readEnvironmentScope: (...args: Parameters<typeof actual.readEnvironmentScope>) => grantSettings && actual.readEnvironmentScope(...args),
+  };
+});
+
+let scopeOverride: SettingsMachineScopeContextValue | null = null;
+vi.mock("../../../../settings/settingsScope.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../settings/settingsScope.tsx")>();
+  return { ...actual, useSettingsMachineScope: () => scopeOverride ?? actual.useSettingsMachineScope() };
+});
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+class FakeEventSource {
+  onerror: ((event: Event) => void) | null = null;
+  constructor(_url: string) {}
+  addEventListener() {}
+  close() {}
+}
+
+const LOCAL = "local";
+
+function deviceState(overrides: Partial<DeviceServiceState> & { readonly projectAgentAccess?: Record<string, boolean> } = {}): DeviceServiceState {
+  return {
+    hosts: [{ id: LOCAL, kind: "local", label: "This machine", platforms: [{ platform: "ios", available: true }], hubInstalled: true, agentDeviceInstalled: true }],
+    hostStatus: "ready",
+    hostStatuses: { [LOCAL]: { status: "ready" } },
+    devices: [{ hostId: LOCAL, id: "SIM-1", platform: "ios", name: "GOAT Dev iPhone", version: "iOS 26.0", booted: false, physical: false }],
+    sessions: [],
+    onboardingCompleted: true,
+    agentAccessEnabled: false,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+    ...overrides,
+  } as DeviceServiceState;
+}
+
+const OFF = deviceState({ hostStatus: "disabled", hostStatuses: {}, devices: [], onboardingCompleted: false });
+
+let served: DeviceServiceState = OFF;
+let configureBodies: unknown[] = [];
+let cleanup: (() => void) | null = null;
+let client: HostClient | null = null;
+const originalFetch = globalThis.fetch;
+const originalEventSource = globalThis.EventSource;
+
+beforeEach(() => {
+  grantSettings = true;
+  scopeOverride = null;
+  served = OFF;
+  configureBodies = [];
+  resetDeviceStateStoreForTests();
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "bearer" };
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/device/configure")) configureBodies.push(JSON.parse(String(init?.body)));
+    if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+    return Response.json(served);
+  }) as typeof fetch;
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  if (typeof Element.prototype.getAnimations !== "function") Element.prototype.getAnimations = () => [];
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) });
+  }
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  client?.close();
+  client = null;
+  resetDeviceStateStoreForTests();
+  delete window.goat2Host;
+  globalThis.fetch = originalFetch;
+  globalThis.EventSource = originalEventSource;
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+async function mountPage() {
+  client = new HostClient(new FakeHost(withProjectScripts(demoWorld())), { outbox: memoryStorage(), cache: null, demo: "test" });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
+  cleanup = () => { act(() => root.unmount()); container.remove(); };
+  await vi.waitFor(() => expect(container.querySelector('[data-settings-page="devices"] [role="switch"]')).not.toBeNull());
+  return container;
+}
+
+const switchNamed = (container: HTMLElement, name: string) =>
+  container.querySelector<HTMLElement>('[role="switch"][aria-label="' + name + '"]');
+const buttonNamed = (container: HTMLElement, name: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name) ?? null;
+const isDisabled = (el: HTMLElement | null) => el !== null && (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"));
+
+describe("Settings › Devices in the sidebar and search", () => {
+  it("lists Devices in the sidebar and opens it", () => {
+    const section = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === SETTINGS_DEVICES_PATH);
+    expect(section?.label).toBe("Devices");
+    expect(section?.live).toBe(true);
+    const opened: string[] = [];
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<SettingsNav path="/settings/general" onOpen={(p) => opened.push(p)} />));
+    const button = container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/devices"]');
+    expect(button?.textContent).toContain("Devices");
+    act(() => button?.click());
+    expect(opened).toEqual([SETTINGS_DEVICES_PATH]);
+    act(() => root.unmount());
+  });
+
+  it.each(["device", "simulator", "iPhone", "agent device access"])("search for %s finds the Devices page", (query) => {
+    expect(searchSettingsNav(query).some((item) => item.path === SETTINGS_DEVICES_PATH)).toBe(true);
+  });
+
+  it("search for agent device access puts that row first", () => {
+    const [first] = searchSettingsNav("agent device access");
+    expect(first?.id).toBe("agent-device-access");
+    expect(first?.targetId).toBe("agent-device-access");
+  });
+});
+
+describe("Settings › Devices page", () => {
+  it("with device support off, turning it on sends enableDeviceSupport and onboarding; agent access waits for it", async () => {
+    const container = await mountPage();
+    await vi.waitFor(() => expect(container.textContent).toContain("Device support"));
+    const support = switchNamed(container, "Device support");
+    const agent = switchNamed(container, "Agent device access");
+    expect(support?.getAttribute("aria-checked")).toBe("false");
+    expect(isDisabled(agent)).toBe(true);
+    expect(container.textContent).toContain("Turn on device support first.");
+    served = deviceState();
+    await act(async () => { support?.click(); });
+    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: true, onboardingCompleted: true }]));
+    await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Device hub is ready."));
+  });
+
+  it("shows why device support failed to start", async () => {
+    served = deviceState({ hostStatus: "failed", hostStatusDetail: "Xcode command line tools are missing.", hostStatuses: { [LOCAL]: { status: "failed", detail: "Xcode command line tools are missing." } } });
+    const container = await mountPage();
+    await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("Xcode command line tools are missing."));
+  });
+
+  it("turning agent device access on sends enableAgentDeviceAccess and says only a person can do it", async () => {
+    served = deviceState();
+    const container = await mountPage();
+    await vi.waitFor(() => expect(isDisabled(switchNamed(container, "Agent device access"))).toBe(false));
+    expect(container.textContent).toContain("Only a person can turn this on");
+    served = deviceState({ agentAccessEnabled: true });
+    await act(async () => { switchNamed(container, "Agent device access")?.click(); });
+    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableAgentDeviceAccess: true }]));
+    await vi.waitFor(() => expect(switchNamed(container, "Agent device access")?.getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it("turning device support off also turns agent access off", async () => {
+    served = deviceState({ agentAccessEnabled: true });
+    const container = await mountPage();
+    await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
+    served = OFF;
+    await act(async () => { switchNamed(container, "Device support")?.click(); });
+    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: false, enableAgentDeviceAccess: false }]));
+  });
+
+  it("a connection without settings permission cannot change either switch", async () => {
+    grantSettings = false;
+    served = deviceState();
+    const container = await mountPage();
+    // Loaded: device support reads as on, so only the missing permission can hold the switches.
+    await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
+    await vi.waitFor(() => expect(container.textContent).toContain("This connection can't change device settings."));
+    expect(isDisabled(switchNamed(container, "Device support"))).toBe(true);
+    expect(isDisabled(switchNamed(container, "Agent device access"))).toBe(true);
+    await act(async () => { switchNamed(container, "Agent device access")?.click(); });
+    expect(configureBodies).toEqual([]);
+  });
+
+  it("lists project overrides by project name and revokes them", async () => {
+    served = deviceState({ projectAgentAccess: { "web-dashboard": true, "api-server": false } });
+    const container = await mountPage();
+    const allowed = await vi.waitFor(() => {
+      const row = container.querySelector<HTMLElement>('[data-device-project-override="web-dashboard"]');
+      expect(row?.textContent).toContain("web-dashboard");
+      expect(row?.textContent).toContain("Agents allowed");
+      return row!;
+    });
+    const blocked = container.querySelector<HTMLElement>('[data-device-project-override="api-server"]');
+    expect(blocked?.textContent).toContain("Agents blocked");
+    await act(async () => { buttonNamed(allowed, "Revoke")?.click(); });
+    await act(async () => { buttonNamed(blocked!, "Use machine setting")?.click(); });
+    await vi.waitFor(() => expect(configureBodies).toEqual([
+      { projectAgentAccess: { "web-dashboard": null } },
+      { projectAgentAccess: { "api-server": null } },
+    ]));
+  });
+
+  it("revoking a project while the machine allows every project blocks that project", async () => {
+    served = deviceState({ agentAccessEnabled: true, projectAgentAccess: { "web-dashboard": true } });
+    const container = await mountPage();
+    const row = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-device-project-override="web-dashboard"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => { buttonNamed(row, "Revoke")?.click(); });
+    await vi.waitFor(() => expect(configureBodies).toEqual([{ projectAgentAccess: { "web-dashboard": false } }]));
+  });
+
+  it("says no project has its own setting when there are none", async () => {
+    served = deviceState();
+    const container = await mountPage();
+    await vi.waitFor(() => expect(container.textContent).toContain("No project has its own setting."));
+  });
+
+  it("does not claim there are no project overrides before the device state loads", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("host unreachable", { status: 503 })) as typeof fetch;
+    const container = await mountPage();
+    await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("host unreachable"));
+    expect(container.textContent).not.toContain("No project has its own setting.");
+  });
+
+  it("another machine in the scope selector gets a notice instead of this machine's switches", async () => {
+    scopeOverride = {
+      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
+      machines: [], selectedMachineId: "studio", selectMachine: () => {},
+      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
+    };
+    client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "test" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    await vi.waitFor(() => expect(container.textContent).toContain("Device support on mac-studio is set in GOAT on that machine."));
+    expect(container.querySelector('[role="switch"]')).toBeNull();
+  });
+});
+
+describe("deviceSettingsTarget", () => {
+  it("is this machine without a scope context or for a local scope, a notice for a remote one", () => {
+    expect(deviceSettingsTarget(null)).toEqual({ kind: "local" });
+    expect(deviceSettingsTarget({ kind: "environment", label: "This Mac", machine: null, isLocal: true, online: true, remoteMachine: null })).toEqual({ kind: "local" });
+    expect(deviceSettingsTarget({ kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "s", name: "mac-studio" } })).toEqual({ kind: "remote", label: "mac-studio" });
+    expect(deviceSettingsTarget({ kind: "loading", label: "x", pendingMachineId: "" })).toEqual({ kind: "loading" });
+    expect(deviceSettingsTarget({ kind: "unavailable", label: "x", message: "gone", missingMachineId: "m" })).toEqual({ kind: "unavailable", message: "gone" });
+  });
+});
+
