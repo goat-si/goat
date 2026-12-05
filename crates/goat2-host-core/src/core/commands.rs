@@ -10986,7 +10986,7 @@ mod dedupe_tests {
             .appearance
             .update_preferences(
                 serde_json::from_value(
-                    serde_json::json!({"onboardingCompletedAt":"2026-12-05T00:00:00Z"}),
+                    serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
                 )
                 .unwrap(),
             )
@@ -11049,7 +11049,7 @@ mod dedupe_tests {
                     .appearance
                     .update_preferences(
                         serde_json::from_value(
-                            serde_json::json!({"onboardingCompletedAt":"2026-12-05T00:00:00Z"}),
+                            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
                         )
                         .unwrap(),
                     )
