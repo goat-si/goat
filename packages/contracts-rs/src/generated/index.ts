@@ -254,6 +254,7 @@ export type * from "./HeldInputs.ts";
 export type * from "./HostAdmission.ts";
 export type * from "./HostDiskPressure.ts";
 export type * from "./HostEngineGroup.ts";
+export type * from "./HostFolderNotResponding.ts";
 export type * from "./HostFrame.ts";
 export type * from "./HostJsonFile.ts";
 export type * from "./HostOwner.ts";

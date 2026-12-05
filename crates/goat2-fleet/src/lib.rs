@@ -110,6 +110,7 @@ pub fn host_sample(
         heavy_slots: 0,
         pressure,
         admission,
+        folders_not_responding: Vec::new(),
     })
 }
 
