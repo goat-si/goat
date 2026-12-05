@@ -909,7 +909,6 @@ export const GOAT_VIZ_KIT_CSS = [
   "svg,canvas{max-width:100%;display:block}",
   "}",
   "@layer goat-kit{",
-  LIVE_VISUAL_KIT_CSS,
   ".viz-grid,.stat-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}",
   ".card,.stat-card{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;min-width:0}",
   ".viz-stat,.stat-card{display:flex;flex-direction:column;gap:4px;min-width:0;font-variant-numeric:tabular-nums}",
@@ -988,6 +987,7 @@ export const GOAT_VIZ_KIT_CSS = [
   ".viz-console{font-variant-numeric:tabular-nums}",
   ".viz-console .stat-value,.viz-console .bar-value,.viz-console td{font-family:var(--font-mono)}",
   "@media (pointer:coarse){.btn,.nav.nav-pills button,.nav.nav-pills [role='tab'],[role='tablist'] [role='tab'],.segmented button,.segmented label,details.accordion>summary,input,select{min-height:44px;min-width:44px}input,select,textarea{font-size:max(16px,1rem)}}",
+  LIVE_VISUAL_KIT_CSS,
   "}",
 ].join("");
 

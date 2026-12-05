@@ -301,7 +301,6 @@ const LIVE_VISUAL_KIT_CSS = [
   "svg,canvas{max-width:100%;display:block}",
   "}",
   "@layer goat-kit{",
-  SHARED_KIT_CSS,
   ".viz-grid,.stat-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}",
   ".card,.stat-card{background:var(--card,transparent);color:var(--card-foreground,var(--foreground,inherit));border:1px solid var(--border,currentColor);border-radius:var(--radius,10px);padding:12px 14px;min-width:0}",
   ".viz-stat,.stat-card{display:flex;flex-direction:column;gap:4px;min-width:0;font-variant-numeric:tabular-nums}",
@@ -375,6 +374,7 @@ const LIVE_VISUAL_KIT_CSS = [
   ".viz-console .stat-value,.viz-console .bar-value,.viz-console td{font-family:var(--font-mono,Menlo,Consolas,monospace)}",
   'html[data-high-contrast="true"] .card,html[data-high-contrast="true"] .btn{border-width:2px}',
   "@media (pointer:coarse){.btn,.nav.nav-pills button,.nav.nav-pills [role='tab'],[role='tablist'] [role='tab'],.segmented button,.segmented label,details.accordion>summary,input,select,[role=tab]{min-height:44px;min-width:44px}input,select,textarea{font-size:max(16px,1rem)}}",
+  SHARED_KIT_CSS,
   "}",
 ].join("");
 

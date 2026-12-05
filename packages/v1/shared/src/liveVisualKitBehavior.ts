@@ -51,7 +51,7 @@ function goatKitInit(root, measure) {
     if (tipTarget !== el) hide();
     if (!tip) {
       tip = document.createElement('div');
-      tip.id = 'goat-viz-tooltip';
+      tip.id = 'goat-kit-tooltip';
       tip.setAttribute('role', 'tooltip');
       document.body.appendChild(tip);
     }

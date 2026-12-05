@@ -79,12 +79,12 @@ img,canvas,svg { max-width: 100% }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0 }
 hr { border: 0; border-top: 1px solid var(--border); margin-block: calc(var(--viz-space) * 1.5) }
 .cursor-interaction { cursor: pointer }
-#goat-viz-tooltip {
+#goat-kit-tooltip {
   position: fixed; z-index: 9999; pointer-events: none; max-width: min(24rem,calc(100% - 12px));
   padding: calc(var(--viz-space) / 2) var(--viz-space); border: 1px solid var(--border); border-radius: var(--radius);
   font-size: var(--viz-small); overflow-wrap: anywhere; background: var(--foreground); color: var(--background);
 }
-#goat-viz-tooltip { display: none }
+#goat-kit-tooltip { display: none }
 @media (pointer:coarse) {
   .btn,.viz-tile,.nav.nav-pills :is(button,[role=tab]),.form-check,.form-control,.form-select,.form-range,[data-tooltip] { min-height:44px; min-width:44px }
   .form-control,.form-select { font-size:max(16px,1rem) }
