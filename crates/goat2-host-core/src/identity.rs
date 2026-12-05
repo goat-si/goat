@@ -219,7 +219,9 @@ pub async fn set(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    if let Some(m) = machine_name.as_deref().filter(|m| *m != current) {
+    // Check before writing anything: a name another member holds is refused here.
+    let rename = machine_name.as_deref().filter(|m| *m != current);
+    if let Some(m) = rename {
         let ls = pen_call(data_dir, json!({"op": "ls"}), PEN_READ_TIMEOUT).await?;
         let taken = ls
             .get("members")
@@ -234,18 +236,10 @@ pub async fn set(
                 "Another machine in your fleet is already called \"{m}\". Pick a different name."
             )));
         }
-        let answer = pen_call(
-            data_dir,
-            json!({"op": "name", "name": m}),
-            PEN_WRITE_TIMEOUT,
-        )
-        .await?;
-        if answer.get("name").and_then(Value::as_str) != Some(m) {
-            return Err(IdentityError::Invalid(format!(
-                "Pen did not take the name \"{m}\"."
-            )));
-        }
     }
+    // The owner name first (an older Pen refuses it before anything changed), then the rename; a rename that fails
+    // after the owner name was signed says which half took.
+    let mut owner_signed = false;
     if let Some(o) = owner_name
         .as_deref()
         .filter(|o| owner_of(&status).as_deref() != Some(*o))
@@ -268,6 +262,33 @@ pub async fn set(
             return Err(IdentityError::Invalid(
                 "Pen did not take the owner name.".into(),
             ));
+        }
+        owner_signed = true;
+    }
+    if let Some(m) = rename {
+        let partial = |e: IdentityError| {
+            if !owner_signed {
+                return e;
+            }
+            let prefix = "Your owner name was saved, but this machine was not renamed:";
+            match e {
+                IdentityError::Invalid(t) => IdentityError::Invalid(format!("{prefix} {t}")),
+                IdentityError::Unavailable(t) => {
+                    IdentityError::Unavailable(format!("{prefix} {t}"))
+                }
+            }
+        };
+        let answer = pen_call(
+            data_dir,
+            json!({"op": "name", "name": m}),
+            PEN_WRITE_TIMEOUT,
+        )
+        .await
+        .map_err(partial)?;
+        if answer.get("name").and_then(Value::as_str) != Some(m) {
+            return Err(partial(IdentityError::Invalid(format!(
+                "Pen did not take the name \"{m}\"."
+            ))));
         }
     }
     let marker = json!({"confirmedAt": chrono::Utc::now().timestamp_millis()}).to_string();

@@ -90,6 +90,9 @@ fn fake_pen(name: &str, owner: Option<&str>, others: &[&str], old: bool) -> Fake
                         ));
                         json!({"self": "n1", "members": members, "locked": true})
                     }
+                    "name" if op["name"] == "refused-name" => {
+                        json!({"error": "the mesh refused this name"})
+                    }
                     "name" => {
                         let mut s = state.lock().unwrap();
                         s.0 = op["name"].as_str().unwrap().to_owned();
@@ -278,4 +281,39 @@ async fn an_old_pen_says_it_is_too_old_and_no_pen_blocks_nothing() {
     .await
     .unwrap_err();
     assert!(matches!(err, IdentityError::Unavailable(_)));
+}
+
+/// Review P2: the owner name is signed first; a rename refused after it says which half took, and nothing is confirmed.
+#[tokio::test]
+async fn a_rename_refused_after_the_owner_was_signed_says_so() {
+    let pen = fake_pen("cursor", None, &[], false);
+    let err = set(
+        &pen.data,
+        probes(TailscaleRead::missing(), "cursor"),
+        Some("Jun".into()),
+        Some("refused-name".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, IdentityError::Invalid(m) if m.starts_with("Your owner name was saved, but this machine was not renamed:")),
+        "{err:?}"
+    );
+    assert_eq!(ops_named(&pen, "owner").len(), 1);
+    assert!(!pen.data.join(CONFIRMED_FILE).exists());
+    // An older Pen refuses the owner name before any rename is written.
+    let old = fake_pen("cursor", None, &[], true);
+    let err = set(
+        &old.data,
+        probes(TailscaleRead::missing(), "cursor"),
+        Some("Jun".into()),
+        Some("cc-11".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, IdentityError::Unavailable(_)));
+    assert!(
+        ops_named(&old, "name").is_empty(),
+        "nothing renamed on an older Pen"
+    );
 }

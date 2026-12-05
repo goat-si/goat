@@ -213,11 +213,17 @@ fn tailscale_programs() -> Vec<String> {
 
 /// Runs "tailscale status --json" (under the host's spawn lock, bounded to 3 s). Blocking.
 pub fn read_tailscale() -> TailscaleRead {
-    for program in tailscale_programs() {
+    read_tailscale_from(&tailscale_programs(), Duration::from_secs(3))
+}
+
+/// [read_tailscale] over the given programs. The whole read is bounded: the child is killed at "limit", and its
+/// output is awaited only a little past that, so a descendant that kept the stdout pipe open cannot hold the caller.
+pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRead {
+    for program in programs {
         if program.starts_with('/') && !std::path::Path::new(&program).exists() {
             continue;
         }
-        let mut cmd = Command::new(&program);
+        let mut cmd = Command::new(program);
         cmd.args(["status", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -231,13 +237,14 @@ pub fn read_tailscale() -> TailscaleRead {
             let _ = child.wait();
             continue;
         };
-        let reader = std::thread::spawn(move || {
+        let (sent, output) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = Vec::new();
             let _ = stdout.take(4 * 1024 * 1024).read_to_end(&mut buf);
-            buf
+            let _ = sent.send(buf);
         });
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + limit;
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
@@ -251,7 +258,9 @@ pub fn read_tailscale() -> TailscaleRead {
                 }
             }
         }
-        let out = reader.join().unwrap_or_default();
+        // A descendant holding the pipe keeps the reader thread alive; it is left to end on its own.
+        let wait = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(500);
+        let out = output.recv_timeout(wait).unwrap_or_default();
         // A stopped tailscaled still answers with JSON (BackendState "Stopped"); no answer at all reads as stopped.
         return parse_tailscale_status(&String::from_utf8_lossy(&out));
     }
@@ -385,5 +394,33 @@ mod tests {
             suggested_owner_name(&missing, Some("OS Name".into())).as_deref(),
             Some("OS Name")
         );
+    }
+
+    /// A tailscale that exits but leaves a child holding stdout (review P2): the read still ends near its bound.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_keeps_stdout_open_cannot_hold_the_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("tailscale");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho '{\"BackendState\":\"Stopped\"}'\nsleep 30 &\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let read = read_tailscale_from(&[fake.display().to_string()], Duration::from_millis(500));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "read took {:?}",
+            started.elapsed()
+        );
+        assert_ne!(read.state, TailscaleState::Missing);
+        let absent = read_tailscale_from(
+            &["/nonexistent/tailscale".into()],
+            Duration::from_millis(100),
+        );
+        assert_eq!(absent.state, TailscaleState::Missing);
     }
 }
