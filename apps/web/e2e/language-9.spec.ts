@@ -7,6 +7,14 @@ import { expect, test, type Page } from "@playwright/test";
 type Catalog = Record<string, string>;
 const catalog = (locale: string): Catalog =>
   JSON.parse(fs.readFileSync(new URL("../src/i18n/translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;
+// GOAT 1's lifted catalog (hash keys), for rows the lifted v1 components render through gt-react.
+const v1Catalog = (locale: string): Catalog =>
+  JSON.parse(fs.readFileSync(new URL("../src/v1/i18n/translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;
+const v1Text = (locale: string, english: string): string => {
+  const hash = Object.entries(v1Catalog("en")).find(([, text]) => text === english)?.[0];
+  if (!hash) throw new Error("GOAT 1 catalog has no " + english);
+  return locale === "en" ? english : (v1Catalog(locale)[hash] ?? english);
+};
 
 // The picker shows each language in its own name (v1 client-runtime/locales.ts nativeLanguageName).
 const LANGUAGES: ReadonlyArray<readonly [locale: string, option: string]> = [
@@ -48,6 +56,11 @@ test("each of the 9 languages shows the rail and Settings in that language", asy
     await expect(page.getByPlaceholder(strings["settings.nav.searchPlaceholder"], { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: strings["settings.section.appearance"], exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: strings["settings.section.archivedThreads"], exact: true })).toBeVisible();
+    // The General page itself (cycle 2: its lead line and section headings came off English literals).
+    await expect(general(page)).toContainText(strings["settings.lead.general"]);
+    await expect(general(page)).toContainText(strings["settings.general.reading.sectionTitle"]);
+    // A lifted GOAT 1 row whose title comes from the settings search registry (useTranslatedSearchableSetting).
+    await expect(general(page)).toContainText(v1Text(locale, "Tool calls in chat"));
     await page.screenshot({ path: "e2e/.results/language9-" + locale + ".png" });
   }
 });

@@ -206,10 +206,8 @@ export function runStopBannerItem(input: {
   readonly canForceStop: boolean;
   readonly forceStopping: boolean;
   readonly onForceStop: () => void;
-  readonly providerDriver?: string | { readonly acpRegistry: { readonly agentId: string } } | null | undefined;
 }): ComposerBannerStackItem {
   const unresponsive = input.stop.state === "unresponsive";
-  const isOpenCode = input.providerDriver === "opencode" || input.providerDriver === "opencode2";
   return {
     id: `run-stop:${input.threadId}`,
     variant: unresponsive ? "warning" : "default",
@@ -222,9 +220,7 @@ export function runStopBannerItem(input: {
         ? "The cloud provider has not confirmed the stop yet."
         : input.stop.forceStopSupported
           ? "It may be short on memory. Force stop kills its processes."
-          : isOpenCode
-            ? "The OpenCode server has not confirmed the stop yet."
-            : "The provider has not confirmed the stop yet.",
+          : "The OpenCode server has not confirmed the stop yet.",
     actions:
       unresponsive && input.canForceStop && input.stop.forceStopSupported ? (
         <Button

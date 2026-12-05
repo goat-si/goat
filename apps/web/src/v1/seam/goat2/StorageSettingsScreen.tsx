@@ -7,6 +7,7 @@
 import type { ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useLocale } from "gt-react";
+import { useWebT } from "../../../i18n/index.ts";
 import type { StorageCleanupReport } from "@goat2/contracts-rs";
 import { FoldedSettingsSection } from "../../components/settings/FoldedSettingsSection";
 import { SettingsGroup } from "../../components/settings/SettingsGroup";
@@ -137,6 +138,7 @@ export function StorageSettingsScreen({
   previewPanel,
 }: StorageSettingsScreenProps) {
   const gt = useGT();
+  const t = useWebT();
   const locale = useLocale();
   const setting = useTranslatedSearchableSetting();
   const nowMinute = useNowMinute();
@@ -165,7 +167,7 @@ export function StorageSettingsScreen({
             data-storage-loading=""
             className="px-3 text-sm text-muted-foreground sm:px-4"
           >
-            {gt("Loading storage settings…")}
+            {t("settings.storage.loading")}
           </p>
         </SettingsPageContainer>
       </FallbackToastProviders>
@@ -181,7 +183,7 @@ export function StorageSettingsScreen({
             data-storage-unavailable=""
             className="px-3 text-sm text-muted-foreground sm:px-4"
           >
-            {unavailableReason ?? gt("Storage settings are not available on this host.")}
+            {unavailableReason ?? t("settings.storage.unavailable")}
           </p>
         </SettingsPageContainer>
       </FallbackToastProviders>
@@ -199,7 +201,7 @@ export function StorageSettingsScreen({
     : "";
 
   const deleteNowDescription = !cleanupFeed.ready
-    ? gt("Cleanup runner and history are not available on this host yet.")
+    ? t("settings.storage.cleanupRunnerUnavailable")
     : !hasRules
       ? gt("Turn on a cleanup rule to use this.")
       : report !== null
@@ -246,7 +248,7 @@ export function StorageSettingsScreen({
       description={gt(
         "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the GOAT home folder.",
       )}
-      status={gt("Worktree location is not available on this host yet.")}
+      status={t("settings.storage.worktreeLocationUnavailable")}
       data-worktrees-directory-unavailable=""
     />
   );
@@ -259,7 +261,7 @@ export function StorageSettingsScreen({
           <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
             <SettingsRow
               title={gt("Free space")}
-              description={gt("Disk usage is reported directly on {environment}.", {
+              description={t("settings.storage.diskUsageRemote", {
                 environment: targetLabel,
               })}
               data-disk-usage-remote-only=""
@@ -271,12 +273,12 @@ export function StorageSettingsScreen({
           <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
             <SettingsRow
               title={gt("Free space")}
-              description={gt("Free disk space reporting is not available on this host yet.")}
+              description={t("settings.storage.freeSpaceUnavailable")}
               data-disk-usage-unavailable=""
             />
             <SettingsRow
               title={gt("GOAT folders")}
-              description={gt("Folder usage scanning and item cleanup are not available on this host yet.")}
+              description={t("settings.storage.foldersUnavailable")}
               data-disk-usage-folders-unavailable=""
             />
           </SettingsSection>
@@ -299,7 +301,7 @@ export function StorageSettingsScreen({
             description={gt(
               "Delete saved browser captures after this many days. Older capture links will no longer open.",
             )}
-            status={gt("Browser artifact cleanup is not available on this host yet.")}
+            status={t("settings.storage.artifactsUnavailable")}
             data-artifacts-unavailable=""
           />
           <SettingsRow
@@ -307,7 +309,7 @@ export function StorageSettingsScreen({
             description={gt(
               "Delete inactive rotated log files after this many days. Current logs are kept.",
             )}
-            status={gt("Rotated log cleanup is not available on this host yet.")}
+            status={t("settings.storage.logsUnavailable")}
             data-logs-unavailable=""
           />
         </SettingsSection>
@@ -316,11 +318,8 @@ export function StorageSettingsScreen({
         {isRemoteScope ? (
           <SettingsSection id="storage-cleanup" title={gt("Cleanup")}>
             <SettingsRow
-              title={gt("Manual cleanup")}
-              description={gt(
-                "Cleanup previews and manual deletion run directly on {environment}. Worktree rules above apply automatically on {environment}.",
-                { environment: targetLabel },
-              )}
+              title={t("settings.storage.manualCleanupTitle")}
+              description={t("settings.storage.manualCleanupRemote", { environment: targetLabel })}
               data-cleanup-remote-only=""
             />
           </SettingsSection>
@@ -332,7 +331,7 @@ export function StorageSettingsScreen({
                 {...setting("storage-delete-now")}
                 status={
                   runUnavailable
-                    ? gt("Manual cleanup is not available on this host yet.")
+                    ? t("settings.storage.manualCleanupUnavailable")
                     : undefined
                 }
                 description={
@@ -369,7 +368,7 @@ export function StorageSettingsScreen({
         <SettingsSection id="storage-database" title={gt("Database")}>
           <SettingsRow
             title={gt("Reclaim freed database space")}
-            description={gt("Database storage reporting is not available on this host yet.")}
+            description={t("settings.storage.databaseUnavailable")}
             data-database-storage-unavailable=""
           />
         </SettingsSection>

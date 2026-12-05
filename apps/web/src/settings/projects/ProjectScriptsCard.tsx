@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Project, ProjectScript, ProjectScriptIcon } from "@goat2/contracts-rs";
+import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { confirmDialog } from "@v1/surfaces";
 import {
@@ -65,6 +66,7 @@ export function ProjectScriptsCard({
   readonly busy: boolean;
   readonly onSaveScripts: (scripts: Array<ProjectScript>, errorTitle: string) => Promise<boolean>;
 }) {
+  const webT = useWebT();
   const [editorMode, setEditorMode] = useState<"closed" | "add" | { readonly editId: string }>("closed");
   const [draft, setDraft] = useState<ScriptDraft>(emptyScriptDraft);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -98,19 +100,19 @@ export function ProjectScriptsCard({
     const { nextScripts } = upsertProjectScript(project.scripts, draft, editingId, allScriptIds);
     const saved = await onSaveScripts(
       nextScripts,
-      editingId ? "Failed to update script" : "Failed to add script",
+      editingId ? webT("settings.projects.scripts.updateFailed") : webT("settings.projects.scripts.addFailed"),
     );
     if (saved) closeEditor();
   };
 
   const removeScript = async (script: ProjectScript) => {
     const confirmed = await confirmDialog(
-      `Remove script "${script.name}"?\n\nThis removes the script from "${project.title}".`,
+      webT("settings.projects.scripts.removeConfirm", { name: script.name, project: project.title }),
       { variant: "destructive" },
     );
     if (!confirmed) return;
     const nextScripts = project.scripts.filter((item) => item.id !== script.id);
-    const saved = await onSaveScripts(nextScripts, `Failed to remove script "${script.name}"`);
+    const saved = await onSaveScripts(nextScripts, webT("settings.projects.scripts.removeFailed", { name: script.name }));
     if (saved && editingId === script.id) closeEditor();
   };
 
@@ -127,8 +129,8 @@ export function ProjectScriptsCard({
   return (
     <div data-project-scripts-card="" style={CARD_STYLE}>
       <CardHeader
-        title="Scripts"
-        description="Commands saved on this project for worktree setup, settling, automated checks, and quick runs."
+        title={webT("settings.projects.scripts.title")}
+        description={webT("settings.projects.scripts.description")}
         action={
           editorMode === "closed" ? (
             <button
@@ -137,7 +139,7 @@ export function ProjectScriptsCard({
               onClick={openAdd}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              Add script
+              {webT("settings.projects.scripts.add")}
             </button>
           ) : null
         }
@@ -145,7 +147,7 @@ export function ProjectScriptsCard({
 
       {project.scripts.length === 0 && editorMode === "closed" ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>
-          No project scripts configured yet. Add a setup, check, settle, or dev command.
+          {webT("settings.projects.scripts.empty")}
         </p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -169,23 +171,23 @@ export function ProjectScriptsCard({
                       <div style={text(13, INK, 500)}>{script.name}</div>
                       <code style={{ ...text(12, MUTED), ...MONO_TEXT }}>{script.command}</code>
                       {script.previewUrl && (
-                        <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>Preview: {script.previewUrl}</span>
+                        <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>{webT("settings.projects.scripts.previewLine", { url: script.previewUrl })}</span>
                       )}
                     </div>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                     <button
                       type="button"
-                      aria-label={`Edit script ${script.name}`}
+                      aria-label={webT("settings.projects.scripts.editAria", { name: script.name })}
                       disabled={busy}
                       onClick={() => openEdit(script)}
                       style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
                     >
-                      Edit
+                      {webT("settings.projects.scripts.edit")}
                     </button>
                     <button
                       type="button"
-                      aria-label={`Remove script ${script.name}`}
+                      aria-label={webT("settings.projects.scripts.removeAria", { name: script.name })}
                       disabled={busy}
                       onClick={() => void removeScript(script)}
                       style={{
@@ -195,7 +197,7 @@ export function ProjectScriptsCard({
                         ...disabledStyle(busy),
                       }}
                     >
-                      Remove
+                      {webT("settings.projects.scripts.remove")}
                     </button>
                   </div>
                 </div>
@@ -221,16 +223,16 @@ export function ProjectScriptsCard({
             padding: "12px 14px",
           }}
         >
-          <div style={text(13, INK, 600)}>{editingId ? "Edit script" : "New script"}</div>
+          <div style={text(13, INK, 600)}>{editingId ? webT("settings.projects.scripts.editTitle") : webT("settings.projects.scripts.newTitle")}</div>
 
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             <label style={{ display: "flex", flexDirection: "column", gap: 4, flex: "1 1 200px" }}>
-              <span style={text(12, INK, 500)}>Name</span>
+              <span style={text(12, INK, 500)}>{webT("settings.projects.scripts.nameLabel")}</span>
               <input
-                aria-label="Script name"
+                aria-label={webT("settings.projects.scripts.nameAria")}
                 value={draft.name}
                 disabled={busy}
-                placeholder="Setup worktree"
+                placeholder={webT("settings.projects.scripts.namePlaceholder")}
                 onChange={(e) => {
                   setDraft((prev) => ({ ...prev, name: e.target.value }));
                   setValidationError(null);
@@ -239,9 +241,9 @@ export function ProjectScriptsCard({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 4, width: 150 }}>
-              <span style={text(12, INK, 500)}>Icon</span>
+              <span style={text(12, INK, 500)}>{webT("settings.projects.scripts.iconLabel")}</span>
               <select
-                aria-label="Script icon"
+                aria-label={webT("settings.projects.scripts.iconAria")}
                 value={draft.icon}
                 disabled={busy}
                 onChange={(e) => setDraft((prev) => ({ ...prev, icon: e.target.value as ProjectScriptIcon }))}
@@ -257,9 +259,9 @@ export function ProjectScriptsCard({
           </div>
 
           <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <span style={text(12, INK, 500)}>Command</span>
+            <span style={text(12, INK, 500)}>{webT("settings.projects.scripts.commandLabel")}</span>
             <textarea
-              aria-label="Script command"
+              aria-label={webT("settings.projects.scripts.commandAria")}
               rows={2}
               value={draft.command}
               disabled={busy}
@@ -273,7 +275,7 @@ export function ProjectScriptsCard({
           </label>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span style={text(12, INK, 500)}>Lifecycle triggers</span>
+            <span style={text(12, INK, 500)}>{webT("settings.projects.scripts.triggers")}</span>
 
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: busy ? "default" : "pointer" }}>
               <input
@@ -288,7 +290,7 @@ export function ProjectScriptsCard({
                   }))
                 }
               />
-              <span style={text(12, INK)}>Run on worktree create</span>
+              <span style={text(12, INK)}>{webT("settings.projects.scripts.runOnWorktreeCreate")}</span>
             </label>
 
             {draft.runOnWorktreeCreate && (
@@ -300,11 +302,11 @@ export function ProjectScriptsCard({
                     disabled={busy}
                     onChange={(e) => setDraft((prev) => ({ ...prev, waitForSetup: e.target.checked }))}
                   />
-                  <span style={text(12, MUTED)}>Wait for setup to finish before starting the agent</span>
+                  <span style={text(12, MUTED)}>{webT("settings.projects.scripts.waitForSetup")}</span>
                 </label>
                 {setupOwner && (
                   <span style={text(11, "var(--goat2-status-warn, #C27A0E)")}>
-                    Saving moves worktree setup from &ldquo;{setupOwner.name}&rdquo; to this script.
+                    {webT("settings.projects.scripts.setupOwnerMove", { name: setupOwner.name })}
                   </span>
                 )}
               </div>
@@ -317,11 +319,11 @@ export function ProjectScriptsCard({
                 disabled={busy}
                 onChange={(e) => setDraft((prev) => ({ ...prev, runOnSettle: e.target.checked }))}
               />
-              <span style={text(12, INK)}>Run on settle</span>
+              <span style={text(12, INK)}>{webT("settings.projects.scripts.runOnSettle")}</span>
             </label>
             {settleOwner && (
               <span style={{ ...text(11, "var(--goat2-status-warn, #C27A0E)"), paddingLeft: 22 }}>
-                Saving moves run-on-settle from &ldquo;{settleOwner.name}&rdquo; to this script.
+                {webT("settings.projects.scripts.settleOwnerMove", { name: settleOwner.name })}
               </span>
             )}
 
@@ -332,7 +334,7 @@ export function ProjectScriptsCard({
                 disabled={busy}
                 onChange={(e) => setDraft((prev) => ({ ...prev, stopOnSettle: e.target.checked }))}
               />
-              <span style={text(12, INK)}>Stop on settle</span>
+              <span style={text(12, INK)}>{webT("settings.projects.scripts.stopOnSettle")}</span>
             </label>
 
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: busy ? "default" : "pointer" }}>
@@ -348,7 +350,7 @@ export function ProjectScriptsCard({
                   }))
                 }
               />
-              <span style={text(12, INK)}>Run as check after completed turns</span>
+              <span style={text(12, INK)}>{webT("settings.projects.scripts.runAsCheck")}</span>
             </label>
 
             {draft.runAsCheck && (
@@ -360,11 +362,11 @@ export function ProjectScriptsCard({
                     disabled={busy}
                     onChange={(e) => setDraft((prev) => ({ ...prev, checkInSharedCheckout: e.target.checked }))}
                   />
-                  <span style={text(12, MUTED)}>Also run check in shared checkout (not only worktrees)</span>
+                  <span style={text(12, MUTED)}>{webT("settings.projects.scripts.checkInShared")}</span>
                 </label>
                 {checkOwner && (
                   <span style={text(11, "var(--goat2-status-warn, #C27A0E)")}>
-                    Saving moves the check role from &ldquo;{checkOwner.name}&rdquo; to this script.
+                    {webT("settings.projects.scripts.checkOwnerMove", { name: checkOwner.name })}
                   </span>
                 )}
               </div>
@@ -373,9 +375,9 @@ export function ProjectScriptsCard({
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span style={text(12, INK, 500)}>Preview URL (optional)</span>
+              <span style={text(12, INK, 500)}>{webT("settings.projects.scripts.previewLabel")}</span>
               <input
-                aria-label="Preview URL"
+                aria-label={webT("settings.projects.scripts.previewAria")}
                 value={draft.previewUrl}
                 disabled={busy}
                 placeholder="http://localhost:3000"
@@ -397,7 +399,7 @@ export function ProjectScriptsCard({
                   disabled={busy}
                   onChange={(e) => setDraft((prev) => ({ ...prev, autoOpenPreview: e.target.checked }))}
                 />
-                <span style={text(12, MUTED)}>Auto-open preview when this script starts</span>
+                <span style={text(12, MUTED)}>{webT("settings.projects.scripts.autoOpenPreview")}</span>
               </label>
             )}
           </div>
@@ -415,7 +417,7 @@ export function ProjectScriptsCard({
               onClick={closeEditor}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              Cancel
+              {webT("settings.projects.add.cancel")}
             </button>
             <button
               type="button"
@@ -423,7 +425,7 @@ export function ProjectScriptsCard({
               onClick={() => void saveDraft()}
               style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {editingId ? "Save script" : "Add script"}
+              {editingId ? webT("settings.projects.scripts.save") : webT("settings.projects.scripts.add")}
             </button>
           </div>
         </div>

@@ -1,7 +1,7 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
 import { useState, useSyncExternalStore } from "react";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import {
@@ -146,11 +146,11 @@ export async function fetchSpeechStatus(
     headers,
   });
   if (!response.ok) {
-    throw new Error(`Speech status request failed (${response.status})`);
+    throw new Error(translate("settings.voice.statusRequestFailed", { status: response.status }));
   }
   const json: unknown = await response.json();
   if (!isSpeechStatusPayload(json)) {
-    throw new Error("Invalid speech status payload from host");
+    throw new Error(translate("settings.voice.statusInvalidPayload"));
   }
   return { kind: "ok", status: json };
 }
@@ -226,11 +226,13 @@ export function useSpeechStatus(): SpeechStatusStoreState {
   );
 }
 
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+function formatByteSize(bytes: number, locale: WebLocale): string {
+  const fixed = (value: number, digits: number) =>
+    new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(value);
+  if (bytes < 1024) return `${new Intl.NumberFormat(locale, { useGrouping: false }).format(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${fixed(bytes / 1024, 1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${fixed(bytes / (1024 * 1024), 1)} MB`;
+  return `${fixed(bytes / (1024 * 1024 * 1024), 2)} GB`;
 }
 
 function defaultPushToTalkShortcut(): string {
@@ -328,6 +330,7 @@ function ToggleSwitch({
 
 export function VoiceSettingsMain() {
   const webT = useWebT();
+  const locale = useWebLocale();
   const statusState = useSpeechStatus();
   const [prefs, setPrefs] = useState<VoicePreferences>(() => readVoicePreferences());
 
@@ -508,7 +511,7 @@ export function VoiceSettingsMain() {
                 >
                   <span style={{ ...text(13, INK, 500), ...MONO_TEXT }}>{model.filename}</span>
                   <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>
-                    {formatByteSize(model.sizeBytes)}
+                    {formatByteSize(model.sizeBytes, locale)}
                   </span>
                 </div>
               ))}
