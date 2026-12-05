@@ -370,12 +370,11 @@ impl Bindings {
     }
 }
 
+#[cfg(unix)]
 pub(super) async fn spawn_retry<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    #[cfg(unix)]
     let mut attempts = 0u64;
     loop {
         match spawn() {
-            #[cfg(unix)]
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
                 attempts += 1;
                 tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
@@ -2088,13 +2087,20 @@ impl ScreenChild {
                                                 (None, None)
                                             };
                                             let call_id = ctx.call_id;
-                                            landed.lock().unwrap().insert(call_id);
+                                            // Only a call that can change the app can have landed;
+                                            // a read-only call (e.g. WaitFor) cancelled mid-await
+                                            // must never report possibleCommit.
+                                            if method.is_effecting() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            }
                                             let result = engine.call(ctx, method, args).await;
                                             let effect = match &result {
                                                 Ok(reply) => reply.effect,
                                                 Err(error) => error.effect(),
                                             };
-                                            if !effect.may_have_landed() {
+                                            if effect.may_have_landed() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            } else {
                                                 landed.lock().unwrap().remove(&call_id);
                                             }
                                             match result {
@@ -4923,6 +4929,139 @@ mod site_note_delivery_tests {
         assert_eq!(
             store.read_note("https://github.com").unwrap().unwrap().text,
             "committed before pipe break"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_wait_for_read_never_reports_possible_commit() {
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct BlockingWaitForEngine {
+            started: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl super::super::app_port::AppEngine for BlockingWaitForEngine {
+            async fn readiness(
+                &self,
+                _thread: &goat2_contracts::ThreadId,
+            ) -> super::super::app_port::AppReadiness {
+                super::super::app_port::AppReadiness::Ready
+            }
+
+            async fn call(
+                &self,
+                _ctx: super::super::app_port::AppCallCtx,
+                method: super::super::app_port::AppMethod,
+                _args: Value,
+            ) -> Result<super::super::app_port::AppReply, super::super::app_port::AppError>
+            {
+                assert_eq!(method, super::super::app_port::AppMethod::WaitFor);
+                self.started.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let request = CellRequest {
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+            upload_roots: &[],
+        };
+
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let target_ref = json!({
+            "kind": "app",
+            "environmentId": "thread",
+            "runId": "run",
+            "turnId": "turn",
+            "id": "win:7",
+            "generation": 1,
+        });
+        {
+            let mut table = bindings.lock().unwrap();
+            table.turn = "turn".to_owned();
+            table.refs.insert(
+                "win:7".to_owned(),
+                StoredRef {
+                    minted: target_ref.clone(),
+                    highest_generation: 1,
+                    binding: super::super::app_port::AppBinding {
+                        pid: 42,
+                        window_id: 7,
+                    },
+                },
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("waitfor-cancel-child");
+        let source = dir.path().join("waitfor-cancel-child.src");
+        let call_frame = json!({
+            "t": "call",
+            "runId": "run",
+            "turnId": "turn",
+            "cellId": "cell",
+            "callId": 1,
+            "method": "wait_for",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "timeoutMs": 10000}]
+        });
+        let script = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nprintf '%s\\n' '{}'\nsleep 30\n",
+            serde_json::to_string(&call_frame).unwrap()
+        );
+        std::fs::write(&source, script).unwrap();
+        assert!(
+            std::process::Command::new("cp")
+                .arg(&source)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let engine: Arc<dyn super::super::app_port::AppEngine> = Arc::new(BlockingWaitForEngine {
+            started: started.clone(),
+        });
+        let landed = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+
+        let landed_ref = landed.clone();
+        let started_wait = started.notified();
+        let mut run_fut = Box::pin(child.run_with_engine(
+            request,
+            "thread",
+            Some(engine),
+            None,
+            None,
+            bindings,
+            landed_ref,
+            Default::default(),
+            Default::default(),
+        ));
+        tokio::select! {
+            res = &mut run_fut => panic!("blocking wait_for finished unexpectedly: {res:?}"),
+            _ = started_wait => {}
+        }
+        // Cancel the cell mid-WaitFor read.
+        drop(run_fut);
+
+        assert!(
+            landed.lock().unwrap().is_empty(),
+            "cancelled read-only WaitFor must never be recorded in landed / possibleCommit"
         );
     }
 }
