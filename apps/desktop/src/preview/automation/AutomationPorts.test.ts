@@ -123,6 +123,34 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
 const id = (seq: number) => `${E}.host-1:${seq}`;
 
+test("human takeover is emitted and an idle tab can be claimed again", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach();
+  const ref = (await opening) as AgentTabRef;
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, controller: "human" });
+  await flush();
+  const takeover = events.at(-1);
+  assert.ok(takeover?.kind === "state");
+  assert.equal(takeover.controller, "human");
+  assert.equal((await port.claimTab(id(2), ref)).receipt.kind, "refused");
+  h.set(runtime, { ...current, controller: "none" });
+  await flush();
+  const idle = events.at(-1);
+  assert.ok(idle?.kind === "state");
+  assert.equal(idle.controller, "human");
+  assert.equal((await port.claimTab(id(3), ref)).claimed, true);
+  await flush();
+  const reclaimed = events.at(-1);
+  assert.ok(reclaimed?.kind === "state");
+  assert.equal(reclaimed.controller, "agent");
+});
+
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
