@@ -4001,7 +4001,13 @@ pub(crate) async fn cancel_dispatched(
         other => format!("{other:?}"),
     };
     let svc = &host.inner.remote_dispatch;
-    let client = open_and_handshake_peer_rpc(svc, &d.remote_peer_node_id)
+    let mut client = open_and_handshake_peer_rpc(svc, &d.remote_peer_node_id)
+        .await
+        .map_err(surface_text)?;
+    // Host-origin (the queued cancel of a revoked bot's remote work, its run need not be live):
+    // no bot's write, so no brain fence; a cancel only takes work away.
+    client
+        .stamp(BrainStamp::NotGated)
         .await
         .map_err(surface_text)?;
     let legacy = svc

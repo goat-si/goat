@@ -352,6 +352,8 @@ impl PeerRpcBody {
             | Self::SendThread { .. }
             | Self::StopThread { .. }
             | Self::InterruptThread { .. }
+            // task.cancel of a thread the caller launched on the peer: a write.
+            | Self::CancelThread { .. }
             // A thread.organize on a thread of the peer (settle, pin, snooze, rename...): a write.
             | Self::OrganizeThread { .. }
             | Self::DecisionAnswer { .. }
@@ -884,6 +886,7 @@ mod tests {
                 "status":"completed", "summary":"s", "source":"agent"}),
             json!({"op":"organize_thread", "callerThreadId":"a", "callerRuntimeMode":"auto",
                 "input": {"threadId":"b", "action":"settle", "clientRequestId":"k"}}),
+            json!({"op":"cancel_thread", "callerThreadId":"a", "threadId":"b"}),
         ] {
             assert!(body(write.clone()).is_agent_write(), "{write}");
         }
