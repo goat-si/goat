@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,12 +22,12 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// blocking threads however many requests name it.
 pub const PROBES_PER_FOLDER: usize = 2;
 
-/// At most this many probes run at once on the whole host (all folders), so stuck folders can
-/// never use up tokio's blocking pool.
-pub const PROBES_IN_FLIGHT: usize = 64;
+/// At most this many probes run at once on the whole host (all folders): half of tokio's default
+/// blocking pool, so stuck folders can never use it all up.
+pub const PROBES_IN_FLIGHT: usize = 256;
 
 /// After a probe timed out, the folder answers "not responding" at once for this long (and for as
-/// long as the stuck probe has not returned).
+/// long as a probe of it has been running longer than [PROBE_TIMEOUT]).
 pub const NOT_RESPONDING_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Why a bounded probe gave up.
@@ -49,15 +49,16 @@ pub enum FsGateError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotRespondingFolder {
     pub path: PathBuf,
-    /// When the first probe that is still stuck (or the last one that timed out) started waiting.
+    /// When the oldest probe that is still stuck started (else when the last one timed out).
     pub since: SystemTime,
-    /// Probes that timed out and have not returned yet (each holds one blocking thread).
+    /// Probes running longer than [PROBE_TIMEOUT] (each holds one blocking thread).
     pub stuck_probes: usize,
 }
 
 struct Folder {
     permits: Arc<Semaphore>,
-    stuck: usize,
+    /// Probes of this folder running now, by op id, with when they started.
+    running: HashMap<u64, (Instant, SystemTime)>,
     until: Option<Instant>,
     since: Option<SystemTime>,
 }
@@ -66,38 +67,67 @@ impl Folder {
     fn new() -> Self {
         Self {
             permits: Arc::new(Semaphore::new(PROBES_PER_FOLDER)),
-            stuck: 0,
+            running: HashMap::new(),
             until: None,
             since: None,
         }
     }
 
+    /// Probes running longer than the bound: also the ones whose caller went away before the
+    /// deadline (a cancelled request), so no stuck probe goes unnoticed.
+    fn stuck(&self, now: Instant) -> impl Iterator<Item = &(Instant, SystemTime)> {
+        self.running
+            .values()
+            .filter(move |(started, _)| now.saturating_duration_since(*started) >= PROBE_TIMEOUT)
+    }
+
     fn not_responding(&self, now: Instant) -> bool {
-        self.stuck > 0 || self.until.is_some_and(|until| now < until)
+        self.until.is_some_and(|until| now < until) || self.stuck(now).next().is_some()
     }
 
     fn idle(&self, now: Instant) -> bool {
-        !self.not_responding(now) && self.permits.available_permits() == PROBES_PER_FOLDER
+        self.running.is_empty()
+            && !self.not_responding(now)
+            && self.permits.available_permits() == PROBES_PER_FOLDER
     }
 }
 
 /// One probe's progress; changed only under the gate's lock.
-#[derive(Default)]
 struct Op {
+    id: u64,
     started: AtomicBool,
     finished: AtomicBool,
-    timed_out: AtomicBool,
+}
+
+impl Op {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            started: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+        }
+    }
+}
+
+struct Folders {
+    map: HashMap<PathBuf, Folder>,
+    /// Idle folders are dropped when the map grows past this (then it doubles from what is left).
+    prune_at: usize,
 }
 
 struct Gate {
-    folders: Mutex<HashMap<PathBuf, Folder>>,
+    folders: Mutex<Folders>,
     in_flight: Arc<Semaphore>,
 }
 
 fn gate() -> &'static Gate {
     static GATE: OnceLock<Gate> = OnceLock::new();
     GATE.get_or_init(|| Gate {
-        folders: Mutex::new(HashMap::new()),
+        folders: Mutex::new(Folders {
+            map: HashMap::new(),
+            prune_at: 256,
+        }),
         in_flight: Arc::new(Semaphore::new(PROBES_IN_FLIGHT)),
     })
 }
@@ -107,7 +137,7 @@ fn display(path: &Path) -> String {
 }
 
 impl Gate {
-    fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Folder>> {
+    fn lock(&self) -> MutexGuard<'_, Folders> {
         self.folders.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -115,10 +145,14 @@ impl Gate {
     fn admit(&self, key: &Path) -> Result<Arc<Semaphore>, FsGateError> {
         let now = Instant::now();
         let mut folders = self.lock();
-        if folders.len() > 256 {
-            folders.retain(|_, folder| !folder.idle(now));
+        if folders.map.len() >= folders.prune_at {
+            folders.map.retain(|_, folder| !folder.idle(now));
+            folders.prune_at = (folders.map.len() * 2).max(256);
         }
-        let folder = folders.entry(key.to_path_buf()).or_insert_with(Folder::new);
+        let folder = folders
+            .map
+            .entry(key.to_path_buf())
+            .or_insert_with(Folder::new);
         if folder.not_responding(now) {
             return Err(FsGateError::NotResponding { path: display(key) });
         }
@@ -130,6 +164,7 @@ impl Gate {
         let now = Instant::now();
         if self
             .lock()
+            .map
             .get(key)
             .is_some_and(|folder| folder.not_responding(now))
         {
@@ -139,26 +174,27 @@ impl Gate {
         }
     }
 
-    fn started(&self, op: &Op) {
-        let _folders = self.lock();
+    fn started(&self, key: &Path, op: &Op) {
+        let mut folders = self.lock();
         op.started.store(true, Ordering::SeqCst);
+        folders
+            .map
+            .entry(key.to_path_buf())
+            .or_insert_with(Folder::new)
+            .running
+            .insert(op.id, (Instant::now(), SystemTime::now()));
     }
 
     fn finished(&self, key: &Path, op: &Op) {
         let mut folders = self.lock();
         op.finished.store(true, Ordering::SeqCst);
-        if op.timed_out.load(Ordering::SeqCst)
-            && let Some(folder) = folders.get_mut(key)
-        {
-            folder.stuck = folder.stuck.saturating_sub(1);
-            if folder.stuck == 0 && folder.until.is_none_or(|until| Instant::now() >= until) {
-                folder.since = None;
-            }
+        if let Some(folder) = folders.map.get_mut(key) {
+            folder.running.remove(&op.id);
         }
     }
 
-    /// The deadline passed: a started probe marks the folder not responding. `None` when the
-    /// probe finished in the meantime (its result is ready).
+    /// The deadline passed: a started probe marks the folder not responding for the backoff.
+    /// `None` when the probe finished in the meantime (its result is ready).
     fn timed_out(&self, key: &Path, op: &Op) -> Option<FsGateError> {
         let mut folders = self.lock();
         if op.finished.load(Ordering::SeqCst) {
@@ -167,13 +203,13 @@ impl Gate {
         if !op.started.load(Ordering::SeqCst) {
             return Some(FsGateError::Busy { path: display(key) });
         }
-        op.timed_out.store(true, Ordering::SeqCst);
-        let folder = folders.entry(key.to_path_buf()).or_insert_with(Folder::new);
-        folder.stuck += 1;
+        let folder = folders
+            .map
+            .entry(key.to_path_buf())
+            .or_insert_with(Folder::new);
         folder.until = Some(Instant::now() + NOT_RESPONDING_BACKOFF);
-        folder
-            .since
-            .get_or_insert_with(|| SystemTime::now() - PROBE_TIMEOUT);
+        let started = folder.running.get(&op.id).map(|(_, wall)| *wall);
+        folder.since = started.or(folder.since).or_else(|| Some(SystemTime::now()));
         drop(folders);
         tracing::warn!(
             path = %key.display(),
@@ -219,7 +255,7 @@ where
         Ok(Ok(slot)) => slot,
         _ => return Err(gate.late(&key)),
     };
-    let op = Arc::new(Op::default());
+    let op = Arc::new(Op::new());
     let finish = Finish {
         key: key.clone(),
         op: op.clone(),
@@ -275,7 +311,7 @@ where
     let Some(slot) = acquire(&gate.in_flight) else {
         return Err(gate.late(&key));
     };
-    let op = Arc::new(Op::default());
+    let op = Arc::new(Op::new());
     let finish = Finish {
         key: key.clone(),
         op: op.clone(),
@@ -320,7 +356,7 @@ fn run<T>(
     permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
     f: impl FnOnce() -> T,
 ) -> T {
-    gate().started(&finish.op);
+    gate().started(&finish.key, &finish.op);
     maybe_block(&finish.key);
     let value = f();
     drop(finish);
@@ -333,6 +369,7 @@ pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
     let now = Instant::now();
     gate()
         .lock()
+        .map
         .get(path.as_ref())
         .is_some_and(|folder| folder.not_responding(now))
 }
@@ -342,12 +379,16 @@ pub fn not_responding_folders() -> Vec<NotRespondingFolder> {
     let now = Instant::now();
     let mut out: Vec<NotRespondingFolder> = gate()
         .lock()
+        .map
         .iter()
         .filter(|(_, folder)| folder.not_responding(now))
-        .map(|(path, folder)| NotRespondingFolder {
-            path: path.clone(),
-            since: folder.since.unwrap_or_else(SystemTime::now),
-            stuck_probes: folder.stuck,
+        .map(|(path, folder)| {
+            let oldest = folder.stuck(now).map(|(_, wall)| *wall).min();
+            NotRespondingFolder {
+                path: path.clone(),
+                since: oldest.or(folder.since).unwrap_or_else(SystemTime::now),
+                stuck_probes: folder.stuck(now).count(),
+            }
         })
         .collect();
     out.sort_by_key(|f| f.since);
@@ -634,6 +675,40 @@ mod tests {
         assert!(
             matches!(inside, Err(FsGateError::NotResponding { .. })),
             "{inside:?}"
+        );
+        assert!(again.elapsed() < Duration::from_secs(1));
+        drop(folder);
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// A request cancelled while its probe hangs still leaves the folder marked once the probe
+    /// outlives the bound, so later requests answer at once instead of waiting for a permit.
+    #[test]
+    fn a_cancelled_request_still_marks_its_stuck_folder() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck");
+        std::fs::create_dir_all(&stuck).unwrap();
+        let folder = stick(&stuck);
+        let probe_path = stuck.clone();
+        let task = rt.spawn(async move { probe(&probe_path, is_dir(&probe_path)).await });
+        assert!(folder.wait_entered(1, Duration::from_secs(10)));
+        task.abort();
+        let entered = Instant::now();
+        assert!(!is_not_responding(&stuck), "not marked before the bound");
+        let deadline = entered + PROBE_TIMEOUT + Duration::from_secs(10);
+        while !is_not_responding(&stuck) {
+            assert!(
+                Instant::now() < deadline,
+                "the abandoned stuck probe was never noticed"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let again = Instant::now();
+        let answer = rt.block_on(probe(&stuck, is_dir(&stuck)));
+        assert!(
+            matches!(answer, Err(FsGateError::NotResponding { .. })),
+            "{answer:?}"
         );
         assert!(again.elapsed() < Duration::from_secs(1));
         drop(folder);
