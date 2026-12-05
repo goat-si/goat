@@ -475,21 +475,29 @@ async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
     let dir = tempfile::tempdir().unwrap();
     let spaced = dir.path().join("hop dir with spaces");
     std::fs::create_dir_all(&spaced).unwrap();
-    // Windows OpenSSH may load DLLs from its own folder: copy the folder's files with it.
-    let parent = source.parent().unwrap();
-    let files: Vec<PathBuf> = if cfg!(windows) {
-        std::fs::read_dir(parent)
-            .unwrap()
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file())
-            .collect()
-    } else {
-        vec![source.clone()]
-    };
-    for f in files {
-        std::fs::copy(&f, spaced.join(f.file_name().unwrap())).unwrap();
-    }
     let hop_program = spaced.join(source.file_name().unwrap());
+    // POSIX: a symlink, since macOS kills a copy of /usr/bin/ssh (launch constraints pin platform binaries to their
+    // path). Windows OpenSSH may load DLLs from its own folder: copy the folder's files with it.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&source, &hop_program).unwrap();
+    #[cfg(windows)]
+    for f in std::fs::read_dir(source.parent().unwrap()).unwrap() {
+        let f = f.unwrap().path();
+        if f.is_file() {
+            std::fs::copy(&f, spaced.join(f.file_name().unwrap())).unwrap();
+        }
+    }
+    let runs = std::process::Command::new(&hop_program)
+        .arg("-V")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        runs.status.success(),
+        "the hop program does not run from {}: {:?}",
+        hop_program.display(),
+        runs.status
+    );
 
     struct Hops(PathBuf);
     #[async_trait]
