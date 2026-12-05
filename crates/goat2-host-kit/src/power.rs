@@ -17,10 +17,10 @@ fn interpret(batteries: &[Battery], adapters: &[bool]) -> Option<bool> {
     let charging = batteries.contains(&Battery::Charging);
     let discharging = batteries.contains(&Battery::Discharging);
     let online = adapters.contains(&true);
-    if (charging && discharging)
-        || (online && discharging)
-        || (charging && !adapters.is_empty() && !online)
-    {
+    if discharging && (charging || online) {
+        return None;
+    }
+    if charging && !adapters.is_empty() && !online {
         return None;
     }
     if online || charging {
@@ -69,10 +69,10 @@ mod linux {
         let mut adapters = Vec::new();
         for entry in fs::read_dir(root).ok()? {
             let path = entry.ok()?.path();
-            if let Some(scope) = field(&path, "scope") {
-                if scope != "System" {
-                    continue;
-                }
+            if let Some(scope) = field(&path, "scope")
+                && scope != "System"
+            {
+                continue;
             }
             match field(&path, "type").as_deref() {
                 Some("Battery") => {
