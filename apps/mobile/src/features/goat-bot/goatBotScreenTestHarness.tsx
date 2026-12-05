@@ -305,6 +305,20 @@ const composer = vi.hoisted(() => ({
 }));
 export type LayoutHandler = (event: { nativeEvent: { layout: { height: number } } }) => void;
 const layouts = vi.hoisted(() => new Map<string, LayoutHandler>());
+// A View's touch handlers by testID (the chat feed's tap-to-dismiss), called as React Native would.
+export type TouchHandler = (event: { nativeEvent: { pageX: number; pageY: number } }) => void;
+export interface TouchHandlers {
+  readonly onTouchStart?: TouchHandler;
+  readonly onTouchMove?: TouchHandler;
+  readonly onTouchEnd?: TouchHandler;
+  readonly onTouchCancel?: TouchHandler;
+}
+const touches = vi.hoisted(() => new Map<string, TouchHandlers>());
+// The message box's native editor handle and React Native's Keyboard, as spies.
+const keyboard = vi.hoisted(() => ({
+  dismiss: vi.fn(),
+  editor: { focus: vi.fn(), blur: vi.fn(), setSelection: vi.fn() },
+}));
 const a11y = vi.hoisted(() => ({ announce: vi.fn(), focus: vi.fn() }));
 // The app's state as React Native reports it, and whether the screen has navigation focus; a route
 // test moves them as the system would.
@@ -342,31 +356,41 @@ vi.mock("../../state/preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
 });
-vi.mock("../../native/GoatComposerEditor", () => ({
-  ComposerEditor: (props: ComposerEditorProps) => {
-    picker.paste = props.onPasteImages ?? null;
-    return (
-      <input
-        aria-label={
-          props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
-        }
-        data-style={JSON.stringify(props.textStyle)}
-        value={props.value}
-        readOnly={props.readOnly === true || props.editable === false}
-        onChange={(event) => props.onChangeText(event.currentTarget.value)}
-      />
-    );
-  },
-}));
+vi.mock("../../native/GoatComposerEditor", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    ComposerEditor: (props: ComposerEditorProps) => {
+      picker.paste = props.onPasteImages ?? null;
+      // The editor's handle, so a test sees the chat focus or blur the message box.
+      useImperativeHandle(props.ref, () => keyboard.editor);
+      return (
+        <input
+          aria-label={
+            props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
+          }
+          data-style={JSON.stringify(props.textStyle)}
+          value={props.value}
+          readOnly={props.readOnly === true || props.editable === false}
+          onChange={(event) => props.onChangeText(event.currentTarget.value)}
+        />
+      );
+    },
+  };
+});
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
   I18nManager: { isRTL: false },
+  Keyboard: { dismiss: keyboard.dismiss },
   View: ({
     children,
     style,
     className,
     testID,
     onLayout,
+    onTouchStart,
+    onTouchMove,
+    onTouchEnd,
+    onTouchCancel,
     accessibilityLiveRegion,
     accessibilityLabel,
     ref,
@@ -379,8 +403,10 @@ vi.mock("react-native", () => ({
     accessibilityLiveRegion?: string;
     accessibilityLabel?: string;
     ref?: import("react").Ref<HTMLDivElement>;
-  }) => {
+  } & TouchHandlers) => {
     if (testID && onLayout) layouts.set(testID, onLayout);
+    if (testID && (onTouchStart || onTouchMove || onTouchEnd || onTouchCancel))
+      touches.set(testID, { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel });
     return (
       <div
         ref={ref}
@@ -835,6 +861,7 @@ export {
   chatFiles,
   composer,
   device,
+  keyboard,
   layouts,
   list,
   models,
@@ -843,4 +870,5 @@ export {
   remote,
   screenSession,
   threadReads,
+  touches,
 };

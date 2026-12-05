@@ -32,18 +32,3 @@ export function writeClipboardText(text: string): Promise<void> {
   if (typeof clipboard?.writeText !== "function") return Promise.reject(new Error("Clipboard is not available"));
   return clipboard.writeText(text);
 }
-
-/** True where the clipboard takes HTML (secure origins in Chromium and WebKit). */
-export function canWriteRichClipboard(): boolean {
-  return typeof ClipboardItem !== "undefined" && typeof navigator !== "undefined" && typeof navigator.clipboard?.write === "function";
-}
-
-export function writeClipboardRich(html: string, plain: string): Promise<void> {
-  if (!canWriteRichClipboard()) return Promise.reject(new Error("Clipboard is not available"));
-  return navigator.clipboard.write([
-    new ClipboardItem({
-      "text/html": new Blob([html], { type: "text/html" }),
-      "text/plain": new Blob([plain], { type: "text/plain" }),
-    }),
-  ]);
-}

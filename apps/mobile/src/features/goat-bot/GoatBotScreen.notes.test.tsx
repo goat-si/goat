@@ -164,7 +164,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     accessibilityState,
   }: {
-    ref?: Ref<{ focus: () => void; setSelection: (start: number, end: number) => void }>;
+    ref?: Ref<{ focus: () => void; blur: () => void; setSelection: (start: number, end: number) => void }>;
     value?: string;
     onChangeText?: (text: string) => void;
     accessibilityLabel?: string;
@@ -172,8 +172,8 @@ vi.mock("react-native", () => ({
   }) => {
     useImperativeHandle(ref, () =>
       accessibilityLabel?.startsWith("Message ")
-        ? { focus: box.focus, setSelection: box.setSelection }
-        : { focus: () => {}, setSelection: () => {} },
+        ? { focus: box.focus, blur: () => {}, setSelection: box.setSelection }
+        : { focus: () => {}, blur: () => {}, setSelection: () => {} },
     );
     return (
       <textarea
@@ -185,6 +185,8 @@ vi.mock("react-native", () => ({
     );
   },
   Platform: box.platform,
+  // Opening the home sheet puts the keyboard away first.
+  Keyboard: { dismiss: () => {} },
   useWindowDimensions: () => ({ width: 393, height: 852 }),
 }));
 // The row menu is native; these tests do not open it.

@@ -112,85 +112,6 @@
   position: relative;
 }
 
-/* Document preview card in chat transcript */
-.bot-doc-card {
-  align-items: center;
-  background: var(--goat2-surface, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
-  box-sizing: border-box;
-  display: flex;
-  font-family: "SF Pro", system-ui, sans-serif;
-  gap: 12px;
-  margin: 10px 0 4px;
-  max-width: 480px;
-  padding: 10px 12px;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-.bot-doc-card:hover {
-  border-color: var(--goat2-border-strong, #DADADA);
-}
-.bot-doc-badge {
-  align-items: center;
-  background: transparent;
-  color: var(--goat2-muted, #5D5D5D);
-  display: inline-flex;
-  flex-shrink: 0;
-  justify-content: center;
-}
-.bot-doc-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.bot-doc-title {
-  color: var(--goat2-ink, #0D0D0D);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bot-doc-meta {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  position: relative;
-}
-
-/* Document viewer header */
-.bot-doc-viewer-head {
-  align-items: center;
-  box-sizing: border-box;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 auto;
-  max-width: 748px;
-  padding: 10px 24px;
-}
-.bot-doc-viewer-title-wrap {
-  align-items: center;
-  display: flex;
-  flex: 1;
-  gap: 8px;
-  min-width: 180px;
-}
-.bot-doc-viewer-meta {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0 auto;
-  max-width: 748px;
-  padding: 0 24px 10px;
-  position: relative;
-}
-
 /* Calm empty state (Dot + Grok Bot caliber): safe vertical centering prevents top clipping on short viewports */
 .bot-empty-state {
   align-items: center;
@@ -521,7 +442,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bot-polish-button,
-  .bot-doc-card,
   .bot-starter-chip,
   .bot-live-status-button,
   [data-bot-polish] [data-bot-slot="actions"] {

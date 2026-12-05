@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// W3-Chat S2g (Grok Bot hands-on RM-02/05/08/11): the bot chat's table copy, message Reply/Copy with a quote chip, the
-// unread jump pill with its divider, and the in-place document viewer, driven through the real BotChat and v1 timeline.
+// W3-Chat S2g (Grok Bot hands-on RM-02/05/11): the bot chat's table copy, message Reply/Copy with a quote chip, and the
+// unread jump pill with its divider, driven through the real BotChat and v1 timeline.
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -306,73 +306,5 @@ describe("BotChat unread jump pill (RM-11)", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-bot-unread-pill] button[data-bot-unread-jump]")?.click());
     expect(scrollIntoView.mock.contexts[0]).toBe(row(host, "notify:3"));
     expect(host.querySelector("[data-bot-unread-pill]")).toBeNull();
-  });
-});
-
-describe("BotChat document preview and in-place viewer (RM-08)", () => {
-  const section = (title: string) => "## " + title + "\n\n" + "This section explains the finding in detail. ".repeat(6) + "\n\n";
-  const DOC = "# Quarterly report\n\n" + section("Summary") + TABLE + "\n\n" + section("Next steps");
-
-  it("opens a long structured answer in the chat column, keeps the composer, copies it, and closes back to the card", async () => {
-    const { transport, host, answer } = await openBotChat();
-    await answer(1, "msg-doc", DOC);
-    const card = row(host, "msg-doc").querySelector<HTMLElement>("[data-bot-doc-card]");
-    expect(card?.textContent).toContain("Quarterly report");
-    expect(card?.textContent).toContain("2 sections · 1 table");
-    const open = card?.querySelector<HTMLButtonElement>("button[data-bot-doc-open]");
-    expect(open?.getAttribute("aria-label")).toBe("Open Quarterly report");
-    act(() => open?.click());
-    await flush();
-
-    const viewer = host.querySelector<HTMLElement>("[data-bot-document-viewer]");
-    expect(viewer?.getAttribute("role")).toBe("region");
-    expect(viewer?.getAttribute("aria-label")).toBe("Quarterly report");
-    expect(viewer?.querySelector("[data-bot-document-body] table")).not.toBeNull();
-    expect(document.activeElement?.closest("[data-bot-document-viewer]")).toBe(viewer);
-    // The covered timeline leaves the tab order while the document is open; the composer stays reachable.
-    expect(host.querySelector("[data-bot-timeline]")?.closest("[inert]")).not.toBeNull();
-    expect(host.querySelector('[data-goat2-composer] [role="textbox"]')?.closest("[inert]")).toBeNull();
-    // The composer stays under the document so the person can keep asking about it.
-    expect(host.querySelector('[data-goat2-composer] [role="textbox"]')).not.toBeNull();
-
-    await act(async () => {
-      viewer?.querySelector<HTMLButtonElement>("button[data-bot-document-copy]")?.click();
-      await Promise.resolve();
-    });
-    expect(writeText).toHaveBeenCalledWith(DOC);
-
-    act(() => viewer?.querySelector<HTMLButtonElement>("button[data-bot-document-ask]")?.click());
-    expect(host.querySelector("[data-bot-reply-chip]")?.textContent).toContain("Quarterly report");
-    expect(host.querySelector("[data-bot-document-viewer]")).not.toBeNull();
-    await typeAndSend(host, "What changed?");
-    expect(sentTexts(transport).at(-1)?.startsWith("> # Quarterly report\n>\n> ## Summary")).toBe(true);
-    expect(sentTexts(transport).at(-1)?.endsWith("\n\nWhat changed?")).toBe(true);
-
-    // Focus returns only after the timeline is no longer inert (browsers refuse focus inside inert content).
-    const focusInert: boolean[] = [];
-    const origFocus = HTMLElement.prototype.focus;
-    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
-      if (this.hasAttribute("data-bot-doc-open")) focusInert.push(this.closest("[inert]") !== null);
-      origFocus.call(this, options);
-    };
-    teardown.push(() => { HTMLElement.prototype.focus = origFocus; });
-    act(() => {
-      host.querySelector("[data-bot-document-viewer]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
-    expect(host.querySelector("[data-bot-document-viewer]")).toBeNull();
-    expect(focusInert).toEqual([false]);
-    expect(document.activeElement?.hasAttribute("data-bot-doc-open")).toBe(true);
-    expect(host.querySelector("[data-bot-timeline]")?.closest("[inert]")).toBeNull();
-  });
-
-  it("shows no document card on a short answer and the close button closes the viewer", async () => {
-    const { host, answer } = await openBotChat();
-    await answer(1, "msg-1", "# Hi\n\nShort.");
-    expect(host.querySelector("[data-bot-doc-card]")).toBeNull();
-    await answer(2, "msg-doc", DOC);
-    act(() => host.querySelector<HTMLButtonElement>("button[data-bot-doc-open]")?.click());
-    expect(host.querySelector("[data-bot-document-viewer]")).not.toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>('[data-bot-document-viewer] button[aria-label="Close document"]')?.click());
-    expect(host.querySelector("[data-bot-document-viewer]")).toBeNull();
   });
 });

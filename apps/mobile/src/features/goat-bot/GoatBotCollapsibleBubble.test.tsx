@@ -81,7 +81,10 @@ it("folds long non-streaming replies with Show more and expands in-place to Show
   expect(shouldCollapseGoatBotBubble({ text: LONG_TEXT })).toBe(true);
   expect(shouldCollapseGoatBotBubble({ text: THIRTEEN_LINES })).toBe(true);
   expect(shouldCollapseGoatBotBubble({ text: LONG_TEXT, streaming: true })).toBe(false);
-  expect(shouldCollapseGoatBotBubble({ text: LONG_TEXT, hasDocumentCard: true })).toBe(false);
+  // A long reply with headings folds like any other: no document card stands in for it.
+  expect(
+    shouldCollapseGoatBotBubble({ text: "## Done\n\n" + LONG_TEXT + "\n\n## Next\n\n" + LONG_TEXT }),
+  ).toBe(true);
 
   const view = await draw(
     <GoatBotCollapsibleBubble text={LONG_TEXT}>
@@ -113,7 +116,7 @@ it("folds long non-streaming replies with Show more and expands in-place to Show
   expect(toggle()?.textContent).toBe("Show more");
 });
 
-it("leaves streaming or document-card bubbles unfolded", async () => {
+it("leaves streaming bubbles unfolded", async () => {
   const streamingView = await draw(
     <GoatBotCollapsibleBubble text={LONG_TEXT} streaming>
       <span>{LONG_TEXT}</span>
@@ -121,13 +124,6 @@ it("leaves streaming or document-card bubbles unfolded", async () => {
   );
   expect(streamingView.container.querySelector("button")).toBeNull();
   expect(streamingView.container.querySelector('[data-testid="goat-bot-collapsible-fade"]')).toBeNull();
-
-  await streamingView.rerender(
-    <GoatBotCollapsibleBubble text={LONG_TEXT} hasDocumentCard>
-      <span>{LONG_TEXT}</span>
-    </GoatBotCollapsibleBubble>,
-  );
-  expect(streamingView.container.querySelector("button")).toBeNull();
 });
 
 it("tightens grouped bot row gap to 4px and softens touching inner-left corners to 6px", () => {

@@ -813,60 +813,18 @@ describe("a long structured answer", () => {
     "",
     ...section("Next steps"),
   ].join("\n");
-  const render = async (row: GoatBotRow, streaming?: boolean) => {
+
+  it("shows the answer once in the chat, folded with Show more, with no document card repeating it", async () => {
     h = createNativeMemoryHarness();
-    view = renderNative(h, <GoatBotTimelineRow {...props} row={row} streaming={streaming} />);
+    view = renderNative(h, <GoatBotTimelineRow {...props} row={bot({ text: report })} />);
     await view.render();
-  };
-  const dialog = () => view.container.querySelector('[role="dialog"]');
-
-  it("offers a document card that opens the whole answer to read, copy and close", async () => {
-    clipboard.copy.mockClear();
-    await render(bot({ text: report }));
-    const card = view.container.querySelector('[aria-label="Open Quarterly report"]');
-    expect(card?.textContent).toContain("Quarterly report");
-    expect(card?.textContent).toContain("2 sections · 1 table");
-    expect(dialog()).toBeNull();
-
-    await view.click("Open Quarterly report");
-    expect(dialog()?.textContent).toContain("Quarterly report");
-    // The document keeps its table in a card of its own, with its own Copy table.
-    expect(dialog()?.textContent).toContain("md[| Step | Result |");
-    expect(dialog()?.textContent).toContain("This section explains the finding");
-    expect(dialog()?.querySelectorAll('[aria-label="Copy table"]')).toHaveLength(1);
-
-    await view.click("Copy document");
-    expect(clipboard.copy).toHaveBeenCalledWith(report, { target: "document" });
-    expect(dialog()?.querySelector('[aria-label="Copied"]')).not.toBeNull();
-    expect(h.announcements).toEqual(["Document copied"]);
-
-    await view.click("Close document");
-    expect(dialog()).toBeNull();
-    // Back in the conversation, the card is where it was.
-    expect(view.container.querySelector('[aria-label="Open Quarterly report"]')).not.toBeNull();
-  });
-
-  it("says when the document could not be copied", async () => {
-    clipboard.copy.mockImplementationOnce(async () => false);
-    await render(bot({ text: report }));
-    await view.click("Open Quarterly report");
-    await view.click("Copy document");
-    expect(dialog()?.querySelector('[aria-label="Copy document"]')).not.toBeNull();
-    expect(h.announcements).toEqual(["Couldn't copy the document"]);
-  });
-
-  it("offers no card for a short answer, a question, or an answer still arriving", async () => {
-    await render(bot({ text: ["# Note", "", "## A", "", "Short."].join("\n") }));
     expect(view.container.querySelector('[aria-label^="Open "]')).toBeNull();
-    await view.rerender(
-      <GoatBotTimelineRow {...props} row={bot({ tone: "question", text: report, options: ["Yes"] })} />,
-    );
-    expect(view.container.querySelector('[aria-label^="Open "]')).toBeNull();
-    await view.rerender(<GoatBotTimelineRow {...props} row={bot({ text: report })} streaming />);
-    expect(view.container.querySelector('[aria-label^="Open "]')).toBeNull();
-    // Finished, the same answer gets its card.
-    await view.rerender(<GoatBotTimelineRow {...props} row={bot({ text: report })} />);
-    expect(view.container.querySelector('[aria-label="Open Quarterly report"]')).not.toBeNull();
+    expect(view.container.textContent).not.toContain("2 sections");
+    // The table keeps its card and Copy table in the chat.
+    expect(view.container.querySelectorAll('[aria-label="Copy table"]')).toHaveLength(1);
+    expect(view.container.textContent).toContain("This section explains the finding");
+    await view.click("Show more");
+    expect(view.container.querySelector('[aria-label="Show less"]')).not.toBeNull();
   });
 });
 

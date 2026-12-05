@@ -1,0 +1,162 @@
+import "./goatBotScreenTestHarness";
+import { act } from "react";
+import { Platform } from "react-native";
+import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+import {
+  bot,
+  keyboard,
+  list,
+  render,
+  screenSession,
+  setupComposer,
+  touches,
+} from "./goatBotScreenTestHarness";
+import { GoatBotScreen } from "./GoatBotScreen";
+
+vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+
+// The message box is a native editor, which LegendList's keyboardShouldPersistTaps never blurs:
+// the chat puts the keyboard away itself on a tap, and the list on a downward drag.
+const asked: GoatBotRow = {
+  ...bot,
+  id: "ask",
+  text: "Which cache should the build use?",
+  tone: "question",
+  options: ["Keep", "Clear"],
+  choices: ["Keep", "Clear"],
+  answerTaskId: "task-ask",
+  answerQuestionId: "q-ask",
+};
+
+function feed() {
+  const handlers = touches.get("goat-bot-feed");
+  if (!handlers) throw new Error("expected touch handlers on the chat feed");
+  return handlers;
+}
+const at = (pageX: number, pageY: number) => ({ nativeEvent: { pageX, pageY } });
+
+beforeEach(() => {
+  setupComposer();
+  screenSession.rows = [bot];
+  screenSession.taskChips = new Map();
+  touches.clear();
+  keyboard.dismiss.mockClear();
+  keyboard.editor.blur.mockClear();
+  keyboard.editor.focus.mockClear();
+});
+afterEach(() => {
+  Platform.OS = "ios";
+});
+
+it("puts the keyboard away on a tap on the chat", async () => {
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    await act(async () => {
+      feed().onTouchStart?.(at(100, 300));
+      feed().onTouchMove?.(at(104, 305));
+      feed().onTouchEnd?.(at(104, 305));
+    });
+    expect(keyboard.editor.blur).toHaveBeenCalledTimes(1);
+    expect(keyboard.dismiss).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("puts the keyboard away on a tap on the empty chat too", async () => {
+  screenSession.rows = [];
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    await act(async () => {
+      feed().onTouchStart?.(at(100, 300));
+      feed().onTouchEnd?.(at(100, 300));
+    });
+    expect(keyboard.editor.blur).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("leaves the keyboard alone on a scroll and on a cancelled touch", async () => {
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    await act(async () => {
+      feed().onTouchStart?.(at(100, 300));
+      feed().onTouchMove?.(at(100, 309));
+      feed().onTouchEnd?.(at(100, 309));
+      feed().onTouchStart?.(at(100, 300));
+      feed().onTouchCancel?.(at(100, 300));
+      feed().onTouchEnd?.(at(100, 300));
+    });
+    expect(keyboard.editor.blur).not.toHaveBeenCalled();
+    expect(keyboard.dismiss).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("keeps the keyboard a row in the chat asked for, whichever handler runs first", async () => {
+  screenSession.rows = [asked];
+  const view = await render(<GoatBotScreen visible />);
+  const somethingElse = () =>
+    view.container.querySelector<HTMLButtonElement>('button[aria-label="Something else"]');
+  try {
+    expect(somethingElse()).not.toBeNull();
+    await act(async () => {
+      feed().onTouchStart?.(at(100, 300));
+      somethingElse()?.click();
+      feed().onTouchEnd?.(at(100, 300));
+    });
+    expect(keyboard.editor.focus).toHaveBeenCalledTimes(1);
+    expect(keyboard.editor.blur).not.toHaveBeenCalled();
+    // Touch end first: the keyboard goes, then the press puts the caret back and the keyboard returns.
+    await act(async () => {
+      feed().onTouchStart?.(at(100, 300));
+      feed().onTouchEnd?.(at(100, 300));
+      somethingElse()?.click();
+    });
+    expect(keyboard.editor.blur).toHaveBeenCalledTimes(1);
+    expect(keyboard.editor.focus).toHaveBeenCalledTimes(2);
+    expect(keyboard.editor.focus.mock.invocationCallOrder[1]).toBeGreaterThan(
+      keyboard.editor.blur.mock.invocationCallOrder[0] ?? Infinity,
+    );
+    keyboard.editor.blur.mockClear();
+    // The next plain tap on the chat puts it away again.
+    await act(async () => {
+      feed().onTouchStart?.(at(100, 300));
+      feed().onTouchEnd?.(at(100, 300));
+    });
+    expect(keyboard.editor.blur).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("puts the keyboard away when the header opens the bot's home", async () => {
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    await act(async () =>
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Chip GOAT Bot"]')?.click(),
+    );
+    expect(screenSession.homeOpen).toBe(true);
+    expect(keyboard.editor.blur).toHaveBeenCalledTimes(1);
+    expect(keyboard.dismiss).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("lets the list put the keyboard away on a drag: interactively on iOS, on drag on Android", async () => {
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(list.props?.keyboardDismissMode).toBe("interactive");
+    expect(list.props?.keyboardShouldPersistTaps).toBe("handled");
+    Platform.OS = "android";
+    await view.rerender(<GoatBotScreen visible />);
+    expect(list.props?.keyboardDismissMode).toBe("on-drag");
+  } finally {
+    await view.unmount();
+  }
+});

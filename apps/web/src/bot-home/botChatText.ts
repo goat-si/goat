@@ -86,59 +86,13 @@ export function withReplyQuote(answerText: string, message: string): string {
   return `${quoted}\n\n${message}`;
 }
 
-export interface DocumentOutline {
-  readonly title: string;
-  readonly sections: number;
-  readonly tables: number;
-}
-
-const DOCUMENT_MIN_CHARS = 600;
-const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
-const TABLE_DELIMITER = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
-
-/**
- * A long answer with a title and sections (or a section and a table) reads as a document: the chat offers it in the
- * document viewer. The title is a single top heading that opens the answer; otherwise the first heading names it.
- */
-export function documentOutline(text: string): DocumentOutline | null {
-  if (text.trim().length < DOCUMENT_MIN_CHARS) return null;
-  const headings: Array<{ level: number; text: string }> = [];
-  let tables = 0;
-  let fenced = false;
-  for (const line of text.split("\n")) {
-    if (/^\s{0,3}(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
-    const heading = HEADING.exec(line);
-    if (heading?.[1] && heading[2]) headings.push({ level: heading[1].length, text: plainLine(heading[2]) });
-    else if (line.includes("|") && TABLE_DELIMITER.test(line)) tables++;
-  }
-  const first = headings[0];
-  if (!first) return null;
-  const titled = headings.filter((h) => h.level <= first.level).length === 1 && text.trimStart().startsWith("#");
-  const sections = titled ? headings.length - 1 : headings.length;
-  if (sections < 1 || (sections < 2 && tables < 1)) return null;
-  return { title: first.text || "Document", sections, tables };
-}
-
-/** Word count of prose in a Markdown answer (fenced code blocks and formatting punctuation omitted). */
-export function documentWordCount(text: string): number {
-  const withoutFences = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, " ");
-  const plain = plainLine(withoutFences);
-  if (!plain) return 0;
-  return plain.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
-}
-
-/** Long plain/list/code bubbles fold in-place with "Show more" unless already presented as a structured DocumentCard. */
+/** Long bubbles (plain, lists, code or headings) fold in-place with "Show more". */
 const LONG_BUBBLE_MIN_CHARS = 500;
 const LONG_BUBBLE_MIN_LINES = 12;
 
 export function isLongBotBubble(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (documentOutline(trimmed) !== null) return false;
   return trimmed.length > LONG_BUBBLE_MIN_CHARS || trimmed.split(/\r?\n/).length > LONG_BUBBLE_MIN_LINES;
 }
 
@@ -286,19 +240,4 @@ export function tableToTsv(table: HTMLTableElement): string {
     lines.push(cells.join("\t"));
   }
   return lines.join("\n");
-}
-
-const NOT_CONTENT = "button, svg, [data-bot-slot], [aria-hidden='true'], [hidden], script, style";
-
-/** Rendered Markdown as plain HTML for rich paste (mail, docs, wikis): controls and app styling left out. */
-export function shareableHtml(rendered: Element): string {
-  const clone = rendered.cloneNode(true) as Element;
-  for (const node of clone.querySelectorAll(NOT_CONTENT)) node.remove();
-  for (const node of [clone, ...clone.querySelectorAll("*")]) {
-    for (const attr of [...node.attributes]) {
-      if (attr.name === "href" || attr.name === "src" || attr.name === "alt" || attr.name === "colspan" || attr.name === "rowspan") continue;
-      node.removeAttribute(attr.name);
-    }
-  }
-  return `<meta charset="utf-8">${clone.innerHTML}`;
 }
