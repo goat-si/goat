@@ -393,7 +393,7 @@ pub async fn quarantine_checked(
     input: &RemovalInput,
     quarantine_root: &Path,
     handles: Option<&OpenHandles>,
-    final_check: impl AsyncFnOnce() -> Option<String>,
+    final_check: impl AsyncFnOnce(&super::lease::WorkspaceLease) -> Option<String>,
 ) -> Result<(Prepared, PathBuf), RemovalOutcome> {
     let fail = |reason: &str| RemovalOutcome::Kept {
         reason: reason.into(),
@@ -416,10 +416,10 @@ pub async fn quarantine_checked(
     {
         return Err(fail("invalid quarantine root"));
     }
-    let Some(_lease) = super::lease::try_lease(&input.worktree_path) else {
+    let Some(lease) = super::lease::try_lease(&input.worktree_path) else {
         return Err(fail("worktree is in use"));
     };
-    let mut prepared = prepare(git, store, input, handles).await?;
+    let prepared = prepare(git, store, input, handles).await?;
     if std::fs::create_dir_all(quarantine_root).is_err() {
         return Err(fail("could not create quarantine"));
     }
@@ -459,54 +459,14 @@ pub async fn quarantine_checked(
         Some(true) => return Err(fail("worktree has ignored files")),
         None => return Err(fail("could not check ignored files")),
     }
-    // The ordinary snapshot ledger expires. Keep a separate ref for this non-expiring
-    // quarantine.
-    let Some(snapshot_sha) = read(
-        git,
-        &input.worktree_path,
-        &["rev-parse", "--verify", &prepared.snapshot_ref],
-    )
-    .await
-    else {
-        return Err(fail("snapshot could not be pinned"));
-    };
-    let pinned_ref = format!(
-        "refs/goat2/storage-cleanup-retained/{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    if read(
-        git,
-        &input.worktree_path,
-        &["update-ref", &pinned_ref, &snapshot_sha, ""],
-    )
-    .await
-    .is_none()
-    {
-        return Err(fail("snapshot could not be pinned"));
-    }
-    prepared.snapshot_ref = pinned_ref;
-    if let Some(reason) = final_check().await {
-        let _ = read(
-            git,
-            &input.worktree_path,
-            &["update-ref", "-d", &prepared.snapshot_ref, &snapshot_sha],
-        )
-        .await;
+    if let Some(reason) = final_check(&lease).await {
         return Err(RemovalOutcome::Kept { reason });
     }
     let mut quarantined_input = input.clone();
     quarantined_input.trash_root = quarantine_real;
     let moved = match move_aside(&quarantined_input) {
         Ok(moved) => moved,
-        Err(reason) => {
-            let _ = read(
-                git,
-                &input.worktree_path,
-                &["update-ref", "-d", &prepared.snapshot_ref, &snapshot_sha],
-            )
-            .await;
-            return Err(RemovalOutcome::Kept { reason });
-        }
+        Err(reason) => return Err(RemovalOutcome::Kept { reason }),
     };
     let retained = |why, reason: &str| RemovalOutcome::Retained {
         snapshot_ref: prepared.snapshot_ref.clone(),
@@ -538,7 +498,19 @@ pub async fn quarantine_checked(
     )
     .await
     {
-        Some(tree) if tree == prepared.snapshot_tree => Ok((prepared, moved)),
+        Some(tree) if tree == prepared.snapshot_tree => {
+            match ignored(git, &moved, &prepared.admin_dir).await {
+                Some(false) => Ok((prepared, moved)),
+                Some(true) => Err(retained(
+                    RetainedWhy::Changed,
+                    "ignored files appeared; quarantine retained",
+                )),
+                None => Err(retained(
+                    RetainedWhy::Unverifiable,
+                    "ignored files could not be checked; quarantine retained",
+                )),
+            }
+        }
         Some(_) => Err(retained(
             RetainedWhy::Changed,
             "worktree changed; quarantine retained",
@@ -548,6 +520,25 @@ pub async fn quarantine_checked(
             "worktree could not be checked; quarantine retained",
         )),
     }
+}
+
+/// Remove a caller-authorized worktree after the consent check and Part 5 snapshot gate.
+/// Mismatches remain in the non-expiring quarantine. Only `Removed` reports deletion;
+/// callers must account retained and unknown outcomes as zero reclaimed bytes.
+pub async fn remove_checked(
+    git: &Git,
+    store: &SnapshotStore,
+    input: &RemovalInput,
+    quarantine_root: &Path,
+    handles: Option<&OpenHandles>,
+    final_check: impl AsyncFnOnce(&super::lease::WorkspaceLease) -> Option<String>,
+) -> RemovalOutcome {
+    let (prepared, moved) =
+        match quarantine_checked(git, store, input, quarantine_root, handles, final_check).await {
+            Ok(value) => value,
+            Err(outcome) => return outcome,
+        };
+    finish(git, &prepared, &moved, &removal_scratch(&input.trash_root)).await
 }
 
 /// Steps 2-3 after `move_aside`: prune the admin entry, re-hash, delete or keep.

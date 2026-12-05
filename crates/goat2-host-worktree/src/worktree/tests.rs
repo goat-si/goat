@@ -4805,7 +4805,7 @@ mod removal_tests {
             &input,
             &input.trash_root,
             Some(&complete()),
-            async || None,
+            async |_| None,
         )
         .await;
         assert!(matches!(invalid, Err(RemovalOutcome::Kept { .. })));
@@ -4818,7 +4818,7 @@ mod removal_tests {
             &input,
             &quarantine,
             Some(&complete()),
-            async || None,
+            async |_| None,
         )
         .await;
         assert!(matches!(result, Err(RemovalOutcome::Kept { .. })));
@@ -4830,7 +4830,10 @@ mod removal_tests {
             &input,
             &quarantine,
             Some(&complete()),
-            async || Some("stale stamp".into()),
+            async |_| {
+                assert!(crate::worktree::lease::try_lease(&wt).is_none());
+                Some("stale stamp".into())
+            },
         )
         .await;
         assert!(matches!(result, Err(RemovalOutcome::Kept { reason }) if reason == "stale stamp"));
@@ -4852,7 +4855,7 @@ mod removal_tests {
             &input,
             &quarantine,
             Some(&complete()),
-            async || {
+            async |_| {
                 std::fs::write(&late, "keep late").unwrap();
                 None
             },
@@ -4874,9 +4877,10 @@ mod removal_tests {
             sh(&f.root, &["show", &format!("{snapshot_ref}:new.txt")]),
             "saved"
         );
+        assert!(snapshot_ref.starts_with("refs/goat/snapshots/"));
         assert!(f.store.expire(&f.git, i64::MAX, 0).await > 0);
         assert_eq!(
-            sh(&f.root, &["show", &format!("{snapshot_ref}:new.txt")]),
+            std::fs::read_to_string(recoverable_path.join("new.txt")).unwrap(),
             "saved"
         );
         assert!(recoverable_path.starts_with(&quarantine));
@@ -4888,12 +4892,87 @@ mod removal_tests {
             &removal(&f, &clean),
             &quarantine,
             Some(&complete()),
-            async || None,
+            async |_| None,
         )
         .await;
         let (prepared, moved) = result.unwrap();
         assert!(moved.exists() && !clean.exists());
         assert!(!prepared.snapshot_ref.is_empty());
+    }
+
+    #[tokio::test]
+    async fn checked_remove_deletes_verified_worktree_and_snapshot_restores_changes() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/checked-remove").await;
+        std::fs::write(wt.join("README.md"), "changed\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "saved\n").unwrap();
+        let out = remove_checked(
+            &f.git,
+            &f.store,
+            &removal(&f, &wt),
+            &f.data.join("storage-cleanup-retained"),
+            Some(&complete()),
+            async |_| None,
+        )
+        .await;
+        let RemovalOutcome::Removed {
+            snapshot_ref,
+            has_changes,
+        } = out
+        else {
+            panic!("{out:?}")
+        };
+        assert!(has_changes);
+        assert!(!wt.exists());
+        assert!(!listed(&f, &wt));
+        let restored = f.data.join("restored");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                &restored.to_string_lossy(),
+                &snapshot_ref,
+            ],
+        );
+        assert_eq!(
+            std::fs::read_to_string(restored.join("README.md")).unwrap(),
+            "changed\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(restored.join("new.txt")).unwrap(),
+            "saved\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn checked_remove_retains_a_late_edit() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/checked-change").await;
+        let late = wt.join("README.md");
+        let out = remove_checked(
+            &f.git,
+            &f.store,
+            &removal(&f, &wt),
+            &f.data.join("storage-cleanup-retained"),
+            Some(&complete()),
+            async |_| {
+                std::fs::write(&late, "late\n").unwrap();
+                None
+            },
+        )
+        .await;
+        let RemovalOutcome::Retained {
+            recoverable_path, ..
+        } = out
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            std::fs::read_to_string(recoverable_path.join("README.md")).unwrap(),
+            "late\n"
+        );
     }
 
     // Owner decision (2026-12-01): snapshot, atomic rename to trash, prune, re-hash, delete.
