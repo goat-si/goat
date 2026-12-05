@@ -24,8 +24,54 @@ use crate::ws::peer::{
 /// Maximum concurrent Pen 2 peer RPCs during a `host.status` fan-out.
 const MAX_FANOUT_CONCURRENCY: usize = 8;
 
-/// Maximum remote peers included in a single fan-out response to keep context compact.
+/// Maximum remote peers queried live in one fan-out (the rest are listed from their last known status).
 const MAX_FANOUT_REMOTES: usize = 32;
+
+/// A bound mesh member: (Pen node id, device id, name).
+type Member = (String, String, String);
+
+/// Threads running plus waiting on a member's last known status; None when it was never seen.
+fn member_load(cached: Option<&PeerHostStatus>) -> Option<u32> {
+    cached.map(|status| {
+        let (running, waiting) = status
+            .admission
+            .as_ref()
+            .map(|a| (a.running, a.waiting))
+            .unwrap_or((status.threads.running, status.threads.waiting));
+        running.saturating_add(waiting)
+    })
+}
+
+/// Which members a fan-out queries live (at most cap) and which it lists from their last known status. Without
+/// placement the busiest machines come first (threads running or waiting, most first), so the machines doing work are
+/// the ones queried; with placement the known idle machines come first (least loaded first), then never-seen ones,
+/// since those are where new work goes. Ties keep node-id order.
+fn fanout_plan(
+    members: Vec<Member>,
+    load: impl Fn(&str) -> Option<u32>,
+    placement: bool,
+    cap: usize,
+) -> (Vec<Member>, Vec<Member>) {
+    let mut ranked: Vec<(Option<u32>, Member)> =
+        members.into_iter().map(|m| (load(&m.1), m)).collect();
+    ranked.sort_by(|(a, am), (b, bm)| {
+        let order = if placement {
+            // Known first, least loaded first.
+            a.is_none().cmp(&b.is_none()).then(a.cmp(b))
+        } else {
+            // Busiest first; idle and never-seen after.
+            b.unwrap_or(0).cmp(&a.unwrap_or(0))
+        };
+        order.then_with(|| am.1.cmp(&bm.1))
+    });
+    let mut queried: Vec<Member> = ranked.into_iter().map(|(_, m)| m).collect();
+    let listed = if queried.len() > cap {
+        queried.split_off(cap)
+    } else {
+        Vec::new()
+    };
+    (queried, listed)
+}
 
 /// Overall fan-out wall-clock budget so dead/slow peers never stall callers.
 const FANOUT_TOTAL_BUDGET: Duration = Duration::from_secs(5);
@@ -194,15 +240,18 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     };
     let mut omitted_hosts: usize = 0;
     if let Some(links) = pen_links {
-        let mut members: Vec<(String, String, String)> = links
+        let members: Vec<Member> = links
             .bound_members()
             .into_iter()
             .filter(|(_, device_id, _)| local_status.machine.node_id != *device_id)
             .collect();
-        if members.len() > MAX_FANOUT_REMOTES {
-            omitted_hosts = members.len() - MAX_FANOUT_REMOTES;
-            members.truncate(MAX_FANOUT_REMOTES);
-        }
+        let (members, listed) = fanout_plan(
+            members,
+            |device_id| member_load(links.cached_host_status(device_id).as_ref()),
+            args.placement.is_some(),
+            MAX_FANOUT_REMOTES,
+        );
+        omitted_hosts = listed.len();
         let sem = Arc::new(Semaphore::new(MAX_FANOUT_CONCURRENCY));
         let deadline = tokio::time::Instant::now() + FANOUT_TOTAL_BUDGET;
         let mut futures = Vec::with_capacity(members.len());
@@ -264,6 +313,11 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
                 Err(PeerStatusError::NotFound | PeerStatusError::Ambiguous) => continue,
             };
             entries.push(entry);
+        }
+        // Every member past the live budget is still listed (fleet of 100: none silently dropped).
+        for (_, device_id, name) in listed {
+            let cached = links.cached_host_status(&device_id);
+            entries.push(listed_entry(&device_id, &name, cached.as_ref()));
         }
     }
 
@@ -478,6 +532,39 @@ fn unsupported_entry(host_id: &str, compatibility: &'static str, message: &str) 
     }
 }
 
+/// A member the fan-out did not query live (past [MAX_FANOUT_REMOTES]): named, with its last known running and waiting
+/// counts, so an agent sees every machine of a 100-machine fleet and can ask one directly with host.
+fn listed_entry(host_id: &str, name: &str, cached: Option<&PeerHostStatus>) -> EvaluatedEntry {
+    let mut obj = serde_json::Map::new();
+    obj.insert("host".into(), json!(host_id));
+    obj.insert(
+        "machine".into(),
+        cached.map_or_else(
+            || json!({ "nodeId": host_id, "name": name }),
+            |status| json!(status.machine),
+        ),
+    );
+    obj.insert("reachability".into(), json!("not_queried"));
+    obj.insert(
+        "message".into(),
+        json!("not queried in this fan-out; call host.status with host to query it"),
+    );
+    obj.insert("lastKnown".into(), json!(cached.is_some()));
+    if let Some(status) = cached {
+        let (running, waiting) = status
+            .admission
+            .as_ref()
+            .map(|a| (a.running, a.waiting))
+            .unwrap_or((status.threads.running, status.threads.waiting));
+        obj.insert("running".into(), json!(running));
+        obj.insert("waiting".into(), json!(waiting));
+        obj.insert("serverVersion".into(), json!(status.server_version));
+    }
+    let mut entry = unsupported_entry(host_id, "unknown", "");
+    entry.json = Value::Object(obj);
+    entry
+}
+
 fn unreachable_entry(
     host_id: &str,
     cached: Option<&PeerHostStatus>,
@@ -652,4 +739,76 @@ fn rank_placement(entries: &[EvaluatedEntry], reqs: &HostStatusPlacementArgs) ->
     out.insert("eligible".into(), Value::Array(ranked_json));
     out.insert("skipped".into(), Value::Array(skipped_json));
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn members(n: usize) -> Vec<Member> {
+        (0..n)
+            .map(|i| {
+                (
+                    format!("pen-{i:03}"),
+                    format!("m{i:03}"),
+                    format!("Worker {i:03}"),
+                )
+            })
+            .collect()
+    }
+
+    /// m090..m099 run or wait on work, m050 was never seen, the rest are idle.
+    fn load(device: &str) -> Option<u32> {
+        let n: usize = device[1..].parse().unwrap();
+        match n {
+            50 => None,
+            90.. => Some(3),
+            _ => Some(0),
+        }
+    }
+
+    fn devices(list: &[Member]) -> Vec<String> {
+        list.iter().map(|m| m.1.clone()).collect()
+    }
+
+    /// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md H10): the fan-out queried the first 32 by
+    /// node-id order and dropped the other 68. Now the busy machines are queried first (or, for placement, the known
+    /// idle ones), and every other member is still listed from its last known status.
+    #[test]
+    fn a_fleet_of_100_queries_busy_machines_first_and_lists_the_rest() {
+        let (queried, listed) = fanout_plan(members(100), load, false, MAX_FANOUT_REMOTES);
+        assert_eq!(queried.len(), 32);
+        assert_eq!(listed.len(), 68);
+        let q = devices(&queried);
+        for i in 90..100 {
+            assert!(
+                q.contains(&format!("m{i:03}")),
+                "busy m{i:03} queried: {q:?}"
+            );
+        }
+
+        let (queried, listed) = fanout_plan(members(100), load, true, MAX_FANOUT_REMOTES);
+        let q = devices(&queried);
+        assert!(
+            q.iter().all(|d| load(d) == Some(0)),
+            "placement asks known idle machines: {q:?}"
+        );
+        assert_eq!(listed.len(), 68);
+        assert!(devices(&listed).contains(&"m099".to_owned()));
+    }
+
+    #[test]
+    fn a_listed_member_names_itself_and_says_it_was_not_queried() {
+        let entry = listed_entry("m077", "Worker 077", None);
+        assert_eq!(entry.json["reachability"], "not_queried");
+        assert_eq!(entry.json["machine"]["name"], "Worker 077");
+        assert_eq!(entry.json["lastKnown"], false);
+        assert!(!entry.candidate.reachable);
+        let response = build_response_with_truncation(vec![entry], None, 1);
+        let SurfaceResult::Ok { value, .. } = response else {
+            panic!("host.status answers ok");
+        };
+        assert_eq!(value["hosts"][0]["host"], "m077");
+        assert_eq!(value["omittedHosts"], 1);
+    }
 }
