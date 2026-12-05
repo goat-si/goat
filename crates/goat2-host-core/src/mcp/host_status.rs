@@ -406,23 +406,43 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .map(|links| links.aggregate_relay_counters());
-    let mut status =
-        build_peer_host_status_with_telemetry(host, machine, Some(drain_state), relay_telemetry);
-    // Ensure local capacity metrics are populated even before the background pressure sampler's first tick.
-    if status.sample.is_none()
-        && let Some(hs) = WsHost::host_status(host)
-    {
-        let data_dir = host.inner.opts.data_dir.clone();
-        if let Ok(reading) =
-            tokio::task::spawn_blocking(move || goat2_fleet::probe::read(&data_dir)).await
-        {
-            status.sample = goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission)
-                .map(|mut sample| {
-                    sample.folders_not_responding = hs.folders_not_responding;
-                    sample
-                });
-        }
+    let mut updates = host.watch_pressure();
+    let mut status = build_peer_host_status_with_telemetry(
+        host,
+        machine,
+        Some(drain_state),
+        relay_telemetry.clone(),
+    );
+    // The background sampler is the sole reader. Give its first resource sample a bounded
+    // opportunity to arrive; a blocked sampler must never stall host.status indefinitely.
+    if status.sample.is_none() && !host.has_resource_reading() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !host.has_resource_reading() {
+                if updates.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        status = build_peer_host_status_with_telemetry(
+            host,
+            status.machine.clone(),
+            Some(drain_state),
+            relay_telemetry,
+        );
     }
+
+    if status.sample.is_none()
+        && let (Some(reading), Some(hs)) = (host.latest_fleet_reading(), WsHost::host_status(host))
+    {
+        status.sample = goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission).map(
+            |mut sample| {
+                sample.folders_not_responding = hs.folders_not_responding;
+                sample
+            },
+        );
+    }
+
     status
 }
 
@@ -835,6 +855,39 @@ fn rank_placement(entries: &[&EvaluatedEntry], reqs: &HostStatusPlacementArgs) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_status_uses_cached_metrics_before_machine_identity_is_ready() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_owned(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            store,
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.pressure_reading(&crate::pressure::Sample {
+            cpu_utilization: Some(0.25),
+            memory_available_bytes: Some(75),
+            memory_total_bytes: Some(100),
+            ..Default::default()
+        });
+        let status = build_local_status(&host).await;
+        let sample = status.sample.expect("cached metrics");
+        assert_eq!(sample.cpu_percent, 25);
+        assert_eq!(sample.memory_used_bytes, 25);
+    }
 
     fn members(n: usize) -> Vec<Member> {
         (0..n)

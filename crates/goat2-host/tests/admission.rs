@@ -66,6 +66,15 @@ struct T {
 }
 
 async fn setup() -> T {
+    setup_with_disk_reader(None, None, Duration::from_secs(30)).await
+}
+
+async fn setup_with_disk_reader(
+    disk_reader: Option<goat2_host::core::DiskReader>,
+    max_runs: Option<usize>,
+    idle_stop: Duration,
+) -> T {
+    let disk_test = disk_reader.is_some();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let fake = FakeEngine::new(FakeScript {
@@ -74,10 +83,11 @@ async fn setup() -> T {
     });
     let machine = Arc::new(Scripted::default());
     machine.set(calm());
-    let opts = HostOptions {
-        idle_stop: Duration::from_secs(30),
+    let mut opts = HostOptions {
+        disk_reader,
+        idle_stop,
         memory_sample: Duration::from_secs(3600),
-        max_runs: None,
+        max_runs,
         pressure_sampler: Some(machine.clone()),
         // v1's thresholds with the sustain and recovery windows shrunk to test time.
         pressure_settings: Settings {
@@ -88,6 +98,9 @@ async fn setup() -> T {
         pressure_interval: Duration::from_millis(20),
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
     };
+    if disk_test {
+        opts.max_starts = 1;
+    }
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
     let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
@@ -99,6 +112,546 @@ async fn setup() -> T {
         machine,
         _dir: dir,
     }
+}
+
+#[tokio::test]
+async fn stale_disk_observations_requeue_with_backoff_then_retry() {
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reader_reads = reads.clone();
+    let reader = Arc::new(move |path: &std::path::Path| {
+        if path == std::path::Path::new("/tmp") {
+            reader_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some((100_000_000_000, 200_000_000_000))
+    });
+    let t = setup_with_disk_reader(Some(reader), Some(1), Duration::from_secs(30)).await;
+    t.host.set_disk_sequence_floor_for_test(u64::MAX - 1);
+    let id = start_thread(&t, "stale-disk").await;
+    eventually("both bounded cwd reads", || {
+        reads.load(std::sync::atomic::Ordering::SeqCst) >= 2
+    })
+    .await;
+    eventually("stale grant released", || t.host.admission().running == 0).await;
+    assert!(!running(&t, &id));
+    assert!(!t.fake.calls().iter().any(|call| matches!(call,
+        goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &id
+    )));
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    t.host.set_disk_sequence_floor_for_test(0);
+    eventually("run retried", || running(&t, &id)).await;
+    assert!(reads.load(std::sync::atomic::Ordering::SeqCst) > before);
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_disk_after_start_slot_requeues_with_backoff_then_retry() {
+    let gate = Arc::new((Mutex::new((0usize, false)), std::sync::Condvar::new()));
+    let reader_gate = gate.clone();
+    let reader = Arc::new(move |path: &std::path::Path| {
+        if path == std::path::Path::new("/tmp") {
+            let (lock, changed) = &*reader_gate;
+            let mut state = lock.lock().unwrap();
+            state.0 += 1;
+            changed.notify_all();
+            while state.0 >= 3 && !state.1 {
+                let (next, timeout) = changed
+                    .wait_timeout(state, Duration::from_secs(10))
+                    .unwrap();
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+        Some((100_000_000_000, 200_000_000_000))
+    });
+    let t = setup_with_disk_reader(Some(reader), Some(2), Duration::from_secs(30)).await;
+    t.fake.hold_starts(true);
+    let first = start_thread(&t, "stale-slot-first").await;
+    eventually("first engine holds slot", || t.fake.starts_in_flight() == 1).await;
+    let second = start_thread(&t, "stale-slot-second").await;
+    eventually("second start admitted", || t.host.admitted_starts() == 2).await;
+    assert!(
+        t.host
+            .start_queued_input(&second, &goat2_contracts::InputId::new("absent"))
+            .await
+            .is_err()
+    );
+    t.fake.hold_starts(false);
+    eventually("first running", || running(&t, &first)).await;
+    eventually("slot recheck held", || gate.0.lock().unwrap().0 == 3).await;
+    t.host.set_disk_sequence_floor_for_test(u64::MAX - 1);
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    eventually("stale slot grant released", || {
+        t.host.admission().running == 1
+    })
+    .await;
+    assert!(!t.fake.calls().iter().any(|call| matches!(call,
+        goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &second
+    )));
+    let before = gate.0.lock().unwrap().0;
+    t.host.set_disk_sequence_floor_for_test(0);
+    eventually("second retries", || running(&t, &second)).await;
+    assert!(gate.0.lock().unwrap().0 > before);
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn overflow_requeues_a_granted_run_and_rechecks_its_cwd() {
+    overflow_requeues_run(false).await;
+}
+
+#[tokio::test]
+async fn overflow_requeues_a_warm_run_and_rechecks_its_cwd() {
+    overflow_requeues_run(true).await;
+}
+
+async fn overflow_requeues_run(warm: bool) {
+    let blocked_read = if warm { 2 } else { 1 };
+    let gate = Arc::new((
+        Mutex::new((0usize, false, false)),
+        std::sync::Condvar::new(),
+    ));
+    let reader_gate = gate.clone();
+    let reader = Arc::new(move |path: &std::path::Path| {
+        let (lock, changed) = &*reader_gate;
+        let mut state = lock.lock().unwrap();
+        if path == std::path::Path::new("/tmp") {
+            state.0 += 1;
+            changed.notify_all();
+            while state.0 >= blocked_read && !state.1 {
+                let (next, timeout) = changed
+                    .wait_timeout(state, Duration::from_secs(10))
+                    .unwrap();
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            Some((
+                if warm { 1_000_000_000 } else { 100_000_000_000 },
+                200_000_000_000,
+            ))
+        } else if path == std::path::Path::new("/overflow-critical") && state.2 {
+            Some((100_000_000_000, 200_000_000_000))
+        } else {
+            Some((1_000_000_000, 200_000_000_000))
+        }
+    });
+    let t = setup_with_disk_reader(Some(reader), Some(1), Duration::from_secs(30)).await;
+    let id = start_thread(&t, "overflow-pending").await;
+    if warm {
+        eventually("first run", || running(&t, &id)).await;
+        assert!(t.fake.finish_turn(&id, "done"));
+        eventually("first run finished", || !running(&t, &id)).await;
+        let send = serde_json::json!({"type":"send_input","reqId":"warm-overflow","clientRequestId":"warm-overflow","threadId":id,"text":"again","mode":"followup"});
+        t.host
+            .command(serde_json::from_value(send).unwrap())
+            .await
+            .unwrap();
+    }
+    eventually("cwd read is held", || {
+        gate.0.lock().unwrap().0 == blocked_read
+    })
+    .await;
+    for n in 0..if warm { 14 } else { 15 } {
+        t.host
+            .check_start_disk(std::path::Path::new(&format!("/overflow-fill-{n}")))
+            .await;
+    }
+    t.host
+        .check_start_disk(std::path::Path::new("/overflow-critical"))
+        .await;
+    assert!(t.host.disk_overflow_active());
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    eventually("previously granted run requeues", || {
+        t.host.admission().waiting == 1
+    })
+    .await;
+    let held_reads = gate.0.lock().unwrap().0;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        gate.0.lock().unwrap().0,
+        held_reads,
+        "reads must not spin while held"
+    );
+    assert!(!running(&t, &id));
+    assert_eq!(
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .filter(|line| matches!(line.event, goat2_contracts::LogEvent::RunStarted(_)))
+            .count(),
+        usize::from(warm)
+    );
+    assert_eq!(
+        t.fake
+            .calls()
+            .iter()
+            .filter(|call| matches!(call,
+                goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &id
+            ))
+            .count(),
+        usize::from(warm)
+    );
+    gate.0.lock().unwrap().2 = true;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while t.host.disk_overflow_active() {
+            t.host
+                .check_start_disk(std::path::Path::new("/overflow-critical"))
+                .await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("overflow recovers");
+    eventually("run starts after overflow clears", || running(&t, &id)).await;
+    assert!(
+        gate.0.lock().unwrap().0 > held_reads,
+        "cwd was not checked after re-admission"
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn overflow_requeues_a_cold_start_after_waiting_for_a_start_slot() {
+    let gate = Arc::new((
+        Mutex::new((0usize, false, false)),
+        std::sync::Condvar::new(),
+    ));
+    let reader_gate = gate.clone();
+    let reader = Arc::new(move |path: &std::path::Path| {
+        let (lock, changed) = &*reader_gate;
+        let mut state = lock.lock().unwrap();
+        if path == std::path::Path::new("/tmp") {
+            state.0 += 1;
+            changed.notify_all();
+            while state.0 >= 3 && !state.1 {
+                let (next, timeout) = changed
+                    .wait_timeout(state, Duration::from_secs(10))
+                    .unwrap();
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            Some((100_000_000_000, 200_000_000_000))
+        } else if (path == std::path::Path::new("/overflow-critical") && state.2)
+            || (!path.to_string_lossy().starts_with("/overflow-fill-")
+                && path != std::path::Path::new("/overflow-critical"))
+        {
+            Some((100_000_000_000, 200_000_000_000))
+        } else {
+            Some((1_000_000_000, 200_000_000_000))
+        }
+    });
+    let t = setup_with_disk_reader(Some(reader), Some(2), Duration::from_secs(30)).await;
+    t.fake.hold_starts(true);
+    let first = start_thread(&t, "overflow-slot-first").await;
+    eventually("first engine holds slot", || t.fake.starts_in_flight() == 1).await;
+    let second = start_thread(&t, "overflow-slot-second").await;
+    eventually("second start admitted", || t.host.admitted_starts() == 2).await;
+    assert!(
+        t.host
+            .start_queued_input(&second, &goat2_contracts::InputId::new("absent"))
+            .await
+            .is_err()
+    );
+    t.fake.hold_starts(false);
+    eventually("first running", || running(&t, &first)).await;
+    eventually("slot recheck held", || gate.0.lock().unwrap().0 == 3).await;
+    for n in 0..15 {
+        t.host
+            .check_start_disk(std::path::Path::new(&format!("/overflow-fill-{n}")))
+            .await;
+    }
+    t.host
+        .check_start_disk(std::path::Path::new("/overflow-critical"))
+        .await;
+    assert!(t.host.disk_overflow_active());
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    eventually("slot waiter requeues", || t.host.admission().waiting == 1).await;
+    let held_reads = gate.0.lock().unwrap().0;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        gate.0.lock().unwrap().0,
+        held_reads,
+        "reads must not spin while held"
+    );
+    assert!(
+        !t.host
+            .store()
+            .read_after(&second, 0)
+            .unwrap()
+            .iter()
+            .any(|line| matches!(line.event, goat2_contracts::LogEvent::RunStarted(_)))
+    );
+    assert!(!t.fake.calls().iter().any(|call| matches!(call,
+        goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &second
+    )));
+    gate.0.lock().unwrap().2 = true;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while t.host.disk_overflow_active() {
+            t.host
+                .check_start_disk(std::path::Path::new("/overflow-critical"))
+                .await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("overflow recovers");
+    eventually("second starts after recovery", || running(&t, &second)).await;
+    assert!(
+        gate.0.lock().unwrap().0 > held_reads,
+        "cwd was not rechecked"
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disk_read_precedes_cold_start_and_stop_cancels_it() {
+    let gate = Arc::new((
+        Mutex::new((Vec::<std::path::PathBuf>::new(), false)),
+        std::sync::Condvar::new(),
+    ));
+    let reader_gate = gate.clone();
+    let t = setup_with_disk_reader(
+        Some(Arc::new(move |path| {
+            if path != std::path::Path::new("/tmp") {
+                return Some((100_000_000_000, 200_000_000_000));
+            }
+            let (lock, changed) = &*reader_gate;
+            let mut state = lock.lock().unwrap();
+            state.0.push(path.to_path_buf());
+            changed.notify_all();
+            while !state.1 {
+                let (next, timeout) = changed
+                    .wait_timeout(state, Duration::from_secs(10))
+                    .unwrap();
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            Some((100_000_000_000, 200_000_000_000))
+        })),
+        Some(1),
+        Duration::from_secs(30),
+    )
+    .await;
+    let id = start_thread(&t, "disk-cancel").await;
+    eventually("disk read started", || !gate.0.lock().unwrap().0.is_empty()).await;
+    assert_eq!(gate.0.lock().unwrap().0[0], std::path::Path::new("/tmp"));
+    assert!(!running(&t, &id));
+    let stop = serde_json::json!({"type":"stop_thread","reqId":"stop","clientRequestId":"disk-stop","threadId":id});
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        t.host.command(serde_json::from_value(stop).unwrap()),
+    )
+    .await
+    .expect("actor remains responsive")
+    .unwrap();
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    let other = start_thread(&t, "disk-after-cancel").await;
+    eventually("another run acquires a permit", || running(&t, &other)).await;
+    assert!(!running(&t, &id));
+    assert!(!t.fake.calls().iter().any(|call| matches!(call,
+        goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &id
+    )));
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disk_read_precedes_each_warm_run() {
+    let gate = Arc::new((Mutex::new((0usize, false)), std::sync::Condvar::new()));
+    let reader_gate = gate.clone();
+    let t = setup_with_disk_reader(
+        Some(Arc::new(move |path| {
+            if path == std::path::Path::new("/tmp") {
+                let (lock, changed) = &*reader_gate;
+                let mut state = lock.lock().unwrap();
+                state.0 += 1;
+                changed.notify_all();
+                while state.0 >= 2 && !state.1 {
+                    let (next, timeout) = changed
+                        .wait_timeout(state, Duration::from_secs(10))
+                        .unwrap();
+                    state = next;
+                    if timeout.timed_out() {
+                        break;
+                    }
+                }
+            }
+            Some((100_000_000_000, 200_000_000_000))
+        })),
+        Some(1),
+        Duration::from_secs(30),
+    )
+    .await;
+    let id = start_thread(&t, "disk-warm").await;
+    eventually("first run", || running(&t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("first run finished", || !running(&t, &id)).await;
+    let send = serde_json::json!({"type":"send_input","reqId":"second","clientRequestId":"disk-warm-second","threadId":id,"text":"again","mode":"followup"});
+    t.host
+        .command(serde_json::from_value(send).unwrap())
+        .await
+        .unwrap();
+    eventually("second disk read", || gate.0.lock().unwrap().0 >= 2).await;
+    assert!(!running(&t, &id));
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    eventually("second run", || running(&t, &id)).await;
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disk_read_precedes_resuming_a_cold_session() {
+    let gate = Arc::new((Mutex::new((0usize, false)), std::sync::Condvar::new()));
+    let reader_gate = gate.clone();
+    let reader = Arc::new(move |path: &std::path::Path| {
+        if path == std::path::Path::new("/tmp") {
+            let (lock, changed) = &*reader_gate;
+            let mut state = lock.lock().unwrap();
+            state.0 += 1;
+            while state.0 >= 2 && !state.1 {
+                let (next, timeout) = changed
+                    .wait_timeout(state, Duration::from_secs(10))
+                    .unwrap();
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+        Some((100_000_000_000, 200_000_000_000))
+    });
+    let t = setup_with_disk_reader(Some(reader), Some(1), Duration::from_millis(150)).await;
+    let id = start_thread(&t, "disk-cold-resume").await;
+    eventually("first run", || running(&t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle session shut down", || {
+        t.fake.calls().iter().any(|call| {
+            matches!(call,
+                goat2_host::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == &id
+            )
+        })
+    })
+    .await;
+    assert!(t.host.store().card(&id).unwrap().engine_ref.is_some());
+    let send = serde_json::json!({"type":"send_input","reqId":"resume","clientRequestId":"disk-resume","threadId":id,"text":"again","mode":"followup"});
+    t.host
+        .command(serde_json::from_value(send).unwrap())
+        .await
+        .unwrap();
+    eventually("resume disk read", || gate.0.lock().unwrap().0 >= 2).await;
+    assert_eq!(
+        t.fake
+            .calls()
+            .iter()
+            .filter(|call| matches!(call,
+                goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &id
+            ))
+            .count(),
+        1
+    );
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    eventually("resumed run", || running(&t, &id)).await;
+    assert!(t.fake.calls().iter().any(|call| matches!(call,
+        goat2_host::engine::fake::FakeCall::Start { thread_id, resume: Some(_), .. } if thread_id == &id
+    )));
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disk_read_is_rechecked_after_waiting_for_a_start_slot() {
+    let gate = Arc::new((Mutex::new((0usize, false)), std::sync::Condvar::new()));
+    let reader_gate = gate.clone();
+    let reader = Arc::new(move |path: &std::path::Path| {
+        if path == std::path::Path::new("/tmp") {
+            let (lock, changed) = &*reader_gate;
+            let mut state = lock.lock().unwrap();
+            state.0 += 1;
+            changed.notify_all();
+            while state.0 >= 3 && !state.1 {
+                let (next, timeout) = changed
+                    .wait_timeout(state, Duration::from_secs(10))
+                    .unwrap();
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+        Some((100_000_000_000, 200_000_000_000))
+    });
+    let t = setup_with_disk_reader(Some(reader), Some(2), Duration::from_secs(30)).await;
+    t.fake.hold_starts(true);
+    let first = start_thread(&t, "disk-slot-first").await;
+    eventually("first engine holds start slot", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
+    let second = start_thread(&t, "disk-slot-second").await;
+    eventually("second start admitted", || t.host.admitted_starts() == 2).await;
+    // The rejected request is an actor mailbox barrier after the second start was admitted.
+    assert!(
+        t.host
+            .start_queued_input(&second, &goat2_contracts::InputId::new("absent"))
+            .await
+            .is_err()
+    );
+    t.fake.hold_starts(false);
+    eventually("first engine starts", || running(&t, &first)).await;
+    eventually("disk read after slot wait", || {
+        gate.0.lock().unwrap().0 >= 3
+    })
+    .await;
+    let stop = serde_json::json!({"type":"stop_thread","reqId":"slot-stop","clientRequestId":"slot-stop","threadId":second});
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        t.host.command(serde_json::from_value(stop).unwrap()),
+    )
+    .await
+    .expect("stop while slot read waits")
+    .unwrap();
+    {
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+    }
+    assert!(t.fake.finish_turn(&first, "done"));
+    let third = start_thread(&t, "disk-slot-third").await;
+    eventually("another engine starts", || running(&t, &third)).await;
+    assert!(!t.fake.calls().iter().any(|call| matches!(call,
+        goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &second
+    )));
+    t.host.shutdown().await;
 }
 
 async fn eventually(what: &str, f: impl Fn() -> bool) {

@@ -12,7 +12,7 @@
 //! Task Manager's Available (v1 read Node's os.freemem(), the same ullAvailPhys), the commit charge
 //! against its limit and Windows' own low-memory event (v1 judged Windows by free memory alone).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::memory::{KernelPressure, MacVm, Psi};
@@ -60,6 +60,38 @@ impl Reading {
 /// Read this machine. Blocking: the CPU reading waits 200 ms between its two counter reads
 /// (skipped when the platform has no counters). `disk_path` picks the volume.
 pub fn read(disk_path: &Path) -> Reading {
+    let mut reading = read_resources();
+    if let Some((free, total)) = read_disk(disk_path) {
+        reading.disk_available_bytes = Some(free);
+        reading.disk_total_bytes = Some(total);
+    }
+    reading
+}
+
+/// Read disk capacity alone, without sampling CPU or waiting.
+pub fn read_disk(path: &Path) -> Option<(u64, u64)> {
+    sys::disk(path)
+}
+
+/// Identity of a filesystem volume, or the exact path when identity is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DiskVolumeKey {
+    Device(u64),
+    Mount(PathBuf),
+    Path(PathBuf),
+}
+
+fn volume_key_or_path(key: Option<DiskVolumeKey>, path: &Path) -> DiskVolumeKey {
+    key.unwrap_or_else(|| DiskVolumeKey::Path(path.to_path_buf()))
+}
+
+/// Read capacity and a conservative volume identity. All filesystem I/O runs on the caller.
+pub fn read_disk_volume(path: &Path) -> Option<(DiskVolumeKey, u64, u64)> {
+    sys::disk_volume(path)
+}
+
+/// Read CPU and memory without accessing a disk volume.
+pub fn read_resources() -> Reading {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
@@ -67,10 +99,6 @@ pub fn read(disk_path: &Path) -> Reading {
         std::thread::sleep(Duration::from_millis(200));
         utilization(before, sys::cpu_ticks()?, TICKS_WRAP_32)
     });
-    let (disk_available_bytes, disk_total_bytes) = match sys::disk(disk_path) {
-        Some((free, total)) => (Some(free), Some(total)),
-        None => (None, None),
-    };
     let memory = sys::memory();
     Reading {
         load_per_core: sys::load_one()
@@ -79,8 +107,8 @@ pub fn read(disk_path: &Path) -> Reading {
         cpu_utilization,
         memory_available_bytes: memory.as_ref().map(|m| m.available),
         memory_total_bytes: memory.as_ref().map(|m| m.total),
-        disk_available_bytes,
-        disk_total_bytes,
+        disk_available_bytes: None,
+        disk_total_bytes: None,
         kernel_memory_pressure: sys::kernel_memory_pressure(),
         mac_vm: memory.as_ref().and_then(|m| m.mac_vm),
         memory_psi: memory.as_ref().and_then(|m| m.psi),
@@ -186,6 +214,38 @@ mod sys {
         }
         let unit = st.f_frsize as u64;
         Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
+    }
+
+    pub fn disk_volume(path: &Path) -> Option<(super::DiskVolumeKey, u64, u64)> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        // Restrict open to directories and avoid blocking on special files. Both metadata and
+        // capacity refer to this descriptor even if the path is replaced concurrently.
+        let from_fd = || {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(path)
+                .ok()?;
+            let dev = file.metadata().ok()?.dev();
+            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+            // SAFETY: file holds a valid descriptor and st is a valid output buffer.
+            if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut st) } != 0 {
+                return None;
+            }
+            let unit = st.f_frsize as u64;
+            let key = (dev != 0).then_some(super::DiskVolumeKey::Device(dev));
+            Some((
+                super::volume_key_or_path(key, path),
+                st.f_bavail as u64 * unit,
+                st.f_blocks as u64 * unit,
+            ))
+        };
+        from_fd().or_else(|| {
+            disk(path)
+                .map(|(free, total)| (super::DiskVolumeKey::Path(path.to_path_buf()), free, total))
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -381,6 +441,46 @@ mod sys {
     }
 }
 
+#[cfg(test)]
+mod disk_volume_tests {
+    use super::*;
+
+    #[test]
+    fn directories_on_same_volume_share_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        let (a, free, total) = read_disk_volume(dir.path()).unwrap();
+        let (b, _, _) = read_disk_volume(&child).unwrap();
+        assert_eq!(a, b);
+        assert!(free <= total && total > 0);
+    }
+
+    #[test]
+    fn missing_identity_uses_exact_distinct_paths() {
+        assert_ne!(
+            volume_key_or_path(None, Path::new("a")),
+            volume_key_or_path(None, Path::new("b"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_directory_paths_keep_valid_disk_values_with_distinct_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::write(&a, b"").unwrap();
+        std::fs::write(&b, b"").unwrap();
+        let (ka, _, total) = read_disk_volume(&a).unwrap();
+        let (kb, _, _) = read_disk_volume(&b).unwrap();
+        assert_eq!(ka, DiskVolumeKey::Path(a));
+        assert_eq!(kb, DiskVolumeKey::Path(b));
+        assert_ne!(ka, kb);
+        assert!(total > 0);
+    }
+}
+
 /// Windows: free space for this user (GetDiskFreeSpaceExW, as libuv's statfs reports bavail), physical
 /// memory (GlobalMemoryStatusEx: ullAvailPhys, Task Manager's Available, which v1's os.freemem() returns,
 /// standby included; plus the commit charge against its limit and the low-memory event, lane
@@ -393,7 +493,7 @@ mod sys {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumePathNameW};
     use windows_sys::Win32::System::Memory::{
         CreateMemoryResourceNotification, LowMemoryResourceNotification,
         QueryMemoryResourceNotification,
@@ -422,6 +522,34 @@ mod sys {
         let ok =
             unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
         (ok != 0 && total > 0).then_some((free.min(total), total))
+    }
+
+    fn volume_root(path: &Path) -> Option<std::path::PathBuf> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut root = vec![0u16; 32768];
+        // SAFETY: wide is terminated and root provides the declared writable capacity.
+        if unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
+            return None;
+        }
+        let end = root.iter().position(|v| *v == 0)?;
+        if end == 0 {
+            return None;
+        }
+        use std::os::windows::ffi::OsStringExt;
+        let mut value = std::ffi::OsString::from_wide(&root[..end]);
+        value.make_ascii_uppercase();
+        Some(value.into())
+    }
+
+    pub fn disk_volume(path: &Path) -> Option<(super::DiskVolumeKey, u64, u64)> {
+        let before = volume_root(path);
+        let (free, total) = disk(path)?;
+        let after = volume_root(path);
+        let key = match (before, after) {
+            (Some(a), Some(b)) if a == b => Some(super::DiskVolumeKey::Mount(a)),
+            _ => None,
+        };
+        Some((super::volume_key_or_path(key, path), free, total))
     }
 
     pub fn cpu_ticks() -> Option<(u64, u64)> {
@@ -494,6 +622,9 @@ mod sys {
         None
     }
     pub fn disk(_: &Path) -> Option<(u64, u64)> {
+        None
+    }
+    pub fn disk_volume(_: &Path) -> Option<(super::DiskVolumeKey, u64, u64)> {
         None
     }
     pub fn cpu_ticks() -> Option<(u64, u64)> {
