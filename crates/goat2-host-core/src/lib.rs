@@ -61,6 +61,7 @@ pub mod ssh;
 pub mod ssh_connect;
 pub mod stall;
 pub mod store;
+pub mod tailnet;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_store;

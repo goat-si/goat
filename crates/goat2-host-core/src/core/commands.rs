@@ -2961,6 +2961,8 @@ async fn handle_merge_back_inner(
             | Command::SshHostsList { .. }
             // identity_read reads Pen and Tailscale again on every call (first run polls it after a save).
             | Command::IdentityRead { .. }
+            // tailnet_peers_list reads Tailscale and asks the devices again on every call.
+            | Command::TailnetPeersList { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -4481,6 +4483,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }
         | Command::SshForget { .. }
+        | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         | Command::FleetUpdateCheck { .. }
@@ -4997,6 +5000,18 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 .map_err(|m| command_error(Reason::InvalidRequest, m))?;
             Ok(CommandValue {
                 ssh_forget: Some(Box::new(forgotten)),
+                ..CommandValue::default()
+            })
+        }
+        Command::TailnetPeersList { .. } => {
+            let peers = crate::tailnet::list(
+                &host.inner.opts.data_dir,
+                host.identity_probes(),
+                host.goat_probe(),
+            )
+            .await;
+            Ok(CommandValue {
+                tailnet_peers: Some(Box::new(peers)),
                 ..CommandValue::default()
             })
         }
@@ -9831,6 +9846,9 @@ impl WsHost for Host {
         true
     }
     fn serves_machine_identity(&self) -> bool {
+        true
+    }
+    fn serves_tailnet_peers(&self) -> bool {
         true
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {

@@ -89,6 +89,11 @@ async fn pen_call(
     Ok(value)
 }
 
+/// Pen's `ls` on this machine (tailnet_peers_list reads the members' addresses from it).
+pub(crate) async fn pen_ls(data_dir: &Path) -> Result<Value, IdentityError> {
+    pen_call(data_dir, json!({"op": "ls"}), PEN_READ_TIMEOUT).await
+}
+
 fn owner_of(status: &Value) -> Option<String> {
     status
         .get("owner")

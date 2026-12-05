@@ -1122,6 +1122,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // The owner name and this machine's name are set at this computer (first run, Settings).
         | ClientFrame::IdentityRead { .. }
         | ClientFrame::IdentitySet { .. }
+        // Which tailnet devices could join is asked at this computer (Add a machine, first run).
+        | ClientFrame::TailnetPeersList { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }

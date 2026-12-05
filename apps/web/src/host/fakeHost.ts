@@ -13,7 +13,7 @@ import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, Comma
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, TailnetPeerList, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -535,6 +535,7 @@ export class FakeHost implements Transport {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
+      ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),
@@ -658,6 +659,16 @@ export class FakeHost implements Transport {
   }
   setTailscale(tailscale: MachineIdentity["tailscale"]) {
     if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, tailscale };
+  }
+
+  /** This tailnet's machines not in this fleet yet, as goat2-host answers tailnet_peers_list (host_status.tailnetPeers).
+   * Off until serveTailnetPeers(); the host reads Tailscale again on every call, so a later serveTailnetPeers() is
+   * what the next list says. */
+  private tailnetPeers: TailnetPeerList | null = null;
+  serveTailnetPeers(list: TailnetPeerList) {
+    const first = this.tailnetPeers === null;
+    this.tailnetPeers = { tailscale: list.tailscale, peers: list.peers.map((peer) => ({ ...peer })) };
+    if (first) for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
 
   /** Add a machine over SSH as goat2-host answers it (host_status.sshConnect): the hosts it lists, a host key to review
@@ -1638,6 +1649,12 @@ export class FakeHost implements Transport {
         return this.sshConnect(frame);
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
+      // Tailscale's peer list and the GOAT probes need a real host; only the serveTailnetPeers() scene answers.
+      case "tailnet_peers_list":
+        if (this.tailnetPeers !== null) {
+          return this.ok({ tailnetPeers: { tailscale: this.tailnetPeers.tailscale, peers: this.tailnetPeers.peers.map((peer) => ({ ...peer })) } });
+        }
+        return this.fail("not_available", "Tailnet machines need a real host.");
       // The owner and machine name live in a real Pen node; only the serveMachineIdentity() scene answers them.
       case "identity_read":
         if (this.machineIdentity !== null) return this.ok({ identity: { ...this.machineIdentity } });

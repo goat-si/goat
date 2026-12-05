@@ -2800,6 +2800,12 @@ export const client_frame__subscribe_workspace = {
   "type": "subscribe_workspace"
 } satisfies ClientFrame;
 
+export const client_frame__tailnet_peers_list = {
+  "clientRequestId": "cli-tailnet-peers-1",
+  "reqId": "req-tailnet-peers-1",
+  "type": "tailnet_peers_list"
+} satisfies ClientFrame;
+
 export const client_frame__terminal_clear = {
   "clientRequestId": "example",
   "reqId": "example",

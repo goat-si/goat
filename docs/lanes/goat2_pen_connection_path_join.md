@@ -61,3 +61,38 @@ details and the relay page's per-machine rows said Direct for a connected machin
 confirmed" (GOAT 1's words, `HubLinkLines.tsx:26`). P2 placement took a connected machine with no path and no cached
 status for unreachable: it now asks whether the link is connected (`is_member_connected`).
 
+
+## Slice 2: tailnet discovery for Add a machine (#2a)
+
+**Before.** Nothing listed tailnet peers: the host read only this machine's Tailscale state (`naming.rs`
+`parse_tailscale_status`, peers' host names only for the duplicate-name check), and first run J2 had no host behind it.
+GOAT 1 had none either (`packages/tailscale/src/tailscale.ts:210-235` @ `916b5ccc1b2` reads only `Self`), so the
+shape follows the PRD and the brief, kept minimal.
+
+**Contract (additive).** `tailnet_peers_list` (local UI socket only, refused to phones, never replayed) answers
+`TailnetPeerList { tailscale, peers: [{ name, address, goat }] }`: the online tailnet devices that are not members of
+this fleet, GOAT machines first, then by name; at most 64. `address` is the device's tailnet IP (IPv4 when it has
+one), which `ssh_connect.target` takes as is, so a picked device goes straight into the existing Add a machine flow.
+`host_status.tailnetPeers` advertises it. Web: `HostClient.tailnetPeersList()` and
+`watchTailnetPeersCapability()`; the onboarding lane mounts the UI (Add a machine list, first run J2).
+
+**Choices.**
+
+- *GOAT present* = the device's Pen node answers `GET /healthz` on its direct listener at this channel's port
+  (`{"ok":true,"direct":true}`, release 47021 / Dev 47022, CONTRACT "Direct listener"): every GOAT 2 machine runs
+  the listener by default and admits tailnet addresses, so no new Pen op is needed. Each probe is bounded by 1.5 s and
+  all run at once. A GOAT machine whose listener is off reads as `goat: false` (it can still be added over SSH).
+- *In this fleet* = the device holds an address some member published in its `addrs` record (Pen `ls`; the record
+  carries each member's Tailscale addresses since Pen v1.4). Pen not running here: no member is known and every online
+  peer is offered. Matching by node id would need Pen's health answer to carry it; not done, recorded here.
+- Offline devices are left out (Tailscale's `Online`); phones are not filtered by OS: they show with `goat: false`.
+- Tailscale is read through the same probes as `identity_read` (`IdentityProbes::tailscale`), so tests and the
+  Tailscale CLI lookup are shared; the GOAT probe is injectable the same way (`Host::set_goat_probe`).
+
+**Tests.** `goat2-fleet` `tailscale_status_gives_each_peers_addresses_and_online_state`; `goat2-contracts`
+`tailnet_contract.rs` (closed frame, result round trip, serde and schema refuse bad peers, capability in the schema)
+and the `client_frame/tailnet_peers_list.json` fixture; `goat2-host-core` `tailnet_tests.rs` (candidate selection,
+health answer parsing, member addresses, the whole list against a scripted Pen `ls`, Tailscale off probes nothing,
+the real probe against a loopback listener); `goat2-host` `tailnet_peers_ws.rs` (capability flag, the command on the
+host path read again each time, phone refusal).
+
