@@ -1923,26 +1923,25 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 Msg::TracedInput(_, _, trace) => Some(trace.clone()),
                 _ => None,
             };
+            if let Some(trace) = &trace {
+                trace.mark("mailbox_dequeue");
+            }
             // Boxed: handle's state machine is large in debug builds; inline it would sit in this
             // task future, which tokio::spawn copies on the spawning stack (the deep command path
-            // that first spawns a thread's actor overflowed the 2 MiB test stack).
-            if let Some(trace) = trace {
-                trace.mark("mailbox_dequeue");
-                let handled = crate::send_trace::ACTIVE.scope(trace, Box::pin(actor.handle(msg)));
-                match deadline {
-                    Some(d) => {
-                        goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
-                            .scope(d, handled)
-                            .await
-                    }
-                    None => handled.await,
+            // that first spawns a thread's actor overflowed the 2 MiB test stack). One call site:
+            // in a debug build each `Box::pin(actor.handle(..))` keeps a stack slot as large as the
+            // whole handle future in this frame (macOS 2 MiB test threads overflowed with three).
+            let handled = Box::pin(actor.handle(msg));
+            let brain = &goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
+            match (trace, deadline) {
+                (Some(trace), Some(d)) => {
+                    brain
+                        .scope(d, crate::send_trace::ACTIVE.scope(trace, handled))
+                        .await
                 }
-            } else if let Some(d) = deadline {
-                goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
-                    .scope(d, Box::pin(actor.handle(msg)))
-                    .await;
-            } else {
-                Box::pin(actor.handle(msg)).await;
+                (Some(trace), None) => crate::send_trace::ACTIVE.scope(trace, handled).await,
+                (None, Some(d)) => brain.scope(d, handled).await,
+                (None, None) => handled.await,
             }
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
@@ -2650,15 +2649,10 @@ impl Actor {
             return;
         }
         match msg {
-            // The mailbox loop unwraps one wrapper; a nested one (never sent) is held to its
-            // deadline the same way.
-            Msg::Fenced(deadline, inner) => {
-                if !deadline.passed() {
-                    goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
-                        .scope(deadline, Box::pin(self.handle(*inner)))
-                        .await;
-                }
-            }
+            // The mailbox loop unwraps the one wrapper `ask` adds; a nested one is never sent. It
+            // is dropped unanswered (fail closed) rather than handled here: a recursive
+            // `self.handle(..)` would keep a whole handle future on the stack in debug builds.
+            Msg::Fenced(_, inner) => drop(inner),
             Msg::Delete(reply) => {
                 // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
                 // going ends as interrupted, so a waiting parent hears the child ended
