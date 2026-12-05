@@ -11,6 +11,7 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
 import { V1I18n } from "../i18n.tsx";
 import { aggregateLedgerBucket, type UsageLedgerBucket, type UsageLedgerSnapshot } from "./usageData.ts";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
+import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 import fixture from "./usageReconcile.fixture.json";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -79,6 +80,7 @@ async function mount(props: Partial<Parameters<typeof V1UsageScreen>[0]>) {
 }
 
 beforeEach(() => {
+  resetUsageLimitsRefreshForTests();
   window.localStorage.clear();
   disposeSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -153,5 +155,13 @@ describe("Usage reconciles GOAT-run turns with the CLI history (fixture usageRec
     const host = await mount({ usageLedger: null, usageLedgerUnavailable: true });
     expect(host.textContent).toContain("This machine could not report usage.");
     expect(host.textContent).not.toContain("539K");
+  });
+
+  it("when the feed fails after an answer, the last history totals stay and say they are no longer current", async () => {
+    const host = await mount({ usageLedger: ledger, usageLedgerUnavailable: true });
+    expect(host.textContent).toContain("605K tokens · 3 sessions");
+    expect(host.querySelector('[data-usage-ledger-status="unavailable"]')?.textContent).toBe(
+      "This machine could not report usage.",
+    );
   });
 });

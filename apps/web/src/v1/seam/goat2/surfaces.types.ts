@@ -468,6 +468,8 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 export declare function initializeAppearance(): void;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("../../../host/client.ts").HostClient): () => void;
+/** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
+export declare function connectKeybindingsHost(client: import("../../../host/client.ts").HostClient): () => void;
 
 /** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
  * Mounted once at the app root; every V1Boundary also carries it. */
@@ -742,6 +744,9 @@ export declare const V1AgentsDetailsSection: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
 }>;
 export declare function openThreadFindForId(threadId: string): void;
+export declare function openThreadFindQueryForId(threadId: string, query: string): void;
+export declare function closeThreadFindForSurface(): void;
+export declare function useThreadFindQueryForId(threadId: string | null): string;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
   /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */

@@ -1,0 +1,57 @@
+# Recorded 2026-12-05 on the same Mac mini: ~22 GB of build output mapped and read through three times (file cache on the active list), then read again over 30 s. Kernel level normal.
+### active_cache 1796456767
+kern.memorystatus_vm_pressure_level: 1
+kern.memorystatus_level: 82
+hw.memsize: 34359738368
+vm.swapusage: total = 3072.00M  used = 2166.38M  free = 905.62M  (encrypted)
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     6866.
+Pages active:                                 846804.
+Pages inactive:                               845171.
+Pages speculative:                                60.
+Pages throttled:                                   0.
+Pages wired down:                             312012.
+Pages purgeable:                                2119.
+"Translation faults":                    84237702176.
+Pages copy-on-write:                      7705778650.
+Pages zero filled:                       30800303067.
+Pages reactivated:                       16855392353.
+Pages purged:                               53478875.
+File-backed pages:                           1594559.
+Anonymous pages:                               97476.
+Pages stored in compressor:                   151270.
+Pages occupied by compressor:                  52772.
+Decompressions:                           9554669871.
+Compressions:                            10027507450.
+Pageins:                                  1124842972.
+Pageouts:                                     294735.
+Swapins:                                    30113060.
+Swapouts:                                   38750278.
+### active_cache_30s 1796456797
+kern.memorystatus_vm_pressure_level: 1
+kern.memorystatus_level: 82
+hw.memsize: 34359738368
+vm.swapusage: total = 3072.00M  used = 2158.38M  free = 913.62M  (encrypted)
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     6310.
+Pages active:                                 847024.
+Pages inactive:                               846003.
+Pages speculative:                               131.
+Pages throttled:                                   0.
+Pages wired down:                             311532.
+Pages purgeable:                                2012.
+"Translation faults":                    84237808223.
+Pages copy-on-write:                      7705787501.
+Pages zero filled:                       30800338296.
+Pages reactivated:                       16855395019.
+Pages purged:                               53479120.
+File-backed pages:                           1592762.
+Anonymous pages:                              100396.
+Pages stored in compressor:                   149991.
+Pages occupied by compressor:                  52685.
+Decompressions:                           9554672257.
+Compressions:                            10027508004.
+Pageins:                                  1124843790.
+Pageouts:                                     294735.
+Swapins:                                    30113300.
+Swapouts:                                   38750278.

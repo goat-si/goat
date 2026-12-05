@@ -12,6 +12,7 @@ import {
   type BrowserTabFocusRequest,
 } from "./ComputerUseHostFeed.ts";
 import { extractAppFromTargetId, extractTabIdFromTargetId } from "./computerUseFeedModel.ts";
+import type { ThreadCuaState } from "./computerUseFeedModel.ts";
 import type { MiniHudState } from "./ComputerUseMiniHud.ts";
 
 interface FakeSocketHarness {
@@ -212,6 +213,47 @@ describe("ComputerUseHostFeed helpers", () => {
 });
 
 describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
+  it("bounds remembered apps and browser IDs even when every old entry is pinned", () => {
+    const h = createFeedHarness();
+    h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
+    const ws = h.sockets[0];
+    assert.ok(ws);
+    ws.open();
+    ws.receive({ type: "card_changed", subId: "cua-hud-cards", card: { id: "t", activeRunId: "r", status: "running", updatedAt: "1" } });
+    const internals = h.feed as unknown as { threads: Map<string, ThreadCuaState> };
+    const event = (line: Record<string, unknown>) => ws.receive({ type: "thread_event", subId: "cua-hud-thread:t", threadId: "t", line });
+    for (let i = 0; i < 140; i++) {
+      event({ type: "request.opened", requestId: `app-${i}`, kind: "approval", computerUseApp: { app: `App ${i}` } });
+      event({ type: "request.opened", requestId: `tab-${i}`, kind: "handoff", handoff: { target: { kind: "browser", tabId: `opaque-${i}` } } });
+    }
+    const thread = internals.threads.get("t");
+    assert.ok(thread);
+    assert.equal(thread.knownApps.length, 128);
+    assert.equal(thread.knownBrowserTabIds.size, 128);
+    assert.equal(thread.knownApps[0], "App 12");
+    assert.equal(thread.knownBrowserTabIds.has("opaque-0"), false);
+    assert.equal(thread.knownBrowserTabIds.has("opaque-139"), true);
+    h.feed.stop();
+  });
+
+  it("only reconciles watches when card eligibility or ordering changes", () => {
+    const h = createFeedHarness();
+    h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
+    const ws = h.sockets[0];
+    assert.ok(ws);
+    ws.open();
+    const internals = h.feed as unknown as { reconcileThreadWatches: () => void };
+    const original = internals.reconcileThreadWatches.bind(h.feed);
+    let reconciliations = 0;
+    internals.reconcileThreadWatches = () => { reconciliations++; original(); };
+    const card = { id: "t", title: "one", activeRunId: "r", status: "running", updatedAt: "1" };
+    ws.receive({ type: "card_changed", subId: "cua-hud-cards", card });
+    ws.receive({ type: "card_changed", subId: "cua-hud-cards", card: { ...card, title: "two" } });
+    assert.equal(reconciliations, 1);
+    ws.receive({ type: "card_changed", subId: "cua-hud-cards", card: { ...card, updatedAt: "2" } });
+    assert.equal(reconciliations, 2);
+    h.feed.stop();
+  });
   it("R2-P1 regression: handles real desktop target_<hex> and window:<id> cursors without leaking opaque ids to label or open -a", async () => {
     const h = createFeedHarness({
       approvedAppsByThread: { "t-single": ["Calculator"], "t-multi": ["Calendar", "Finder"] },
@@ -567,11 +609,17 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
       settings: { computerUseEnabled: false },
     });
     assert.equal(h.feed.getState().visible, false);
+    assert.ok(ws.sent.some((frame) => frame.type === "unsubscribe" && frame.subId === "cua-hud-thread:t-1"));
 
     ws.receive({
       type: "settings",
       subId: "cua-hud-settings",
       settings: { computerUseEnabled: true },
+    });
+    assert.ok(ws.sent.filter((frame) => frame.type === "subscribe_thread" && frame.threadId === "t-1").length >= 2);
+    ws.receive({
+      type: "agent_cursor", subId: "cua-hud-thread:t-1", threadId: "t-1",
+      snapshot: { identity: { environmentId: "local", runId: "r1", turnId: "u1", targetId: "app:Calculator", generation: 1, sequence: 1 }, phase: "acting", label: "Calculator · Clicking" },
     });
     assert.equal(h.feed.getState().visible, true);
     h.feed.stop();

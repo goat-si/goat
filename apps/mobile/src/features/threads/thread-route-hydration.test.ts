@@ -6,6 +6,7 @@ import {
   threadRouteIsHydrating,
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
+import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 const settled = {
   isLoadingConnections: false,
@@ -135,6 +136,19 @@ describe("threadRouteOpensDraft", () => {
       threadRouteOpensDraft({ connectionState: "reconnecting", detailStatus: "deleted" }),
     ).toBe(true);
     expect(threadRouteOpensDraft({ connectionState: "offline", detailStatus: "empty" })).toBe(true);
+  });
+
+  it("never swaps a thread of another machine for a draft (device bug: remote link opened New thread)", () => {
+    const relayed = encodeRemoteMachineThreadId("node-cc-03", "thr_38a707d8");
+    expect(
+      threadRouteOpensDraft({ connectionState: "connected", detailStatus: "deleted", threadId: relayed }),
+    ).toBe(false);
+    expect(
+      threadRouteOpensDraft({ connectionState: "connected", detailStatus: "empty", threadId: relayed }),
+    ).toBe(false);
+    expect(
+      threadRouteOpensDraft({ connectionState: "connected", detailStatus: "deleted", threadId: "thr_38a707d8" }),
+    ).toBe(true);
   });
 });
 

@@ -569,8 +569,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.69.0-goat.1"
-source = "git+https://github.com/goat-si/goat-cu?rev=47b4f00f3bf3e1d96591de3e798e971123a42232#47b4f00f3bf3e1d96591de3e798e971123a42232"
+version = "0.73.1-goat.1"
+source = "git+https://github.com/goat-si/goat-cu?rev=cc2ff677cb6521c06c38d71af933cdc7bed7ab32#cc2ff677cb6521c06c38d71af933cdc7bed7ab32"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2072,6 +2072,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "goat2-engine-api",
  "goat2-host-kit",
  "reqwest",
  "serde",
@@ -2081,6 +2082,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "tokio-util",
  "tracing",
  "url",
  "uuid",

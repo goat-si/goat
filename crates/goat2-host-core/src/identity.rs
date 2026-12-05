@@ -304,8 +304,6 @@ pub async fn set(
     Ok(read(data_dir, probes).await)
 }
 
-// The tests drive a fake Pen over a Unix socket (tokio::net::UnixListener): unix only, so this
-// crate's unit tests build on Windows.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "identity_tests.rs"]
 mod tests;
