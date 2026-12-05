@@ -8119,6 +8119,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_commands: bool,
+        /// This host accepts person-directed usage-limit recovery commands. Absent means false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        limit_recovery_commands: bool,
         /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
         /// machine (a host before this field refuses the `machine` field). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -1252,6 +1252,61 @@ fn state_of(pen: &PenLinks, device: &str) -> MachineState {
 }
 
 #[tokio::test]
+async fn recovery_capability_tracks_connection_hello_and_invalidates_status() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    remote
+        .add(
+            goat2_fleet::machine_ref("device-a", "Peer").unwrap(),
+            IdleCardSource,
+            DialRank::Direct,
+        )
+        .unwrap();
+    let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let mut changes = pen.state_tx.subscribe();
+    let capability = || pen.fleet_machines()[0].status.limit_recovery_commands;
+    let old = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert!(!capability());
+    pen.on_link_disconnected(A, link_gen, old);
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    let mut updated = hello("device-a");
+    updated
+        .hello
+        .capabilities
+        .push(MESH_CAP_UI_LIMIT_RECOVERY.into());
+    let current = pen
+        .on_link_connected(A, "device-a", link_gen, updated)
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert!(capability());
+    pen.on_link_disconnected(A, link_gen, current);
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert!(!capability());
+    pen.on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert!(!capability());
+    pen.stop();
+}
+
+#[tokio::test]
 async fn stale_ok_status_cannot_clear_newer_link_disconnect_after_detach() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

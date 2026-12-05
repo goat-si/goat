@@ -314,6 +314,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_panels: false,
         remote_mark_read: false,
         remote_thread_commands: false,
+        limit_recovery_commands: false,
         remote_secret_answers: false,
         remote_assets: false,
         remote_skills: false,

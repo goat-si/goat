@@ -43,9 +43,9 @@ use crate::remote_links::{
     HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, start_cards,
 };
 use crate::ws::peer::{
-    MESH_CAP_MUX, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_MUX_PATH,
-    PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp, PeerMuxRequest, PeerMuxResponse,
-    peer_usage_path,
+    MESH_CAP_MUX, MESH_CAP_UI_LIMIT_RECOVERY, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH,
+    PEER_MEMORY_PATH, PEER_MUX_PATH, PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp,
+    PeerMuxRequest, PeerMuxResponse, peer_usage_path,
 };
 
 /// A refused node is tried again this much later (it stays refused until its binding is forgotten).
@@ -3183,6 +3183,13 @@ impl PenLinks {
                     direct_route: None,
                     last_seen_at: m.last_seen_at.clone(),
                     version,
+                    limit_recovery_commands: connected
+                        && m.last_hello.as_ref().is_some_and(|h| {
+                            h.hello
+                                .capabilities
+                                .iter()
+                                .any(|c| c == MESH_CAP_UI_LIMIT_RECOVERY)
+                        }),
                 },
                 sample,
                 cached,

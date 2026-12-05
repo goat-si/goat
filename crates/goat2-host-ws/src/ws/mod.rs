@@ -2962,6 +2962,7 @@ async fn host_status(
                         remote_panels: true,
                         remote_mark_read: true,
                         remote_thread_commands: true,
+                        limit_recovery_commands: true,
                         remote_delete_archive: true,
                         remote_side_chat_fork: true,
                         remote_more_thread_commands: true,
@@ -14152,6 +14153,7 @@ mod tests {
                 direct_route: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),
                 version: Some("0.9.0".into()),
+                limit_recovery_commands: false,
             },
             sample: Some(goat2_contracts::HostSample {
                 cpu_percent,

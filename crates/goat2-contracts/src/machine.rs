@@ -374,6 +374,10 @@ pub struct MachineStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub version: Option<String>,
+    /// The currently connected peer accepts usage-limit recovery commands. Absent means false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub limit_recovery_commands: bool,
 }
 impl<'de> Deserialize<'de> for MachineStatus {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -394,6 +398,8 @@ impl<'de> Deserialize<'de> for MachineStatus {
             last_seen_at: Option<String>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             version: Option<String>,
+            #[serde(default)]
+            limit_recovery_commands: bool,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid MachineStatus"))?;
@@ -404,7 +410,32 @@ impl<'de> Deserialize<'de> for MachineStatus {
             direct_route: r.direct_route,
             last_seen_at: r.last_seen_at,
             version: r.version,
+            limit_recovery_commands: r.limit_recovery_commands,
         })
+    }
+}
+
+#[cfg(test)]
+mod recovery_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn machine_status_recovery_capability_is_optional_and_round_trips() {
+        let old = serde_json::json!({"machine":{"nodeId":"peer","name":"Peer"},"state":"online"});
+        let status: MachineStatus = serde_json::from_value(old.clone()).unwrap();
+        assert!(
+            serde_json::to_value(status)
+                .unwrap()
+                .get("limitRecoveryCommands")
+                .is_none()
+        );
+        let mut updated = old;
+        updated["limitRecoveryCommands"] = true.into();
+        let status: MachineStatus = serde_json::from_value(updated).unwrap();
+        assert_eq!(
+            serde_json::to_value(status).unwrap()["limitRecoveryCommands"],
+            true
+        );
     }
 }
 

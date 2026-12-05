@@ -134,6 +134,7 @@ pub fn this_device(
                 direct_route: None,
                 last_seen_at: None,
                 version: clean_name(version),
+                limit_recovery_commands: false,
             },
             sample,
             cached: None,
