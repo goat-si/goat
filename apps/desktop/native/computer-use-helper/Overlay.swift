@@ -137,6 +137,9 @@ final class AgentOverlay {
   private var reducer = OverlayCommandReducer()
   private var currentPlan: OverlayShowPlan?
   private var settledPoint: CGPoint?
+  private var clickRingGate = OverlayClickRingGate()
+  /// Click rings still animating; a hide removes them at once so no capture contains one.
+  private var clickRings: [CAShapeLayer] = []
   private var reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   private var motionObserver: NSObjectProtocol?
   /// Set before the panel is first ordered on screen; from then on a null panel window id in
@@ -250,6 +253,7 @@ final class AgentOverlay {
       self.reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
       self.cursorLayer.removeAllAnimations()
       self.thinkLayer.removeAllAnimations()
+      if self.reducedMotion { self.removeClickRings() }
       let showThink = self.currentPlan?.thinkVisible(reducedMotion: self.reducedMotion) ?? false
       self.thinkLayer.isHidden = !showThink
       self.place(animate: false)
@@ -311,10 +315,61 @@ final class AgentOverlay {
   private func hideCursorLayers() {
     cursorLayer.removeAllAnimations()
     thinkLayer.removeAllAnimations()
+    removeClickRings()
     cursorLayer.isHidden = true
     cursorLabelLayer.isHidden = true
     thinkLayer.isHidden = true
     settledPoint = nil
+  }
+
+  private func removeClickRings() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for ring in clickRings {
+      ring.removeAllAnimations()
+      ring.removeFromSuperlayer()
+    }
+    CATransaction.commit()
+    clickRings.removeAll()
+  }
+
+  /// v1 recording click ring (recordingCompositor.ts:157-183 @ 916b5ccc1b2), drawn at the tip
+  /// just under the arrow in the arrow's current colour; removed when its animation ends.
+  private func addClickRing(at tip: CGPoint, color: NSColor) {
+    let radius = OverlayClickRingGate.radius
+    let ring = CAShapeLayer()
+    ring.path = CGPath(
+      ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2),
+      transform: nil)
+    ring.lineWidth = OverlayClickRingGate.lineWidth
+    ring.strokeColor = color.cgColor
+    ring.fillColor = color.withAlphaComponent(OverlayClickRingGate.fillAlpha).cgColor
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    ring.position = tip
+    // The model value is the end state, so nothing shows once the animation is removed.
+    ring.opacity = 0
+    view.layer?.insertSublayer(ring, below: cursorLayer)
+    CATransaction.commit()
+    let scale = CABasicAnimation(keyPath: "transform.scale")
+    scale.fromValue = 1
+    scale.toValue = OverlayClickRingGate.endScale
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = OverlayClickRingGate.startOpacity
+    fade.toValue = 0
+    let group = CAAnimationGroup()
+    group.animations = [scale, fade]
+    group.duration = OverlayClickRingGate.duration
+    group.timingFunction = CAMediaTimingFunction(name: .linear)
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak self, weak ring] in
+      guard let ring else { return }
+      ring.removeFromSuperlayer()
+      self?.clickRings.removeAll { $0 === ring }
+    }
+    ring.add(group, forKey: "clickRing")
+    CATransaction.commit()
+    clickRings.append(ring)
   }
 
   private func applyShow(_ plan: OverlayShowPlan) {
@@ -339,8 +394,9 @@ final class AgentOverlay {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     cursorLayer.fillColor = accentColor.cgColor
-    // Keep GOAT 1's full-opacity cursor arrow in all visible phases (v1 Overlay.swift:138-147,300-305).
-    cursorLayer.opacity = 1.0
+    // 0.35 while resting, full opacity otherwise, like the TS preview, app picture and recording
+    // cursors (v1 agentBrowserCursorLogic.ts:3-6); no fade between them.
+    cursorLayer.opacity = plan.cursorOpacity
     thinkLayer.strokeColor = accentColor.withAlphaComponent(0.55).cgColor
     cursorLabelLayer.backgroundColor =
       plan.needsYou
@@ -365,12 +421,22 @@ final class AgentOverlay {
     }
 
     follow.show(windowId: plan.windowId, phase: plan.followPhase)
+    if previousWindowId != plan.windowId {
+      // A ring belongs to the window it was drawn on; never carry it over to another target.
+      removeClickRings()
+    }
     if let frame = overlayWindowFrame(plan.windowId) {
       place(animate: plan.animateMovement, frame: frame)
     } else if previousWindowId != plan.windowId {
       // Nothing of the new window shows; the old one's overlay must not stay. For the same
       // window, one empty read is left to the follow controller's miss count.
       panel.orderOut(nil)
+    }
+
+    if clickRingGate.shouldRing(plan, reducedMotion: reducedMotion), !cursorLayer.isHidden,
+      let tip = settledPoint
+    {
+      addClickRing(at: tip, color: accentColor)
     }
 
     thinkLayer.removeAllAnimations()
@@ -425,6 +491,7 @@ final class AgentOverlay {
 
   private func place(animate: Bool) {
     guard let plan = currentPlan else {
+      removeClickRings()
       panel.orderOut(nil)
       return
     }
@@ -435,6 +502,7 @@ final class AgentOverlay {
 
   private func place(animate: Bool, frame: NSRect?) {
     guard let plan = currentPlan, let frame else {
+      removeClickRings()
       panel.orderOut(nil)
       return
     }

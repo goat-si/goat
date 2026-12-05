@@ -1023,6 +1023,65 @@ struct OverlayOrderTests {
         OverlayChannelFd.resolve(arguments: bad.0) == nil)
     }
 
+    // Resting dim and click ring (TS cursor parity, v1 agentBrowserCursorLogic.ts:3-6 and
+    // recordingCompositor.ts:157-183 @ 916b5ccc1b2).
+    do {
+      var reducer = OverlayCommandReducer()
+      var gate = OverlayClickRingGate()
+      func show(_ phase: String, seq: Int, needsYou: Bool = false, scoped: Bool = true,
+        overlayOnly: Bool = false, showCursor: Bool = true) -> OverlayShowPlan?
+      {
+        var command: [String: Any] = [
+          "op": "show", "windowId": 9, "phase": phase, "point": ["fx": 0.5, "fy": 0.5],
+          "needsYou": needsYou, "overlayOnly": overlayOnly, "showCursor": showCursor,
+        ]
+        if scoped {
+          command["identity"] = [
+            "environmentId": "local", "runId": "run-r", "turnId": "turn-r", "targetId": "win:9",
+            "generation": 1, "sequence": seq,
+          ]
+        }
+        if case let .show(plan) = reducer.apply(command) { return plan }
+        return nil
+      }
+      let resting = show("resting", seq: 1)
+      check("a resting cursor draws at 0.35", resting?.cursorOpacity == 0.35)
+      check(
+        "a resting cursor that needs the person draws at full opacity",
+        show("resting", seq: 2, needsYou: true)?.cursorOpacity == 1.0)
+      check("a moving cursor draws at full opacity", show("moving", seq: 3)?.cursorOpacity == 1.0)
+      check("resting never rings", resting.map { !gate.shouldRing($0, reducedMotion: false) } ?? false)
+      let acting = show("acting", seq: 4)
+      check(
+        "an acting show with a new sequence rings once",
+        acting.map { gate.shouldRing($0, reducedMotion: false) } ?? false)
+      let redraw = show("acting", seq: 4, overlayOnly: true)
+      check(
+        "an overlay-only redraw of the same sequence does not ring again",
+        redraw != nil && !gate.shouldRing(redraw!, reducedMotion: false))
+      let next = show("acting", seq: 5)
+      check(
+        "under reduced motion the next action does not ring",
+        next != nil && !gate.shouldRing(next!, reducedMotion: true))
+      let after = show("acting", seq: 6)
+      check(
+        "the following action rings again",
+        after.map { gate.shouldRing($0, reducedMotion: false) } ?? false)
+      check(
+        "a moving show does not ring",
+        show("moving", seq: 7).map { !gate.shouldRing($0, reducedMotion: false) } ?? false)
+      var unscopedReducer = OverlayCommandReducer()
+      var unscopedGate = OverlayClickRingGate()
+      if case let .show(plan) = unscopedReducer.apply([
+        "op": "show", "windowId": 9, "phase": "acting", "point": ["fx": 0.5, "fy": 0.5],
+      ]) {
+        check("an unscoped acting show does not ring", !unscopedGate.shouldRing(plan, reducedMotion: false))
+      } else {
+        check("an unscoped acting show does not ring", false)
+      }
+    }
+
+
     exit(failures == 0 ? 0 : 1)
   }
 }
