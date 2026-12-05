@@ -73,6 +73,9 @@ function outcomeOf(card: ThreadCard, ranBefore: boolean, copy: BotHomeCopy): Out
   const excerpt = card.latestAnswerExcerpt.trim() || null;
   if (card.status === "needs_you") return { label: copy.peekOutcomeNeedsYou, detail: card.needsYou?.summary ?? excerpt, next: null };
   if (card.status === "failed" || card.latestRunOutcome === "failed") return { label: copy.peekOutcomeFailed, detail: excerpt, next: copy.peekFailedNext };
+  // goat2_p7_host_events S1: the bot's tools were narrowed; the host's run.finished reason says so (v1
+  // channelBotToolRevocation.ts:31 "Stopped: <name>'s tools changed").
+  if (card.latestRunOutcome === "tools_changed") return { label: copy.peekOutcomeToolsChanged, detail: card.latestRunReason?.trim() || excerpt, next: null };
   if (card.latestRunOutcome === "interrupted" || card.latestRunOutcome === "stopped_by_person") return { label: copy.peekOutcomeStopped, detail: excerpt, next: null };
   if (card.latestRunOutcome === "completed" || ranBefore) return { label: copy.peekOutcomeDone, detail: excerpt, next: null };
   return null;

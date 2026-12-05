@@ -12,6 +12,7 @@ import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
 import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkCards.tsx";
 import { BackupModelsCard } from "../settings/bot/BackupModelsCard.tsx";
+import { ToolsCard } from "../settings/bot/ToolsCard.tsx";
 import { BORDER, BotCard, CardCommandsProvider, SUBTLE } from "../settings/bot/ui.tsx";
 import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
 import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
@@ -121,6 +122,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
                 <BotModelSection bot={bot} editable={editable} online={online} />
                 <InstructionsCard bot={bot} editable={editable} draft={drafts[bot.botId]?.instructions} setDraft={updateDraft(bot.botId, "instructions")}
                   sent={drafts[bot.botId]?.instructionsSent} setSent={updateDraft(bot.botId, "instructionsSent")} />
+                <ToolsCard bot={bot} editable={editable} />
                 <MemoryCard bot={bot} editable={editable} onOpenSettings={onOpenSettings} />
                 <ComputersCard onOpenSettings={onOpenSettings} />
                 <VisibilityCard onOpenSettings={onOpenSettings} />

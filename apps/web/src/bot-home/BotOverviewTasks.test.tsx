@@ -199,6 +199,26 @@ describe("BotOverviewTasks", () => {
     expect(host.querySelectorAll("button[data-task]")).toHaveLength(7);
   });
 
+  it("names a task stopped by a tools change on its row and in its spoken name; a plain done row does not (PRD part7/index done-condition 2)", () => {
+    setWebLocaleForTest("en");
+    const host = render(
+      createElement(BotOverviewTasks, {
+        tasks: [
+          makeTask("tools", { status: "idle", latestRunOutcome: "tools_changed", latestRunReason: "Stopped: Scout's tools changed", updatedAt: "2026-12-01T11:50:00Z" }),
+          makeTask("done", { status: "idle", latestRunOutcome: "completed", updatedAt: "2026-12-01T11:40:00Z" }),
+        ],
+        now: new Date("2026-12-01T12:00:00Z"),
+        onOpenTask: vi.fn(),
+        listState: "ready",
+      }),
+    );
+    const stopped = host.querySelector<HTMLElement>('[data-task="tools"]')!;
+    expect(stopped.textContent).toContain("Stopped: tools changed");
+    expect(stopped.getAttribute("aria-label")).toContain("Stopped: tools changed");
+    const done = host.querySelector<HTMLElement>('[data-task="done"]')!;
+    expect(done.textContent).not.toContain("Stopped");
+  });
+
   it("renders localized empty state and App.tsx omits the dead Planned routines placeholder from Bot Home Overview", () => {
     setWebLocaleForTest("en");
     const host = render(
