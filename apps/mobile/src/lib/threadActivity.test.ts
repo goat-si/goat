@@ -2235,3 +2235,61 @@ it("keeps waiting on running subagents after the parent's finished status", () =
     ),
   ).toBeUndefined();
 });
+
+it("keeps screen_cell items with captured screenshots prominent and visible outside completed run folds", () => {
+  const screenCellWithImage: OrchestrationV2TurnItem = {
+    ...base("sc-img-1", "2026-06-20T00:00:02.000Z", 2),
+    type: "dynamic_tool",
+    toolName: "screen_run",
+    status: "completed",
+    title: "Capture browser screenshot",
+    input: { action: "observe", engine: "aside" },
+    output: {
+      cellStatus: "completed",
+      durationMs: 240,
+      images: [{ attachmentId: "sc-img-1.0", mimeType: "image/png", width: 1280, height: 800 }],
+    },
+  };
+  const screenCellNoImage: OrchestrationV2TurnItem = {
+    ...base("sc-no-img", "2026-06-20T00:00:03.000Z", 3),
+    type: "dynamic_tool",
+    toolName: "screen_run",
+    status: "completed",
+    title: "Click button",
+    input: { action: "click", engine: "aside" },
+    output: { cellStatus: "completed", durationMs: 40, images: [] },
+  };
+  const feed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(command("2026-06-20T00:00:01.000Z"), 1),
+    projected(screenCellWithImage, 2),
+    projected(screenCellNoImage, 3),
+    projected(assistantMessage("2026-06-20T00:00:04.000Z"), 4),
+  ]);
+
+  const scActivity = feed
+    .flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))
+    .find((activity) => activity.projectedItem.item.id === TurnItemId.make("sc-img-1"));
+  expect(scActivity?.prominent).toBe(true);
+
+  const presented = deriveThreadFeedPresentation(
+    feed,
+    {
+      runId,
+      status: "completed",
+      startedAt: "2026-06-20T00:00:00.000Z",
+      completedAt: "2026-06-20T00:00:04.000Z",
+    },
+    new Set(),
+    new Set(),
+    null,
+  );
+  // Screenshot cell must stay visible inline even while the completed run fold is collapsed!
+  const visibleScreenCell = presented.find(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.length === 1 &&
+      entry.activities[0]?.projectedItem.item.id === TurnItemId.make("sc-img-1"),
+  );
+  expect(visibleScreenCell).toBeDefined();
+});

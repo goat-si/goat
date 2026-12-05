@@ -57,7 +57,7 @@ import {
   recordGoat2ThreadCardMeta,
 } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
-import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
+import { encodeRemoteMachineThreadId, rememberRemoteMachine } from "./remoteThreadIdentity.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
@@ -296,6 +296,127 @@ describe("GOAT 2 mobile RPC methods", () => {
       expect.arrayContaining([
         expect.objectContaining({ type: "get_turn_item", threadId: "t-1", itemId: "img-item-1" }),
         expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "timg_mob_1" }),
+      ]),
+    );
+  });
+
+  it("forwards machine via wireThread for remote-machine attachment, workspace-file, and tool-output-image assets", async () => {
+    const remoteThreadId = ThreadId.make(encodeRemoteMachineThreadId("peer-1", "t-remote"));
+    const remoteMachine = { nodeId: "peer-1", name: "Mac Studio" };
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    turnItem: {
+                      id: "img-remote-1",
+                      threadId: "t-remote",
+                      runId: "r-1",
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 1,
+                      status: "completed",
+                      title: null,
+                      startedAt: "2026-12-03T08:48:16.000Z",
+                      completedAt: "2026-12-03T08:48:16.000Z",
+                      updatedAt: "2026-12-03T08:48:16.000Z",
+                      type: "dynamic_tool",
+                      toolName: "view_image",
+                      input: null,
+                      output: [{ type: "image", mimeType: "image/png", attachmentId: "timg_rem_1" }],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "create_asset_url" || frame.type === "workspace_asset_url") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    assetUrl: {
+                      relativeUrl: `/api/assets/remote/${frame.type}.png`,
+                      expiresAt: 1_900_000_000_000,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          host.push({
+            type: "host_status",
+            subId: "sub-hs",
+            remoteAssets: true,
+            remoteThreadCommands: true,
+          });
+
+          rememberRemoteMachine(wire, remoteMachine);
+          recordGoat2AttachmentThread(wire, "sc-remote.0", remoteThreadId);
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: remoteThreadId,
+            appliedSeq: 1,
+            cwd: "/remote/repo",
+            projectId: "proj-rem",
+          });
+
+          const attAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "attachment", attachmentId: "sc-remote.0" },
+          });
+          const wsAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "workspace-file", threadId: remoteThreadId, path: "shots/a.png" },
+          });
+          const toolAsset = yield* createGoat2AssetUrl(wire, {
+            resource: {
+              _tag: "tool-output-image",
+              threadId: remoteThreadId,
+              itemId: TurnItemId.make("img-remote-1"),
+              index: 0,
+            },
+          });
+          return { attAsset, wsAsset, toolAsset, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.attAsset.relativeUrl).toBe("/api/assets/remote/create_asset_url.png");
+    expect(result.wsAsset.relativeUrl).toBe("/api/assets/remote/workspace_asset_url.png");
+    expect(result.toolAsset.relativeUrl).toBe("/api/assets/remote/create_asset_url.png");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "create_asset_url",
+          threadId: "t-remote",
+          machine: remoteMachine,
+          attachmentId: "sc-remote.0",
+        }),
+        expect.objectContaining({
+          type: "workspace_asset_url",
+          cwd: "/remote/repo",
+          relativePath: "shots/a.png",
+          threadId: "t-remote",
+          machine: remoteMachine,
+        }),
+        expect.objectContaining({
+          type: "get_turn_item",
+          threadId: "t-remote",
+          machine: remoteMachine,
+          itemId: "img-remote-1",
+        }),
+        expect.objectContaining({
+          type: "create_asset_url",
+          threadId: "t-remote",
+          machine: remoteMachine,
+          attachmentId: "timg_rem_1",
+        }),
       ]),
     );
   });

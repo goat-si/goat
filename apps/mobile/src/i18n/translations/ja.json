@@ -687,5 +687,6 @@
   "8bd4debf3479adec": "{provider}、{status}",
   "bdc0b4461091d084": "Tailscale でペアリングするには、このスマートフォンとマシンの両方で Tailscale をオンにし、同じ tailnet にサインインしてください。",
   "60211092e5e19da2": "アカウントなしでは、このスマートフォンで GOAT を開いているあいだだけ通知が届きます。",
-  "217df8805d3b4f9e": "{machine} の GOAT 2 を更新"
+  "217df8805d3b4f9e": "{machine} の GOAT 2 を更新",
+  "d28251613c0bd8ae": "ライブビューを開く"
 }

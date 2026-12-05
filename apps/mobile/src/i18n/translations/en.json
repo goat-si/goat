@@ -687,5 +687,6 @@
   "8bd4debf3479adec": "{provider}, {status}",
   "bdc0b4461091d084": "To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.",
   "60211092e5e19da2": "Without an account, this phone gets alerts only while GOAT is open on it.",
-  "217df8805d3b4f9e": "Update GOAT 2 on {machine}"
+  "217df8805d3b4f9e": "Update GOAT 2 on {machine}",
+  "d28251613c0bd8ae": "Open live view"
 }
