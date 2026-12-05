@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../i18n/index.ts";
 // Full-script approval context card for GOAT 2 Universal Code Mode (`goat_run`, D-2026-12-01-R §9.5 #3).
 // Primary focus is ALWAYS the single blocked call and its effective arguments; the redacted full script is
 // collapsed by default and fetched on demand from the host's ephemeral blob endpoint.
@@ -25,8 +26,6 @@ interface ScriptDisclosureState {
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-const SCOPE_NOTICE = "Approving applies to this single call only.";
-const UNAVAILABLE_NOTICE = "Script preview is no longer available (already cleared).";
 
 /** Fetch the ephemeral redacted script for an open code-cell approval; returns null on 404/410 (already cleared). */
 export async function fetchCodeCellScript(threadId: string, blobId: string): Promise<string | null> {
@@ -46,7 +45,7 @@ export async function fetchCodeCellScript(threadId: string, blobId: string): Pro
     return null;
   }
   if (!response.ok) {
-    throw new Error(`Could not load script preview (HTTP ${response.status}).`);
+    throw new Error(webT("codeCell.loadError", { status: response.status }));
   }
   const body = (await response.json()) as { script?: unknown } | null;
   return typeof body?.script === "string" ? body.script : null;
@@ -74,6 +73,7 @@ export function CodeCellApprovalContext({
   meta,
   fetchScript = fetchCodeCellScript,
 }: CodeCellApprovalContextProps) {
+  const t = useWebT();
   const currentKey = `${threadId ?? ""}:${meta.cellId}:${meta.scriptBlobId ?? ""}`;
   const activeKeyRef = useRef(currentKey);
   activeKeyRef.current = currentKey;
@@ -137,7 +137,7 @@ export function CodeCellApprovalContext({
       },
       (err: unknown) => {
         if (activeKeyRef.current !== requestKey) return;
-        const message = err instanceof Error && err.message ? err.message : UNAVAILABLE_NOTICE;
+        const message = err instanceof Error && err.message ? err.message : t("codeCell.scriptUnavailable");
         setState((prev) => {
           const base = prev.key === requestKey ? prev : emptyState(requestKey);
           return {
@@ -160,7 +160,7 @@ export function CodeCellApprovalContext({
     <div
       data-code-cell-approval-context=""
       role="region"
-      aria-label="Code Mode approval details"
+      aria-label={t("codeCell.approvalDetails")}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -201,7 +201,7 @@ export function CodeCellApprovalContext({
             color: "var(--goat2-muted, #5D5D5D)",
           }}
         >
-          Step #{meta.blockedStep + 1}
+          {t("codeCell.step", { number: meta.blockedStep + 1 })}
         </span>
         {meta.blockedLine != null ? (
           <span
@@ -218,7 +218,7 @@ export function CodeCellApprovalContext({
               color: "var(--goat2-muted, #5D5D5D)",
             }}
           >
-            Line {meta.blockedLine}
+            {t("codeCell.line", { number: meta.blockedLine })}
           </span>
         ) : null}
       </div>
@@ -236,7 +236,7 @@ export function CodeCellApprovalContext({
                 color: "var(--goat2-muted, #5D5D5D)",
               }}
             >
-              Effective arguments
+              {t("codeCell.effectiveArguments")}
             </span>
             {argsTruncated ? (
               <span
@@ -253,7 +253,7 @@ export function CodeCellApprovalContext({
                   color: "var(--goat2-status-warn, #C27A0E)",
                 }}
               >
-                Truncated
+                {t("codeCell.truncated")}
               </span>
             ) : null}
           </div>
@@ -290,7 +290,7 @@ export function CodeCellApprovalContext({
           color: "var(--goat2-status-warn, #C27A0E)",
         }}
       >
-        {SCOPE_NOTICE}
+        {t("codeCell.approvalScope")}
       </div>
 
       {/* Compact summary of completed prior steps */}
@@ -307,7 +307,7 @@ export function CodeCellApprovalContext({
           }}
         >
           <span style={{ fontWeight: 500 }}>
-            {completedSteps.length} prior step{completedSteps.length === 1 ? "" : "s"} completed
+            {t(completedSteps.length === 1 ? "codeCell.completedOne" : "codeCell.completedOther", { count: completedSteps.length })}
           </span>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {completedSteps.map((step) => (
@@ -362,7 +362,7 @@ export function CodeCellApprovalContext({
                 backgroundColor: "var(--goat2-bg, #FFFFFF)",
               }}
             >
-              {state.expanded ? "Hide full script" : "Show full script"}
+              {t(state.expanded ? "codeCell.hideScript" : "codeCell.showScript")}
             </button>
           </div>
           {state.expanded ? (
@@ -378,14 +378,14 @@ export function CodeCellApprovalContext({
             >
               {state.loading ? (
                 <div style={{ padding: 10, fontSize: 12, color: "var(--goat2-muted, #5D5D5D)" }}>
-                  Loading script preview&hellip;
+                  {t("codeCell.loadingScript")}
                 </div>
               ) : state.unavailable ? (
                 <div
                   data-code-cell-script-unavailable=""
                   style={{ padding: 10, fontSize: 12, color: "var(--goat2-muted, #5D5D5D)" }}
                 >
-                  {UNAVAILABLE_NOTICE}
+                  {t("codeCell.scriptUnavailable")}
                 </div>
               ) : state.error ? (
                 <div
@@ -397,7 +397,7 @@ export function CodeCellApprovalContext({
               ) : (
                 <div
                   role="code"
-                  aria-label="Full Code Mode script"
+                  aria-label={t("codeCell.fullScript")}
                   style={{
                     fontFamily: MONO,
                     fontSize: 11,

@@ -70,7 +70,7 @@ import {
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
-import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -348,16 +348,16 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       }).then((error) => {
         if (error !== null) {
           setProjectScriptRunError(threadId, error);
-          toastManager.add({ type: "error", title: "Could not run command", description: error });
+          toastManager.add({ type: "error", title: webT("timeline.toast.runCommandFailed"), description: error });
         }
       });
     },
     [client, cwd, onRunShellCommand, threadId],
   );
 
-  // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
-  // 60fps, no task over 50 ms).
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
+  // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
+  const [decodeCache] = useState(createDecodeCache);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache), [threadId, lines, childCards, decodeCache]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
@@ -581,8 +581,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     if (!client) {
       toastManager.add({
         type: "error",
-        title: "Could not fork thread",
-        description: "Not connected to GOAT host.",
+        title: webT("sidebar.toast.forkFailed"),
+        description: webT("sidebar.toast.notConnected"),
       });
       return;
     }
@@ -718,8 +718,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     if (matchedTurn === null) {
       toastManager.add({
         type: "error",
-        title: "Could not roll back checkpoint",
-        description: "The target turn for this checkpoint could not be identified.",
+        title: webT("rollback.error.revertTitle"),
+        description: webT("timeline.toast.checkpointTurnUnknown"),
       });
       return;
     }
@@ -833,7 +833,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
-          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">Some inherited history is unavailable.</div> : null}
+          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
               <TimelineSystemDivider
@@ -920,7 +920,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
                   {statusLine}
                   {undecodable > 0 ? (
                     <div role="alert" data-v1-undecodable={undecodable} className="px-1 pb-2 text-destructive text-xs">
-                      {undecodable === 1 ? "1 item in this thread could not be shown." : `${undecodable} items in this thread could not be shown.`}
+                      {undecodable === 1 ? webT("timeline.undecodableOne") : webT("timeline.undecodableOther", { count: undecodable })}
                     </div>
                   ) : null}
                 </>

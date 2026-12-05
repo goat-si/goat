@@ -985,10 +985,12 @@ func runService() -> Never {
     // Agent connections already report a person's input (InputActivity), but "humanInput" is
     // not advertised until a signed helper has been checked live on a real Mac (#1235, D7):
     // advertising it lets unattended turns run.
+    // "overlayAck": fd-3 overlay acks carry "ok" (OverlayHideSync.ackLine); the host refuses a
+    // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
     "features": (frameCaptureAvailable
       ? ["watch", "frames", "framesPrivacy", "captureCheck"]
       : ["watch"])
-      + ["sessions"],
+      + ["sessions", "overlayAck"],
     "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "",
   ])

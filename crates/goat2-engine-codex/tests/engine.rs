@@ -25,6 +25,15 @@ use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::{Value, json};
 use support::fake::{load, write_temp};
 
+/// The user's home for scratch folders: `HOME`, then `USERPROFILE` (Windows usually has no
+/// `HOME`), the order goat2-host-service `config::home_dir` uses.
+fn test_home() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .expect("HOME or USERPROFILE is set")
+}
+
 struct HeldGate {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -503,8 +512,7 @@ async fn compact_stop_interrupts_its_owned_native_turn() {
 
 #[tokio::test]
 async fn compact_stop_before_native_turn_id_interrupts_once_it_arrives() {
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pc-compact");
+    let scratch = test_home().join(".cache/goat2/scratch/pc-compact");
     std::fs::create_dir_all(&scratch).unwrap();
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -5811,8 +5819,7 @@ async fn stopping_before_turn_start_answer_never_activates_the_goal() {
     entries.extend(turn_interrupt(7, &thread, &turn));
     entries.push(thread_idle(&thread));
     entries.push(turn_completed(&thread, &turn, "interrupted"));
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/goal-stop-before-activation");
+    let scratch = test_home().join(".cache/goat2/scratch/goal-stop-before-activation");
     std::fs::create_dir_all(&scratch).unwrap();
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -7165,8 +7172,7 @@ struct GateScratch(std::path::PathBuf);
 
 impl GateScratch {
     fn new(name: &str) -> Self {
-        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join(".cache/goat2/scratch/engine-codex-send-gate");
+        let root = test_home().join(".cache/goat2/scratch/engine-codex-send-gate");
         let dir = root.join(format!(
             "{name}-{}-{}",
             std::process::id(),

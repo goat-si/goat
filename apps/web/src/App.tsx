@@ -314,7 +314,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     if (modeHasSidebar) toggleSidebar();
   };
   const stamp = build ? (
-    <span data-build-stamp="" title={`${build.branch} · built ${build.builtAt}`} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
+    <span data-build-stamp="" title={webT("app.buildStampTitle", { branch: build.branch, builtAt: build.builtAt })} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
       {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
     </span>
   ) : demo ? (

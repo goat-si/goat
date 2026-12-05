@@ -45,7 +45,7 @@ Loss columns assume each machine has at least one running or waiting thread. "Hi
 | H2 | pen_links.rs:81, :3203-3300 | 120 s idle: detaches card links no client wants; closes pooled mux streams of non-Focus machines | link and stream lifetime | nothing for wanted (Focus/Visible) card links, which are exempt (:3222-3246); a Visible machine's mux stream reopens on next use (latency only) | same | none | OK once F1 makes working machines wanted (then they are exempt like Visible ones) | no |
 | H3 | pen_links.rs:72, :3998 | unlinked probe every 15 s, 4 concurrent, 3 s timeout (:58) | freshness of per-machine counts that drive H1 | ≤ 15 s stale | healthy fleet ≈ 25 rounds × RTT; worst case 25 × 3 s = 75 s if many hang | v1 per-environment sockets, no probe | **raise**: concurrency scales with members (e.g. ⌈n/16⌉, 4..16) once H1 depends on it | indirect |
 | H4 | pen_links.rs:75 | 2 most recently opened machines per UI connection | opened pins | nothing (a Focus hold still applies) | same | n/a | OK | no |
-| H5 | crates/goat2-mesh/src/cards.rs:27; crates/goat2-host-mesh/src/remote_links.rs:30 | 2,000 (mesh default) / 5,000 (host) hot cards per machine, kept by latest activity (cards.rs:140-149) | cards kept per linked machine | nothing below 5,000 cards on one machine | same | none | **replace with priority** (low): running/needs-you cards never evicted before idle ones | only past 5,000 cards on one machine |
+| H5 | crates/goat2-mesh/src/cards.rs:27; crates/goat2-host-mesh/src/remote_links.rs:30 | 2,000 (mesh default) / 5,000 (host) hot cards per machine, kept by latest activity (cards.rs:140-149) | cards kept per linked machine | nothing below 5,000 cards on one machine | same | none | **replace with priority**: running/needs-you cards never evicted before idle ones (LANDED 2eadb4d0d7) | only past 5,000 cards on one machine |
 | H6 | cards.rs:30 | 64 pinned cards per machine | explicitly opened remote threads | nothing | nothing | n/a | OK | no |
 | H7 | crates/goat2-mesh/src/remote.rs:28; crates/goat2-contracts/src/subscribe.rs:202 | 256 machines per hub / cursor (1,024 opt-in remote.rs:32) | machines a subscription can carry | nothing | nothing | n/a | OK at 100 | no |
 | H8 | crates/goat2-contracts/src/push.rs:42, :44 | 256 known remotes, 256 open cards per push sub | push folding | nothing | nothing | n/a | OK | no |
@@ -91,12 +91,12 @@ Loss columns assume each machine has at least one running or waiting thread. "Hi
 
 | slice | rows | owner | kind | state |
 |---|---|---|---|---|
-| F1 work-driven link admission and no idle eviction of working machines | H1, H2, W1, M1 (rows via the entry host, apps/mobile shell includeRemote, packages/v1/client-runtime/src/goat2/shellMethod.ts:954) | this lane, stacked on goat2_p0_remote_dispatch_visible (it owns the child pool; agreed in its thread) | Rust mesh, full review APPROVE | READY to Desk A: goat2_fleet_scale_100_links@4bdfc03 |
-| F2 locate at 100 machines | H9 | this lane | Rust host-ws, review APPROVE | READY to Desk A: goat2_fleet_scale_100_locate@4d3b7f6 |
+| F1 work-driven link admission and no idle eviction of working machines | H1, H2, W1, M1 (rows via the entry host, apps/mobile shell includeRemote, packages/v1/client-runtime/src/goat2/shellMethod.ts:954) | this lane, stacked on goat2_p0_remote_dispatch_visible (it owns the child pool; agreed in its thread) | Rust mesh, full review APPROVE | LANDED 155b03d55ef (train 31a, with the P0 dispatch slices and the starts-later e2e tests) |
+| F2 locate at 100 machines | H9 | this lane | Rust host-ws, review APPROVE | LANDED 69adfcd9e7 |
 | F3 every waiting thread in the desktop Inbox | W2 | this lane | TS, light check APPROVE | LANDED 1924bfed795 (test follow-up 0f195bbe8c8) |
 | F4 phone: visible holds and cold start by work, counts from FleetMachineWork | M1, M2, M7 | this lane (handed over by goat2_mobile_dispatched_threads_vis) | TS, light checks APPROVE | LANDED a431f966dc5, 77afa5318bd |
-| F5 host.status fan-out by priority, every host listed, byte budget at the MCP edge | H10 | this lane | Rust host-core/ports/mcp, review 2 rounds, both P1 rounds fixed | READY to Desk A: goat2_fleet_scale_100_hoststatus@e8f5e32 |
-| F6 desktop cache prefers running (W5, LANDED 77afa5318bd); later: card eviction by work (H5, only past 5,000 cards on one machine), usage.status fleet rollup (crates/goat2-host-core/src/core/mcp_ops.rs:8307, 32 hosts, omittedHosts reported) | W5, H5 | this lane | mixed, low | W5 LANDED; H5 and usage later |
+| F5 host.status fan-out by priority, every host listed, byte budget at the MCP edge | H10 | this lane | Rust host-core/ports/mcp, review 2 rounds, both P1 rounds fixed | LANDED 371096d004 |
+| F6 desktop cache prefers running (W5, LANDED 77afa5318bd); card eviction by work (H5, only past 5,000 cards on one machine), usage.status fleet rollup (crates/goat2-host-core/src/core/mcp_ops.rs:8307, 32 hosts, omittedHosts reported) | W5, H5 | this lane | mixed, low | W5 LANDED 77afa5318bd; H5 LANDED 2eadb4d0d7 (running/waiting cards never give way to newer idle ones); usage.status rollup later |
 
 Each slice: a red-first test with 100 synthetic machines (fake mesh / fake hosts) and a before/after number, recorded
 below.
@@ -105,7 +105,7 @@ below.
 
 | slice | test | before | after |
 |---|---|---|---|
-| F1 links | pen_links_tests.rs every_working_machine_of_a_100_machine_fleet_is_linked_and_idle_ones_are_not | 60 working machines, 0 linked (only the 8 shown) | 68 links (8 shown + 60 working), reconcile 1.3 ms; all 100 working: 100 links within 8 + 96; at most 112 card links + 112 mux streams |
+| F1 links | pen_links_tests.rs every_working_machine_of_a_100_machine_fleet_is_linked_and_idle_ones_are_not | 60 working machines, 0 linked (only the 8 shown) | 68 links (8 shown + 60 working), reconcile 1.3 ms; all 100 working: 100 links within 8 + 96; at most 112 card links + 112 mux streams; a machine that starts work later is linked within the next probes and its running card reaches the desktop (two-host pen_links integration tests, red with the pool off) |
 | F2 locate | remote_thread_view.rs locate_in_a_slow_fleet_of_100_still_reaches_the_last_ranked_owner | refused (too_many_machines) | owner found in 3.9 s at 300 ms per dial (7 ms loopback) |
 | F3 inbox | InboxBridge.test.tsx 205 local + 100 remote waiting | 200 listed, 105 missing | 305 counted / listed; first render 13.8 ms (before 14.9 ms) |
 | F4 phone | fleetInterest.test.ts 12 busy machines past the 8th | 8 idle machines held | the 12 busy ones held; counts 0 -> host counts |
@@ -113,5 +113,5 @@ below.
 
 ## NOT RUN
 
-No run on a real 100-machine fleet: every number above is from synthetic fleets in unit and loopback integration tests (fake mesh, fake hosts, an in-process two-host Pen transport). No real-Pen load test of 112 links. GOAT 1 rows marked (unverified) were not traced to a line. Fix-forward: an end-to-end test that the 15 s probe and the work wake link a working machine without a direct reconcile call and that its running card reaches a subscriber (F1 review P2); locate reports no count of unasked machines (needs a contract field).
+No run on a real 100-machine fleet: every number above is from synthetic fleets in unit and loopback integration tests (fake mesh, fake hosts, an in-process two-host Pen transport). No real-Pen load test of 112 links. GOAT 1 rows marked (unverified) were not traced to a line. Covered since 155b03d55ef: the probe and the work wake link a working machine without a direct reconcile call and its running card reaches a desktop subscriber. Fix-forward: locate reports no count of unasked machines (needs a contract field).
 

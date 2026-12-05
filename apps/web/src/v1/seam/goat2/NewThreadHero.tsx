@@ -22,7 +22,7 @@ export function NewThreadHero() {
   return (
     <V1Boundary data-new-thread-hero="">
       {draft.machine ? <div className="text-center text-sm text-muted-foreground">{t("thread.remoteTarget", { name: draft.machine.name || draft.machine.nodeId })}</div> : null}
-      {draft.machine ? <div className="text-center"><label>Project <select aria-label="Project" value={project.id} onChange={(event) => { const selected = draftProjects(draft).find((p) => p.id === event.target.value); if (selected) targetNewThread(scopeProjectRef(selected.environmentId, selected.id), null, true); }} className="rounded border bg-background px-2 py-1 text-foreground">{draftProjects(draft).map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}</select></label></div> : <DraftHeroHeadline
+      {draft.machine ? <div className="text-center"><label>{t("newThread.projectLabel")} <select aria-label={t("newThread.projectLabel")} value={project.id} onChange={(event) => { const selected = draftProjects(draft).find((p) => p.id === event.target.value); if (selected) targetNewThread(scopeProjectRef(selected.environmentId, selected.id), null, true); }} className="rounded border bg-background px-2 py-1 text-foreground">{draftProjects(draft).map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}</select></label></div> : <DraftHeroHeadline
         draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
         activeProjectRef={scopeProjectRef(project.environmentId, project.id)}
         activeProjectTitle={project.title}

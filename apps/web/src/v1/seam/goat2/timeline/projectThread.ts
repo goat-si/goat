@@ -84,6 +84,36 @@ type Encoded = EncodedTurnItem;
 // v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ProjectedTurnItem));
 
+/**
+ * Decoded items of one timeline by item key, reused while the item's encoded form is unchanged. Projecting the lines
+ * runs once per new log line and used to decode every item again with v1's schema: with 2,000 items loaded that was
+ * most of an appended turn's cost (docs/lanes/goat2_ts_web_perf.md). A reused item also keeps its identity, so v1's
+ * incremental timeline entries rebuild only the rows that changed.
+ */
+export type DecodeCache = Map<string, { readonly encoded: Encoded; readonly sourceThreadId: string; readonly value: OrchestrationV2ProjectedTurnItem }>;
+export const createDecodeCache = (): DecodeCache => new Map();
+
+/** Structural equality of wire JSON (plain objects, arrays, primitives); anything else compares by identity. */
+function sameWireData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameWireData(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const pa = Object.getPrototypeOf(a);
+  const pb = Object.getPrototypeOf(b);
+  if ((pa !== Object.prototype && pa !== null) || (pb !== Object.prototype && pb !== null)) return false;
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const keys = Object.keys(ra);
+  if (keys.length !== Object.keys(rb).length) return false;
+  for (const key of keys) if (!Object.hasOwn(rb, key) || !sameWireData(ra[key], rb[key])) return false;
+  return true;
+}
+
 function base(threadId: string, id: string, runId: string | null, at: string, status: string, ordinal: number) {
   return {
     id, threadId, runId, nodeId: null, providerThreadId: null, providerTurnId: null, nativeItemRef: null,
@@ -266,6 +296,7 @@ export function projectGoat2Lines(
   threadId: string,
   lines: ReadonlyArray<LogLine>,
   childCards?: ChildCardsById,
+  decodeCache?: DecodeCache,
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
@@ -630,7 +661,12 @@ export function projectGoat2Lines(
   }
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const undecodable: { itemId: string; message: string }[] = [];
-  decodeInto(threadId, order, 0, visibleTurnItems, undecodable);
+  decodeInto(threadId, order, 0, visibleTurnItems, undecodable, decodeCache);
+  // Items no longer projected (trimmed, or a reset) leave the cache.
+  if (decodeCache && decodeCache.size > order.length) {
+    const kept = new Set(order.map((item) => item.id));
+    for (const key of decodeCache.keys()) if (!kept.has(key)) decodeCache.delete(key);
+  }
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
   const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
@@ -685,10 +721,21 @@ function decodeInto(
   firstPosition: number,
   visibleTurnItems: OrchestrationV2ProjectedTurnItem[],
   undecodable: { itemId: string; message: string }[],
+  cache?: DecodeCache,
 ) {
   order.forEach((item, i) => {
-    const exit = decode({ position: firstPosition + i, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
-    if (exit._tag === "Success") visibleTurnItems.push(exit.value);
-    else undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    const position = firstPosition + i;
+    const hit = cache?.get(item.id);
+    if (cache && hit && hit.sourceThreadId === threadId && sameWireData(hit.encoded, item)) {
+      const value = hit.value.position === position ? hit.value : { ...hit.value, position } as OrchestrationV2ProjectedTurnItem;
+      if (value !== hit.value) cache.set(item.id, { ...hit, value });
+      visibleTurnItems.push(value);
+      return;
+    }
+    const exit = decode({ position, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
+    if (exit._tag === "Success") {
+      visibleTurnItems.push(exit.value);
+      cache?.set(item.id, { encoded: item, sourceThreadId: threadId, value: exit.value });
+    } else undecodable.push({ itemId: item.id, message: String(exit.cause) });
   });
 }

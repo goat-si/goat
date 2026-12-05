@@ -1,3 +1,4 @@
+import { webT } from "../../../i18n/index.ts";
 // Seam for v1 apps/web/src/hooks/useSettings.ts (goat 916b5ccc1b2): the settings hooks the lifted provider screens use.
 // Server settings live behind the GOAT 2 provider port (server.updateSettings); client settings stay in this browser
 // (localStorage), as v1's browser client does. v1's multi-environment shared-settings sync, project overrides and
@@ -113,7 +114,7 @@ export function updateClientSettings(patch: ClientSettingsPatch): Promise<boolea
   try {
     window.localStorage.setItem(CLIENT_SETTINGS_KEY, JSON.stringify(next));
   } catch {
-    toastManager.add({ type: "error", title: "Setting not saved", description: "Could not save settings on this device. Try again." });
+    toastManager.add({ type: "error", title: webT("settings.general.toast.notSaved"), description: webT("toast.settingDeviceFailed") });
     return Promise.resolve(false);
   }
   clientSettings = next;
@@ -185,8 +186,8 @@ function useSaveServerSettings() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Setting not saved",
-        description: "Could not save on this Mac: " + (error instanceof Error ? error.message : "The save failed."),
+        title: webT("settings.general.toast.notSaved"),
+        description: webT("toast.settingMacFailed", { error: error instanceof Error ? error.message : webT("toast.saveFailed") }),
       });
     }
     return result;
