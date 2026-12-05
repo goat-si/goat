@@ -254,6 +254,11 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
+    /// The host switch for bot tool limits (`GOAT2_BOT_TOOLS=1`; lane goat2_p7_host_events,
+    /// coordinator 2026-12-05): off by default. S1b cancels a narrowed bot's remote work, but two
+    /// races around a launch in flight are still open (S1b review R2), so it stays off until they
+    /// close. Off: `host_status.botTools` is false and `update_bot.tools` is refused.
+    pub bot_tools_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
     pub clone_git_bin: Option<PathBuf>,
@@ -503,6 +508,7 @@ impl HostOptions {
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
             plan_mode_enabled: false,
+            bot_tools_enabled: std::env::var(crate::bot::tools::SWITCH_ENV).as_deref() == Ok("1"),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -874,6 +880,10 @@ pub struct Inner {
     pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
     /// Tailscale and OS reads behind `identity_read` (tests install fakes; first call wins).
     pub identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
+    /// Whether GOAT 2 answers at a tailnet address, behind `tailnet_peers_list` (tests install fakes; first call wins).
+    pub goat_probe: OnceLock<Arc<dyn crate::tailnet::GoatProbe>>,
+    /// Code joins on both sides (code_join_start / finish / answer, host_status.codeJoins).
+    pub code_joins: Arc<crate::code_join::CodeJoins>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1630,6 +1640,8 @@ impl Host {
                 )),
                 ssh_connector: OnceLock::new(),
                 identity_probes: OnceLock::new(),
+                goat_probe: OnceLock::new(),
+                code_joins: Arc::default(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1965,6 +1977,24 @@ impl Host {
         let _ = self.inner.identity_probes.set(probes);
     }
 
+    /// What `tailnet_peers_list` asks each device: Pen's direct listener unless a test installed a fake.
+    pub fn goat_probe(&self) -> Arc<dyn crate::tailnet::GoatProbe> {
+        self.inner
+            .goat_probe
+            .get_or_init(|| Arc::new(crate::tailnet::HealthzProbe))
+            .clone()
+    }
+
+    /// This host's code joins (both sides).
+    pub fn code_join_state(&self) -> Arc<crate::code_join::CodeJoins> {
+        self.inner.code_joins.clone()
+    }
+
+    /// Installs the probe behind `tailnet_peers_list` (tests: fixed answers). First call wins.
+    pub fn set_goat_probe(&self, probe: Arc<dyn crate::tailnet::GoatProbe>) {
+        let _ = self.inner.goat_probe.set(probe);
+    }
+
     /// Configured fleet auto-updater coordinator.
     pub fn fleet_updater(&self) -> Arc<crate::service::fleet_updater::FleetUpdater> {
         self.inner
@@ -2187,6 +2217,7 @@ impl Host {
             .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
+        crate::mcp::remote_dispatch::start_cancel_retries(self);
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();

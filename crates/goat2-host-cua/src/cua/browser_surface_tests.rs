@@ -423,3 +423,20 @@ async fn browser_native_sheet_in_degraded_read_is_allowed() {
             .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
     );
 }
+
+#[test]
+fn browser_key_is_excluded_from_desktop_browser_surface() {
+    use super::super::desktop::browser_surface;
+    assert!(browser_surface::is_excluded_browser_tool("browser_key"));
+    assert!(!browser_surface::guarded("browser_key"));
+    for tool in browser_surface::EXCLUDED_BROWSER_TOOLS {
+        assert!(
+            browser_surface::is_excluded_browser_tool(tool),
+            "{tool} must be classified as excluded"
+        );
+        assert!(
+            !browser_surface::guarded(tool),
+            "{tool} must not be treated as a desktop app input method"
+        );
+    }
+}

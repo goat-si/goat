@@ -1,17 +1,33 @@
-import { useWebT } from "../../../../i18n/index.ts";
-// Seam (lane F / Wave 2C): replaces v1 apps/web/src/components/chat/ChatMarkdownMedia.tsx @916b5cc.
-// Resolves workspace/tool-output images and videos via GOAT 2's host asset URLs (useAssetUrlState / useAssetUrlRefresh),
-// enforces strict media URL sanitization (blocking javascript:/file:/vbscript:/data:text/html), and opens the
-// ExpandedImageDialog lightbox on click via onImageExpand.
+// Seam (lane F / Wave 2C / goat2_chat_media_parity S2): replaces v1
+// apps/web/src/components/chat/ChatMarkdownMedia.tsx @98ff572b9c2.
+// Resolves workspace/tool-output/offloaded images and videos via GOAT 2's host asset URLs
+// (useAssetUrlState / useAssetUrlRefresh), reserves aspect-ratio frames to prevent layout jump,
+// keys by file identity to prevent flicker on URL refresh, uses lifted MediaVideoPlayer +
+// MediaActions, enforces strict media URL sanitization, and opens ExpandedImageDialog with full
+// turn/message gallery navigation.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { createContext, memo, useCallback, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  use,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { Element as HastElement } from "hast";
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import { mediaFileReference, mediaUrlReference } from "../../../packages/client-runtime/src/mediaReference.ts";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import { useWebT } from "../../../../i18n/index.ts";
+import { RotateCwIcon, TriangleAlertIcon } from "../../../components/solar";
+import { MediaActions, type MediaActionSource } from "../../../components/media/MediaActions.tsx";
+import { MediaVideoPlayer } from "../../../components/media/MediaVideoPlayer.tsx";
+import { OpenMediaLink } from "../../../components/media/OpenMediaLink.tsx";
+import { cn } from "../../../lib/utils";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
-import type { MediaActionSource } from "../media/MediaActions.ts";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
 
@@ -59,7 +75,224 @@ function resourceDisplayName(resource: ChatMarkdownAssetResource, alt: string): 
   return alt || "Image";
 }
 
-const MEDIA_CLASS = "inline-block! rounded-lg border border-border/40 h-auto w-auto object-contain max-h-[30rem] max-w-[min(100%,30rem)]";
+function resourceMediaIdentity(
+  environmentId: EnvironmentId,
+  resource: ChatMarkdownAssetResource,
+  srcFragment?: string,
+): string {
+  return JSON.stringify([environmentId, resource, srcFragment ?? ""]);
+}
+
+const MEDIA_MAX_WIDTH = "max-w-[min(100%,30rem)]";
+const MEDIA_BOUNDS = cn("max-h-[30rem]", MEDIA_MAX_WIDTH);
+const MEDIA_FRAME = "rounded-lg border border-border/40";
+const MEDIA_CLASS = cn("inline-block! h-auto w-auto object-contain", MEDIA_BOUNDS, MEDIA_FRAME);
+const LOADING_FRAME_CLASS = cn(
+  "inline-flex! aspect-video w-full items-center justify-center overflow-hidden bg-muted/50 text-xs text-muted-foreground animate-pulse",
+  MEDIA_MAX_WIDTH,
+  MEDIA_FRAME,
+);
+
+function ChatMarkdownImageSlot(props: {
+  readonly src: string | null;
+  readonly sourceFailed: boolean;
+  readonly alt: string;
+  readonly displayName: string;
+  readonly copyMarkdown?: string | undefined;
+  readonly standalone: boolean;
+  readonly framed: boolean;
+  readonly style?: CSSProperties | undefined;
+  readonly className?: string | undefined;
+  readonly imageProps?: Omit<ComponentProps<"img">, "src" | "alt" | "className" | "style"> | undefined;
+  readonly galleryItem: ExpandedImageItem | null;
+  readonly actionsSource: MediaActionSource;
+  readonly originalUrl?: string | undefined;
+  readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
+  readonly onRetry?: (() => Promise<unknown>) | undefined;
+}) {
+  const t = useWebT();
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  // Keep the decoded image visible across signed-URL refreshes until the next URL settles.
+  const activeSrc = props.src ?? loadedSrc;
+  const failed = props.sourceFailed || (activeSrc !== null && failedSrc === activeSrc);
+  const settled = activeSrc !== null && !failed && loadedSrc !== null;
+
+  const handleRetry = () => {
+    if (retrying) return;
+    setRetrying(true);
+    void Promise.resolve(props.onRetry?.())
+      .then(() => {
+        setFailedSrc(null);
+        setLoadedSrc(null);
+        setLoadAttempt((attempt) => attempt + 1);
+      })
+      .catch(() => {
+        // Keep unavailable state visible until retry succeeds.
+      })
+      .finally(() => setRetrying(false));
+  };
+
+  if (activeSrc === null && !failed) {
+    if (!props.standalone) {
+      return (
+        <span
+          role="status"
+          aria-label={t("chat.loadingImage")}
+          data-markdown-media-state="loading"
+          data-markdown-copy={props.copyMarkdown}
+          className="inline-block! h-4 w-16 align-middle rounded bg-muted/60 animate-pulse"
+        />
+      );
+    }
+    return (
+      <span
+        role="status"
+        aria-label={t("chat.loadingImage")}
+        data-markdown-media-state="loading"
+        data-markdown-copy={props.copyMarkdown}
+        className={LOADING_FRAME_CLASS}
+        style={props.style}
+      >
+        <span>{t("chat.loadingImage")}</span>
+      </span>
+    );
+  }
+
+  if (!activeSrc || failed || retrying) {
+    return (
+      <ChatMarkdownImageFallback
+        alt={props.alt || props.displayName}
+        copyMarkdown={props.copyMarkdown}
+        kind="image"
+        standalone={props.standalone}
+        style={props.style}
+        actionsSource={props.actionsSource}
+        originalUrl={props.originalUrl}
+        onRetry={props.onRetry ? handleRetry : undefined}
+        retrying={retrying}
+      />
+    );
+  }
+
+  const attachImage = (node: HTMLImageElement | null) => {
+    imgRef.current = node;
+    if (!node) return;
+    if (node.complete && node.naturalWidth > 0 && loadedSrc !== (node.currentSrc || activeSrc)) {
+      setLoadedSrc(node.currentSrc || activeSrc);
+    }
+    if (props.galleryItem) markdownImageItems.set(node, props.galleryItem);
+  };
+
+  const handleExpand = () => {
+    if (!props.onImageExpand || !props.galleryItem) return;
+    if (imgRef.current) {
+      props.onImageExpand(markdownImageGallery(imgRef.current, props.galleryItem));
+      return;
+    }
+    props.onImageExpand({ images: [props.galleryItem], index: 0 });
+  };
+
+  const combinedClass = cn(
+    props.framed ? MEDIA_CLASS : "inline-block! h-auto w-auto object-contain",
+    !settled && props.standalone && !props.style?.aspectRatio && "min-h-24 bg-muted/40",
+    props.onImageExpand && "cursor-zoom-in",
+    props.className,
+  );
+
+  const img = (
+    <img
+      {...props.imageProps}
+      key={loadAttempt}
+      ref={attachImage}
+      src={activeSrc}
+      alt={props.alt}
+      decoding="async"
+      loading="lazy"
+      draggable={false}
+      data-markdown-copy={props.copyMarkdown}
+      className={combinedClass}
+      style={props.style}
+      onLoad={() => {
+        setLoadedSrc(activeSrc);
+        setFailedSrc(null);
+      }}
+      onError={() => {
+        setFailedSrc(activeSrc);
+        setLoadedSrc(null);
+      }}
+    />
+  );
+
+  const wrapped = props.onImageExpand ? (
+    <button
+      type="button"
+      onClick={handleExpand}
+      aria-label={props.alt ? t("chat.expandMedia", { name: props.alt }) : t("chat.expandImage")}
+      data-markdown-image-expand=""
+      className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
+    >
+      {img}
+    </button>
+  ) : (
+    img
+  );
+
+  return <MediaActions source={props.actionsSource}>{wrapped}</MediaActions>;
+}
+
+function ChatMarkdownVideoSlot(props: {
+  readonly src: string | null;
+  readonly sourceFailed: boolean;
+  readonly label: string;
+  readonly copyMarkdown?: string | undefined;
+  readonly originalUrl?: string | undefined;
+  readonly revision?: string | null | undefined;
+  readonly style?: CSSProperties | undefined;
+  readonly className?: string | undefined;
+  readonly actionsSource?: MediaActionSource | undefined;
+  readonly onRetry?: (() => Promise<unknown>) | undefined;
+  readonly onExpand?: (() => void) | undefined;
+}) {
+  const t = useWebT();
+  return (
+    <span
+      data-markdown-video=""
+      data-markdown-copy={props.copyMarkdown}
+      className={cn("relative inline-block! w-full align-middle", MEDIA_MAX_WIDTH, props.className)}
+      style={props.style}
+    >
+      <MediaVideoPlayer
+        src={props.src}
+        sourceFailed={props.sourceFailed}
+        label={props.label}
+        originalUrl={props.originalUrl}
+        revision={props.revision}
+        preload="visible"
+        copyMarkdown={props.copyMarkdown}
+        className="block w-full"
+        videoClassName={cn(MEDIA_BOUNDS, MEDIA_FRAME)}
+        onRetry={props.onRetry}
+        actionsSource={props.actionsSource}
+      />
+      {props.src && !props.sourceFailed && props.onExpand ? (
+        <button
+          type="button"
+          onClick={props.onExpand}
+          aria-label={t("chat.expandMedia", { name: props.label })}
+          data-video-expand-button=""
+          className="absolute top-2 right-2 z-10 cursor-pointer rounded-md bg-black/75 px-2 py-0.5 text-3xs font-medium text-white/95 transition-colors hover:bg-black/90 focus-visible:outline-2 focus-visible:outline-white"
+        >
+          {t("previewSessions.expand")}
+        </button>
+      ) : null}
+    </span>
+  );
+}
 
 export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props: {
   readonly environmentId: EnvironmentId;
@@ -80,23 +313,27 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly workspaceMutationId?: string | null | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
-  const t = useWebT();
   const kind = props.kind ?? "image";
+  const threadWorkspaceMutationId = use(WorkspaceMutationIdContext);
+  const workspaceMutationId =
+    props.workspaceMutationId ??
+    (kind !== "video" &&
+    (props.resource._tag === "media-file" || props.resource._tag === "workspace-file")
+      ? threadWorkspaceMutationId
+      : undefined);
+
   const assetState = useAssetUrlState(
     props.environmentId,
     props.resource,
-    props.workspaceMutationId,
+    workspaceMutationId,
     props.workspaceRoot ?? null,
   );
   const refreshUrl = useAssetUrlRefresh(
     props.environmentId,
     props.resource,
     props.workspaceRoot ?? null,
-    props.workspaceMutationId,
+    workspaceMutationId,
   );
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
 
   const rawResolved =
     assetState._tag === "Success"
@@ -104,131 +341,92 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       : props.fallbackSrc ?? null;
   const safeSrc = sanitizeMediaUrl(rawResolved, kind);
   const displayName = resourceDisplayName(props.resource, props.alt);
+  const knownDimensions = assetState._tag === "Success" ? assetState.imageDimensions : undefined;
+  const fileRevision = assetState._tag === "Success" ? (assetState.fileRevision ?? null) : null;
+  const maxHeightRem = props.maxHeightRem ?? 30;
 
-  const handleRetry = useCallback(() => {
-    if (retrying) return;
-    setRetrying(true);
-    void refreshUrl()
-      .then((nextUrl) => {
-        if (nextUrl) setFailedUrl(null);
-      })
-      .finally(() => setRetrying(false));
-  }, [refreshUrl, retrying]);
+  const dimensionStyle =
+    kind === "image" && knownDimensions
+      ? authoredImageSizeStyle(knownDimensions.width, knownDimensions.height, maxHeightRem)
+      : undefined;
+  const combinedStyle: CSSProperties | undefined =
+    dimensionStyle || props.maxHeightRem || props.style
+      ? {
+          ...(props.maxHeightRem ? { maxHeight: `${props.maxHeightRem}rem` } : {}),
+          ...dimensionStyle,
+          ...props.style,
+        }
+      : undefined;
 
-  const buildGalleryItem = (): ExpandedImageItem | null => {
-    if (!safeSrc) return null;
-    const actionsSource = assetMediaActionsSource({
-      environmentId: props.environmentId,
-      resource: props.resource,
-      kind,
-      name: displayName,
-      src: safeSrc,
-      workspaceRoot: props.workspaceRoot,
-      originalUrl: props.originalUrl,
-    });
-    return {
-      src: safeSrc,
-      name: displayName,
-      ...(kind === "video" ? { type: "video" as const } : {}),
-      ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
-      ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
-      actionsSource,
-    };
-  };
+  const actionsSource = assetMediaActionsSource({
+    environmentId: props.environmentId,
+    resource: props.resource,
+    kind,
+    name: displayName,
+    src: safeSrc,
+    workspaceRoot: props.workspaceRoot,
+    originalUrl: props.originalUrl,
+  });
 
-  const attachImage = (node: HTMLImageElement | null) => {
-    imgRef.current = node;
-    if (!node) return;
-    const item = buildGalleryItem();
-    if (item && kind === "image") markdownImageItems.set(node, item);
-  };
+  const galleryItem: ExpandedImageItem | null = safeSrc
+    ? {
+        src: safeSrc,
+        name: displayName,
+        ...(kind === "video" ? { type: "video" as const } : {}),
+        ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+        ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
+        actionsSource,
+      }
+    : null;
 
-  const handleExpand = useCallback(() => {
-    if (!props.onImageExpand) return;
-    const item = buildGalleryItem();
-    if (!item) return;
-    if (kind === "image" && imgRef.current) {
-      props.onImageExpand(markdownImageGallery(imgRef.current, item));
-      return;
-    }
-    props.onImageExpand({ images: [item], index: 0 });
-  }, [props.onImageExpand, safeSrc, props.environmentId, props.resource, kind, displayName, props.workspaceRoot, props.originalUrl, props.srcFragment]);
+  const sourceFailed =
+    (assetState._tag === "Failure" && safeSrc === null) ||
+    (assetState._tag === "Success" && safeSrc === null);
 
-  if (assetState._tag === "Loading" && !safeSrc) {
-    return (
-      <span
-        data-markdown-media-state="loading"
-        data-markdown-copy={props.copyMarkdown}
-        className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
-      >
-        {t(kind === "video" ? "chat.loadingVideo" : "chat.loadingImage")}
-      </span>
-    );
-  }
-
-  if (!safeSrc || failedUrl === safeSrc || retrying) {
-    return (
-      <ChatMarkdownImageFallback
-        alt={props.alt || displayName}
-        copyMarkdown={props.copyMarkdown}
-        kind={kind}
-        onRetry={handleRetry}
-        retrying={retrying}
-      />
-    );
-  }
-
-  const combinedStyle = props.maxHeightRem
-    ? { maxHeight: `${props.maxHeightRem}rem`, ...props.style }
-    : props.style;
-  const combinedClass = [
-    props.framed === false ? "" : MEDIA_CLASS,
-    props.onImageExpand && kind === "image" ? "cursor-zoom-in" : "",
-    props.className,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const identity = resourceMediaIdentity(props.environmentId, props.resource, props.srcFragment);
 
   if (kind === "video") {
     return (
-      <video
+      <ChatMarkdownVideoSlot
+        key={identity}
         src={safeSrc}
-        controls
-        preload="metadata"
-        data-markdown-copy={props.copyMarkdown}
-        className={combinedClass}
+        sourceFailed={sourceFailed}
+        label={props.alt || displayName}
+        copyMarkdown={props.copyMarkdown}
+        originalUrl={props.originalUrl}
+        revision={fileRevision}
         style={combinedStyle}
-        onError={() => setFailedUrl(safeSrc)}
+        className={props.className}
+        actionsSource={actionsSource}
+        onRetry={refreshUrl}
+        onExpand={
+          props.onImageExpand && galleryItem
+            ? () => props.onImageExpand?.({ images: [galleryItem], index: 0 })
+            : undefined
+        }
       />
     );
   }
 
-  const img = (
-    <img
-      {...props.imageProps}
-      ref={attachImage}
-      src={safeSrc}
-      alt={props.alt}
-      decoding="async"
-      loading="lazy"
-      data-markdown-copy={props.copyMarkdown}
-      className={combinedClass}
-      style={combinedStyle}
-      onError={() => setFailedUrl(safeSrc)}
-    />
-  );
-
-  if (!props.onImageExpand) return img;
   return (
-    <button
-      type="button"
-      onClick={handleExpand}
-      aria-label={t("chat.expandMedia", { name: props.alt || displayName })}
-      data-markdown-image-expand=""
-      className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
-    >
-      {img}
-    </button>
+    <ChatMarkdownImageSlot
+      key={identity}
+      src={safeSrc}
+      sourceFailed={sourceFailed}
+      alt={props.alt}
+      displayName={displayName}
+      copyMarkdown={props.copyMarkdown}
+      standalone={props.standalone !== false}
+      framed={props.framed !== false}
+      style={combinedStyle}
+      className={props.className}
+      imageProps={props.imageProps}
+      galleryItem={galleryItem}
+      actionsSource={actionsSource}
+      originalUrl={props.originalUrl}
+      onImageExpand={props.onImageExpand}
+      onRetry={refreshUrl}
+    />
   );
 });
 
@@ -289,20 +487,72 @@ export function ChatMarkdownImageFallback(props: {
   readonly copyMarkdown?: string | undefined;
   readonly kind?: "image" | "video" | "audio";
   readonly detail?: string | undefined;
+  readonly standalone?: boolean | undefined;
+  readonly style?: CSSProperties | undefined;
+  readonly actionsSource?: MediaActionSource | undefined;
+  readonly originalUrl?: string | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly retrying?: boolean | undefined;
   readonly [key: string]: unknown;
 }) {
   const t = useWebT();
-  const key = props.kind === "video" ? (props.alt ? "chat.mediaVideoUnavailableAlt" : "chat.videoUnavailable") : props.kind === "audio" ? (props.alt ? "chat.mediaAudioUnavailableAlt" : "chat.mediaAudioUnavailable") : (props.alt ? "chat.mediaImageUnavailableAlt" : "chat.mediaImageUnavailable");
-  return (
+  const key =
+    props.kind === "video"
+      ? props.alt
+        ? "chat.mediaVideoUnavailableAlt"
+        : "chat.videoUnavailable"
+      : props.kind === "audio"
+        ? props.alt
+          ? "chat.mediaAudioUnavailableAlt"
+          : "chat.mediaAudioUnavailable"
+        : props.alt
+          ? "chat.mediaImageUnavailableAlt"
+          : "chat.mediaImageUnavailable";
+
+  const content = props.standalone ? (
+    <span
+      role="alert"
+      data-markdown-media-state="fallback"
+      data-markdown-copy={props.copyMarkdown}
+      className={cn(
+        "inline-flex! min-h-24 w-full flex-col items-center justify-center gap-2 rounded-lg border border-border/50 bg-muted/40 px-4 py-4 text-center text-xs text-muted-foreground",
+        MEDIA_MAX_WIDTH,
+      )}
+      style={props.style}
+    >
+      <span className="inline-flex items-center gap-1.5">
+        <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <span>
+          {t(key, { name: props.alt })}
+          {props.detail ? ` (${props.detail})` : null}
+        </span>
+      </span>
+      <span className="flex flex-wrap items-center justify-center gap-2">
+        {props.onRetry ? (
+          <button
+            type="button"
+            disabled={props.retrying}
+            onClick={props.onRetry}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+          >
+            <RotateCwIcon aria-hidden="true" className="size-3" />
+            <span>{t(props.retrying ? "search.retrying" : "status.action.retry")}</span>
+          </button>
+        ) : null}
+        {props.originalUrl ? <OpenMediaLink originalUrl={props.originalUrl} /> : null}
+      </span>
+    </span>
+  ) : (
     <span
       data-markdown-media-state="fallback"
       data-markdown-copy={props.copyMarkdown}
       className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
     >
-      {t(key, { name: props.alt })}
-      {props.detail ? ` (${props.detail})` : null}
+      <TriangleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
+      <span>
+        {t(key, { name: props.alt })}
+        {props.detail ? ` (${props.detail})` : null}
+      </span>
       {props.onRetry ? (
         <button
           type="button"
@@ -315,6 +565,8 @@ export function ChatMarkdownImageFallback(props: {
       ) : null}
     </span>
   );
+
+  return props.actionsSource ? <MediaActions source={props.actionsSource}>{content}</MediaActions> : content;
 }
 
 export function ChatMarkdownDirectMedia(props: {
@@ -332,72 +584,75 @@ export function ChatMarkdownDirectMedia(props: {
 }) {
   const t = useWebT();
   const safeUri = sanitizeMediaUrl(props.uri, props.kind);
-  const [failedUri, setFailedUri] = useState<string | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const displayName = props.alt || (safeUri ? safeUri.split("/").at(-1) : null) || t("botSidebar.libraryImage");
 
-  if (!safeUri || failedUri === safeUri) {
-    return <ChatMarkdownImageFallback alt={props.alt} copyMarkdown={props.copyMarkdown} kind={props.kind} />;
-  }
+  const urlReference = safeUri ? mediaUrlReference(safeUri) : undefined;
+  const actionsSource: MediaActionSource = {
+    kind: props.kind,
+    name: displayName,
+    src: safeUri,
+    ...(urlReference ? { reference: urlReference } : {}),
+  };
 
   if (props.kind === "video") {
+    const videoItem: ExpandedImageItem | null = safeUri
+      ? {
+          src: safeUri,
+          name: displayName,
+          type: "video",
+          originalUrl: safeUri,
+          actionsSource,
+        }
+      : null;
     return (
-      <video
+      <ChatMarkdownVideoSlot
+        key={props.uri}
         src={safeUri}
-        controls
-        preload="metadata"
-        data-markdown-copy={props.copyMarkdown}
-        className={[MEDIA_CLASS, props.className].filter(Boolean).join(" ")}
+        sourceFailed={safeUri === null}
+        label={props.alt || displayName}
+        copyMarkdown={props.copyMarkdown}
+        originalUrl={safeUri ?? undefined}
         style={props.style}
-        onError={() => setFailedUri(safeUri)}
+        className={props.className}
+        actionsSource={actionsSource}
+        onExpand={
+          props.onImageExpand && videoItem
+            ? () => props.onImageExpand?.({ images: [videoItem], index: 0 })
+            : undefined
+        }
       />
     );
   }
 
-  const directItem: ExpandedImageItem = {
-    src: safeUri,
-    name: props.alt || safeUri.split("/").at(-1) || t("botSidebar.libraryImage"),
-    originalUrl: safeUri,
-  };
-
-  const attachDirectImage = (node: HTMLImageElement | null) => {
-    imgRef.current = node;
-    if (node) markdownImageItems.set(node, directItem);
-  };
-
-  const img = (
-    <img
-      {...props.imageProps}
-      ref={attachDirectImage}
-      src={safeUri}
-      alt={props.alt}
-      decoding="async"
-      loading="lazy"
-      data-markdown-copy={props.copyMarkdown}
-      className={[MEDIA_CLASS, props.onImageExpand ? "cursor-zoom-in" : "", props.className]
-        .filter(Boolean)
-        .join(" ")}
-      style={props.style}
-      onError={() => setFailedUri(safeUri)}
-    />
-  );
-
-  if (!props.onImageExpand) return img;
-  return (
-    <button
-      type="button"
-      onClick={() =>
-        props.onImageExpand?.(
-          imgRef.current
-            ? markdownImageGallery(imgRef.current, directItem)
-            : { images: [directItem], index: 0 },
-        )
+  // Keep directItem shape minimal (src, name, originalUrl) so existing consumers/tests receive the
+  // exact contract; ExpandedImageDialog synthesizes default MediaActions from src/name/originalUrl.
+  const directItem: ExpandedImageItem | null = safeUri
+    ? {
+        src: safeUri,
+        name: displayName,
+        originalUrl: safeUri,
       }
-      aria-label={props.alt ? t("chat.expandMedia", { name: props.alt }) : t("chat.expandImage")}
-      data-markdown-image-expand=""
-      className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
-    >
-      {img}
-    </button>
+    : null;
+
+  return (
+    <ChatMarkdownImageSlot
+      key={props.uri}
+      src={safeUri}
+      sourceFailed={safeUri === null}
+      alt={props.alt}
+      displayName={displayName}
+      copyMarkdown={props.copyMarkdown}
+      standalone={props.standalone}
+      framed
+      style={props.style}
+      className={props.className}
+      imageProps={props.imageProps}
+      galleryItem={directItem}
+      actionsSource={actionsSource}
+      originalUrl={safeUri ?? undefined}
+      onImageExpand={props.onImageExpand}
+      onRetry={safeUri ? async () => undefined : undefined}
+    />
   );
 }
 

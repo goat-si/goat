@@ -23,10 +23,30 @@ crate::open_enum! {
     Unstaged => "unstaged",
     /// Branch vs base (v1 `branch`).
     Branch => "branch",
+    /// A single issued commit against its first parent.
+    Commit => "commit",
     ToolCall => "tool-call",
     /// GOAT 2: the linked pull request's diff.
     Pr => "pr",
     }
+}
+
+/// A local commit issued for a thread or turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalGitCommit {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    pub committed_at: String,
+    pub parents: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalGitCommitList {
+    pub commits: Vec<LocalGitCommit>,
+    pub truncated: bool,
 }
 
 /// v1 `OrchestrationV2CheckpointFileSummary`.

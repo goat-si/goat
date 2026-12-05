@@ -4,7 +4,8 @@
 // machines connected to GOAT, kept apart from this bot's own work) and Customize. Library lists the chat's files and
 // is mounted only while its tab is open (D6). Every link out keeps this chat as the return target (the caller's job).
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
+import { useClient, useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { duration } from "../lib/format.ts";
@@ -87,6 +88,10 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
     Object.is,
   );
   const { now } = useHostContext();
+  // goat2_p7_host_events S5: the work ledger's rows name queued, stalled and usage-limited work and deliverables; only
+  // from a host that keeps the ledger (host_status.botWorkLedger, GOAT2_BOT_WATCHDOG).
+  const ledgerOn = useHostCapability(useClient(), "botWorkLedger") === true;
+  const work = useHostSelector((s) => s.state.botWork?.[bot.botId], Object.is);
   const parent = useThread(bot.threadId);
   const slack = useSlackHubState();
   const [routineCount, setRoutineCount] = useState<number | null>(null);
@@ -187,7 +192,7 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
                 </Section>
               ) : null}
               <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
-                <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+                <BotOverviewTasks key={bot.botId} tasks={workers} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
               </div>
               <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column", gap: 2 }}>

@@ -19,6 +19,7 @@ pub mod bot;
 pub mod browse;
 pub mod capabilities;
 pub mod card;
+pub mod code_join;
 pub mod codegen;
 pub mod computer_use_permissions;
 pub mod connect;
@@ -78,6 +79,7 @@ pub mod stop_agents;
 pub mod storage_cleanup;
 pub mod subagent_activity;
 pub mod subscribe;
+pub mod tailnet;
 pub mod terminal;
 pub mod text;
 pub mod thread_reply;
@@ -104,6 +106,7 @@ pub use bot::*;
 pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
+pub use code_join::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseGrant,
     ComputerUseGrantKnown, ComputerUseHelperSource, ComputerUseHelperSourceKnown, ComputerUsePane,
@@ -169,6 +172,7 @@ pub use stop_agents::*;
 pub use storage_cleanup::*;
 pub use subagent_activity::*;
 pub use subscribe::*;
+pub use tailnet::*;
 pub use terminal::*;
 pub use thread_reply::*;
 pub use thread_search::*;

@@ -59,6 +59,8 @@ function subscribeClock(listener: () => void): () => void {
   };
 }
 
+const subscribeNoClock = (_listener: () => void): (() => void) => () => {};
+
 /**
  * Derives GOAT 1 HandoffTimelineRun[] entries for MessagesTimeline from GOAT 2's projected runs + log lines,
  * attributing each run's providerInstanceId and modelSelection.
@@ -150,8 +152,12 @@ export function useThreadStatusLineNode(input: {
   readonly onUnsnooze?: (() => void) | undefined;
   readonly onUnsettle?: (() => void) | undefined;
 }): ReactNode {
+  // Keep snooze deadlines subscribed even when the banner is absent or already woke.
+  // A later tick (or a host clock adjustment) can change the visible state.
+  const ticking = input.card != null &&
+    (input.card.snoozedUntil != null || input.card.settledOverride === "settled");
   useSyncExternalStore(
-    subscribeClock,
+    ticking ? subscribeClock : subscribeNoClock,
     () => clockTick,
     () => 0,
   );

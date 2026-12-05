@@ -26,6 +26,64 @@ pub enum BotRole {
     Member,
 }
 
+/// The `"all"` of a [BotToolAllowlist].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotToolsAll {
+    All,
+}
+
+/// v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of
+/// a kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at
+/// most 256 names; the host checks both).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(untagged)]
+pub enum BotToolAllowlist {
+    All(BotToolsAll),
+    Only(Vec<String>),
+}
+
+impl BotToolAllowlist {
+    /// The names allowed, or None for every tool.
+    pub fn names(&self) -> Option<&[String]> {
+        match self {
+            Self::All(_) => None,
+            Self::Only(names) => Some(names),
+        }
+    }
+}
+
+/// v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTools {
+    pub mcp_servers: BotToolAllowlist,
+    pub skills: BotToolAllowlist,
+}
+
+impl BotTools {
+    /// v1 `botToolsNarrowed` (`apps/server/src/channels/channelBotTools.ts:8-14` @ 916b5ccc1b2):
+    /// whether `next` takes away a tool `previous` allowed. Absent tools mean all.
+    pub fn narrowed(previous: Option<&BotTools>, next: Option<&BotTools>) -> bool {
+        let kinds = [
+            (
+                previous.map(|t| &t.mcp_servers),
+                next.map(|t| &t.mcp_servers),
+            ),
+            (previous.map(|t| &t.skills), next.map(|t| &t.skills)),
+        ];
+        kinds.into_iter().any(|(before, after)| {
+            let Some(after) = after.and_then(BotToolAllowlist::names) else {
+                return false;
+            };
+            match before.and_then(BotToolAllowlist::names) {
+                None => true,
+                Some(before) => before.iter().any(|name| !after.contains(name)),
+            }
+        })
+    }
+}
+
 /// `bots/<botId>.json` and the `bot_changed` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +116,14 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub exclude_shared_memory: bool,
+    /// v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.
+    /// Absent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1
+    /// (`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its
+    /// running work ends with `run.finished` `stoppedBy: "tools_changed"` and later starts are
+    /// refused until its tools are all again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tools: Option<BotTools>,
     /// Pre-approved backup models (PRD v3 B1), tried in order when the bot's own model cannot
     /// run, on a host with the bot model policy on ([crate::BOT_MODEL_POLICY_CAPABILITY]). Empty
     /// (the default) = the bot never switches model by itself. An entry on another provider
@@ -152,6 +218,54 @@ mod tests {
     use super::*;
     use crate::ids::ProviderInstanceId;
 
+    fn tools(mcp: serde_json::Value, skills: serde_json::Value) -> BotTools {
+        serde_json::from_value(serde_json::json!({ "mcpServers": mcp, "skills": skills }))
+            .expect("v1 BotTools shape")
+    }
+
+    #[test]
+    fn bot_tools_wire_shape_is_v1s_all_or_names() {
+        let t = tools(serde_json::json!("all"), serde_json::json!(["review"]));
+        assert_eq!(t.mcp_servers, BotToolAllowlist::All(BotToolsAll::All));
+        assert_eq!(t.skills, BotToolAllowlist::Only(vec!["review".into()]));
+        assert_eq!(
+            serde_json::to_value(&t).unwrap(),
+            serde_json::json!({ "mcpServers": "all", "skills": ["review"] })
+        );
+        assert!(
+            serde_json::from_value::<BotTools>(
+                serde_json::json!({ "mcpServers": "some", "skills": "all" })
+            )
+            .is_err(),
+            "only the literal all or a list"
+        );
+    }
+
+    /// v1 `botToolsNarrowed` (`channelBotTools.ts:8-14` @ 916b5ccc1b2), case by case.
+    #[test]
+    fn bot_tools_narrowed_matches_v1() {
+        let all = tools(serde_json::json!("all"), serde_json::json!("all"));
+        let ab = tools(serde_json::json!(["a", "b"]), serde_json::json!("all"));
+        let a = tools(serde_json::json!(["a"]), serde_json::json!("all"));
+        let abc = tools(serde_json::json!(["a", "b", "c"]), serde_json::json!("all"));
+        let skills_none = tools(serde_json::json!("all"), serde_json::json!([]));
+        // Absent means all, both before and after.
+        assert!(!BotTools::narrowed(None, None));
+        assert!(!BotTools::narrowed(None, Some(&all)));
+        assert!(!BotTools::narrowed(Some(&ab), None), "widening to all");
+        assert!(
+            !BotTools::narrowed(Some(&ab), Some(&all)),
+            "widening to all"
+        );
+        assert!(BotTools::narrowed(None, Some(&ab)), "all -> a list");
+        assert!(BotTools::narrowed(Some(&all), Some(&skills_none)));
+        assert!(BotTools::narrowed(Some(&ab), Some(&a)), "b taken away");
+        assert!(!BotTools::narrowed(Some(&ab), Some(&abc)), "only added");
+        assert!(!BotTools::narrowed(Some(&ab), Some(&ab)), "unchanged");
+        // v1 botToolsRefusal: a bot runs only while its tools are not narrower than all.
+        assert!(BotTools::narrowed(None, Some(&abc)));
+    }
+
     #[test]
     fn bot_profile_exclude_shared_memory_defaults_false_omits_when_false_and_roundtrips_true() {
         let legacy_json = serde_json::json!({
@@ -188,6 +302,7 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: true,
+            tools: None,
             approved_fallbacks: Vec::new(),
         };
         let encoded = serde_json::to_value(&isolated).unwrap();

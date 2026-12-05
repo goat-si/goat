@@ -19,7 +19,7 @@ import {
   textInputStyle,
 } from "./onboardingStyles.ts";
 
-export type DiscoveredPeerSource = "lan" | "account";
+export type DiscoveredPeerSource = "lan" | "account" | "tailnet";
 
 export interface DiscoveredPeer {
   readonly id: string;
@@ -40,6 +40,12 @@ export interface OnboardingJoinPeerProps {
   readonly onRescan?: (() => void) | undefined;
   readonly onSubmitInviteCode?: ((inviteCode: string) => void) | undefined;
   readonly onBack?: (() => void) | undefined;
+  /** Replaces the subtitle (the tailnet join says why it shows up). */
+  readonly subtitle?: string | undefined;
+  /** Replaces "Back" on the bottom action (the tailnet join offers keeping this Mac on its own). */
+  readonly backLabel?: string | undefined;
+  /** Shown under the list (a join that ended without joining says why). */
+  readonly notice?: string | null | undefined;
 }
 
 export function OnboardingJoinPeer({
@@ -52,6 +58,9 @@ export function OnboardingJoinPeer({
   onRescan,
   onSubmitInviteCode,
   onBack,
+  subtitle,
+  backLabel,
+  notice = null,
 }: OnboardingJoinPeerProps) {
   const webT = useWebT();
   const [manualOpen, setManualOpen] = useState(false);
@@ -59,6 +68,7 @@ export function OnboardingJoinPeer({
 
   const lanPeers = peers.filter((peer) => peer.source === "lan");
   const accountPeers = peers.filter((peer) => peer.source === "account");
+  const tailnetPeers = peers.filter((peer) => peer.source === "tailnet");
   const isEmpty = !scanning && peers.length === 0;
   const showManualForm = Boolean(onSubmitInviteCode) && (manualOpen || isEmpty);
   const isConnecting = connectingPeerId !== null;
@@ -79,7 +89,9 @@ export function OnboardingJoinPeer({
     const tagLabel =
       groupId === "lan"
         ? webT("onboarding.j2.peerLanTag")
-        : webT("onboarding.j2.peerAccountTag");
+        : groupId === "tailnet"
+          ? webT("onboarding.j2.peerTailnetTag")
+          : webT("onboarding.j2.peerAccountTag");
 
     return (
       <div
@@ -254,7 +266,7 @@ export function OnboardingJoinPeer({
             </button>
           ) : null}
         </div>
-        <p style={subtitleStyle}>{webT("onboarding.j2.subtitle")}</p>
+        <p style={subtitleStyle}>{subtitle ?? webT("onboarding.j2.subtitle")}</p>
       </header>
 
       {scanning ? (
@@ -305,10 +317,17 @@ export function OnboardingJoinPeer({
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {renderPeerGroup("tailnet", webT("onboarding.j2.tailnetSection"), tailnetPeers)}
           {renderPeerGroup("lan", webT("onboarding.j2.lanSection"), lanPeers)}
           {renderPeerGroup("account", webT("onboarding.j2.accountSection"), accountPeers)}
         </div>
       )}
+
+      {notice ? (
+        <p role="status" data-onboarding-notice="true" style={{ margin: 0, fontSize: 12.5, lineHeight: "18px", color: "var(--goat2-muted)" }}>
+          {notice}
+        </p>
+      ) : null}
 
       {onSubmitInviteCode ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -375,7 +394,7 @@ export function OnboardingJoinPeer({
             onClick={onBack}
             style={{ ...ghostButtonStyle, ...disabledStyle(isConnecting) }}
           >
-            {webT("onboarding.action.back")}
+            {backLabel ?? webT("onboarding.action.back")}
           </button>
         </div>
       ) : null}

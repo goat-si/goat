@@ -159,6 +159,13 @@ function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Enc
       nodeId: null,
     } as Record<string, unknown>) as unknown as Encoded;
   }
+  if (item.type === "assistant_message" && Array.isArray(item.attachments) && item.attachments.length > 0) {
+    return {
+      ...item,
+      attachments: attachmentMetadata(item.attachments),
+      nodeId: null,
+    } as unknown as Encoded;
+  }
   // A workspace preparation failure (P5-W) is v1's failed error item with the preparation code (v1's server writes it
   // so; TimelineWorkEntryRow.tsx:270-345 draws its message, log and Retry): class unknown, retryable = canRetry.
   // The host files it under its own preparation run (no run.started / run.finished); an item without a runId takes the
@@ -612,6 +619,12 @@ export function projectGoat2Lines(
         break;
       }
       case "user.notified": {
+        // goat2_p7_host_events S2/S3: the host's own notices on a bot thread (a stalled worker from the watchdog, a
+        // routine firing missed while GOAT was off) are quiet system lines, never the bot's reply.
+        if (botThread && line.kind === "notice" && (line.source === "watchdog" || line.source === "routine")) {
+          place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
+          break;
+        }
         if (!botThread || !notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
         const id = `notify:${line.seq}`;
         place({

@@ -30,7 +30,7 @@ import {
   type LaunchDotState,
 } from "./Goat2SidebarLaunchGroup.tsx";
 import { foldLaunchedThreadsByFamily, ownLaunchState } from "./launchFoldFamilies.ts";
-import { sortSettledSidebarThreads } from "./sidebarProjects.ts";
+import { compareSettledSidebarThreads, settledSidebarTimestamp, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 
 export interface SidebarShellsData {
   /** The cards map this was derived from. */
@@ -198,6 +198,7 @@ export interface SidebarPartitionResult {
   readonly snoozedRows: readonly EnvironmentThreadShell[];
   readonly activeRows: readonly EnvironmentThreadShell[];
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly settledTimestamps: ReadonlyMap<string, number>;
   readonly urgentKeys: ReadonlySet<string>;
 }
 
@@ -374,10 +375,54 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
   const snoozedRows = touched.has("snoozed") ? rowsOf("snoozed").toSorted((a, b) => wakeMs(a) - wakeMs(b)) : replaceShellsInPlace(previous.snoozedRows, shellByKey, keyOf);
   const activeRows = touched.has("active") ? sortThreadsForSidebar(rowsOf("active")) : replaceShellsInPlace(previous.activeRows, shellByKey, keyOf);
   let threads = replaceShellsInPlace(previous.threads, shellByKey, keyOf);
+  let settledTimestamps = previous.settledTimestamps;
   if ([...touched].some((section) => !SECTIONED.has(section))) {
-    const rows = roots.filter((thread) => !SECTIONED.has(sectionByKey.get(keyOf(thread)) ?? "priority"));
-    sortSettledSidebarThreads(rows, cardByKey, keyOf, sidebarThreadSortOrder);
-    threads = rows;
+    const timestamps = new Map(previous.settledTimestamps);
+    for (const key of changedKeys) timestamps.delete(key);
+    const rows = previous.threads.filter((thread) => !changedKeys.has(keyOf(thread)));
+    const added: EnvironmentThreadShell[] = [];
+    for (const key of changedKeys) {
+      const section = sectionByKey.get(key);
+      const thread = shellByKey.get(key);
+      if (section !== undefined && !SECTIONED.has(section) && thread !== undefined) {
+        timestamps.set(key, settledSidebarTimestamp(thread, cardByKey.get(key), sidebarThreadSortOrder));
+        added.push(thread);
+      }
+    }
+    // Invalid timestamps yield NaN when compared together. That comparator is not a total order,
+    // so binary insertion cannot reproduce the stable full sort in that case.
+    if ([...previous.settledTimestamps.values(), ...timestamps.values()].some((value) => !Number.isFinite(value))) {
+      const fullRows = roots.filter((thread) => !SECTIONED.has(sectionByKey.get(keyOf(thread)) ?? "priority"));
+      timestamps.clear();
+      sortSettledSidebarThreads(fullRows, cardByKey, keyOf, sidebarThreadSortOrder, timestamps);
+      threads = fullRows;
+    } else {
+      const rootIndex = shellsData.indexByKey;
+      for (const thread of added) {
+        const key = keyOf(thread);
+        const timestamp = timestamps.get(key);
+        const index = rootIndex.get(key);
+        if (timestamp === undefined || index === undefined) return null;
+        let lo = 0;
+        let hi = rows.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          const other = rows[mid];
+          if (other === undefined) return null;
+          const otherKey = keyOf(other);
+          const otherTimestamp = timestamps.get(otherKey);
+          const otherIndex = rootIndex.get(otherKey);
+          if (otherTimestamp === undefined || otherIndex === undefined) return null;
+          const order = compareSettledSidebarThreads(thread, timestamp, other, otherTimestamp);
+          const stableOrder = order || (index - otherIndex);
+          if (stableOrder > 0) lo = mid + 1;
+          else hi = mid;
+        }
+        rows.splice(lo, 0, thread);
+      }
+      threads = rows;
+    }
+    settledTimestamps = timestamps;
   }
   const urgentKeys = new Set([...rankOf.entries()].filter(([, r]) => r === 0 || r === 1).map(([k]) => k));
   const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), Number.POSITIVE_INFINITY);
@@ -386,7 +431,7 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
     // No signature: the next full pass compares against none and folds and sorts afresh.
     signature: "",
-    now, nowMs, nextWakeMs, visible, fold, dotStateByKey, rankOf, sectionByKey, priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
+    now, nowMs, nextWakeMs, visible, fold, dotStateByKey, rankOf, sectionByKey, priorityRows, sortedPins, snoozedRows, activeRows, threads, settledTimestamps, urgentKeys,
   };
 }
 
@@ -566,7 +611,8 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   const snoozedRows = snoozed.toSorted((a, b) => wakeMs(a) - wakeMs(b));
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   const activeRows = sortThreadsForSidebar(active);
-  sortSettledSidebarThreads(threads, cardByKey, keyOf, sidebarThreadSortOrder);
+  const settledTimestamps = new Map<string, number>();
+  sortSettledSidebarThreads(threads, cardByKey, keyOf, sidebarThreadSortOrder, settledTimestamps);
   const urgentKeys = new Set([...rankOf.entries()].filter(([, r]) => r === 0 || r === 1).map(([k]) => k));
 
   const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), Number.POSITIVE_INFINITY);
@@ -588,6 +634,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     snoozedRows,
     activeRows,
     threads,
+    settledTimestamps,
     urgentKeys,
   };
 }

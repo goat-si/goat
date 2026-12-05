@@ -4,6 +4,7 @@ import {
   OrchestrationV2GetThreadProjectionError,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2GetThreadProjectionInput,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
@@ -17,6 +18,11 @@ import {
   type ThreadCursor,
   type TurnItem,
 } from "@goat2/contracts-rs";
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  toolOutputImageBlocks,
+} from "@goat/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -67,11 +73,13 @@ import {
   hasVisibleTimelineContent,
   MAX_EXPANDED_THREAD_LINES,
   MAX_IN_MEMORY_THREAD_LINES,
+  newestRunId,
   projectGoat2Thread,
   type Goat2ThreadState,
 } from "./threadProjection.ts";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
 import { recordGoat2BotModelPolicyLines } from "./botModelPolicyMethods.ts";
+import { makePersistThrottle } from "./shellLive.ts";
 import {
   createIncrementalThreadStreamCache,
   findProjectedItem,
@@ -93,6 +101,7 @@ export {
 };
 
 export const TEXT_APPEND_BATCH_MS = 100;
+export const THREAD_BASELINE_PERSIST_EVERY_MS = 2_000;
 
 export type Goat2Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 
@@ -119,6 +128,8 @@ export interface Goat2ThreadCursorEntry {
    * differs from the current key. Absent: unknown.
    */
   readonly providerSwitchKey?: string;
+  /** The own ThreadCard last projected into the retained snapshot, for clean resume diffing. */
+  readonly lastProjectedOwnCard?: ThreadCard | null;
 }
 
 export interface Goat2ThreadCursorStore {
@@ -162,6 +173,7 @@ export interface Goat2ThreadBaseline {
 export interface SubscribeGoat2ThreadOptions {
   readonly cursorStore?: Goat2ThreadCursorStore;
   readonly textAppendBatchMs?: number;
+  readonly baselinePersistEveryMs?: number;
   readonly initialState?: Goat2ThreadBaseline;
   readonly loadCursor?: Goat2ThreadCursorPersistence["loadCursor"];
   readonly saveCursor?: Goat2ThreadCursorPersistence["saveCursor"];
@@ -305,33 +317,45 @@ const readErrorMessage = (
   return typeof raw === "string" && raw.trim().length > 0 ? raw : fallback;
 };
 
+// Payloads here are already schema-validated by threadProjection/threadStreamCache, so construct
+// the domain events directly instead of re-decoding growing markdown/tool bodies on every 100ms delta.
 const makeTurnItemEvent = (
   seq: number,
   threadId: ThreadId,
   item: OrchestrationV2TurnItem,
-): OrchestrationV2DomainEvent =>
-  Schema.decodeUnknownSync(OrchestrationV2DomainEvent)({
-    id: EventId.make(`goat2-evt-${seq}`),
-    threadId,
-    ...(item.runId !== null ? { runId: item.runId } : {}),
-    occurredAt: item.updatedAt,
-    type: "turn-item.updated",
-    payload: item,
-  });
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`goat2-evt-${seq}`),
+  threadId,
+  ...(item.runId !== null ? { runId: item.runId } : {}),
+  occurredAt: item.updatedAt,
+  type: "turn-item.updated",
+  payload: item,
+});
 
 const makeMessageEvent = (
   seq: number,
   threadId: ThreadId,
   message: OrchestrationV2ConversationMessage,
-): OrchestrationV2DomainEvent =>
-  Schema.decodeUnknownSync(OrchestrationV2DomainEvent)({
-    id: EventId.make(`goat2-evt-${seq}`),
-    threadId,
-    ...(message.runId !== null ? { runId: message.runId } : {}),
-    occurredAt: message.updatedAt,
-    type: "message.updated",
-    payload: message,
-  });
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`goat2-evt-${seq}`),
+  threadId,
+  ...(message.runId !== null ? { runId: message.runId } : {}),
+  occurredAt: message.updatedAt,
+  type: "message.updated",
+  payload: message,
+});
+
+const makeProviderThreadEvent = (
+  seq: number,
+  threadId: ThreadId,
+  providerThread: OrchestrationV2ProviderThread,
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`goat2-evt-${seq}`),
+  threadId,
+  occurredAt: providerThread.updatedAt,
+  type: "provider-thread.updated",
+  payload: providerThread,
+});
 
 const makeDeletedEvent = (
   seq: number,
@@ -454,6 +478,123 @@ function threadCardOverlayEqual(
   );
 }
 
+function ownCardGoalEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function ownCardEngineDriverEqual(
+  a: NonNullable<ThreadCard["engineRef"]>["driver"] | undefined,
+  b: NonNullable<ThreadCard["engineRef"]>["driver"] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    return a.acpRegistry.agentId === b.acpRegistry.agentId;
+  }
+  return false;
+}
+
+function resolveEffectiveCard(
+  liveCard: ThreadCard | null,
+  snapCard: ThreadCard | null,
+): ThreadCard | null {
+  if (liveCard === null) return snapCard;
+  if (snapCard === null) return liveCard;
+  return snapCard.cardSeq > liveCard.cardSeq ? snapCard : liveCard;
+}
+
+function effectiveCardOverlayEqual(a: ThreadCard | null, b: ThreadCard | null): boolean {
+  if (a === b) return true;
+  const aFenced = a?.fenced != null;
+  const bFenced = b?.fenced != null;
+  if (aFenced !== bFenced) return false;
+  const aHold = !aFenced ? a?.startHold : undefined;
+  const bHold = !bFenced ? b?.startHold : undefined;
+  if (
+    aHold?.runId !== bHold?.runId ||
+    aHold?.reason !== bHold?.reason ||
+    aHold?.nativeTurnId !== bHold?.nativeTurnId
+  ) {
+    return false;
+  }
+  // threadProjection.ts:1526 gates startHold on activeRunId matching startHold.runId (or null).
+  if (aHold !== undefined) {
+    const aApplies = a?.activeRunId == null || a.activeRunId === aHold.runId;
+    const bApplies = b?.activeRunId == null || b.activeRunId === aHold.runId;
+    if (aApplies !== bApplies) return false;
+  }
+  const aStop = !aFenced ? a?.runStop : undefined;
+  const bStop = !bFenced ? b?.runStop : undefined;
+  if (
+    aStop?.runId !== bStop?.runId ||
+    aStop?.requestedAt !== bStop?.requestedAt ||
+    aStop?.unresponsiveAt !== bStop?.unresponsiveAt ||
+    aStop?.background !== bStop?.background
+  ) {
+    return false;
+  }
+  return (a?.botId ?? null) === (b?.botId ?? null) && (a?.kind ?? null) === (b?.kind ?? null);
+}
+
+function directCardOverlayEqual(a: ThreadCard | null, b: ThreadCard | null): boolean {
+  if (a === b) return true;
+  return (
+    (a?.fenced != null) === (b?.fenced != null) &&
+    a?.fenced?.at === b?.fenced?.at &&
+    a?.fenced?.reason === b?.fenced?.reason &&
+    ownCardEngineDriverEqual(a?.engineRef?.driver, b?.engineRef?.driver) &&
+    a?.engineRef?.id === b?.engineRef?.id &&
+    ownCardGoalEqual(
+      a !== null ? Reflect.get(a, "goal") : undefined,
+      b !== null ? Reflect.get(b, "goal") : undefined,
+    )
+  );
+}
+
+function stateNewestSeq(state: Goat2ThreadState): number {
+  const lastLineSeq = state.lines[state.lines.length - 1]?.seq ?? 0;
+  return Math.max(lastLineSeq, state.checkpointFoldSeq ?? 0);
+}
+
+// Matches threadProjection.ts:1146-1151: only the newest run determines activeRunId.
+function logHasActiveRun(state: Goat2ThreadState): boolean {
+  const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
+  if (latestRunId === null) return false;
+  for (let i = state.lines.length - 1; i >= 0; i -= 1) {
+    const line = state.lines[i]!;
+    if (line.type === "run.finished" && line.runId === latestRunId) return false;
+    if (line.type === "run.started" && line.runId === latestRunId) return true;
+  }
+  return state.checkpointFold?.activeRunId === latestRunId;
+}
+
+function synthesizedCardActiveRunId(card: ThreadCard | null, newestSeq: number): string | null {
+  if (card === null || card.fenced != null || newestSeq > card.appliedSeq) return null;
+  if (card.activeRunId) return card.activeRunId;
+  return card.status === "running" ? "card-active-run" : null;
+}
+
+function ownCardAffectsProjection(
+  previous: ThreadCard | null,
+  next: ThreadCard | null,
+  state: Goat2ThreadState,
+): boolean {
+  if (previous === next) return false;
+  if (!directCardOverlayEqual(previous, next)) return true;
+  const prevEffective = resolveEffectiveCard(previous, state.checkpointCard);
+  const nextEffective = resolveEffectiveCard(next, state.checkpointCard);
+  if (!effectiveCardOverlayEqual(prevEffective, nextEffective)) return true;
+  if (!logHasActiveRun(state)) {
+    const newestSeq = stateNewestSeq(state);
+    const prevRun = synthesizedCardActiveRunId(previous, newestSeq);
+    const nextRun = synthesizedCardActiveRunId(next, newestSeq);
+    if (prevRun !== nextRun) return true;
+    if (nextRun !== null && previous?.activeRunStartedAt !== next?.activeRunStartedAt) return true;
+  }
+  return false;
+}
+
 /**
  * v1 `subscribeThread` over GOAT 2 `subscribe_thread`.
  *
@@ -476,6 +617,10 @@ export function subscribeGoat2Thread(
           ? createGoat2ThreadCursorStore(1)
           : (options?.cursorStore ?? defaultThreadCursorStore);
         const batchMs = Math.max(0, options?.textAppendBatchMs ?? TEXT_APPEND_BATCH_MS);
+        const persistEveryMs = Math.max(
+          0,
+          options?.baselinePersistEveryMs ?? THREAD_BASELINE_PERSIST_EVERY_MS,
+        );
         const loadCursorHook = ephemeral
           ? undefined
           : (options?.loadCursor ?? defaultThreadCursorPersistence?.loadCursor);
@@ -559,6 +704,10 @@ export function subscribeGoat2Thread(
         let activeLoadId: number | null = null;
         let nextLoadId = 0;
         let lastPersistedCursor: ThreadCursor | null | undefined = undefined;
+        let lastProjectedOwnCard: ThreadCard | null = canResume
+          ? (saved.lastProjectedOwnCard ?? null)
+          : null;
+        let pendingPersist: { cursor: ThreadCursor; baselineState?: Goat2ThreadState } | null = null;
         let pendingReplayLines: LogLine[] = [];
         const dirtyTextItemIds = new Set<string>();
         let textFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -576,6 +725,33 @@ export function subscribeGoat2Thread(
             for (const img of item.images) {
               recordGoat2AttachmentThread(wire, img.attachmentId, input.threadId);
             }
+          } else if (item.type === "dynamic_tool") {
+            const output =
+              item.output ?? (item.outputOmitted === true ? item.outputMeta : undefined);
+            const itemWithOutput = output === item.output ? item : { ...item, output };
+            const htmlRender = htmlRenderFromToolItem(itemWithOutput);
+            if (htmlRender !== undefined) {
+              recordGoat2AttachmentThread(wire, htmlRender.attachmentId, input.threadId);
+            }
+            const mcpApp = mcpAppFromToolItem(itemWithOutput);
+            if (mcpApp !== undefined) {
+              recordGoat2AttachmentThread(wire, mcpApp.attachmentId, input.threadId);
+            }
+            for (const block of toolOutputImageBlocks(output)) {
+              if (
+                typeof block === "object" &&
+                block !== null &&
+                !Array.isArray(block) &&
+                typeof (block as Record<string, unknown>)["attachmentId"] === "string"
+              ) {
+                const attachmentId = (
+                  (block as Record<string, unknown>)["attachmentId"] as string
+                ).trim();
+                if (attachmentId.length > 0) {
+                  recordGoat2AttachmentThread(wire, attachmentId, input.threadId);
+                }
+              }
+            }
           }
         };
 
@@ -589,8 +765,11 @@ export function subscribeGoat2Thread(
               recordTurnItemAttachments(line.item);
             }
           }
+          for (const runningItem of Object.values(nextState.running)) {
+            recordTurnItemAttachments(runningItem);
+          }
         };
-        if (state.lines.length > 0) {
+        if (state.lines.length > 0 || Object.keys(state.running).length > 0) {
           syncStateAttachments(state);
         }
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
@@ -620,9 +799,13 @@ export function subscribeGoat2Thread(
           saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopChildCardsListen));
-        // Keep the thread's own latest card synced on card_changed (P0 card-ahead-of-log activeRunId, card.fenced, startHold, runStop).
+        // Keep the thread's own latest card synced on card_changed only when an overlay or
+        // card-ahead-of-log activeRunId actually changes the projection (routine appliedSeq /
+        // excerpt churn while a run is already active in the log must not trigger O(N) snapshots).
         const stopOwnCardListen = onGoat2ThreadCardChange(wire, input.threadId, () => {
           if (!live || closed) return;
+          const nextCard = getGoat2ThreadCard(wire, input.threadId) ?? null;
+          if (!ownCardAffectsProjection(lastProjectedOwnCard, nextCard, state)) return;
           flushPendingText();
           emit(emitSnapshot());
           saveCursor();
@@ -636,7 +819,10 @@ export function subscribeGoat2Thread(
           state = applyThreadEvents(state, input.threadId, batch);
           if (state !== prev && resumed) replayChanged = true;
         };
-        const persistCursorIfChanged = (cursor: ThreadCursor | null, baselineState?: Goat2ThreadState) => {
+        const writePersistedCursorAndBaseline = (
+          cursor: ThreadCursor | null,
+          baselineState?: Goat2ThreadState,
+        ) => {
           if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
           if (lastPersistedCursor !== undefined && threadCursorEquals(lastPersistedCursor, cursor)) return;
           lastPersistedCursor = cursor;
@@ -663,6 +849,37 @@ export function subscribeGoat2Thread(
             }
           }
         };
+        const persistThrottle =
+          persistEveryMs > 0 && (saveCursorHook !== undefined || saveBaselineHook !== undefined)
+            ? makePersistThrottle(() => {
+                if (pendingPersist === null) return;
+                const nextPersist = pendingPersist;
+                pendingPersist = null;
+                writePersistedCursorAndBaseline(nextPersist.cursor, nextPersist.baselineState);
+              }, persistEveryMs)
+            : null;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            persistThrottle?.close();
+          }),
+        );
+        const persistCursorIfChanged = (cursor: ThreadCursor | null, baselineState?: Goat2ThreadState) => {
+          if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
+          if (cursor === null) {
+            pendingPersist = null;
+            persistThrottle?.close();
+            writePersistedCursorAndBaseline(null);
+            return;
+          }
+          if (lastPersistedCursor !== undefined && threadCursorEquals(lastPersistedCursor, cursor)) return;
+          if (persistThrottle === null) {
+            writePersistedCursorAndBaseline(cursor, baselineState);
+            return;
+          }
+          pendingPersist =
+            baselineState !== undefined ? { cursor, baselineState } : { cursor };
+          persistThrottle.request();
+        };
         const saveCursor = () => {
           if (ephemeral) return;
           if (state.cursor !== null) {
@@ -671,6 +888,7 @@ export function subscribeGoat2Thread(
               state,
               lastSequence: sequence,
               providerSwitchKey: projectedSwitchKey,
+              lastProjectedOwnCard,
             });
             persistCursorIfChanged(state.cursor, state);
           }
@@ -694,7 +912,11 @@ export function subscribeGoat2Thread(
             }
           }
           for (const line of nextState.lines) {
-            if (line.type === "request.opened") {
+            if (line.type === "input.accepted" && line.attachments !== undefined) {
+              for (const att of line.attachments) {
+                recordGoat2AttachmentThread(wire, att.id, input.threadId);
+              }
+            } else if (line.type === "request.opened") {
               recordGoat2OpenRequest(wire, input.threadId, line);
             } else if (line.type === "request.resolved") {
               clearGoat2OpenRequest(wire, input.threadId, line.requestId);
@@ -710,6 +932,9 @@ export function subscribeGoat2Thread(
                 });
               }
             }
+          }
+          for (const runningItem of Object.values(nextState.running)) {
+            recordTurnItemAttachments(runningItem);
           }
           const childCardsByScopedId = new Map(
             getGoat2ChildCards(wire, input.threadId).map((card) => [
@@ -752,6 +977,7 @@ export function subscribeGoat2Thread(
         const emitSnapshot = (): OrchestrationV2ThreadStreamItem => {
           const more = hasEarlierThreadHistory(state);
           projectedSwitchKey = goat2ProviderSwitchKey(wire);
+          lastProjectedOwnCard = getGoat2ThreadCard(wire, input.threadId) ?? null;
           const projection = projectThread(state);
           syncProjectionCache(projection);
           return {
@@ -909,6 +1135,7 @@ export function subscribeGoat2Thread(
                 cancelTextFlush();
                 pendingReplayLines = [];
                 streamCache.reset();
+                lastProjectedOwnCard = null;
                 generation += 1;
                 activeLoadId = null;
                 if (frame.reason === "thread_missing") {
@@ -970,9 +1197,11 @@ export function subscribeGoat2Thread(
                   // Also when the providers state changed since the retained snapshot was made,
                   // including a providers frame that arrived during the replay.
                   const switchKey = goat2ProviderSwitchKey(wire);
+                  const liveOwnCard = getGoat2ThreadCard(wire, input.threadId) ?? null;
                   if (
                     replayChanged ||
-                    (switchKey !== "unloaded" && switchKey !== projectedSwitchKey)
+                    (switchKey !== "unloaded" && switchKey !== projectedSwitchKey) ||
+                    ownCardAffectsProjection(lastProjectedOwnCard, liveOwnCard, state)
                   ) {
                     emit(emitSnapshot());
                   } else {
@@ -1011,6 +1240,7 @@ export function subscribeGoat2Thread(
                   if (resumed) replayChanged = true;
                   return;
                 }
+                recordTurnItemAttachments(frame.item);
                 if (
                   isKnownTurnItem(frame.item) &&
                   (frame.item.type === "subagent" || frame.item.type === "screen_cell")
@@ -1149,12 +1379,29 @@ export function subscribeGoat2Thread(
               }
 
               case "thread_usage": {
-                if (live) flushPendingText();
                 state = applyThreadUsage(state, frame);
                 if (!live) {
                   if (resumed) replayChanged = true;
                   return;
                 }
+                if (options?.projectThread === undefined && streamCache.isInitialized()) {
+                  const updatedProviderThread = streamCache.projectThreadUsage(state);
+                  if (updatedProviderThread !== null) {
+                    const seq = next();
+                    emit({
+                      kind: "event",
+                      sequence: seq,
+                      event: makeProviderThreadEvent(
+                        seq,
+                        streamCache.getThreadId(),
+                        updatedProviderThread,
+                      ),
+                    });
+                    saveCursor();
+                    return;
+                  }
+                }
+                flushPendingText();
                 emit(emitSnapshot());
                 saveCursor();
                 return;

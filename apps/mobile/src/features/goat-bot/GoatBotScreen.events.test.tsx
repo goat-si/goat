@@ -164,6 +164,8 @@ vi.mock("react-native", () => ({
     />
   ),
   Platform: { OS: "ios" },
+  // Opening the home sheet from an event line puts the keyboard away first.
+  Keyboard: { dismiss: () => {} },
   useWindowDimensions: () => ({ width: 393, height: 852 }),
 }));
 // The row menu is native; these tests do not open it.

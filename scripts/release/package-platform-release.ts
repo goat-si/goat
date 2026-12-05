@@ -25,6 +25,8 @@ export interface PackagePlatformReleaseOptions {
   readonly outputDir: string;
   /** fetch-server-runtime.ts output: node/ and, where the target ships it, hc and herdr-core/. */
   readonly serverRuntimeDir: string;
+  /** Verified pinned cua-driver directory (defaults to serverRuntimeDir when omitted). */
+  readonly cuaDriverDir?: string;
   /** Build only the server core archive (no Electron, web or desktop build needed). */
   readonly hostOnly?: boolean;
   readonly publicKeyFile?: string;
@@ -344,10 +346,39 @@ async function assertNoSymlinks(root: string, label: string): Promise<void> {
   await walk(root);
 }
 
+/** Stages verified pinned cua-driver binaries and companions into `destDir` (server root or desktop resources/bin). */
+async function stageCuaDriverPieces(
+  destDir: string,
+  options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly cuaDriverDir: string; readonly labelPrefix: string },
+): Promise<void> {
+  const srcRoot = resolve(options.cuaDriverDir);
+  if (!(await pathExists(srcRoot))) throw new Error(`Missing --cua-driver-dir: ${srcRoot}`);
+  const binaries = new Set(rt.serverCuaDriverBinaries(options.platform));
+  for (const rel of rt.serverCuaDriverEntries(options.platform)) {
+    const src = join(srcRoot, rel);
+    await assertRegularFile(src, `${options.labelPrefix} ${rel}`);
+    const dest = join(destDir, rel);
+    await mkdir(dirname(dest), { recursive: true });
+    await copyFile(src, dest);
+    if (binaries.has(rel)) {
+      await assertPlatformBinaryArch(dest, options.platform, options.arch, `${options.labelPrefix} ${rel}`);
+      if (options.platform === "linux") await chmod(dest, 0o755);
+    } else if (options.platform === "linux" && rel === "wayland-helper/install.sh") {
+      await chmod(dest, 0o755);
+    }
+  }
+}
+
 /** Copies the helpers and the runtime into the server archive stage and checks every required entry is there. */
 async function stageServerPieces(
   stageDir: string,
-  options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly repoRoot: string; readonly serverRuntimeDir: string },
+  options: {
+    readonly platform: CrossPlatform;
+    readonly arch: CrossArch;
+    readonly repoRoot: string;
+    readonly serverRuntimeDir: string;
+    readonly cuaDriverDir?: string;
+  },
 ): Promise<void> {
   for (const helper of rt.serverHelpersForTarget(options.platform, options.arch)) {
     await copyHelperDeploy(join(options.repoRoot, "build", `${helper}-deploy`), join(stageDir, helper), helper, true);
@@ -382,6 +413,12 @@ async function stageServerPieces(
   if (options.platform === "windows") {
     await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(stageDir, "conpty"), runtimeDir, "server runtime conpty");
   }
+  await stageCuaDriverPieces(stageDir, {
+    platform: options.platform,
+    arch: options.arch,
+    cuaDriverDir: options.cuaDriverDir ?? options.serverRuntimeDir,
+    labelPrefix: "server runtime cua-driver",
+  });
   for (const rel of rt.requiredServerArchiveEntries(options.platform, options.arch)) {
     let info;
     try {
@@ -407,6 +444,7 @@ async function buildPlatformHostArchive(
     readonly repoRoot: string;
     readonly outputDir: string;
     readonly serverRuntimeDir: string;
+    readonly cuaDriverDir?: string;
     /** Normalized Ed25519 release public key (the desktop bundle's), shipped beside goat2-host. */
     readonly releasePublicKeyPem: string | undefined;
   },
@@ -531,7 +569,9 @@ export async function packagePlatformRelease(
   const hostArchivePath = await buildPlatformHostArchive(
     {
       platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir,
-      serverRuntimeDir: options.serverRuntimeDir, releasePublicKeyPem,
+      serverRuntimeDir: options.serverRuntimeDir,
+      ...(options.cuaDriverDir !== undefined ? { cuaDriverDir: options.cuaDriverDir } : {}),
+      releasePublicKeyPem,
     },
     runner,
   );
@@ -625,6 +665,12 @@ export async function packagePlatformRelease(
     if (platform === "windows") {
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");
     }
+    await stageCuaDriverPieces(resBinDir, {
+      platform,
+      arch,
+      cuaDriverDir: options.cuaDriverDir ?? options.serverRuntimeDir,
+      labelPrefix: "desktop resource cua-driver",
+    });
 
     for (const helper of rt.serverHelpersForTarget(platform, arch)) {
       await copyHelperDeploy(
@@ -719,6 +765,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
   let binDir = "";
   let outputDir = "";
   let serverRuntimeDir = "";
+  let cuaDriverDir: string | undefined;
   let hostOnly = false;
   let publicKeyFile: string | undefined;
   let repoRoot: string | undefined;
@@ -738,6 +785,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     else if (arg === "--bin-dir") binDir = readRequiredArg(argv, ++i, "--bin-dir");
     else if (arg === "--output-dir") outputDir = readRequiredArg(argv, ++i, "--output-dir");
     else if (arg === "--server-runtime-dir") serverRuntimeDir = readRequiredArg(argv, ++i, "--server-runtime-dir");
+    else if (arg === "--cua-driver-dir") cuaDriverDir = readRequiredArg(argv, ++i, "--cua-driver-dir");
     else if (arg === "--host-only") hostOnly = true;
     else if (arg === "--public-key-file") publicKeyFile = readRequiredArg(argv, ++i, "--public-key-file");
     else if (arg === "--repo-root") repoRoot = readRequiredArg(argv, ++i, "--repo-root");
@@ -764,6 +812,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     binDir,
     outputDir,
     serverRuntimeDir,
+    ...(cuaDriverDir !== undefined ? { cuaDriverDir } : {}),
     ...(hostOnly ? { hostOnly } : {}),
     ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),
     ...(repoRoot !== undefined ? { repoRoot } : {}),

@@ -141,6 +141,17 @@ func (d *Daemon) queueRequest(card *mesh.Card, c mesh.Claim) (string, error) {
 }
 
 func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *acctSlot) {
+	// Counted before the second read of joiningOut, so an outgoing join that starts meanwhile waits for this session.
+	if d.joiningOut.Load() != 0 {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
+	d.accountAdmissions.Add(1)
+	defer d.accountAdmissions.Add(-1)
+	if d.joiningOut.Load() != 0 {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, meshSessionTimeout)
 	defer cancel()
 	joiner := ident.B64.EncodeToString(sec.RemoteStatic)
@@ -198,6 +209,15 @@ var beforeAccountAdmit func()
 func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error) {
 	if d.isAccountDeleting() {
 		return ApproveResult{}, errors.New("account deletion is in progress")
+	}
+	// An approval admits: never while an outgoing join runs, and counted so one that starts meanwhile waits for it.
+	if d.joiningOut.Load() != 0 {
+		return ApproveResult{}, errors.New("this node is joining another mesh; approve after that ends")
+	}
+	d.accountAdmissions.Add(1)
+	defer d.accountAdmissions.Add(-1)
+	if d.joiningOut.Load() != 0 {
+		return ApproveResult{}, errors.New("this node is joining another mesh; approve after that ends")
 	}
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
@@ -306,7 +326,19 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 	if err := d.requireV11(ctx, "the mesh's account binding changes"); err != nil {
 		return nil, err
 	}
-	if _, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct}); err != nil {
+	// A binding lets account joins in: never while an outgoing code join may replace this mesh, and never between its
+	// last solo check and its adoption (admitMu; the record is signed locally).
+	if d.joiningOut.Load() != 0 {
+		return nil, errors.New("this node is joining another mesh; bind after that ends")
+	}
+	d.admitMu.Lock()
+	if d.joiningOut.Load() != 0 {
+		d.admitMu.Unlock()
+		return nil, errors.New("this node is joining another mesh; bind after that ends")
+	}
+	_, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct})
+	d.admitMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	if localState != nil {

@@ -3,7 +3,7 @@
 // cloud service, which does not run yet, so the screen says what is true today: no account, Tailscale only. A machine
 // name many machines share (an image hostname like Cursor Cloud's "cursor", or another tailnet device's name) is
 // never kept by a plain Continue: the person changes it or keeps it on purpose.
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { TriangleAlertIcon } from "../v1/components/solar/index.tsx";
@@ -43,6 +43,7 @@ export interface OnboardingIdentityProps {
   readonly mode: "first_run" | "edit";
   readonly onSave: (input: { readonly ownerName: string; readonly machineName: string }) => Promise<OnboardingIdentitySaveResult>;
   readonly onCancel?: (() => void) | undefined;
+  readonly embedded?: boolean | undefined;
 }
 
 function initialMachineName(identity: MachineIdentity): string {
@@ -68,8 +69,13 @@ const warnStyle = {
 } as const;
 const errorStyle = { margin: 0, fontSize: 12.5, lineHeight: "18px", color: "var(--goat2-danger-text)" } as const;
 
-export function OnboardingIdentity({ identity, mode, onSave, onCancel }: OnboardingIdentityProps) {
+export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded = false }: OnboardingIdentityProps) {
   const webT = useWebT();
+  const previousFocus = useRef(document.activeElement as HTMLElement | null);
+  useEffect(() => {
+    if (embedded) return;
+    return () => previousFocus.current?.focus();
+  }, [embedded]);
   const titleId = useId();
   const ownerId = useId();
   const machineId = useId();
@@ -110,19 +116,23 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel }: Onboard
 
   return (
     <section
-      role="dialog"
-      aria-modal="true"
+      onKeyDown={(event) => {
+        if (!embedded && onCancel && event.key === "Escape" && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onCancel(); }
+      }}
+      role={embedded ? undefined : "dialog"}
+      aria-modal={embedded ? undefined : "true"}
       aria-labelledby={titleId}
       data-onboarding-surface="true"
       data-onboarding-step="j0"
       data-onboarding-mode={mode}
-      style={cardSurfaceStyle}
+      style={embedded ? { display: "flex", flexDirection: "column", gap: 16 } : { ...cardSurfaceStyle, position: "relative" }}
     >
-      <header style={headerStackStyle}>
+      {!embedded && onCancel ? <button type="button" className="welcome-close" aria-label={webT("settings.projects.close")} onClick={onCancel}>×</button> : null}
+      {embedded ? <p id={titleId} className="welcome-bubble">{webT("welcome.flow.identityQuestion")}</p> : <header style={headerStackStyle}>
         <p style={eyebrowStyle}>{webT(mode === "first_run" ? "onboarding.j0.eyebrow" : "onboarding.j0.editEyebrow")}</p>
         <h1 id={titleId} style={headingStyle}>{webT(mode === "first_run" ? "onboarding.j0.title" : "onboarding.j0.editTitle")}</h1>
         {mode === "first_run" ? <p style={subtitleStyle}>{webT("onboarding.j0.subtitle")}</p> : null}
-      </header>
+      </header>}
 
       <form onSubmit={(e) => void submit(e)} style={{ display: "flex", flexDirection: "column", gap: 16 }} noValidate>
         <div style={fieldStyle}>
@@ -173,13 +183,13 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel }: Onboard
           ) : null}
         </div>
 
-        <div data-identity-account={identity.account} style={insetPanelStyle}>
+        {!embedded ? <div data-identity-account={identity.account} style={insetPanelStyle}>
           <p style={{ margin: 0, fontSize: 13, fontWeight: 550, color: "var(--goat2-ink)" }}>
             {identity.account === "anonymous" ? webT("onboarding.j0.accountTitle") : webT("onboarding.j0.accountBound")}
           </p>
           {identity.account === "anonymous" ? <p style={hintStyle}>{webT("onboarding.j0.accountBody")}</p> : null}
           <p data-identity-tailscale={identity.tailscale} style={hintStyle}>{tailscaleLine}</p>
-        </div>
+        </div> : null}
 
         {error !== null ? <p role="alert" style={errorStyle}>{error}</p> : null}
 

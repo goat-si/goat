@@ -1,3 +1,4 @@
+import { filePreviewKind } from "@goat/shared/filePreview";
 import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { type RunId, type ThreadId, type TurnItemId } from "@goat/contracts";
@@ -6,9 +7,18 @@ import {
   canForkProjectedAssistantItem,
 } from "@goat/client-runtime/state/thread-workflows";
 import { memo, use, useState } from "react";
-import { type ChatMessage, type TurnDiffSummary } from "../../types";
+import {
+  isFileAttachment,
+  isImageAttachment,
+  isVideoAttachment,
+  type ChatMessage,
+  type TurnDiffSummary,
+} from "../../types";
+import { MessageMediaGrid } from "../../seam/components/chat/MessageMediaGrid";
+import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import ChatMarkdown from "../ChatMarkdown";
-import { GitForkIcon, ReplyIcon } from "~/components/solar";
+import { DownloadIcon, EyeIcon, GitForkIcon, ReplyIcon } from "~/components/solar";
+import { PierreEntryIcon } from "./PierreEntryIcon";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { readResponseSubagents } from "~/state/responseSubagents";
@@ -81,37 +91,111 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem,
   );
   const text = liveText ?? row.message.text;
+  const attachments = row.message.attachments ?? [];
+  const assistantImages = attachments.filter(isImageAttachment);
+  const assistantFiles = attachments.filter(isFileAttachment);
+  const assistantVideos = assistantFiles.filter(isVideoAttachment);
+  const assistantAudio = assistantFiles.filter(
+    (file) => file.downloadable !== false && filePreviewKind(file) === "audio",
+  );
+  const otherAssistantFiles = assistantFiles.filter(
+    (file) => !isVideoAttachment(file) && !assistantAudio.includes(file),
+  );
+  const hasAttachments =
+    assistantImages.length > 0 ||
+    assistantVideos.length > 0 ||
+    assistantAudio.length > 0 ||
+    otherAssistantFiles.length > 0;
   const messageText =
-    text || (row.message.streaming || row.suppressEmptyResponse ? "" : "(empty response)");
+    text ||
+    (row.message.streaming || row.suppressEmptyResponse || hasAttachments ? "" : "(empty response)");
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
+      <div className="relative min-w-0 px-1 py-0.5" data-turn-media-gallery="">
         <MessageAuthorHeading>GOAT</MessageAuthorHeading>
-        <div data-thread-find-text="true">
-          <AssistantCitationSource
-            messageId={row.message.id}
-            {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-            itemKey={row.id}
-            request={ctx.citationRequest}
-            listRef={ctx.listRef}
-          >
-            <ChatMarkdown
-              text={messageText}
-              renderInsights
-              cwd={ctx.markdownCwd}
-              threadRef={ctx.threadRef ?? undefined}
-              isStreaming={Boolean(row.message.streaming)}
-              streamingId={row.message.id}
-              lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-              skills={ctx.skills}
-              headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-              onRunShellCommand={ctx.onRunShellCommand}
-              onImageExpand={ctx.onImageExpand}
-            />
-          </AssistantCitationSource>
-        </div>
+        {messageText ? (
+          <div data-thread-find-text="true">
+            <AssistantCitationSource
+              messageId={row.message.id}
+              {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+              itemKey={row.id}
+              request={ctx.citationRequest}
+              listRef={ctx.listRef}
+            >
+              <ChatMarkdown
+                text={messageText}
+                renderInsights
+                cwd={ctx.markdownCwd}
+                threadRef={ctx.threadRef ?? undefined}
+                isStreaming={Boolean(row.message.streaming)}
+                streamingId={row.message.id}
+                lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
+                skills={ctx.skills}
+                headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+                onRunShellCommand={ctx.onRunShellCommand}
+                onImageExpand={ctx.onImageExpand}
+              />
+            </AssistantCitationSource>
+          </div>
+        ) : null}
+        {assistantImages.length > 0 || assistantVideos.length > 0 ? (
+          <MessageMediaGrid
+            environmentId={ctx.activeThreadEnvironmentId}
+            images={assistantImages}
+            videos={assistantVideos}
+            onImageExpand={ctx.onImageExpand}
+            className={messageText ? "mt-2" : undefined}
+          />
+        ) : null}
+        {assistantAudio.length > 0 ? (
+          <div className="mt-2 flex max-w-full flex-col gap-1">
+            {assistantAudio.map((file) => (
+              <InlineAudioPreview
+                key={file.id}
+                name={file.name}
+                environmentId={ctx.activeThreadEnvironmentId}
+                resource={{
+                  _tag: "attachment",
+                  attachmentId: file.id,
+                  fileName: file.name,
+                  mimeType: file.mimeType,
+                  disposition: "inline",
+                }}
+                onOpen={() => ctx.onFileOpen(file)}
+              />
+            ))}
+          </div>
+        ) : null}
+        {otherAssistantFiles.length > 0 ? (
+          <div className="mt-2 flex flex-col gap-1">
+            {otherAssistantFiles.map((file) => (
+              <div key={file.id} className="flex min-w-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label={`Preview ${file.name}`}
+                  onClick={() => ctx.onFileOpen(file)}
+                  className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  <PierreEntryIcon pathValue={file.name} kind="file" theme={ctx.resolvedTheme} />
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                  <EyeIcon className="size-4 shrink-0" />
+                </button>
+                {file.downloadable !== false ? (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={`Download ${file.name}`}
+                    onClick={() => ctx.onFileDownload(file)}
+                  >
+                    <DownloadIcon className="size-3.5" />
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
         {ctx.onOpenTurnDiff ? (
           <AssistantChangedFilesSection turnSummary={row.assistantTurnDiffSummary} routeThreadKey={ctx.routeThreadKey} resolvedTheme={ctx.resolvedTheme} onOpenTurnDiff={ctx.onOpenTurnDiff} />
         ) : null}

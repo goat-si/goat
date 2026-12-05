@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"net"
@@ -1090,5 +1091,34 @@ func TestReconnectKeepsUplinksWhenConfigMissingAndClearsOnExplicitEmptyConfig(t 
 	}
 	if st.Relay != "" || len(st.Relays) != 0 {
 		t.Fatalf("reconnect with explicit empty relays kept uplinks: %+v", st)
+	}
+}
+
+func TestDirectNodeEndpoint(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	res, err := http.Get("http://" + a.d.DirectAddr() + "/v1/node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if got := res.Header.Get("Content-Type"); got != "application/json" {
+		t.Fatalf("content type %q", got)
+	}
+	var got struct {
+		Node     string `json:"node"`
+		NoisePub string `json:"noisePub"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Node != a.d.NodeID() || got.NoisePub != ident.B64.EncodeToString(a.id.NoisePub) {
+		t.Fatalf("unexpected node response: %+v", got)
 	}
 }

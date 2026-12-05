@@ -169,8 +169,10 @@ impl SshRunner for JumpG {
 async fn jump_routes_are_flattened_with_strict_checking_on_every_hop() {
     assert!(jump_options(&JumpG, None).await.unwrap().is_empty());
     let opts = jump_options(&JumpG, Some("bastion")).await.unwrap();
-    assert_eq!(opts[0..3], ["-o", "ProxyJump=none", "-o"]);
-    let proxy = opts[3].strip_prefix("ProxyCommand=").unwrap();
+    // Only a ProxyCommand: a ProxyJump=none before it makes OpenSSH for Windows 9.5p2 drop the route.
+    assert_eq!(opts.len(), 2, "{opts:?}");
+    assert_eq!(opts[0], "-o");
+    let proxy = opts[1].strip_prefix("ProxyCommand=").unwrap();
     // Two hops (edge, then bastion), each its own strict, read-only ssh with no shared connection.
     assert_eq!(
         proxy.matches("StrictHostKeyChecking=yes").count(),
@@ -179,7 +181,9 @@ async fn jump_routes_are_flattened_with_strict_checking_on_every_hop() {
     );
     assert_eq!(proxy.matches("ControlPath=none").count(), 2);
     assert_eq!(proxy.matches("BatchMode=yes").count(), 2);
-    assert_eq!(proxy.matches("ProxyJump=none").count(), 2);
+    assert_eq!(proxy.matches("ProxyJump").count(), 0, "{proxy}");
+    // The innermost hop (edge) has no route of its own: ProxyCommand=none keeps a config ProxyJump out.
+    assert_eq!(proxy.matches("ProxyCommand=none").count(), 1, "{proxy}");
     // POSIX ssh runs ProxyCommand through the shell (single quotes); Windows OpenSSH splits it with
     // CommandLineToArgvW rules (double quotes, an inner quote as \").
     let (tail, inner_edge) = if cfg!(windows) {
@@ -242,9 +246,11 @@ fn the_install_transport_never_shares_a_connection_and_carries_the_pin() {
     }
 }
 
-/// Real OpenSSH (no network): an IPv6 destination resolves bare, and the jump options turn ProxyJump off.
-#[test]
-fn real_openssh_reads_ipv6_and_the_flattened_route() {
+/// Real OpenSSH (no network): an IPv6 destination resolves bare, and the flattened route from [jump_options] is the
+/// ProxyCommand ssh uses even when the config file names its own ProxyJump for every host (on OpenSSH for Windows
+/// 9.5p2 a ProxyJump=none before the ProxyCommand dropped the route).
+#[tokio::test]
+async fn real_openssh_reads_ipv6_and_the_flattened_route() {
     if std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-V")
         .output()
@@ -252,15 +258,33 @@ fn real_openssh_reads_ipv6_and_the_flattened_route() {
     {
         return;
     }
+    struct NoRoute;
+    #[async_trait]
+    impl SshRunner for NoRoute {
+        async fn ssh(
+            &self,
+            _args: Vec<String>,
+            _t: Duration,
+        ) -> Result<SshExecOutput, SshTransportError> {
+            Ok(SshExecOutput {
+                exit_code: 0,
+                stdout: "hostname b\nport 22\nproxyjump none\n".into(),
+                stderr: String::new(),
+            })
+        }
+    }
+    let opts = jump_options(&NoRoute, Some("b")).await.unwrap();
+    let config_dir = tempfile::tempdir().unwrap();
+    let config = config_dir.path().join("config");
+    std::fs::write(&config, "Host *\n  ProxyJump userjump\n").unwrap();
     let dest =
         super::super::destination::parse_ssh_destination("ops@[::1]:2200", None, None).unwrap();
-    let mut args = vec!["-F".to_owned(), "/dev/null".to_owned(), "-G".to_owned()];
-    args.extend([
-        "-o".to_owned(),
-        "ProxyJump=none".to_owned(),
-        "-o".to_owned(),
-        "ProxyCommand='ssh' '-W' '[%h]:%p' 'b'".to_owned(),
-    ]);
+    let mut args = vec![
+        "-F".to_owned(),
+        config.to_string_lossy().into_owned(),
+        "-G".to_owned(),
+    ];
+    args.extend(opts.iter().cloned());
     args.extend(destination_args(&dest));
     let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .args(&args)
@@ -276,7 +300,9 @@ fn real_openssh_reads_ipv6_and_the_flattened_route() {
     assert_eq!(r.port, 2200);
     assert_eq!(r.user, "ops");
     assert_eq!(r.proxy_jump, None);
-    assert!(r.proxy_command.is_some());
+    let command = r.proxy_command.expect("ssh -G shows the flattened route");
+    assert!(command.contains("-W"), "{command}");
+    assert!(command.ends_with(&quote_proxy_arg("b")), "{command}");
 }
 
 #[test]
@@ -340,6 +366,7 @@ async fn every_ssh_start_fails_closed_without_windows_openssh() {
     let client = OpenSshClient::WindowsSystemDir(system.path().to_path_buf());
     let runner = ProcessSshRunner {
         client: client.clone(),
+        home: Some(system.path().to_path_buf()),
     };
     assert!(
         matches!(
@@ -350,6 +377,7 @@ async fn every_ssh_start_fails_closed_without_windows_openssh() {
     );
     let transport = ProcessSshTransport {
         client: client.clone(),
+        home: Some(system.path().to_path_buf()),
         ..ProcessSshTransport::default()
     };
     assert!(
@@ -560,7 +588,7 @@ async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
     )
     .await
     .unwrap();
-    let proxy = opts[3].strip_prefix("ProxyCommand=").unwrap();
+    let proxy = opts[1].strip_prefix("ProxyCommand=").unwrap();
     assert_eq!(
         proxy.matches(&*hop_program.to_string_lossy()).count(),
         2,

@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+// PRD part7/index done-condition 2 and part7/lifecycle "profile fence" (UI half): Settings > Bots > Tools edits
+// BotProfile.tools through update_bot, lifted from GOAT 1 GoatBotToolsField.tsx @ 916b5ccc1b2 (an "Allow all" switch per
+// kind, one name per line otherwise). Narrowing says first that it stops the bot's running work; a host without
+// host_status.botTools gets no tools field at all (an older host would drop it and answer ok). Red-first.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotProfile, ServerProviderEntry } from "@goat2/contracts-rs";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { HostClient } from "../../host/client.ts";
+import { demoProviderEntries } from "../../host/fakeProviders.ts";
+import { memoryStorage } from "../../host/outbox.ts";
+import type { ClientFrame, HostFrame } from "../../host/wire.ts";
+import { BotSettingsMain } from "../../providers/BotSettings.tsx";
+import { ProvidersProvider } from "../../providers/context.tsx";
+import type { HostProviderPort } from "../../providers/hostProviderPort.ts";
+import { BotChatTestTransport, installTimelineDomShims } from "../../bot-home/botChatTestHarness.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SCOUT: BotProfile = { botId: "scout", name: "Scout", purpose: "Finds things", face: { shape: "round", color: "slate", goat: false }, role: "member", sessionThreadId: "t-scout", defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } };
+
+const port = (entries: ReadonlyArray<ServerProviderEntry>): HostProviderPort => ({
+  subscribe: (listener: (list: ReadonlyArray<ServerProviderEntry>) => void) => { listener(entries); return () => {}; },
+  onRefused: () => () => {},
+  watchState: () => () => {},
+  call: vi.fn().mockResolvedValue(undefined),
+}) as unknown as HostProviderPort;
+
+let cleanup: (() => void) | null = null;
+let restore: (() => void) | null = null;
+beforeEach(() => { restore = installTimelineDomShims(); HTMLElement.prototype.scrollIntoView = vi.fn(); });
+afterEach(() => { cleanup?.(); cleanup = null; restore?.(); restore = null; });
+
+async function flush() {
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0)); });
+}
+
+async function mount(status: Record<string, unknown>, bot: BotProfile = SCOUT) {
+  const transport = new BotChatTestTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const cards = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+  transport.emit({ type: "bot_changed", subId: cards.subId, bot } as HostFrame);
+  transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: 1 } } as HostFrame);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <ProvidersProvider port={port(demoProviderEntries("2026-12-01T10:00:00.000Z"))}>
+        <BotSettingsMain botId="scout" onSelectBot={vi.fn()} onOpenSettings={vi.fn()} onBotDeleted={vi.fn()} />
+      </ProvidersProvider>
+    </HostProvider>,
+  ));
+  act(() => {
+    for (const sub of transport.sent.filter((f) => f.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") transport.emit({ type: "host_status", subId: sub.subId, pressure: { level: "normal" }, disk: { totalBytes: 1, freeBytes: 1 }, admission: { running: 0, starting: 0 }, ...status } as unknown as HostFrame);
+    }
+  });
+  await flush();
+  cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
+  const botChanged = (next: BotProfile) => act(() => transport.emit({ type: "bot_changed", subId: cards.subId, bot: next } as HostFrame));
+  return { transport, host, botChanged };
+}
+
+const card = (host: HTMLElement) => host.querySelector<HTMLElement>('[data-bot-card="tools"]');
+const button = (scope: HTMLElement | null, label: string) =>
+  [...(scope?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === label || b.getAttribute("aria-label") === label);
+const toggle = (scope: HTMLElement | null, label: string) => scope?.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`) ?? null;
+const updates = (transport: BotChatTestTransport) => transport.sent.filter((f) => f.type === "update_bot");
+
+function type(el: HTMLTextAreaElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("Settings > Bots > Tools", () => {
+  it("without host_status.botTools: says the host can't limit tools, shows no switches and sends nothing", async () => {
+    const { transport, host } = await mount({});
+    const tools = card(host);
+    expect(tools).not.toBeNull();
+    expect(tools!.textContent).toContain("This host can't limit a bot's tools. Update GOAT on it to choose Scout's tools.");
+    expect(tools!.querySelector('[role="switch"]')).toBeNull();
+    expect(updates(transport).some((f) => "tools" in f)).toBe(false);
+  });
+
+  it("narrows skills to named ones: warns that saving stops Scout's work, then sends exactly those tools", async () => {
+    const { transport, host } = await mount({ botTools: true });
+    const tools = card(host)!;
+    const mcp = toggle(tools, "Allow all MCP servers")!;
+    const skills = toggle(tools, "Allow all skills")!;
+    expect(mcp.getAttribute("aria-checked")).toBe("true");
+    expect(skills.getAttribute("aria-checked")).toBe("true");
+    expect(tools.querySelector('textarea[aria-label="Allowed skills"]')).toBeNull();
+    expect(tools.textContent).not.toContain("Saving stops");
+
+    act(() => skills.click());
+    const list = tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!;
+    expect(list).not.toBeNull();
+    type(list, "github\n  linear \n\ngithub\n");
+    expect(tools.textContent).toContain("Saving stops Scout's running work. Scout won't start new work until all MCP servers and all skills are allowed again.");
+
+    await act(async () => { button(tools, "Save")!.click(); });
+    await flush();
+    const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
+    expect(sent.botId).toBe("scout");
+    expect(sent.tools).toEqual({ mcpServers: "all", skills: ["github", "linear"] });
+    expect(Object.keys(sent).filter((k) => !["type", "reqId", "clientRequestId", "botId", "tools"].includes(k))).toEqual([]);
+  });
+
+  it("a bot with limited tools says it can't start work; allowing all again sends all/all without the stop warning", async () => {
+    const { transport, host } = await mount({ botTools: true }, { ...SCOUT, tools: { mcpServers: ["github"], skills: "all" } });
+    const tools = card(host)!;
+    expect(tools.textContent).toContain("Scout can't start work while its tools are limited.");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed MCP servers"]')!.value).toBe("github");
+    expect(button(tools, "Save")!.disabled).toBe(true);
+
+    act(() => toggle(tools, "Allow all MCP servers")!.click());
+    expect(tools.textContent).not.toContain("Saving stops");
+    await act(async () => { button(tools, "Save")!.click(); });
+    await flush();
+    const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
+    expect(sent.tools).toEqual({ mcpServers: "all", skills: "all" });
+  });
+
+  it("keeps another client's change to the kind the person did not edit (review P2)", async () => {
+    const { transport, host, botChanged } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    type(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!, "github");
+    botChanged({ ...SCOUT, tools: { mcpServers: ["linear"], skills: "all" } });
+    expect(toggle(tools, "Allow all MCP servers")!.getAttribute("aria-checked")).toBe("false");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed MCP servers"]')!.value).toBe("linear");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.value).toBe("github");
+    await act(async () => { button(tools, "Save")!.click(); });
+    await flush();
+    const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
+    expect(sent.tools).toEqual({ mcpServers: ["linear"], skills: ["github"] });
+  });
+
+  it("an edit changed back follows a newer host value instead of holding it off (review P2)", async () => {
+    const { host, botChanged } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    act(() => toggle(tools, "Allow all skills")!.click());
+    botChanged({ ...SCOUT, tools: { mcpServers: "all", skills: ["notes"] } });
+    expect(toggle(tools, "Allow all skills")!.getAttribute("aria-checked")).toBe("false");
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.value).toBe("notes");
+    expect(button(tools, "Save")!.disabled).toBe(true);
+    expect(button(tools, "Discard")!.disabled).toBe(true);
+  });
+
+  it("locks the switches and lists while a save runs, so nothing typed then is lost (review P2)", async () => {
+    const { host } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all skills")!.click());
+    type(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!, "github");
+    await act(async () => { button(tools, "Save")!.click(); });
+    expect(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!.readOnly).toBe(true);
+    expect(toggle(tools, "Allow all skills")!.disabled).toBe(true);
+    expect(toggle(tools, "Allow all MCP servers")!.disabled).toBe(true);
+  });
+
+  it("refuses a name longer than 256 characters before sending", async () => {
+    const { transport, host } = await mount({ botTools: true });
+    const tools = card(host)!;
+    act(() => toggle(tools, "Allow all MCP servers")!.click());
+    type(tools.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed MCP servers"]')!, "x".repeat(257));
+    expect(tools.querySelector('[role="alert"]')?.textContent).toBe("Each name can be at most 256 characters.");
+    expect(button(tools, "Save")!.disabled).toBe(true);
+    expect(updates(transport)).toHaveLength(0);
+  });
+});
+

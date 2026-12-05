@@ -9,6 +9,7 @@
         "staged",
         "unstaged",
         "branch",
+        "commit",
         "tool-call",
         "pr"
       ],

@@ -220,6 +220,22 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
     },
+    /// The launcher's cancel of a thread it launched on this peer (`MESH_CAP_REMOTE_CANCEL`): a
+    /// running run ends interrupted with `reason` and `stoppedBy`, a start under way does not
+    /// happen, queued input stays held, and so for the threads it started on this peer. The
+    /// thread is named by `threadId`, or by the launch's `correlationId` when the launcher never
+    /// got the launch's answer. Sent only to a peer that advertises the capability.
+    CancelThread {
+        caller_thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        correlation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    },
     /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
     /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
     InterruptThread {
@@ -241,6 +257,17 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
         input: goat2_contracts::ThreadOrganizeInput,
+    },
+    /// Agent-origin `thread.resend` with `host` ([crate::peer::MESH_CAP_REMOTE_RESEND]): the
+    /// peer answers the thread's pending "The engine could not start. Retry or drop?" with
+    /// `choice`, for the thread's launcher or, on a full peer, any caller, never above
+    /// `callerRuntimeMode`; one `clientRequestId` applies once.
+    ResendThread {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        thread_id: ThreadId,
+        choice: goat2_host_api::ResendChoice,
+        client_request_id: String,
     },
     /// Agent-origin `decision.list` of the threads the caller launched on this peer
     /// ([crate::peer::MESH_CAP_REMOTE_DECISIONS]): their open items, or with `status` their

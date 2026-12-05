@@ -1,5 +1,5 @@
 import { resolveTimelineMinimapPreview, type TimelineMinimapItem } from "./timelineMinimapItems";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { ChevronDownIcon, ChevronUpIcon } from "~/components/solar";
 import { Button } from "../ui/button";
 import {
@@ -32,11 +32,19 @@ function onMouseButtonsReleased(onRelease: () => void): () => void {
   return stop;
 }
 
+export interface MinimapPositionSource {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => { data: unknown; index: number | null; atEnd: boolean };
+}
+const noPositionSubscription = () => () => {};
+
 export function TimelineMinimap({
   hasPersistentGutter,
   hitStripWidth,
   currentIndex,
   atEnd,
+  positionSource,
+  positionData,
   items,
   stripMap,
   onWheel,
@@ -46,6 +54,8 @@ export function TimelineMinimap({
   hitStripWidth: number;
   currentIndex: number | null;
   atEnd: boolean;
+  positionSource?: MinimapPositionSource;
+  positionData?: unknown;
   items: ReadonlyArray<TimelineMinimapItem>;
   stripMap: Map<string, HTMLSpanElement>;
   onWheel: (event: WheelEvent) => void;
@@ -86,12 +96,29 @@ export function TimelineMinimap({
     resolvedActiveIndex === null
       ? 0
       : resolveTimelineMinimapTopPercent(resolvedActiveIndex, items.length);
-  const resolvedCurrentIndex =
-    currentIndex !== null && currentIndex >= 0 && currentIndex < items.length ? currentIndex : null;
-  const previousItem =
-    resolvedCurrentIndex === null ? null : (items[resolvedCurrentIndex - 1] ?? null);
-  const nextItem =
-    resolvedCurrentIndex === null || atEnd ? null : (items[resolvedCurrentIndex + 1] ?? null);
+  // A position belongs to the exact row data that produced it. Until replacement rows
+  // have been measured, neither button may navigate using the old row indices.
+  const readPosition = () => {
+    if (!positionSource) return { index: currentIndex, atEnd };
+    const position = positionSource.getSnapshot();
+    return position.data === positionData ? position : { index: null, atEnd: false };
+  };
+  const resolveIndex = (position = readPosition()) => {
+    const index = position.index;
+    return index !== null && index >= 0 && index < items.length ? index : null;
+  };
+  const readAvailability = () => {
+    const position = readPosition();
+    const index = resolveIndex(position);
+    if (index === null) return 0;
+    return (items[index - 1] ? 1 : 0) | (!position.atEnd && items[index + 1] ? 2 : 0);
+  };
+  // Index changes within the middle of the list do not alter either button.
+  const availability = useSyncExternalStore(
+    positionSource?.subscribe ?? noPositionSubscription,
+    readAvailability,
+    readAvailability,
+  );
 
   // A rail too short for every item groups neighbours onto one strip; the pointer and
   // keyboard still resolve single items.
@@ -167,10 +194,12 @@ export function TimelineMinimap({
         >
           <TimelineMinimapNavigationButton
             direction="previous"
-            disabled={previousItem === null}
+            disabled={(availability & 1) === 0}
             interactive={navigationInteractive}
             onClick={() => {
-              if (previousItem) onSelect(previousItem);
+              const index = resolveIndex();
+              const item = index === null ? null : items[index - 1];
+              if (item) onSelect(item);
             }}
           />
           <button
@@ -185,7 +214,7 @@ export function TimelineMinimap({
               }
               event.currentTarget.blur();
             }}
-            onFocus={() => setActiveIndex((current) => current ?? resolvedCurrentIndex ?? 0)}
+            onFocus={() => setActiveIndex((current) => current ?? resolveIndex() ?? 0)}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -282,10 +311,13 @@ export function TimelineMinimap({
           </button>
           <TimelineMinimapNavigationButton
             direction="next"
-            disabled={nextItem === null}
+            disabled={(availability & 2) === 0}
             interactive={navigationInteractive}
             onClick={() => {
-              if (nextItem) onSelect(nextItem);
+              const position = readPosition();
+              const index = resolveIndex(position);
+              const item = index === null || position.atEnd ? null : items[index + 1];
+              if (item) onSelect(item);
             }}
           />
         </div>

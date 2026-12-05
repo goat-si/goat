@@ -199,16 +199,7 @@ pub async fn list_authored_paths(
 
     let remerge = supports_remerge_diff(cwd).await;
     let since = format!("--since=@{captured_at}");
-    let recent_commits = list_lines(
-        cwd,
-        &[
-            "rev-list".into(),
-            since.clone(),
-            format!("{start_head}..{end_head}"),
-        ],
-        None,
-    )
-    .await?;
+    let own = list_authored_commits(cwd, &since, Some(&start_head), &end_head).await?;
     let mut paths: Vec<String> = Vec::new();
     paths.extend(
         list_paths(
@@ -237,17 +228,6 @@ pub async fn list_authored_paths(
     // A commit is an import when a fetch delivered it since the previous checkpoint and no reflog
     // in any worktree shows this repository creating it. Without readable reflogs every recent
     // commit stays attributed.
-    let imported: HashSet<String> = if recent_commits.is_empty() {
-        HashSet::new()
-    } else {
-        list_imported_commits(cwd, &since, &start_head)
-            .await
-            .unwrap_or_default()
-    };
-    let own: Vec<String> = recent_commits
-        .into_iter()
-        .filter(|c| !imported.contains(c))
-        .collect();
     if !own.is_empty() {
         paths.extend(
             list_commit_paths(
@@ -262,10 +242,35 @@ pub async fn list_authored_paths(
     Ok(Some(paths.into_iter().filter(|p| !p.is_empty()).collect()))
 }
 
+/// Commits introduced between captured heads, excluding reflog-detected imports.
+pub(super) async fn list_authored_commits(
+    cwd: &Path,
+    since: &str,
+    start_head: Option<&str>,
+    end_head: &str,
+) -> Result<Vec<String>, GitError> {
+    let range = start_head.map_or_else(
+        || end_head.to_owned(),
+        |start| format!("{start}..{end_head}"),
+    );
+    let recent = list_lines(cwd, &["rev-list".into(), since.into(), range], None).await?;
+    let imported = if recent.is_empty() {
+        HashSet::new()
+    } else {
+        list_imported_commits(cwd, since, start_head)
+            .await
+            .unwrap_or_default()
+    };
+    Ok(recent
+        .into_iter()
+        .filter(|c| !imported.contains(c))
+        .collect())
+}
+
 async fn list_imported_commits(
     cwd: &Path,
     since: &str,
-    start_head: &str,
+    start_head: Option<&str>,
 ) -> Result<HashSet<String>, GitError> {
     let entries: Vec<(String, bool, String)> = list_lines(
         cwd,
@@ -304,7 +309,9 @@ async fn list_imported_commits(
         .map(|(c, _, _)| c.clone())
         .collect();
     let mut stdin: Vec<String> = fetched_tips.into_iter().collect();
-    stdin.push(format!("^{start_head}"));
+    if let Some(start_head) = start_head {
+        stdin.push(format!("^{start_head}"));
+    }
     let fetched = list_lines(
         cwd,
         &["rev-list".into(), since.to_owned(), "--stdin".into()],

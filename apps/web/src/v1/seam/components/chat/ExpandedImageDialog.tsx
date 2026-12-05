@@ -438,7 +438,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const attachDialog = (node: HTMLDivElement | null) => {
     if (!node) return;
     const stopScope = scopedThreadId ? installTimelineThreadScope(scopedThreadId, scopedCwd) : undefined;
-    if (typeof document !== "undefined" && !node.contains(document.activeElement)) {
+    if (typeof document !== "undefined" && !isContextMenuOpen() && !node.contains(document.activeElement)) {
       node.focus({ preventScroll: true });
     }
     return () => {

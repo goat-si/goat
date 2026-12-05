@@ -1,7 +1,7 @@
 import { Image } from "expo-image";
 import { useIsFocused } from "@react-navigation/native";
 import type { VideoThumbnail } from "expo-video";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { StyleSheet } from "react-native";
 
 import type { DraftComposerFileAttachment } from "../lib/composerImages";
@@ -12,11 +12,20 @@ export function VideoThumbnailImage(props: {
   readonly cacheKey: string;
   readonly source: string | DraftComposerFileAttachment | null;
   readonly contentFit?: "cover" | "contain";
+  readonly onAspectRatio?: (ratio: number) => void;
 }) {
   const { cacheKey, source } = props;
   const isFocused = useIsFocused();
   const [loaded, setLoaded] = useState<{ key: string; thumbnail: VideoThumbnail } | null>(null);
   const thumbnail = loaded?.key === cacheKey ? loaded.thumbnail : cachedVideoThumbnail(cacheKey);
+  const reportAspectRatio = useEffectEvent((ratio: number) => props.onAspectRatio?.(ratio));
+
+  useEffect(() => {
+    if (!thumbnail) return;
+    if (thumbnail.width > 0 && thumbnail.height > 0) {
+      reportAspectRatio(thumbnail.width / thumbnail.height);
+    }
+  }, [thumbnail]);
 
   useEffect(() => {
     if (!source || !isFocused) return;
