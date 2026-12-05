@@ -250,16 +250,17 @@ describe("the model a chat's next turn uses", () => {
     });
   });
 
-  it("is a member's own model, else the main bot's chosen one", () => {
+  it("is a member's own model, and follows the main bot otherwise", () => {
     const chosen = state({ instanceId: codex, model: "astra" });
     const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "sonnet" };
     expect(goatBotMemberModelMenu(chosen, { name: "Scout", defaultModelSelection: claude }, "GOAT Bot").next).toEqual({
       selection: claude,
       providerLabel: "claudeAgent",
     });
-    expect(goatBotMemberModelMenu(chosen, { name: "Scout", defaultModelSelection: null }, "GOAT Bot").next).toEqual({
-      selection: { instanceId: codex, model: "astra" },
-      providerLabel: "Codex",
+    // On the main bot's model, the main bot's own menu says which (see goatBotModelPillMenu).
+    expect(goatBotMemberModelMenu(chosen, { name: "Scout", defaultModelSelection: null }, "GOAT Bot")).toMatchObject({
+      followsMain: true,
+      next: null,
     });
   });
 });

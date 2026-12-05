@@ -33,7 +33,10 @@ export function goatBotModelPillMenu(
   main: MainMenu | null,
   memberChat: boolean,
 ): GoatBotModelPillMenu | null {
-  if (memberChat) return member === null ? null : { ...member, opens: true };
+  if (memberChat)
+    return member === null
+      ? null
+      : { ...member, opens: true, next: member.followsMain ? (main?.next ?? null) : member.next };
   if (main === null) return null;
   return {
     ...main,

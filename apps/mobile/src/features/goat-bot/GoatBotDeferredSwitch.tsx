@@ -3,7 +3,11 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
-import { deferredProviderSwitch, type BotThreadShellLike, type GoatBotNextModel } from "./deferredProviderSwitch";
+import {
+  deferredProviderSwitch,
+  type BotThreadShellLike,
+  type GoatBotNextModel,
+} from "./deferredProviderSwitch";
 
 /** Stops the bot's running turn (thread.turn.interrupt); the route screen owns the command. */
 export type StopBotTurn = (target: {
@@ -61,7 +65,9 @@ export function GoatBotDeferredSwitch(props: {
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Stop the current turn and switch to {provider} now", { provider })}
+            accessibilityLabel={gt("Stop the current turn and switch to {provider} now", {
+              provider,
+            })}
             accessibilityState={{ disabled: busy }}
             disabled={busy}
             onPress={switchNow}

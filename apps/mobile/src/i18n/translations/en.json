@@ -678,5 +678,8 @@
   "2dd4e7a2d23ef17d": "Some decisions are not shown.",
   "969dfcd5895e718d": "Switching to {provider} next turn",
   "45e34f3dd9d1d96a": "Stop the current turn and switch to {provider} now",
-  "cd4f72ac92156a60": "Switch now"
+  "cd4f72ac92156a60": "Switch now",
+  "874d3705b30da727": "Not signed in",
+  "42a02a4b27828027": "Unavailable",
+  "8bd4debf3479adec": "{provider}, {status}"
 }

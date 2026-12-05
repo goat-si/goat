@@ -678,5 +678,8 @@
   "2dd4e7a2d23ef17d": "Einige Entscheidungen werden nicht angezeigt.",
   "969dfcd5895e718d": "Wechsel zu {provider} in der nächsten Runde",
   "45e34f3dd9d1d96a": "Aktuelle Runde unterbrechen und jetzt zu {provider} wechseln",
-  "cd4f72ac92156a60": "Jetzt wechseln"
+  "cd4f72ac92156a60": "Jetzt wechseln",
+  "874d3705b30da727": "Nicht angemeldet",
+  "42a02a4b27828027": "Nicht verfügbar",
+  "8bd4debf3479adec": "{provider}, {status}"
 }
