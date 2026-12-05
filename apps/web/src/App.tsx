@@ -21,12 +21,14 @@ import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemSho
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
-import { dispatchDailyShortcut, subscribeModelPickerToggle } from "./ui-state/v1ShortcutsDispatch.ts";
+import { dispatchDailyShortcut, dispatchForwardedCommand, subscribeModelPickerToggle } from "./ui-state/v1ShortcutsDispatch.ts";
 import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
+import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
+import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "./bot-home/BotOverviewComputers.tsx";
@@ -55,7 +57,7 @@ import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
-import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
+import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -68,6 +70,7 @@ import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
 import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
@@ -103,6 +106,7 @@ function railTrigger(original: P.El, trigger: P.El): P.El {
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  useDesktopStrings();
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
@@ -284,24 +288,32 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const shortcutStateRef = useRef(shortcutState());
   shortcutStateRef.current = shortcutState();
   useEffect(() => {
+    const deps = () => ({
+      state: shortcutStateRef.current,
+      client,
+      setUi,
+      toggleSidebar: () => {
+        const mode = shortcutStateRef.current.ui.mode;
+        if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
+      },
+      toggleSidebarActivity: () => {
+        void sidebarActivityRef.current.toggleActivity();
+      },
+      toggleBotRightPanel,
+      closeRightPanelOverlay,
+    });
     const onKey = (e: KeyboardEvent) => {
-      dispatchDailyShortcut(e, {
-        state: shortcutStateRef.current,
-        client,
-        setUi,
-        toggleSidebar: () => {
-          const mode = shortcutStateRef.current.ui.mode;
-          if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
-        },
-        toggleSidebarActivity: () => {
-          void sidebarActivityRef.current.toggleActivity();
-        },
-        toggleBotRightPanel,
-        closeRightPanelOverlay,
-      });
+      dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Chords pressed in a focused web page reach the app as forwarded menu actions (Goat2BrowserHost asks for them).
+    const unsubscribeForwarded = window.goat2Desktop?.onMenuAction?.((command) => {
+      dispatchForwardedCommand(command, deps());
+    });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      unsubscribeForwarded?.();
+    };
   }, [client, closeRightPanelOverlay, setUi, toggleBotRightPanel, toggleSidebar]);
 
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
@@ -314,7 +326,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     if (modeHasSidebar) toggleSidebar();
   };
   const stamp = build ? (
-    <span data-build-stamp="" title={`${build.branch} · built ${build.builtAt}`} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
+    <span data-build-stamp="" title={webT("app.buildStampTitle", { branch: build.branch, builtAt: build.builtAt })} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
       {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
     </span>
   ) : demo ? (
@@ -1097,7 +1109,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const locale = useWebLocale();
-  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale("context.startBotFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
     : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
     : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
@@ -1112,6 +1124,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
@@ -1256,11 +1269,11 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;
     const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
-    if (isCompactCommand(expanded) && !hasCompactableConversation(view, bot.card ?? null)) {
-      setError(webTForLocale("context.startBotFirst", undefined, locale));
+    const sentAttachments = uploads.attachments;
+    if (isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && !hasCompactableConversation(view, bot.card ?? null)) {
+      setError(webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale));
       return;
     }
-    const sentAttachments = uploads.attachments;
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
@@ -1328,10 +1341,46 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
 
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
   const botThreadId = bot.threadId;
+  const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
+  const showEmptyState = isBotChatEmpty({
+    hasThread: botThreadId !== null,
+    caughtUp: view?.caughtUp === true,
+    loadingOlder: view?.pageReqId !== null && view?.pageReqId !== undefined,
+    hasOlder: thread.hasOlder,
+    subscriptionError: view?.subscriptionError ?? null,
+    hasVisibleActivity: hasVisibleBotChatActivity(view?.lines, fenced ? BOT_NO_STREAMING : view?.streaming, fenced ? BOT_NO_RUNNING : view?.running),
+    running,
+    starting: startingTurn,
+    outboxCount: outbox.length,
+    pendingCount: pending.length,
+    openRequestCount: thread.openRequests.length,
+    connected: snap.connection === "open",
+    everConnected: Boolean(snap.everConnected),
+    threadEntryCount: thread.entries.length,
+  });
+  const emptyStateNode = showEmptyState ? (
+    <BotEmptyState
+      bot={bot}
+      disabled={Boolean(fenced || dock.inputDisabled)}
+      onPickPrompt={(prompt) => {
+        if (fenced || dock.inputDisabled) return;
+        if (editing !== null) {
+          setEditing(null);
+          setEditingDraft("");
+        }
+        const current = inputRef.current?.getValue() ?? draft;
+        const next = seedEmptyDraft(current, prompt);
+        if (next !== current) dock.onInput(next);
+        requestAnimationFrame(() => {
+          inputRef.current?.focusAtEnd();
+        });
+      }}
+    />
+  ) : null;
   const transcript =
     botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
-      <BotChatTranscriptLayer polish={polish}>
+      <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary
         data-bot-timeline={botThreadId}
         data-transcript=""
@@ -1354,13 +1403,13 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           awaitingRequestId={dock.activeRequestId}
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
-          starting={!fenced && (thread.starting.length > 0 || hasActiveOutbox)}
+          starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
         />
       </V1Boundary>
       </BotChatTranscriptLayer>
-    ) : (
+    ) : emptyStateNode ?? (
       fallbackTranscript()
     );
 

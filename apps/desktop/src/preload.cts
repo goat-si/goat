@@ -666,6 +666,7 @@ const trustedDesktopApi = Object.freeze({
       ? ipcRenderer.invoke("goat2:open-system-settings", pane)
       : ipcRenderer.invoke("goat2:open-system-settings", pane, normalized.target);
   },
+  setUiStrings: (payload: { locale: string; strings: Record<string, string> }): void => ipcRenderer.send("goat2:ui-strings", payload),
   setTrayMenu: (payload: import('./tray/trayMenuPayload.ts').TrayMenuPayload): void => ipcRenderer.send("goat2:tray-menu", payload),
   onTrayAction: (listener: (action: import('./tray/trayMenuPayload.ts').TrayAction) => void): (() => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {

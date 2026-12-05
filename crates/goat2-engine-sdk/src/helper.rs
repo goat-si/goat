@@ -16,9 +16,10 @@ use goat2_contracts::{
     ServerProviderState, ThreadId, TurnItem,
 };
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget, RequestAnswer, SessionSpec,
-    SteerResult, SteerStatus, TurnOutcome, TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
+    Instructions, LaunchSpec, ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget,
+    RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, SteerResult, SteerStatus,
+    TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -33,6 +34,9 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// P0-01.8: how long the helper may take to withdraw a session's memory (OpenCode 2 bounds its
+/// server write at 10 s too).
+const WITHDRAW_MEMORY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A probe's skills or slash commands that do not decode (never the engine's own text).
 const UNREADABLE_CATALOG: &str =
     "The engine reported skills or slash commands GOAT could not read.";
@@ -468,12 +472,48 @@ impl EngineFactory for HelperFactory {
         }
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    /// P0-01.8: every helper engine is gated. OpenCode joined once the host could withdraw the
+    /// memory a live session keeps outside the gated writes ([HelperSession::withdraw_memory]):
+    /// OpenCode 2 keeps the session's instructions in the server's `goat` instructions entry, which
+    /// the server's own background work reads between a memory pause and the session restart.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// P0-01.8: the session's instructions reach the helper only in `initialize` (launch
+    /// arguments and environment carry none of them). A gate that already refuses starts no
+    /// helper; `initialize` is written under a permit of the gate, taken in the writer right
+    /// before the write; refused there, the helper is stopped. Both answer
+    /// `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)` and nothing is retried. The session keeps
+    /// the gate for its turn starts ([HelperSession::gate]).
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        if let Some(gate) = &gate {
+            // Checked once before anything starts; the permit goes at once (spawning writes no
+            // memory).
+            drop(
+                gate.acquire()
+                    .await
+                    .map_err(|goat2_engine_api::SendRefused| {
+                        EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into())
+                    })?,
+            );
+        }
         let (mut process, client, mut inbound) =
             self.spawn(Some(PathBuf::from(&spec.engine.cwd)))?;
         let pgid = process.pid();
         let params = self.initialize_params(&spec);
         let mut steers = None;
-        let engine_ref = match client.call("initialize", params, INITIALIZE_TIMEOUT).await {
+        let initialized = client
+            .call_maybe_gated("initialize", params, gate.clone(), INITIALIZE_TIMEOUT)
+            .await;
+        let engine_ref = match initialized {
             Ok(result) => match result.get("engineRef").and_then(Value::as_str) {
                 Some(id) if !id.is_empty() => {
                     if result
@@ -528,6 +568,8 @@ impl EngineFactory for HelperFactory {
             pgid,
             logs,
             steers,
+            gate,
+            send_gate_support: self.send_gate_support(),
         };
         Ok(EngineHandle {
             session: Box::new(session),
@@ -988,6 +1030,9 @@ impl HelperFactory {
                 "{} engine helper exited before answering.",
                 self.engine.wire_name()
             ))),
+            Err(other @ (CallError::SendRefused | CallError::NotSent(_))) => {
+                Err(EngineError::Transport(other.to_string()))
+            }
         }
     }
 }
@@ -1059,6 +1104,9 @@ fn auth_error(error: CallError) -> EngineError {
         }
         CallError::Timeout(after) => {
             EngineError::Transport(format!("engine helper did not answer within {after:?}"))
+        }
+        other @ (CallError::SendRefused | CallError::NotSent(_)) => {
+            EngineError::Transport(other.to_string())
         }
     }
 }
@@ -1301,6 +1349,10 @@ fn start_error(error: CallError) -> EngineError {
         CallError::Timeout(after) => {
             EngineError::StartFailed(format!("engine did not start within {after:?}"))
         }
+        CallError::SendRefused => EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into()),
+        CallError::NotSent(reason) => {
+            EngineError::StartFailed(format!("engine helper was not initialized: {reason}"))
+        }
     }
 }
 
@@ -1347,6 +1399,24 @@ impl Client {
         let frame = json!({ "id": id, "method": method, "params": params });
         self.connection.call(id.to_string(), &frame, timeout).await
     }
+
+    /// [Self::call] under `gate` when there is one ([Connection::call_gated]).
+    async fn call_maybe_gated(
+        &self,
+        method: &str,
+        params: Value,
+        gate: Option<Arc<dyn SendGate>>,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
+        let Some(gate) = gate else {
+            return self.call(method, params, timeout).await;
+        };
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let frame = json!({ "id": id, "method": method, "params": params });
+        self.connection
+            .call_gated(id.to_string(), &frame, gate, timeout)
+            .await
+    }
 }
 
 struct HelperSession {
@@ -1356,6 +1426,14 @@ struct HelperSession {
     process: tokio::sync::Mutex<ChildProcess>,
     pgid: u32,
     logs: Arc<Mutex<VecDeque<String>>>,
+    /// P0-01.8: the gate the session was started with (its instructions carry GOAT memory). The
+    /// helper holds those instructions and hands them to the provider with turn starts (Cursor
+    /// and Muse prepend them to the first prompt, OpenCode 1.x sends them as `system` with
+    /// every prompt, OpenCode 2 writes them to the session's instructions entry before every
+    /// turn), so a `turn.start` the host passes no gate for goes through this one.
+    gate: Option<Arc<dyn SendGate>>,
+    /// P0-01.8: the factory's [EngineFactory::send_gate_support] for this driver.
+    send_gate_support: bool,
     /// Some when the engine takes unread steers back if the helper dies (initialize answered
     /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread].
     steers: Option<Arc<Mutex<SteerLedger>>>,
@@ -1469,6 +1547,11 @@ fn turn_start_result(answer: Result<Value, CallError>) -> TurnStartResult {
         Err(CallError::Remote(remote)) => TurnStartResult::Declined {
             reason: remote.message,
         },
+        // P0-01.8: refused by the send gate, or never written: nothing reached the helper.
+        Err(CallError::SendRefused) => TurnStartResult::Declined {
+            reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+        },
+        Err(CallError::NotSent(reason)) => TurnStartResult::Declined { reason },
         Err(error) => TurnStartResult::Unknown {
             reason: error.to_string(),
         },
@@ -1589,11 +1672,37 @@ impl EngineSession for HelperSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
+        self.start_turn_gated(inputs, settings, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        self.send_gate_support
+    }
+
+    /// P0-01.8: `turn.start` goes out under the turn's gate, or without one under the
+    /// session's own ([HelperSession::gate]: the helper hands the session's instructions to the
+    /// provider with turn starts). Refused, or never written (its deadline passed while it waited
+    /// for the permit), the turn is `Declined` with nothing written and no retry. Steers go
+    /// through the session's gate too ([Self::steer]).
+    /// `turn.continue` (the default [EngineSession::start_continuation_gated]) ignores its gate:
+    /// every helper engine replays a wake it already ran and sends no instructions or input of
+    /// it to the provider.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
         if let Some(reason) = unsupported_attachment(&inputs) {
             return TurnStartResult::Declined { reason };
         }
         let params = json!({ "inputs": inputs_json(&inputs, &self.thread_id, self.attachments.as_ref()), "settings": settings_json(settings) });
-        turn_start_result(self.client.call("turn.start", params, CALL_TIMEOUT).await)
+        let gate = gate.or_else(|| self.gate.clone());
+        turn_start_result(
+            self.client
+                .call_maybe_gated("turn.start", params, gate, CALL_TIMEOUT)
+                .await,
+        )
     }
 
     /// `turn.continue`: run a continuation the engine offered; declined when it no longer holds it.
@@ -1614,6 +1723,12 @@ impl EngineSession for HelperSession {
         )
     }
 
+    /// P0-01.8: `turn.steer` goes out under the session's gate ([HelperSession::gate]): OpenCode
+    /// 1.x sends the session's instructions as `system` with every prompt, steers included, and a
+    /// steer accepted after the agent went idle (before the driver settled the turn) starts a new
+    /// provider call with them. The writer holds the permit across the write and its flush only.
+    /// Refused or never written, the steer is `Declined` with nothing written (the host queues
+    /// the input again as a followup, and the next turn start restarts a withdrawn session).
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         if let Some(reason) = unsupported_attachment(&inputs) {
             return SteerResult::Declined { reason };
@@ -1634,7 +1749,11 @@ impl EngineSession for HelperSession {
                 .push((token, ids));
             Some(token)
         });
-        let result = match self.client.call("turn.steer", params, CALL_TIMEOUT).await {
+        let result = match self
+            .client
+            .call_maybe_gated("turn.steer", params, self.gate.clone(), CALL_TIMEOUT)
+            .await
+        {
             Ok(result) => match status_reason(&result) {
                 (status, _) if status == "accepted" => SteerResult::Accepted,
                 (status, reason) if status == "declined" => SteerResult::Declined { reason },
@@ -1646,6 +1765,11 @@ impl EngineSession for HelperSession {
             Err(CallError::Remote(remote)) => SteerResult::Declined {
                 reason: remote.message,
             },
+            // Refused by the send gate, or never written: nothing reached the helper.
+            Err(CallError::SendRefused) => SteerResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            },
+            Err(CallError::NotSent(reason)) => SteerResult::Declined { reason },
             Err(error) => SteerResult::Unknown {
                 reason: error.to_string(),
             },
@@ -1667,6 +1791,30 @@ impl EngineSession for HelperSession {
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         self.client
             .call("turn.interrupt", json!({ "turnId": turn_id }), CALL_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(transport_error)
+    }
+
+    /// P0-01.8: `session.withdraw_memory` with `replacement` (the session's instructions built
+    /// without memory; null for none). A plain record: it carries no memory, so it is written
+    /// while the session's gate refuses (memory is already off when the host calls this). Each
+    /// engine replaces the instructions it keeps for later provider calls; OpenCode 2 rewrites
+    /// the server's `goat` instructions entry (bounded at 10 s). Bounded here by
+    /// [WITHDRAW_MEMORY_TIMEOUT]; any failure is an error and the host stops the session.
+    async fn withdraw_memory(&self, replacement: Option<Instructions>) -> Result<(), EngineError> {
+        let instructions = replacement.map(|instructions| {
+            json!({
+                "appendSystemPrompt": instructions.append_system_prompt,
+                "firstMessagePreamble": instructions.first_message_preamble,
+            })
+        });
+        self.client
+            .call(
+                "session.withdraw_memory",
+                json!({ "instructions": instructions }),
+                WITHDRAW_MEMORY_TIMEOUT,
+            )
             .await
             .map(|_| ())
             .map_err(transport_error)
@@ -2191,6 +2339,7 @@ mod auth_tests {
         let cursor = HelperFactory::new(EngineDriver::Cursor, launch).unwrap();
 
         let base_spec = |servers: Vec<ResolvedExternalMcpServer>| SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-sdk-1"),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -2312,6 +2461,7 @@ mod auth_tests {
         };
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr_oc"),
             engine: EngineConfig {
                 interaction_mode: None,
@@ -2392,6 +2542,7 @@ mod auth_tests {
         )
         .expect("cursor factory");
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-sdk-skills"),
             engine: EngineConfig {
                 interaction_mode: None,

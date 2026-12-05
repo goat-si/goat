@@ -1314,6 +1314,7 @@ mod tests {
         let helper = |pid: u32, id: &str| super::super::driver::HelperHello {
             pid,
             bundle_id: id.into(),
+            features: Vec::new(),
         };
         let mut status = answer(true, true, 900);
         status.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
@@ -2155,6 +2156,7 @@ TeamIdentifier=not set\n";
         via_helper.helper = Some(super::super::driver::HelperHello {
             pid: 900,
             bundle_id: "si.goat.goat2.computer-use".into(),
+            features: Vec::new(),
         });
         assert!(via_helper.host_attributed_with_mode(&prod_signed, BundleTrustMode::StrictTeamPin));
         assert!(!via_helper.host_attributed(&prod_adhoc));

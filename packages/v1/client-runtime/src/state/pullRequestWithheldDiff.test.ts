@@ -11,6 +11,21 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AtomRegistry } from "effect/reactivity";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { makeTestRuntime, session, TARGET } from "./pullRequests.testkit.ts";
+import { Goat2PenConnectionTarget } from "../connection/model.ts";
+
+it.effect("loads GOAT 2 diff queries from the active session instead of HTTP", () =>
+  Effect.scoped(Effect.gen(function* () {
+    const calls: string[] = [];
+    const client = { "pullRequests.diff": () => Effect.sync(() => { calls.push("wire"); return { patch: "wire patch", truncated: false, nextCursor: null }; }) } as unknown as WsRpcProtocolClient;
+    const { atoms, registry, supervisor } = yield* makeTestRuntime(client, undefined, false, () => Effect.sync(() => { calls.push("http"); return { patch: "http patch", truncated: false, nextCursor: null }; }));
+    const prepared = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared));
+    const target = new Goat2PenConnectionTarget({ environmentId: TARGET.environmentId, label: "GOAT 2", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+    yield* SubscriptionRef.set(supervisor.prepared, Option.some({ ...prepared, target }));
+    const result = yield* AtomRegistry.getResult(registry, atoms.diff({ environmentId: TARGET.environmentId, input: { projectId: ProjectId.make("project"), repository: "acme/web", number: 1 } }));
+    expect(result.patch).toBe("wire patch");
+    expect(calls).toEqual(["wire"]);
+  })),
+);
 
 it.effect(
   "sends withheld file requests only after the same connection advertises the revision",

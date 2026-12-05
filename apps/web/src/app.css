@@ -259,6 +259,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   min-height: 0;
 }
 /* G23 Item A: hide scrollbar chrome on short-window rail nav container. */
+[data-rail-nav-scroll=""] { scrollbar-width: none; }
 [data-rail-nav-scroll=""]::-webkit-scrollbar { display: none; }
 [data-rail-threads=""] {
   background-color: transparent;
@@ -435,4 +436,50 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 }
 [data-goat2-hidden-control] {
   display: none !important;
+}
+
+/* Scrollbars show on hover or while scrolling (docs/lanes/goat2_ts_overlay_scrollbars.md, owner 2026-12-05). Only the
+   visibility of the bars the app already draws changes: their width, look and scrolling stay as they were, and areas
+   that scroll without a visible bar stay that way. shell/overlayScrollbars.ts marks a scroll container with
+   data-goat2-scroll-hover while the pointer is inside it and with data-goat2-scrolling until 800 ms after its last
+   scroll event; the bar shows while either mark is there.
+   Two kinds of bar are drawn today:
+   - GOAT 2's own scroll areas (thread list, bot roster, settings, ...) use the platform scrollbar. A transparent
+     scrollbar-color hides it at rest and keeps its gutter; auto brings back exactly the same bar. In @layer base, so
+     every explicit choice still wins (scrollbar-width:none, Base UI's hidden native bars, utilities, inline styles).
+   - Inside GOAT 1 boundaries ([data-v1] subtrees: timeline, right panel, dialogs, ...) GOAT 1 index.css:2168-2191
+     @ 916b5ccc1b2 draws a 6px ::-webkit-scrollbar with an always-on thumb. Only that thumb is made transparent at
+     rest. scrollbar-color is inherited and any value other than auto switches the ::-webkit-scrollbar rules off, so
+     those subtrees, and the shadow-DOM views that style their own bars, are held at auto. */
+@layer base {
+  :where(:not(iframe)) {
+    scrollbar-color: transparent transparent;
+  }
+  :where([data-v1] *, diffs-container, file-tree-container),
+  :where([data-goat2-scroll-hover], [data-goat2-scrolling]):where(:not(iframe)) {
+    scrollbar-color: auto;
+  }
+}
+[data-v1] :not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+/* GOAT 1 chat code blocks set their own thin bar and thumb colour (index.css:2545-2554): hidden the same way at rest. */
+[data-v1] .chat-markdown pre:not([data-goat2-scroll-hover], [data-goat2-scrolling]) {
+  scrollbar-color: transparent transparent;
+}
+/* GOAT 1's scrollbar-on-hover lists (index.css:2193-2203) already hide their bar until hover or focus inside; they also
+   show it while they scroll, in the colour the utility uses on hover. Unlayered, so it beats the utility. */
+[data-v1] .scrollbar-on-hover[data-goat2-scrolling] {
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
+}
+/* The terminal draws its scrollbar as an element (v1 terminal/ghostty/surface.ts:482-492): hidden until the pointer is
+   over the terminal, its scrollback keys scrolled it (overlayScrollbars.ts marks the mount) or the scrollbar has
+   keyboard focus. */
+[data-v1] .goat-ghostty-input ~ [role="scrollbar"] {
+  opacity: 0;
+}
+[data-v1] :hover > .goat-ghostty-input ~ [role="scrollbar"],
+[data-v1] [data-goat2-scrolling] > .goat-ghostty-input ~ [role="scrollbar"],
+[data-v1] .goat-ghostty-input ~ [role="scrollbar"]:focus-visible {
+  opacity: 1;
 }

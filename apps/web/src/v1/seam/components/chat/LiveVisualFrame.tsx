@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
 // Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
 // reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
@@ -25,6 +26,21 @@ import {
   type GoatVizErrorKind,
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
+
+const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
+const EXTERNAL_CHART_SCRIPT_STRIP_RE =
+  /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^"]*"|'[^']*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^']*')[^>]*>\s*<\/script>/gi;
+
+let vizChartRuntimeModulePromise: Promise<typeof import("./vizChartRuntimeLazy")> | null = null;
+function loadVizChartRuntimeModule(): Promise<typeof import("./vizChartRuntimeLazy")> {
+  if (vizChartRuntimeModulePromise === null) {
+    vizChartRuntimeModulePromise = import("./vizChartRuntimeLazy").catch((err: unknown) => {
+      vizChartRuntimeModulePromise = null;
+      throw err;
+    });
+  }
+  return vizChartRuntimeModulePromise;
+}
 import {
   MaximizeIcon as Maximize2Icon,
   TriangleAlertIcon,
@@ -139,8 +155,9 @@ interface VisualRuntimeError {
 }
 
 export function LiveVisualFrame(props: LiveVisualFrameProps) {
+  const t = useWebT();
   const mode: WidgetDisplayMode = props.mode === "wide" ? "wide" : "inline";
-  const displayTitle = props.title?.trim() || "Live visual";
+  const displayTitle = props.title?.trim() || t("chat.liveVisual");
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
 
@@ -152,6 +169,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
   const loadCountRef = useRef(0);
   const patchSeqRef = useRef(0);
   const lastPatchAtRef = useRef(0);
+  const chartRuntimeSentRef = useRef(false);
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
@@ -168,7 +186,10 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
   const [errorDismissed, setErrorDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  const bounded = truncateWidgetHtmlToBudget(props.html, WIDGET_STREAM_MAX_BYTES);
+  const bounded = truncateWidgetHtmlToBudget(
+    props.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, ""),
+    WIDGET_STREAM_MAX_BYTES,
+  );
 
   // Register with shared Viewport LRU (MAX_ACTIVE_WEB_WIDGETS = 4). Streaming widgets stay pinned.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes DOM node to shared IntersectionObserver LRU pool.
@@ -226,7 +247,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
         if (isEnvironmentUrlUnreachableError(cause)) {
           toastManager.add({
             type: "error",
-            title: "Unable to open link",
+            title: t("chat.visualOpenFailed"),
             description: cause.message,
           });
         } else {
@@ -301,7 +322,44 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
     const port = portRef.current;
     if (port === null) return;
     const latest = latestPropsRef.current;
-    const clipped = truncateWidgetHtmlToBudget(latest.html, WIDGET_STREAM_MAX_BYTES);
+    const stripped = latest.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+    const clipped = truncateWidgetHtmlToBudget(stripped, WIDGET_STREAM_MAX_BYTES);
+    const maybeNeedsChartRuntime =
+      latest.isFinal && !chartRuntimeSentRef.current && FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
+    if (maybeNeedsChartRuntime) {
+      void loadVizChartRuntimeModule().then(
+        (mod) => {
+          if (portRef.current !== port) return;
+          const current = latestPropsRef.current;
+          const rewritten = mod.rewriteExternalChartScripts(current.html);
+          const currentClipped = truncateWidgetHtmlToBudget(rewritten, WIDGET_STREAM_MAX_BYTES);
+          const runtimeJs =
+            current.isFinal && mod.needsChartRuntime(current.html)
+              ? mod.loadVizChartRuntime()
+              : undefined;
+          if (runtimeJs !== undefined) {
+            chartRuntimeSentRef.current = true;
+          }
+          patchSeqRef.current += 1;
+          lastPatchAtRef.current = Date.now();
+          port.postMessage(
+            goatVizPatchMessage(currentClipped.html, current.isFinal, patchSeqRef.current, runtimeJs),
+          );
+        },
+        () => {
+          if (portRef.current !== port) return;
+          const current = latestPropsRef.current;
+          const currentStripped = current.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+          const currentClipped = truncateWidgetHtmlToBudget(currentStripped, WIDGET_STREAM_MAX_BYTES);
+          patchSeqRef.current += 1;
+          lastPatchAtRef.current = Date.now();
+          port.postMessage(
+            goatVizPatchMessage(currentClipped.html, current.isFinal, patchSeqRef.current),
+          );
+        },
+      );
+      return;
+    }
     patchSeqRef.current += 1;
     lastPatchAtRef.current = Date.now();
     port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, patchSeqRef.current));
@@ -359,6 +417,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       portRef.current.close();
       portRef.current = null;
     }
+    chartRuntimeSentRef.current = false;
     loadCountRef.current = 0;
   }, [isActive]);
 
@@ -389,12 +448,13 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       portRef.current = null;
       setRuntimeError({
         kind: "runtime",
-        message: "Blocked unexpected frame navigation; bridge revoked.",
+        message: t("chat.visualNavigationBlocked"),
       });
       setErrorDismissed(false);
       return;
     }
     loadCountRef.current = 1;
+    chartRuntimeSentRef.current = false;
     portRef.current?.close();
     const channel = new MessageChannel();
     const port1 = channel.port1;
@@ -455,7 +515,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
               data-visual-skeleton="true"
               className="absolute inset-0 flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 text-xs text-muted-foreground"
             >
-              Rendering {displayTitle}…
+              {t("chat.visualRenderingTitle", { title: displayTitle })}
             </div>
           ) : null}
           <iframe
@@ -482,7 +542,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
                 render={
                   <Button
                     type="button"
-                    aria-label="Open full screen"
+                    aria-label={t("chat.visualFullScreen")}
                     size="icon-xs"
                     variant="outline"
                     className="bg-card/95"
@@ -492,7 +552,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
               >
                 <Maximize2Icon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="left">Open full screen</TooltipPopup>
+              <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
             </Tooltip>
           </div>
         </div>
@@ -505,13 +565,13 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
           style={{ height }}
         >
           <span className="font-medium text-foreground">{displayTitle}</span>
-          <span>Click or scroll back to restore visual</span>
+          <span>{t("chat.visualRestore")}</span>
         </button>
       )}
 
       {bounded.truncated ? (
         <div className="mt-1 text-[11px] text-muted-foreground">
-          Visual truncated at 256 KiB stream budget.
+          {t("chat.visualTruncated")}
         </div>
       ) : null}
 
@@ -524,19 +584,19 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
           <div className="flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
             <span className="truncate text-muted-foreground">
-              Visual error: {runtimeError.message}
+              {t("chat.visualError", { error: runtimeError.message })}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <Button type="button" size="xs" variant="outline" onClick={triggerFixVisual}>
               <WrenchIcon className="size-3" />
-              <span>Fix visual</span>
+              <span>{t("chat.visualFix")}</span>
             </Button>
             <Button
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label="Dismiss visual error"
+              aria-label={t("chat.visualDismiss")}
               onClick={() => setErrorDismissed(true)}
             >
               <XIcon className="size-3" />

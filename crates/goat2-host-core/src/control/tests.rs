@@ -1862,7 +1862,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 31);
+    assert_eq!(descriptors.len(), 33);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1928,7 +1928,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
-    assert_eq!(agent_count, 16);
+    assert_eq!(agent_count, 18);
     assert_eq!(person_count, 15);
 }
 
@@ -1988,6 +1988,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     );
     patch.insert("snoozeLimitedThreads".to_owned(), json!(true));
     patch.insert("autoResumeLimitedThreads".to_owned(), json!(true));
+    patch.insert("sidebarAutoSettleOnMerge".to_owned(), json!(false));
+    patch.insert("sidebarAutoSettleKeepPullRequests".to_owned(), json!(true));
     patch.insert("goatBotAlerts".to_owned(), json!("needs_you_and_results"));
     patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
     patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
@@ -2020,6 +2022,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             snooze_presets,
             snooze_limited_threads,
             auto_resume_limited_threads,
+            sidebar_auto_settle_on_merge,
+            sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             automatic_runtime_updates,
             automatic_server_updates,
@@ -2065,6 +2069,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             );
             assert_eq!(snooze_limited_threads, Some(true));
             assert_eq!(auto_resume_limited_threads, Some(true));
+            assert_eq!(sidebar_auto_settle_on_merge, Some(false));
+            assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);

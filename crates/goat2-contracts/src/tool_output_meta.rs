@@ -222,6 +222,24 @@ pub struct CompactThreadEntry {
     #[ts(optional)]
     #[schemars(with = "CompactToolStatus")]
     pub status: Option<CompactToolStatus>,
+    /// GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub host: Option<String>,
+    /// GOAT 2: the Pen 2 node id of that machine ([CompactToolOutput::peer_node_id]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub peer_node_id: Option<String>,
     /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
     #[serde(flatten)]
     #[ts(skip)]
@@ -465,6 +483,27 @@ pub struct CompactToolOutput {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub scheduled_task_id: Option<String>,
+    /// GOAT 2: the machine name a remote thread.launch / task.create / thread.send result named
+    /// (`host`), so a line whose output is omitted still says where the thread runs. A local
+    /// launch names this machine here and carries no [Self::peer_node_id].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub host: Option<String>,
+    /// GOAT 2: the Pen 2 node id of the peer that ran the call (`peerNodeId`); present only when
+    /// the call reached another machine.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub peer_node_id: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -699,6 +738,8 @@ mod keys {
         "messageId",
         "taskId",
         "scheduledTaskId",
+        "host",
+        "peerNodeId",
         "status",
         "htmlRender",
         "goatMcpApp",
@@ -729,7 +770,7 @@ mod keys {
     ];
     pub const PERMISSIONS: &[&str] = &["camera", "microphone", "geolocation", "clipboardWrite"];
     pub const THREAD: &[&str] = &["threadId"];
-    pub const ENTRY: &[&str] = &["threadId", "status"];
+    pub const ENTRY: &[&str] = &["threadId", "status", "host", "peerNodeId"];
     pub const SETTLE: &[&str] = &["outcome", "reason"];
     pub const INNER_CALL: &[&str] = &[
         "path",
@@ -938,6 +979,8 @@ mod tests {
         let entry = CompactThreadEntry {
             thread_id: Some("t".into()),
             status: Some(CompactToolStatus::RolledBack),
+            host: Some("cc-02".into()),
+            peer_node_id: Some("p".into()),
             extra: BTreeMap::new(),
         };
         let settle = ToolOutputSettle {
@@ -980,6 +1023,8 @@ mod tests {
             message_id: Some("m".into()),
             task_id: Some("k".into()),
             scheduled_task_id: Some("s".into()),
+            host: Some("cc-02".into()),
+            peer_node_id: Some("p".into()),
             status: Some(CompactToolStatus::RolledBack),
             html_render: Some(html.clone()),
             mcp_app: Some(app.clone()),

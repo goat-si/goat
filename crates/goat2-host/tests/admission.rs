@@ -378,16 +378,19 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
         remote_thread_commands: false,
         remote_secret_answers: false,
+        decision_free_text: false,
         push: false,
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
+        fleet_usage: false,
         sub_id: "s".into(),
         provider_routes: Vec::new(),
         pressure: value.pressure,
         disk: value.disk,
         admission: value.admission,
+        folders_not_responding: value.folders_not_responding,
         phones: None,
         workspace_files_thread_scope: false,
         remote_panels: false,
@@ -395,6 +398,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_delete_archive: false,
         soft_delete_receipts: None,
         remote_settings: false,
+        keybindings: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -405,6 +409,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         git_text_generation: false,
         forge: false,
         vcs_live_status: false,
+        thread_pr_tracking: false,
         git_pull: false,
         secrets: false,
         slack_channel: false,
@@ -413,6 +418,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         bot_tools: false,
         machine_identity: false,
         dev_import: None,
+        pull_request_methods: Vec::new(),
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");

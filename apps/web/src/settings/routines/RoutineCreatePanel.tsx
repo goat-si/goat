@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
@@ -460,7 +461,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               ...ERROR_TEXT,
             }}
           >
-            {formError}
+            <HostErrorText message={formError} />
           </div>
         ) : null}
 

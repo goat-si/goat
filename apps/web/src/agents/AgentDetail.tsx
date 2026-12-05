@@ -2,8 +2,10 @@ import { agentName as agentTitleName } from './agentTitle'
 import { useEffect, useRef, useState } from 'react'
 import type { AgentEntry } from './model'
 import type { LogLine, TurnItem, ContentStreamKind } from '../host/wire'
-import { useWebT, type WebTranslationKey, type WebTranslationVars } from '../i18n/index.ts'
+import { useWebT } from '../i18n/index.ts'
 import { AgentTranscript } from './AgentTranscript'
+import { AgentAvatar } from './AgentAvatar'
+import { AgentRowStatus } from './AgentListRow'
 import {
   V1ComposerEditor,
   V1ProviderSubagentRow,
@@ -11,8 +13,6 @@ import {
   type V1ComposerEditorHandle,
 } from '@v1/surfaces'
 import type { ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
-
-type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string
 
 function ArrowLeftIcon() {
   return (
@@ -63,33 +63,13 @@ export function taskTitle(task: string | null): string {
   const title = (task ?? '').replace(/^(\s*\[[A-Z0-9_-]+\][^\n]*\n?)+/u, '').replace(/^This is one bounded delegated task[^.]*\.\s*/i, '').replace(/[#*_`\[\]]/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? ''
   return title.length > 60 ? `${title.slice(0, 59).trimEnd()}…` : title
 }
-function statusText(agent: AgentEntry, now: number, tr: WebTranslate): string {
-  if (agent.needsYou) return tr('agents.status.needsYou')
-  if (agent.lifecycle === 'running') {
-    return agent.createdAt === null
-      ? tr('agents.status.working')
-      : tr('agents.status.elapsedSeconds', { seconds: Math.max(0, Math.floor((now - agent.createdAt) / 1000)) })
-  }
-  if (agent.lifecycle === 'done') {
-    if (agent.updatedAt === null) return tr('agents.status.finished')
-    const minutes = Math.max(0, Math.floor((now - agent.updatedAt) / 60000))
-    if (minutes < 1) return tr('agents.status.justNow')
-    if (minutes < 60) return tr('agents.status.minutesAgo', { count: minutes })
-    if (minutes < 1440) return tr('agents.status.hoursAgo', { count: Math.floor(minutes / 60) })
-    return tr('agents.status.daysAgo', { count: Math.floor(minutes / 1440) })
-  }
-  if (agent.lifecycle === 'failed') return tr('agents.status.failed')
-  if (agent.lifecycle === 'interrupted') return tr('agents.status.stopped')
-  return agent.lifecycle === 'queued' ? tr('agents.status.queued') : tr('agents.status.unavailable')
-}
 
 export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
   agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
 }) {
   const tr = useWebT()
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; message: string } | AgentDetailData>({ kind: 'loading' })
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => { if (agent.lifecycle !== 'running') return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [agent.lifecycle])
+  const [scrollToEndDock, setScrollToEndDock] = useState<HTMLDivElement | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
@@ -152,6 +132,13 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const showStepper = (agentCount === undefined || agentCount > 1) && (onPreviousAgent !== undefined || onNextAgent !== undefined)
   const canSend = !reason && !sending && draft.trim().length > 0
   const modelMeta = [agent.model, agent.effort].filter(Boolean).join(' · ')
+  // The subtitle describes the agent as GOAT 1 does (mobile SubagentRow.tsx:57-99 + SubagentMetadata :105-190, desktop
+  // SubagentTooltipContent.tsx:121-186, RemoteLineageRow.tsx:58-59 @ 916b5ccc1b2): the task it was given, then what it is
+  // (GOAT thread / provider subagent), its provider, model and effort, and the machine it runs on.
+  const task = taskTitle(agent.task)
+  const role = agent.origin === 'provider_native' ? (agent.driver === 'codex' ? tr('agents.detail.codexSubagent') : tr('agents.detail.providerSubagent')) : tr('agents.detail.goatThread')
+  const providerName = provider?.displayName?.trim() || null
+  const meta = [role, providerName && !role.toLowerCase().includes(providerName.toLowerCase()) ? providerName : null, agent.model, agent.effort, agent.remotePeerLabel ?? null].filter(Boolean).join(' · ')
   const composerStatusStrip = sendError
     ? <p role="alert" className="px-1 text-xs text-destructive">{sendError}</p>
     : undefined
@@ -182,7 +169,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     </button>
   )
   return <section aria-label={tr('agents.detail.sectionAria')} style={{ containerType: 'inline-size' }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {!nativeMain && <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 text-sm">
+    {!nativeMain && <header className="flex shrink-0 items-start gap-2 border-b border-border px-3 py-2.5 text-sm">
       <button
         type="button"
         aria-label={tr('agents.detail.back')}
@@ -191,16 +178,27 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       >
         <ArrowLeftIcon />
       </button>
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <h2 className="min-w-0 truncate text-sm font-medium text-foreground">{name}</h2>
-          <span className={`shrink-0 text-xs tabular-nums ${agent.lifecycle === 'failed' && !agent.needsYou ? 'text-destructive' : 'text-muted-foreground'}`}>{agent.needsYou && <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)' }} />}{statusText(agent, now, tr)}</span>
+      <div className="min-w-0 flex-1 pt-0.5">
+        <div className="flex min-h-6 min-w-0 items-center gap-2">
+          <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
+          <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
         </div>
-        <p className="truncate text-xs text-muted-foreground">{agent.origin === 'provider_native' ? (agent.driver === 'codex' ? tr('agents.detail.codexSubagent') : tr('agents.detail.providerSubagent')) : tr('agents.detail.goatThread')}{taskTitle(agent.task) ? ` · ${taskTitle(agent.task)}` : ''}</p>
+        {task && task !== name && <p data-agent-detail-task="" className="truncate text-xs leading-4 text-foreground/80">{task}</p>}
+        <p data-agent-detail-meta="" className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+          <AgentAvatar agent={{ ...agent, needsYou: false, lifecycle: 'unknown' }} provider={provider} />
+          <span className="min-w-0 truncate">{meta}</span>
+        </p>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 pt-0.5">
         {showStepper && (
+          // GOAT 1's find-bar pager (ThreadFindBar.tsx:105-140 @ 916b5ccc1b2): position first, then Previous and Next.
           <div className="flex items-center gap-0.5" role="group" aria-label={tr('agents.detail.navAria')}>
+            {agentIndex !== undefined && agentCount !== undefined && (
+              <>
+                <span aria-live="polite" className="sr-only">{tr('agents.detail.position', { index: agentIndex + 1, count: agentCount })}</span>
+                <span aria-hidden="true" className="min-w-10 text-center text-xs tabular-nums text-muted-foreground" data-agent-stepper-position="">{agentIndex + 1}/{agentCount}</span>
+              </>
+            )}
             <button
               type="button"
               aria-label={tr('agents.detail.previous')}
@@ -210,11 +208,6 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
             >
               <ChevronLeftIcon />
             </button>
-            {agentIndex !== undefined && agentCount !== undefined && (
-              <span className="min-w-8 text-center text-xs tabular-nums text-muted-foreground" data-agent-stepper-position="">
-                {agentIndex + 1} / {agentCount}
-              </span>
-            )}
             <button
               type="button"
               aria-label={tr('agents.detail.next')}
@@ -226,6 +219,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
             </button>
           </div>
         )}
+        {showStepper && onFullView && <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />}
         {onFullView && (
           <button
             type="button"
@@ -260,8 +254,15 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     )}
     {state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap">{agent.summary}</dd></div>}</dl></div>}
     {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
-    {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} />}
-    {!nativeMain && (
+    {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} scrollToEndDock={nativeMain ? null : scrollToEndDock} />}
+    {/* A fixed band between the timeline and the composer, where the Scroll to end pill shows, never on the timeline's
+      * text. GOAT 1 keeps the same air above its composer (MessagesTimeline TimelineListFooter h-4 + composer overlay pt-2,
+      * pill at clearance + 4: ChatView.tsx:3615-3635 @ 916b5ccc1b2); a fixed height keeps the timeline from resizing (and
+      * re-following to the end) when the pill appears. */}
+    {!nativeMain && <div ref={setScrollToEndDock} data-agent-scroll-to-end-dock="" className="h-8 shrink-0" />}
+    {/* GOAT 1 shows a provider-native subagent's ProviderSubagentBar where the composer goes (ChatView.tsx:1821-1823,
+      * 3680-3700 @ 916b5ccc1b2): it runs on its own and takes no messages. */}
+    {!nativeMain && agent.origin !== 'provider_native' && (
       <V1ThreadComposer
         variant="thread"
         showAttach={false}
@@ -285,9 +286,9 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         send={sendButton}
       />
     )}
-    {nativeMain && <div className="border-t border-border px-4 pb-3" style={{ containerType: 'inline-size', containerName: 'composer-surface' }}>
-      <p className="px-5 pt-2 text-xs text-muted-foreground">{reason}</p>
-      <V1ProviderSubagentRow provider={provider} showInstanceBadge={false} modelLabel={agent.model ?? tr('agents.detail.modelNotReported')} effortLabel={agent.effort} status={{ status: agent.lifecycle === 'done' ? 'completed' : agent.lifecycle === 'queued' ? 'pending' : agent.lifecycle === 'unknown' ? 'idle' : agent.lifecycle, startedAt: agent.createdAt === null ? null : new Date(agent.createdAt).toISOString(), completedAt: agent.lifecycle === 'running' || agent.updatedAt === null ? null : new Date(agent.updatedAt).toISOString() }} onOpenParent={onBack} />
+    {(nativeMain || agent.origin === 'provider_native') && <div data-agent-provider-bar="" className={nativeMain ? 'border-t border-border px-4 pb-3' : 'px-3 pb-3'} style={{ containerType: 'inline-size', containerName: 'composer-surface' }}>
+      {nativeMain && <p className="px-5 pt-2 text-xs text-muted-foreground">{reason}</p>}
+      <V1ProviderSubagentRow provider={provider} showInstanceBadge={false} modelLabel={agent.model ?? tr('agents.detail.modelNotReported')} effortLabel={agent.effort} status={{ status: agent.lifecycle === 'done' ? 'completed' : agent.lifecycle === 'queued' ? 'pending' : agent.lifecycle === 'unknown' ? 'idle' : agent.lifecycle, startedAt: agent.createdAt === null ? null : new Date(agent.createdAt).toISOString(), completedAt: agent.lifecycle === 'running' || agent.updatedAt === null ? null : new Date(agent.updatedAt).toISOString() }} onOpenParent={nativeMain ? onBack : null} />
     </div>}
   </section>
 }

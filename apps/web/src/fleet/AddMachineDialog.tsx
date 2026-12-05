@@ -1,3 +1,5 @@
+import { HostErrorText } from "../i18n/HostErrorText";
+import { localizeHostError } from "../i18n/hostErrors";
 // Add a machine over SSH (lane goat2_ssh_fleet_connect): pick an ~/.ssh/config, Pen or known_hosts host or type an
 // address, review the host key once, and GOAT installs itself there and joins it to this fleet.
 // GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (fields, "Connect"), HandoffReview.tsx:19-92
@@ -5,6 +7,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { SshConnectResult, SshForgetResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
+import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 
@@ -51,7 +54,16 @@ const field = {
   ...text(13, INK),
 } as const;
 
-export function AddMachineDialog({ port, onClose }: { readonly port: AddMachinePort; readonly onClose: () => void }) {
+export function AddMachineDialog({
+  port,
+  onClose,
+  tailscaleOff = null,
+}: {
+  readonly port: AddMachinePort;
+  readonly onClose: () => void;
+  /** Set while this machine has no account and Tailscale is off (PRD part10 done condition 2): said above the form. */
+  readonly tailscaleOff?: TailscaleOffKey | null;
+}) {
   const webT = useWebT();
   const titleId = useId();
   const listId = useId();
@@ -175,6 +187,15 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
         {phase.kind === "form" || phase.kind === "connecting" ? (
           <>
             <div style={text(13, MUTED)}>{webT("fleet.add.description")}</div>
+            {tailscaleOff !== null ? (
+              <div
+                role="note"
+                data-add-machine-tailscale-off=""
+                style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, padding: "8px 10px" }}
+              >
+                {webT(tailscaleOff)}
+              </div>
+            ) : null}
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <span style={text(12, MUTED, 500)}>{webT("fleet.add.hostLabel")}</span>
               <input
@@ -209,7 +230,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
             </div>
             <div style={text(12, FAINT)}>{webT("fleet.add.keysOnly")}</div>
             {phase.kind === "form" && phase.error ? (
-              <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}>{phase.error}</div>
+              <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={phase.error} /></div>
             ) : null}
             {phase.kind === "connecting" ? (
               <div role="status" style={text(13, MUTED)}>
@@ -223,7 +244,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
                   forgetting === h.target ? (
                     <div key={h.target} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       <div style={text(13, INK)}>{webT("fleet.add.forgetConfirm", { alias: h.target })}</div>
-                      {forgetError ? <div role="alert" style={text(12, "var(--goat2-danger-text, #b42318)")}>{forgetError}</div> : null}
+                      {forgetError ? <div role="alert" style={text(12, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={forgetError} /></div> : null}
                       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
                         <Button onClick={() => setForgetting(null)}>{webT("fleet.add.cancel")}</Button>
                         <Button danger onClick={() => void confirmForget(h.target)}>{webT("fleet.add.forgetHost")}</Button>
@@ -266,7 +287,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
 
         {phase.kind === "failed" ? (
           <>
-            <div role="alert" style={text(13, INK)}>{phase.result.message ?? webT("fleet.add.failedGeneric")}</div>
+            <div role="alert" style={text(13, INK)}>{phase.result.message ? localizeHostError(phase.result.message) : webT("fleet.add.failedGeneric")}</div>
             {phase.result.fix ? (
               <code style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", overflowWrap: "anywhere", padding: "8px 10px" }}>
                 {phase.result.fix}

@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Archived threads (P5-T; owner 2026-11-30): v1's ArchivedThreadsPanel
 // (components/settings/ArchivedThreadsPanel.tsx at 916b5ccc1b2): the archived threads grouped by project, newest archive
 // first (:120-127), each with Unarchive (archive_thread {archived: false}) and confirmed Delete (delete_thread). The
@@ -85,7 +86,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
           if (!r.ok) {
             setDeletedError(
               translateWeb("settings.archived.errorLoadDeleted", {
-                reason: r.error?.message ?? translateWeb("settings.archived.errorGeneric"),
+                reason: (r.error?.message ? localizeHostError(r.error.message) : null) ?? translateWeb("settings.archived.errorGeneric"),
               }),
             );
             return;
@@ -146,7 +147,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
     void client.command({ type: "archive_thread", threadId: card.id, archived: false, ...(card.machine ? { machine: card.machine } : {}) }).then((r) => {
       if (!r.ok) {
         setError(webT("settings.archived.errorUnarchive", {
-          reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
+          reason: (r.error?.message ? localizeHostError(r.error.message) : null) ?? webT("settings.archived.errorGeneric"),
         }));
       }
     });
@@ -168,7 +169,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       removeDeletingId(threadId);
       if (!r.ok) {
         setError(webT("settings.archived.errorDelete", {
-          reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
+          reason: (r.error?.message ? localizeHostError(r.error.message) : null) ?? webT("settings.archived.errorGeneric"),
         }));
       } else {
         setConfirmDeleteId((current) => (current === threadId ? null : current));
@@ -200,7 +201,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
         if (!r.ok) {
           setDeletedError(
             webT("settings.archived.errorRestoreDeleted", {
-              reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
+              reason: (r.error?.message ? localizeHostError(r.error.message) : null) ?? webT("settings.archived.errorGeneric"),
             }),
           );
           return;
@@ -230,7 +231,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
         if (!r.ok) {
           setDeletedError(
             webT("settings.archived.errorPurgeDeleted", {
-              reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
+              reason: (r.error?.message ? localizeHostError(r.error.message) : null) ?? webT("settings.archived.errorGeneric"),
             }),
           );
           return;

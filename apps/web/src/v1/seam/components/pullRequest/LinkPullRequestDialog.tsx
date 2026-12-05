@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 // Seam (G20) for v1 apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx @916b5ccc1b2 (docs/PROVENANCE.md).
 // Same dialog, copy and validation as v1; GOAT 2 differences: a module store replaces v1's atom, the thread's
 // repository for a bare number comes from the host's pull_request_list for the thread's directory (GOAT 2 projects
@@ -95,6 +96,7 @@ interface LinkPullRequestDialogProps {
 }
 
 function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullRequestDialogProps) {
+  const t = useWebT();
   const submittingRef = useRef(false);
   const [reference, setReference] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -142,7 +144,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
     try {
       linked = await linking.changeLink(threadRef, resolved.link.url, true);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "Could not link the pull request.");
+      setSubmitError(error instanceof Error ? error.message : t("pullRequest.linkError"));
     }
     submittingRef.current = false;
     setPending(false);
@@ -152,27 +154,32 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
   const validation = !dirty
     ? null
     : reference.trim().length === 0
-      ? "Paste a pull request URL or enter 123 / #123."
+      ? t("pullRequest.linkEmpty")
       : resolved === null
-        ? "Use a pull request URL, 123, or #123."
+        ? t("pullRequest.linkInvalid")
         : "error" in resolved
-          ? resolved.error
+          ? resolved.error === "Paste the full pull request URL; this thread has no repository to resolve the number against."
+            ? t("pullRequest.linkNoRepository")
+            : resolved.error.startsWith("No project in this environment can read ")
+              ? t("pullRequest.linkNoProject", { repository: resolved.error.slice("No project in this environment can read ".length, -1) })
+              : resolved.error.startsWith("Paste a full URL; this project's host has no known ") && ownProject.project
+                ? t("pullRequest.linkNoHostUrl", { kind: ownProject.project.terminology.singular })
+                : resolved.error
           : null;
 
   return (
     <Dialog open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
       <DialogPopup className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>Link pull request</DialogTitle>
+          <DialogTitle>{t("pullRequest.linkTitle")}</DialogTitle>
           <DialogDescription>
-            Attach a pull request to this thread by its URL, or by its number for this thread's
-            repository.
+            {t("pullRequest.linkDescription")}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <Input
             autoFocus
-            placeholder="Pull request URL or #42"
+            placeholder={t("pullRequest.linkPlaceholder")}
             value={reference}
             readOnly={pending}
             onChange={(event) => {
@@ -203,7 +210,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
         </DialogPanel>
         <DialogFooter>
           <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={pending}>
-            Cancel
+            {t("settings.archived.cancel")}
           </Button>
           <Button
             type="button"
@@ -211,7 +218,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
             onClick={() => void submit()}
             disabled={pending || resolved === null || "error" in resolved}
           >
-            {pending ? "Linking..." : "Link"}
+            {pending ? t("pullRequest.linking") : t("pullRequest.link")}
           </Button>
         </DialogFooter>
       </DialogPopup>

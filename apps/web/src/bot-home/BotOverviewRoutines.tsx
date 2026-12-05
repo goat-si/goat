@@ -10,9 +10,11 @@ import { shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import { createHostRoutinesStore } from "../settings/routines/hostAdapter.ts";
 import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../settings/routines/types.ts";
+import { ClockChromeIcon, PlusChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
+import "./botHome.css";
 
 export const BOT_ROUTINES_ROW_LIMIT = 5;
 /** The host pushes no scheduled-task events, so a visible card asks again this often (and when the window shows again). */
@@ -120,6 +122,7 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
     <button
       type="button"
       role="switch"
+      className="bh-switch"
       aria-checked={on}
       aria-label={label}
       aria-busy={busy || undefined}
@@ -288,31 +291,50 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
           <ul data-routines-list="" style={{ display: "flex", flexDirection: "column", gap: 2, listStyle: "none", margin: 0, padding: 0 }}>
             {visible.map((routine) => {
               const error = toggleErrors.get(routine.id) ?? null;
-              // Run result first: in the 320 px panel the schedule is the part that may be cut.
-              const statusParts = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy), formatRoutineSchedule(routine.schedule, locale)];
+              // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
+              const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
+              const cadence = formatRoutineSchedule(routine.schedule, locale);
               return (
-                <li key={routine.id} data-routine-row={routine.id} style={{ display: "flex", flexDirection: "column", padding: "4px 8px" }}>
-                  <div style={{ alignItems: "center", display: "flex", gap: 10, minHeight: 36 }}>
-                    <RunGlyph status={routine.lastRunStatus} />
-                    <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                <li key={routine.id} data-routine-row={routine.id} style={{ display: "flex", flexDirection: "column", padding: "5px 8px" }}>
+                  <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 38 }}>
+                    <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
+                    <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
                       <span
-                        style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                        style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                       >
                         {routine.title}
                       </span>
                       <span
                         data-routine-status=""
                         style={{
-                          color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
-                          fontFamily: FONT,
-                          fontSize: 12,
-                          lineHeight: "16px",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          alignItems: "center",
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 6,
+                          minWidth: 0,
                         }}
                       >
-                        {statusParts.filter((part): part is string => Boolean(part)).join(" · ")}
+                        <span
+                          className="bh-tabular"
+                          style={{
+                            color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
+                            fontFamily: FONT,
+                            fontSize: 12,
+                            lineHeight: "16px",
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {runLine}
+                        </span>
+                        {cadence ? (
+                          <span className="bh-chip" data-tone="compact" data-chrome-chip="cadence">
+                            <ClockChromeIcon size={11} />
+                            <span className="bh-chip-text">{cadence}</span>
+                          </span>
+                        ) : null}
                       </span>
                     </span>
                     <ScheduleSwitch
@@ -360,16 +382,18 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   return (
     <section aria-labelledby={titleId} data-bot-routines="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
       <div style={{ alignItems: "center", display: "flex", gap: 8, height: 28, justifyContent: "space-between" }}>
-        <span style={{ alignItems: "baseline", display: "flex", gap: 6 }}>
-          <h3 id={titleId} style={{ color: INK, fontFamily: FONT, fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0 }}>{copy.routinesTitle}</h3>
-          <span data-routines-count="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px" }}>
-            {load.kind === "ready" && routines.length > 0 ? routines.length : ""}
-          </span>
+        <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
+          <h3 id={titleId} className="bh-section-title">{copy.routinesTitle}</h3>
+          {load.kind === "ready" && routines.length > 0 ? (
+            <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-routines-count="">
+              {routines.length}
+            </span>
+          ) : (
+            <span data-routines-count="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px" }} />
+          )}
         </span>
-        <button type="button" data-routines-new="" aria-label={copy.routinesNewLabel} onClick={onOpenRoutines} style={{ ...quietButton, alignItems: "center", display: "inline-flex", gap: 4 }}>
-          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
+        <button type="button" className="bh-button" data-variant="quiet" data-routines-new="" aria-label={copy.routinesNewLabel} onClick={onOpenRoutines} style={{ color: INK, padding: "4px 8px" }}>
+          <PlusChromeIcon size={12} />
           {copy.routinesNew}
         </button>
       </div>

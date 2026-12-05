@@ -1,0 +1,188 @@
+{
+  "$defs": {
+    "PullRequestDiffSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "PullRequestReviewCommentDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "oldPath": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/PullRequestReviewPosition"
+        },
+        "startPosition": {
+          "$ref": "#/$defs/PullRequestReviewPosition"
+        }
+      },
+      "required": [
+        "path",
+        "position",
+        "body"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewPosition": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "added",
+              "type": "string"
+            },
+            "newLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "newLine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deleted",
+              "type": "string"
+            },
+            "oldLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "oldLine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "context",
+              "type": "string"
+            },
+            "newLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "oldLine": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "side": {
+              "$ref": "#/$defs/PullRequestDiffSide"
+            }
+          },
+          "required": [
+            "kind",
+            "oldLine",
+            "newLine",
+            "side"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PullRequestReviewRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewVerdict": {
+      "enum": [
+        "comment",
+        "approve",
+        "request-changes"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allowStale": {
+      "type": "boolean"
+    },
+    "body": {
+      "type": "string"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/$defs/PullRequestReviewCommentDraft"
+      },
+      "type": "array"
+    },
+    "expectedAccountId": {
+      "type": "string"
+    },
+    "expectedHeadSha": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
+      "$ref": "#/$defs/PullRequestReviewRevision"
+    },
+    "verdict": {
+      "$ref": "#/$defs/PullRequestReviewVerdict"
+    }
+  },
+  "required": [
+    "projectId",
+    "repository",
+    "number",
+    "verdict",
+    "body",
+    "comments"
+  ],
+  "title": "PullRequestSubmitReviewInput",
+  "type": "object"
+}

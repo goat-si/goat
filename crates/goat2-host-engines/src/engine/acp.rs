@@ -1859,6 +1859,12 @@ impl EngineSession for OnLaunch {
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         self.session.answer_request(key, answer).await
     }
+    async fn withdraw_memory(
+        &self,
+        replacement: Option<goat2_engine_api::Instructions>,
+    ) -> Result<(), EngineError> {
+        self.session.withdraw_memory(replacement).await
+    }
     async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         self.session.set_config(settings).await
     }
@@ -2575,6 +2581,7 @@ mod tests {
         auth.save_key("grok", "xai-key-default").unwrap();
         auth.save_key("grok-2", "xai-key-second").unwrap();
         let make_spec = |id: &str| SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,

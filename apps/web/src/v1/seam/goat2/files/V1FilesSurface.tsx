@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 // GOAT 2 Files tab (lane P3-F; PRD part3/files.md "트리는 패널 오른쪽 끝" and decision 8). v1 kept the tree (`files`)
 // and a file (`file`) in separate tabs (rightPanelStore.ts:23-33); GOAT 2 puts both in one tab: the file on the left,
 // next to the chat, and v1's tree (the lifted FileBrowserPanel, unchanged) at the panel's right edge, 216px wide with a
@@ -165,6 +166,7 @@ export function V1FilesSurface({
   readonly initialLine?: number | null | undefined;
   readonly initialRevealId?: number | undefined;
 }) {
+  const t = useWebT();
   const client = useClient();
   const remoteMachine = useRemoteThreadMachine(threadRef.threadId);
   const isRemote = remoteMachine !== null;
@@ -391,7 +393,7 @@ export function V1FilesSurface({
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
+            aria-label={treeOpen ? t("files.hideTree") : t("files.showTree")}
             aria-pressed={treeOpen}
             aria-keyshortcuts="Meta+Backslash Control+Backslash"
             data-files-tree-toggle
@@ -428,7 +430,7 @@ export function V1FilesSurface({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <p className="max-w-xs text-muted-foreground text-sm">
-              Pick a file in the tree to open it here.
+              {t("files.pickInTree")}
             </p>
           </div>
         )}

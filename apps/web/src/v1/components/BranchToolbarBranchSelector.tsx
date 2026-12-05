@@ -527,11 +527,23 @@ export function BranchToolbarBranchSelector({
         currentWorktreePath: latest.worktreePath,
         nextWorktreePath: selectionTarget.nextWorktreePath,
       })
-    )
+    ) {
+      toastManager.add(stackedThreadToast({ type: "warning", title: WORKTREE_CHANGE_BLOCKED_MESSAGE }));
       return;
+    }
 
     if (shouldReuseSelectedWorktree(selectionTarget, canWriteSourceControl)) {
-      setThreadBranch(refName.name, selectionTarget.nextWorktreePath);
+      let hold: BranchHold | null = null;
+      const applied = setThreadBranch(refName.name, selectionTarget.nextWorktreePath, false, () => {
+        setBranchHold((current) => (current === hold ? null : current));
+        toastManager.add(stackedThreadToast({ type: "error", title: "Failed to switch worktree." }));
+      });
+      if (applied && branchCwd) {
+        hold = { branch: refName.name, environmentId,
+          checkouts: [{ cwd: branchCwd, replaces: canonicalActiveBranch },
+            { cwd: selectionTarget.checkoutCwd, replaces: projectStatusQuery.data?.refName ?? null }] };
+        setBranchHold(hold);
+      }
       return;
     }
 
@@ -871,8 +883,7 @@ export function BranchToolbarBranchSelector({
                 activeProjectCheckoutRoot,
                 activeWorktreePath,
                 refName,
-              }).reuseExistingWorktree)) ||
-          isWorktreeChangeBlockedForRef(refName)
+              }).reuseExistingWorktree))
         }
         onClick={() => selectPickerItem(itemValue)}
         onContextMenu={(event) => handleBranchContextMenu(event, itemValue)}

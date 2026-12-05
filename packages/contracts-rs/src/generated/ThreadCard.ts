@@ -23,6 +23,7 @@ import type { RunId } from "./RunId.ts";
 import type { RunStartHold } from "./RunStartHold.ts";
 import type { RunStopState } from "./RunStopState.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
+import type { ThreadCardPullRequest } from "./ThreadCardPullRequest.ts";
 import type { ThreadFence } from "./ThreadFence.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
@@ -36,6 +37,13 @@ import type { TitleSource } from "./TitleSource.ts";
  * One row per thread. Every text field is bounded.
  */
 export type ThreadCard = {
+/**
+ * Whether a non-compaction user input is known to have reached the engine. `false` means
+ * the known history has none; absent means the card predates this projection (it is not
+ * backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is
+ * not an empty conversation.
+ */
+hasDeliveredConversation?: boolean,
 /**
  * The latest provider goal, absent after it is cleared.
  */
@@ -86,6 +94,20 @@ startHold?: RunStartHold,
  * the run finishes or the session exits. Absent when none; null is invalid.
  */
 runStop?: RunStopState,
+/**
+ * The repository the thread's workspace belongs to, as the sidebar groups projects across
+ * machines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the
+ * folder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;
+ * projectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as
+ * `github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it
+ * from the workspace root (else the engine cwd) and serves it in memory on every published
+ * card, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card
+ * index; the card is republished at the same cardSeq when it is first known. A client on
+ * another machine matches it against its own projects' repository identities, since a
+ * relayed card's `projectId` names a project on the owning machine. Absent when the folder
+ * has no git remote, is not known yet, or the card comes from an older host; null is invalid.
+ */
+repositoryKey?: string,
 /**
  * A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
  * persisted with the card so the host finds every pending handoff at start without reading
@@ -283,4 +305,17 @@ contextUsage?: ThreadTokenUsageSnapshot,
  * `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside
  * `openAsks`). Omitted when 0; folded by the store with `openAsks`.
  */
-openResends?: number | null, };
+openResends?: number | null,
+/**
+ * Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).
+ * Absent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`
+ * or `cards.sqlite` (the store strips it).
+ */
+pullRequests?: Array<ThreadCardPullRequest>,
+/**
+ * Wire-only. True when the latest finished run answered a non-terminal background progress
+ * wake (such as a PR watch update while the watch remains active) with no human steer (v1
+ * `latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds
+ * desktop notifications' 5 s completion grace window. Omitted when false; stripped by store.
+ */
+backgroundWake?: boolean, };
