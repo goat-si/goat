@@ -22,7 +22,13 @@ import {
 } from "../../../components/ui/dialog";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
-import { AppServerRow, RuntimeMachineSection, RuntimeRow, UpToDateMachines } from "./UpdateEverythingRows.tsx";
+import {
+  AppServerRow,
+  OutOfReachMachines,
+  RuntimeMachineSection,
+  RuntimeRow,
+  UpToDateMachines,
+} from "./UpdateEverythingRows.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
 import {
   countFleetUpdateTabs,
@@ -709,7 +715,9 @@ export function UpdateEverythingDialog({
                   className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
                 >
                   <p className="text-xs text-muted-foreground">
-                    {t("fleetUpdates.dialog.emptyRuntimes")}
+                    {runtimeMachines.outOfReach.length > 0
+                      ? t("fleetUpdates.dialog.emptyRuntimesUnverified")
+                      : t("fleetUpdates.dialog.emptyRuntimes")}
                   </p>
                   <Button
                     type="button"
@@ -783,6 +791,14 @@ export function UpdateEverythingDialog({
                   ))}
                 </div>
               )}
+              <OutOfReachMachines
+                machines={runtimeMachines.outOfReach.map(({ group, rows }) => ({
+                  key: group.key,
+                  name: group.name,
+                  isThisMachine: group.isThisMachine,
+                  rows,
+                }))}
+              />
               <UpToDateMachines
                 machines={runtimeMachines.upToDate.map((group) => ({
                   key: group.key,

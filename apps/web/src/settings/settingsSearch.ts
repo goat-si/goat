@@ -7,6 +7,7 @@ export type SettingsPagePath =
   | "/settings/account"
   | "/settings/appearance"
   | "/settings/computer-use"
+  | "/settings/devices"
   | "/settings/permissions"
   | "/settings/notifications"
   | "/settings/voice"
@@ -533,6 +534,62 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabel: "Computer use",
     scope: "page",
     keywords: ["cua", "desktop", "helper", "allowed apps", "screen", "automation"],
+  },
+  // Settings › Devices (GOAT 1 settingsSearch.ts:863-882 @ 916b5ccc1b2: agent-device-access, device-hub,
+  // device-platform-support; v1 pointed them at /settings/integrations#devices).
+  {
+    id: "page-devices",
+    title: "Devices",
+    description: "Simulators on this machine, and whether agents may control them.",
+    section: "General",
+    path: "/settings/devices",
+    pageLabel: "Devices",
+    scope: "page",
+    keywords: ["device", "devices", "simulator", "simulators", "iphone", "ios", "emulator", "xcode"],
+  },
+  {
+    id: "device-support",
+    title: "Device support",
+    description: "Open local iOS Simulators in a thread's Device panel. Installs and starts the device hub.",
+    section: "Devices",
+    path: "/settings/devices",
+    pageLabel: "Devices",
+    targetId: "device-support",
+    scope: "host",
+    keywords: ["device hub", "simulator", "simulators", "emulator", "iphone", "ios", "install", "start", "enable"],
+  },
+  {
+    id: "device-platform-support",
+    title: "Simulator support",
+    description: "Whether Xcode and an iOS Simulator runtime are available on this machine.",
+    section: "Devices",
+    path: "/settings/devices",
+    pageLabel: "Devices",
+    targetId: "device-platform-support",
+    scope: "host",
+    keywords: ["xcode", "simulator", "runtime", "ios", "iphone", "android studio", "sdk", "avd"],
+  },
+  {
+    id: "agent-device-access",
+    title: "Agent device access",
+    description: "Allow agents to inspect and control local iOS Simulators. Only a person can turn it on.",
+    section: "Devices",
+    path: "/settings/devices",
+    pageLabel: "Devices",
+    targetId: "agent-device-access",
+    scope: "host",
+    keywords: ["allow", "simulator", "emulator", "iphone", "ios", "android", "drive", "tools", "sessions", "agents"],
+  },
+  {
+    id: "device-project-overrides",
+    title: "Project device access",
+    description: "Projects that allow or block agents on devices on their own; revoke them here.",
+    section: "Devices",
+    path: "/settings/devices",
+    pageLabel: "Devices",
+    targetId: "device-project-overrides",
+    scope: "host",
+    keywords: ["project", "override", "revoke", "grant", "agent device access", "simulator"],
   },
   {
     id: "page-permissions",

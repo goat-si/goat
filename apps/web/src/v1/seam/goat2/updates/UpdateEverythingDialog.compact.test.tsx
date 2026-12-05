@@ -252,7 +252,77 @@ describe("Update dialog in a long fleet", () => {
     expect(toggle("goat2-cc-12").textContent).toContain("Could not check for updates.");
     act(() => { toggle("goat2-cc-12").click(); });
     expect(seenText()).toContain("Could not reach the release feed. Check again later.");
+    // cc-11's Cursor cannot be checked, so cc-11 is not counted as up to date.
+    expect(seenText()).not.toContain("up to date");
+    expect(seenText()).toContain("1 machine has a runtime that can't be checked or updated here");
+  });
+
+  it("names machines with a runtime that cannot be checked or updated here apart from the up-to-date ones", async () => {
+    const noFeed = { availableVersion: undefined, updateAvailable: false, selectable: false, reason: "latest_version_no_feed" };
+    // goat2-host refuses runtimes it does not install, in a plain sentence, even when a newer version exists.
+    const managed = {
+      kind: "opencodex", currentVersion: "1.2.0", availableVersion: "1.3.0", updateAvailable: true, selectable: false,
+      reason: "Managed by OpenCodex Desktop: update it with Check for Updates\u2026 in the app",
+    };
+    await openWith({
+      ...fleet,
+      runtimes: [
+        runtime(11, "codex"),
+        runtime(12, "codex"), runtime(12, "cursor", noFeed),
+        runtime(13, "codex"), runtime(13, "opencodex-desktop", managed),
+      ],
+    });
+
+    expect(document.querySelector("[data-fleet-machine]")).toBeNull();
+    expect(document.querySelector('[data-fleet-tab="runtimes"] [data-fleet-tab-count]')?.textContent).toBe("0");
+    expect(seenText()).not.toContain("All provider CLIs and OpenCodex runtimes are up to date.");
+    expect(seenText()).toContain("No runtime updates found.");
     expect(seenText()).toContain("1 machine up to date");
+    const unchecked = document.querySelector<HTMLButtonElement>("[data-fleet-not-checked] button[aria-expanded]");
+    expect(unchecked?.textContent).toContain("2 machines have a runtime that can't be checked or updated here");
+    expect(seenText()).not.toContain("Cursor publishes");
+
+    act(() => { unchecked?.click(); });
+    expect(unchecked?.getAttribute("aria-expanded")).toBe("true");
+    expect(seenText()).toContain("Cursor publishes no version feed, so its latest version cannot be checked here.");
+    expect(seenText()).toContain("OpenCodex Desktop");
+    expect(seenText()).toContain("Managed by OpenCodex Desktop: update it with Check for Updates\u2026 in the app");
+  });
+
+  it("keeps a failed automatic update in sight on a closed machine", async () => {
+    await openWith({
+      ...fleet,
+      runtimes: [runtime(11, "codex"), runtime(12, "codex")],
+      autoUpdate: [{
+        host: "goat2-cc-11",
+        state: { runtimes: true, servers: true, outcome: "failed", detail: "Codex: npm ERR! network", at: "2026-12-05T11:41:00.000Z" },
+      }],
+    });
+
+    expect(Array.from(document.querySelectorAll("[data-fleet-machine]")).map((el) => el.getAttribute("data-fleet-machine"))).toEqual(["goat2-cc-11"]);
+    expect(seenText()).toContain("Automatic update failed: Codex: npm ERR! network");
+    expect(seenText()).toContain("1 machine up to date");
+  });
+
+  it("lists OpenCodex Desktop beside OpenCodex and never counts it as an update", async () => {
+    const managed = {
+      kind: "opencodex", currentVersion: "1.2.0", availableVersion: "1.3.0", updateAvailable: true, selectable: false,
+      reason: "Managed by OpenCodex Desktop: update it with Check for Updates\u2026 in the app",
+    };
+    await openWith({
+      ...fleet,
+      runtimes: [
+        runtime(16, "claude", behind("2.1.0", "2.2.0")),
+        runtime(16, "opencodex-desktop", managed),
+        runtime(16, "opencodex", { kind: "opencodex", ...behind("0.11.0", "0.12.0") }),
+      ],
+    });
+
+    act(() => { toggle("goat2-cc-16").click(); });
+    const rows = Array.from(machine("goat2-cc-16").querySelectorAll("[data-fleet-row]")).map((el) => el.getAttribute("data-fleet-row"));
+    expect(rows).toEqual(["dev-cc16:opencodex", "dev-cc16:opencodex-desktop", "dev-cc16:claude"]);
+    expect(document.querySelector('[data-fleet-row="dev-cc16:opencodex-desktop"]')?.textContent).toContain("OpenCodex Desktop");
+    expect(toggle("goat2-cc-16").textContent).toContain("2 updates");
   });
 
   it("leaves servers already on the latest version out of App & servers too", async () => {
