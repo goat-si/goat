@@ -171,6 +171,33 @@ test("claiming an already agent-controlled tab emits its owner again", async () 
   assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"), "a replay refreshes the host too");
 });
 
+test("reports human ownership once per input episode, including after idle", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach();
+  const ref = (await opening) as AgentTabRef;
+  await flush();
+  events.length = 0;
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, controller: "human" });
+  h.set(runtime, { ...current, controller: "human", zoomFactor: 1.1 });
+  h.set(runtime, { ...current, controller: "none" });
+  h.set(runtime, { ...current, controller: "human" });
+  h.set(runtime, { ...current, controller: "human", zoomFactor: 1.2 });
+  await flush();
+  const reports = events.filter((event) => event.kind === "state" && event.controller === "human" && (event as { ownerReport?: boolean }).ownerReport !== false);
+  assert.equal(reports.length, 2, "one human report per episode");
+  h.set(runtime, { ...current, controller: "none" });
+  assert.equal((await port.claimTab(id(2), ref)).claimed, true);
+  h.set(runtime, { ...current, controller: "human" });
+  await flush();
+  assert.equal(events.filter((event) => event.kind === "state" && event.controller === "human" && (event as { ownerReport?: boolean }).ownerReport !== false).length, 3, "a claim starts a new episode");
+});
+
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);

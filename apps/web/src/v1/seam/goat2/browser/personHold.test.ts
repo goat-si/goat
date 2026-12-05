@@ -46,6 +46,21 @@ it("retains the confirmed person hold through repeated human input after idle", 
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
+it("does not clear a second takeover on the first episode's delayed agent record", () => {
+  owner("agent", 1); ready("host-1");
+  notePersonInput(threadId, tabId, "human");
+  owner("person", 2);
+  notePersonInput(threadId, tabId, "none");
+  notePersonInput(threadId, tabId, "human");
+  notePersonInput(threadId, tabId, "none");
+  owner("agent", 3); // The first episode's claim was in flight before the second input.
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("person", 4);
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("agent", 5);
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
 it("accepts ordered host ownership only after replay completes", () => {
   owner("agent", 1);
   expect(usePersonHeldBrowserTabs.getState().ready.has(threadId)).toBe(false);

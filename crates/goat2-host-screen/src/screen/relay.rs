@@ -1363,6 +1363,22 @@ mod tests {
     }
 
     #[test]
+    fn repeated_human_reports_advance_but_controllerless_updates_do_not() {
+        let relay = relay();
+        let (seq, _) = holding(&relay);
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab_ref = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Human));
+        let (first, mut changes) = relay.watch_owners(&ThreadId::new("t"));
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Human));
+        let second = changes.try_recv().expect("the second episode is streamed");
+        assert!(second.sequence > first[0].sequence);
+        assert!(relay.event_with_controller(seq, &key, &tab_ref, &ScreenTabEventKind::State, None, None));
+        assert!(changes.try_recv().is_err(), "a navigation-only event does not change owner");
+        assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Person);
+    }
+
+    #[test]
     fn owner_epoch_stays_stable_across_attachments_and_changes_for_a_new_host() {
         let relay = relay();
         let epoch = relay.owner_epoch().to_owned();
