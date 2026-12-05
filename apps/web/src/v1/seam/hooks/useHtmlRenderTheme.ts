@@ -1,11 +1,234 @@
-// Seam (P3-R): replaces v1 apps/web/src/hooks/useHtmlRenderTheme.ts @916b5ccc1b2. v1 resolved the reader's custom theme
-// palettes (themePalette.ts, custom and published themes) and font settings; GOAT 2 has v1's standard palettes only, so
-// a rendered page gets v1's standard light/dark colors for the app's current appearance and v1's default fonts.
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../packages/shared/src/themePalettes.ts";
-import { HTML_RENDER_DEFAULT_FONTS, htmlRenderTheme } from "@goat/shared/htmlRender";
+// Seam (Part 12 Visualize): live theme bridge for rendered HTML visuals and iframes.
+// Syncs light/dark mode, active built-in/custom/environment palette tokens, data-high-contrast,
+// data-reduced-motion, and interface font scale/families reactively so mounted frames update via goat/theme.
+import { useSyncExternalStore } from "react";
+import { DEFAULT_APPEARANCE_CONTRAST } from "@goat/contracts";
+import {
+  HTML_RENDER_DEFAULT_FONTS,
+  htmlRenderTheme,
+  type HtmlRenderFonts,
+  type HtmlRenderTheme,
+} from "@goat/shared/htmlRender";
+import {
+  BUILT_IN_THEMES,
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+  getThemeColorsForAppearance,
+  type ThemeAppearance,
+  type ThemeColors,
+} from "../../packages/shared/src/themePalettes.ts";
 import { useTheme } from "../../hooks/useTheme";
+import { useAppearancePaletteState } from "../goat2/appearanceHostSync.ts";
+import {
+  DEFAULT_THEME_PALETTE_ID,
+  isSafeCssColor,
+  type ImportedThemePalette,
+} from "../goat2/appearanceThemeImport.ts";
+import { useReducedMotion } from "./useAppearancePrefs.ts";
+import { useClientSettings } from "./useSettings.ts";
 
-export function useHtmlRenderTheme() {
+interface DomAccessibilityFlags {
+  readonly highContrast: boolean;
+  readonly reducedMotion: boolean;
+}
+
+const DEFAULT_DOM_FLAGS: DomAccessibilityFlags = {
+  highContrast: false,
+  reducedMotion: false,
+};
+
+const domFlagListeners = new Set<() => void>();
+let domObserver: MutationObserver | null = null;
+let cachedDomFlags: DomAccessibilityFlags = DEFAULT_DOM_FLAGS;
+
+function readDomFlags(): DomAccessibilityFlags {
+  if (typeof document === "undefined" || !document.documentElement) {
+    return DEFAULT_DOM_FLAGS;
+  }
+  const root = document.documentElement;
+  const highContrast = root.getAttribute("data-high-contrast") === "true";
+  const reducedMotionAttr = root.getAttribute("data-reduced-motion") === "true";
+  let mediaReduced = false;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      mediaReduced = window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+    } catch {
+      mediaReduced = false;
+    }
+  }
+  const reducedMotion = reducedMotionAttr || mediaReduced;
+  if (
+    cachedDomFlags.highContrast === highContrast &&
+    cachedDomFlags.reducedMotion === reducedMotion
+  ) {
+    return cachedDomFlags;
+  }
+  cachedDomFlags = { highContrast, reducedMotion };
+  return cachedDomFlags;
+}
+
+function subscribeDomFlags(listener: () => void): () => void {
+  domFlagListeners.add(listener);
+  if (
+    domObserver === null &&
+    typeof MutationObserver !== "undefined" &&
+    typeof document !== "undefined" &&
+    document.documentElement
+  ) {
+    domObserver = new MutationObserver(() => {
+      const prev = cachedDomFlags;
+      const next = readDomFlags();
+      if (prev !== next) {
+        for (const fn of domFlagListeners) fn();
+      }
+    });
+    domObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-high-contrast", "data-reduced-motion"],
+    });
+  }
+  return () => {
+    domFlagListeners.delete(listener);
+    if (domFlagListeners.size === 0 && domObserver !== null) {
+      domObserver.disconnect();
+      domObserver = null;
+    }
+  };
+}
+
+function resolveActivePaletteOverrides(
+  paletteId: string,
+  appearance: ThemeAppearance,
+  customThemes: ReadonlyArray<ImportedThemePalette>,
+  environmentTheme: ImportedThemePalette | null,
+): Readonly<Record<string, string>> | null {
+  if (!paletteId || paletteId === DEFAULT_THEME_PALETTE_ID) return null;
+  const builtIn = BUILT_IN_THEMES.find((item) => item.id === paletteId);
+  if (builtIn) {
+    return getThemeColorsForAppearance(builtIn, appearance) ?? null;
+  }
+  const custom = customThemes.find((item) => item.id === paletteId);
+  if (custom) {
+    return custom.variants?.[appearance] ?? (custom.appearance === appearance ? custom.colors : null);
+  }
+  if (environmentTheme && environmentTheme.id === paletteId) {
+    return (
+      environmentTheme.variants?.[appearance] ??
+      (environmentTheme.appearance === appearance ? environmentTheme.colors : null)
+    );
+  }
+  return null;
+}
+
+function pickSafe(
+  overrides: Readonly<Record<string, string>> | null,
+  key: string,
+  fallback: string,
+): string {
+  const value = overrides?.[key];
+  return typeof value === "string" && isSafeCssColor(value) ? value : fallback;
+}
+
+function resolveEffectiveColors(
+  appearance: ThemeAppearance,
+  paletteId: string,
+  customThemes: ReadonlyArray<ImportedThemePalette>,
+  environmentTheme: ImportedThemePalette | null,
+  highContrast: boolean,
+): ThemeColors {
+  const base = appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
+  const overrides = resolveActivePaletteOverrides(
+    paletteId,
+    appearance,
+    customThemes,
+    environmentTheme,
+  );
+  const merged: ThemeColors = overrides
+    ? {
+        ...base,
+        canvas: pickSafe(overrides, "canvas", base.canvas),
+        surface: pickSafe(overrides, "surface", base.surface),
+        surfaceOverlay: pickSafe(overrides, "surfaceOverlay", base.surfaceOverlay),
+        text: pickSafe(overrides, "text", base.text),
+        muted: pickSafe(overrides, "muted", base.muted),
+        mutedForeground: pickSafe(
+          overrides,
+          "mutedForeground",
+          pickSafe(overrides, "textMuted", base.mutedForeground),
+        ),
+        secondary: pickSafe(overrides, "secondary", base.secondary),
+        secondaryForeground: pickSafe(overrides, "secondaryForeground", base.secondaryForeground),
+        border: pickSafe(overrides, "border", base.border),
+        input: pickSafe(overrides, "input", base.input),
+        focus: pickSafe(overrides, "focus", base.focus),
+        accent: pickSafe(overrides, "accent", base.accent),
+        accentForeground: pickSafe(overrides, "accentForeground", base.accentForeground),
+        accentSurface: pickSafe(overrides, "accentSurface", base.accentSurface),
+        accentSurfaceForeground: pickSafe(
+          overrides,
+          "accentSurfaceForeground",
+          base.accentSurfaceForeground,
+        ),
+        codeBackground: pickSafe(overrides, "codeBackground", base.codeBackground),
+        codeForeground: pickSafe(overrides, "codeForeground", base.codeForeground),
+      }
+    : base;
+
+  if (!highContrast) return merged;
+  // Matches apps/web/src/app.css html[data-high-contrast="true"] overrides.
+  return appearance === "dark"
+    ? {
+        ...merged,
+        text: "#FFFFFF",
+        mutedForeground: "#D6D6D6",
+        border: "rgb(255 255 255 / 26%)",
+        input: "rgb(255 255 255 / 34%)",
+      }
+    : {
+        ...merged,
+        mutedForeground: "#2E2E2E",
+        border: "#BDBDBD",
+        input: "#8F8F8F",
+      };
+}
+
+function resolveFonts(sans: string | undefined, code: string | undefined): HtmlRenderFonts {
+  const cleanSans = sans?.replace(/[\u0000-\u001f\u007f;{}<>]/g, "").trim();
+  const cleanCode = code?.replace(/[\u0000-\u001f\u007f;{}<>]/g, "").trim();
+  return {
+    sans: cleanSans ? `${cleanSans}, ${HTML_RENDER_DEFAULT_FONTS.sans}` : HTML_RENDER_DEFAULT_FONTS.sans,
+    mono: cleanCode ? `${cleanCode}, ${HTML_RENDER_DEFAULT_FONTS.mono}` : HTML_RENDER_DEFAULT_FONTS.mono,
+  };
+}
+
+export function useHtmlRenderTheme(): HtmlRenderTheme {
   const { resolvedTheme } = useTheme();
-  return htmlRenderTheme(resolvedTheme === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS, resolvedTheme, HTML_RENDER_DEFAULT_FONTS);
+  const paletteState = useAppearancePaletteState();
+  const settings = useClientSettings();
+  const reducedMotionPref = useReducedMotion();
+  const domFlags = useSyncExternalStore(subscribeDomFlags, readDomFlags, () => DEFAULT_DOM_FLAGS);
+
+  const highContrast =
+    domFlags.highContrast || settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
+  const reducedMotion = domFlags.reducedMotion || reducedMotionPref;
+  const rawInterfaceSize = settings.fontSizeInterface;
+  const fontScale =
+    typeof rawInterfaceSize === "number" && Number.isFinite(rawInterfaceSize) && rawInterfaceSize > 0
+      ? Math.min(1.35, Math.max(0.85, rawInterfaceSize / 14))
+      : 1;
+
+  const colors = resolveEffectiveColors(
+    resolvedTheme,
+    paletteState.activePaletteId,
+    paletteState.customThemes,
+    paletteState.environmentTheme,
+    highContrast,
+  );
+  const fonts = resolveFonts(settings.fontFamilySans, settings.fontFamilyCode);
+
+  return htmlRenderTheme(colors, resolvedTheme, fonts, {
+    highContrast,
+    reducedMotion,
+    fontScale,
+  });
 }

@@ -1,1 +1,884 @@
-<style id="t3-theme">:root{color-scheme:dark;--background:#181818;--foreground:#ececec;--muted:#242424;--muted-foreground:#afafaf;--card:#212121;--card-foreground:#ececec;--popover:#282828;--popover-foreground:#ececec;--secondary:#242424;--secondary-foreground:#ececec;--border:#2f2f2f;--input:#383838;--ring:#339cff;--primary:#ececec;--primary-foreground:#0d0d0d;--accent:#339cff;--accent-foreground:#ffffff;--accent-surface:#262626;--accent-surface-foreground:#ececec;--destructive:#fb414a;--destructive-foreground:#ff6467;--destructive-surface:#3b1d1f;--warning:#fe9a00;--warning-foreground:#ffb900;--warning-surface:#3c2c13;--success:#10b981;--success-foreground:#34d399;--info:#3b82f6;--info-foreground:#60a5fa;--code-background:#101010;--code-foreground:#ececec;--chart-1:#339cff;--chart-2:#2dd4bf;--chart-3:#fbbf24;--chart-4:#c084fc;--chart-5:#fb7185;--chart-6:#a3e635;--radius:0.625rem;--font-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;--font-mono:"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;}@media (prefers-color-scheme: light){:root{color-scheme:light;--background:#ffffff;--foreground:#0d0d0d;--muted:#f9f9f9;--muted-foreground:#5d5d5d;--card:#ffffff;--card-foreground:#0d0d0d;--popover:#ffffff;--popover-foreground:#0d0d0d;--secondary:#f9f9f9;--secondary-foreground:#0d0d0d;--border:#ececec;--input:#dfdfdf;--ring:#0169cc;--primary:#0d0d0d;--primary-foreground:#ffffff;--accent:#0169cc;--accent-foreground:#ffffff;--accent-surface:#f3f3f3;--accent-surface-foreground:#0d0d0d;--destructive:#fb2c36;--destructive-foreground:#c10007;--destructive-surface:#fcebec;--warning:#fe9a00;--warning-foreground:#bb4d00;--warning-surface:#fcf4e8;--success:#10b981;--success-foreground:#047857;--info:#3b82f6;--info-foreground:#1d4ed8;--code-background:#f9f9f9;--code-foreground:#0d0d0d;--chart-1:#0169cc;--chart-2:#0d9488;--chart-3:#d97706;--chart-4:#9333ea;--chart-5:#e11d48;--chart-6:#65a30d;--radius:0.625rem;--font-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;--font-mono:"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;}}html{background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}code,kbd,pre,samp{font-family:var(--font-mono)}:where(:focus-visible){outline:2px solid var(--ring)}:focus-visible{outline-width:2px!important;outline-offset:-2px!important}:where(img:not(a[href] img,button img)){cursor:zoom-in}</style><script>(function(){var s=document.getElementById("t3-theme"),n=0;if(!s)return;var b="html{background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}code,kbd,pre,samp{font-family:var(--font-mono)}:where(:focus-visible){outline:2px solid var(--ring)}:focus-visible{outline-width:2px!important;outline-offset:-2px!important}:where(img:not(a[href] img,button img)){cursor:zoom-in}";function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]t3-theme=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method==="ui/notifications/host-context-changed"&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:"ui/open-link",params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);document.addEventListener("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){var h,o,g=0,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);window.addEventListener("click",function(e){var t=e.composedPath()[0],u;if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.tagName!=="IMG"||t.closest("a[href],button"))return;u=t.currentSrc||t.src;if(u)setTimeout(function(){var imgs=[],i=-1;if(e.defaultPrevented)return;Array.prototype.forEach.call(document.images,function(m){var v=m.currentSrc||m.src;if(!v||m.closest("a[href],button"))return;if(m===t)i=imgs.length;imgs.push({src:v,name:m.alt||m.title||""});});window.parent.postMessage({jsonrpc:"2.0",method:g?"goat/notifications/open-image":"t3/notifications/open-image",params:{src:u,name:t.alt||t.title||"",images:imgs,index:i}},"*");});});var K=[],B=[],C={"Backquote":"`","Backslash":"\\","BracketLeft":"[","BracketRight":"]","Comma":",","Digit0":"0","Digit1":"1","Digit2":"2","Digit3":"3","Digit4":"4","Digit5":"5","Digit6":"6","Digit7":"7","Digit8":"8","Digit9":"9","Equal":"=","Minus":"-","Period":".","Quote":"'","Semicolon":";","Slash":"/"};window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&(d.method==="t3/notifications/shortcuts"||d.method==="goat/notifications/shortcuts")&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){K=p.shortcuts;B=p.blocked;if(d.method==="goat/notifications/shortcuts")g=1;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:g?"goat/notifications/keydown":"t3/notifications/keydown",params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},"*");};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}})();</script>
+<style id="goat-viz-theme">
+:root{color-scheme:light;--background:#ffffff;--foreground:#0d0d0d;--card:#ffffff;--card-foreground:#0d0d0d;--muted:#f9f9f9;--muted-foreground:#5d5d5d;--secondary:#f9f9f9;--secondary-foreground:#0d0d0d;--popover:#ffffff;--popover-foreground:#0d0d0d;--border:#ececec;--input:#dfdfdf;--ring:#0169cc;--primary:#0d0d0d;--primary-foreground:#ffffff;--accent:#0169cc;--accent-foreground:#ffffff;--accent-surface:#f3f3f3;--accent-surface-foreground:#0d0d0d;--destructive:#fb2c36;--destructive-foreground:#c10007;--destructive-surface:#fcebec;--warning:#fe9a00;--warning-foreground:#bb4d00;--warning-surface:#fcf4e8;--success:#10b981;--success-foreground:#047857;--info:#3b82f6;--info-foreground:#1d4ed8;--code-background:#f9f9f9;--code-foreground:#0d0d0d;--chart-1:#0169cc;--chart-2:#0d9488;--chart-3:#d97706;--chart-4:#9333ea;--chart-5:#e11d48;--chart-6:#65a30d;--radius:0.625rem;--radius-sm:6px;--radius-md:8px;--radius-lg:10px;--radius-xl:14px;--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--font-mono:"SF Mono","SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;--goat-font-scale:1}
+@media (prefers-color-scheme: dark){:root:not(.light){color-scheme:dark;--background:#181818;--foreground:#ececec;--card:#212121;--card-foreground:#ececec;--muted:#242424;--muted-foreground:#afafaf;--secondary:#242424;--secondary-foreground:#ececec;--popover:#282828;--popover-foreground:#ececec;--border:#2f2f2f;--input:#383838;--ring:#339cff;--primary:#ececec;--primary-foreground:#0d0d0d;--accent:#339cff;--accent-foreground:#ffffff;--accent-surface:#262626;--accent-surface-foreground:#ececec;--destructive:#fb414a;--destructive-foreground:#ff6467;--destructive-surface:#3b1d1f;--warning:#fe9a00;--warning-foreground:#ffb900;--warning-surface:#3c2c13;--success:#10b981;--success-foreground:#34d399;--info:#3b82f6;--info-foreground:#60a5fa;--code-background:#101010;--code-foreground:#ececec;--chart-1:#339cff;--chart-2:#2dd4bf;--chart-3:#fbbf24;--chart-4:#c084fc;--chart-5:#fb7185;--chart-6:#a3e635}}
+html.dark{color-scheme:dark;--background:#181818;--foreground:#ececec;--card:#212121;--card-foreground:#ececec;--muted:#242424;--muted-foreground:#afafaf;--secondary:#242424;--secondary-foreground:#ececec;--popover:#282828;--popover-foreground:#ececec;--border:#2f2f2f;--input:#383838;--ring:#339cff;--primary:#ececec;--primary-foreground:#0d0d0d;--accent:#339cff;--accent-foreground:#ffffff;--accent-surface:#262626;--accent-surface-foreground:#ececec;--destructive:#fb414a;--destructive-foreground:#ff6467;--destructive-surface:#3b1d1f;--warning:#fe9a00;--warning-foreground:#ffb900;--warning-surface:#3c2c13;--success:#10b981;--success-foreground:#34d399;--info:#3b82f6;--info-foreground:#60a5fa;--code-background:#101010;--code-foreground:#ececec;--chart-1:#339cff;--chart-2:#2dd4bf;--chart-3:#fbbf24;--chart-4:#c084fc;--chart-5:#fb7185;--chart-6:#a3e635}
+html.light{color-scheme:light}
+html[data-high-contrast="true"]{--border:#595959;--input:#595959;--muted-foreground:#333333}
+html.dark[data-high-contrast="true"]{--border:#737373;--input:#737373;--muted-foreground:#d4d4d4}
+</style>
+<style id="goat-viz-kit">
+*,*::before,*::after{box-sizing:border-box}
+html{background:transparent;color:var(--foreground);font-family:var(--font-sans);font-size:calc(14px * var(--goat-font-scale, 1));line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}
+html::-webkit-scrollbar{display:none}
+body{margin:0;padding:0;background:transparent;color:var(--foreground);overflow-x:hidden}
+#goat-viz-root{overflow-y:hidden;touch-action:pan-y;min-width:0}
+body.goat-fullscreen{background:var(--background);padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom,0px));overflow-y:auto}
+body.goat-fullscreen #goat-viz-root{overflow-y:visible}
+code,kbd,pre,samp{font-family:var(--font-mono)}
+:where(:focus-visible){outline:2px solid var(--ring);outline-offset:-2px}
+:where(img:not(a[href] img,button img)){cursor:zoom-in;max-width:100%;height:auto}
+svg,canvas{max-width:100%;display:block}
+.viz-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}
+.card{background:var(--card);color:var(--card-foreground,var(--foreground));border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;box-shadow:none;min-width:0}
+.viz-stat{display:flex;flex-direction:column;gap:4px;min-width:0}
+.viz-stat-value{font-variant-numeric:tabular-nums;font-size:clamp(1.2rem,3.5vw,1.65rem);font-weight:600;line-height:1.2;color:var(--foreground)}
+.viz-stat-label{font-size:0.8rem;color:var(--muted-foreground)}
+.viz-stat-delta{display:inline-flex;align-items:center;gap:4px;font-size:0.75rem;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:var(--radius-sm);width:fit-content;background:var(--muted);color:var(--muted-foreground)}
+.viz-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.viz-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}
+.btn,.btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 12px;border-radius:var(--radius-md);font-family:inherit;font-size:0.85rem;font-weight:500;line-height:1.25;cursor:pointer;border:1px solid var(--border);background:var(--card);color:var(--foreground);box-shadow:none;text-decoration:none}
+.btn:hover{background:var(--accent-surface)}
+.btn-primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
+.btn:disabled,.btn-primary:disabled{opacity:0.55;cursor:default}
+.nav.nav-pills{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border-radius:var(--radius-md);background:var(--muted);border:1px solid var(--border);width:fit-content;max-width:100%}
+.nav.nav-pills button,.nav.nav-pills [role="tab"]{appearance:none;border:0;background:transparent;color:var(--muted-foreground);padding:5px 10px;border-radius:var(--radius-sm);font:inherit;font-size:0.82rem;font-weight:500;cursor:pointer}
+.nav.nav-pills button[aria-selected="true"],.nav.nav-pills button.active,.nav.nav-pills [role="tab"][aria-selected="true"]{background:var(--card);color:var(--foreground);border:1px solid var(--border)}
+.viz-table-wrap,.viz-scroll-x{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;touch-action:pan-x pan-y}
+.table,table{width:100%;border-collapse:collapse;font-size:0.86rem;font-variant-numeric:tabular-nums}
+.table th,.table td,table th,table td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+.table th,table th{font-weight:600;color:var(--muted-foreground);background:var(--muted)}
+input,select,textarea{font-family:inherit;font-size:0.88rem;color:var(--foreground);background:var(--card);border:1px solid var(--input);border-radius:var(--radius-sm);padding:5px 8px}
+#goat-viz-tooltip{position:fixed;z-index:9999;pointer-events:none;max-width:min(280px,calc(100vw - 16px));padding:5px 8px;border-radius:var(--radius-sm);background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);font-size:0.78rem;line-height:1.35;opacity:0;transition:opacity 0.1s ease}
+#goat-viz-tooltip[data-visible="true"]{opacity:1}
+@keyframes goatVizFadeIn{from{opacity:0}to{opacity:1}}
+[data-goat-stream-enter="1"]{animation:goatVizFadeIn 140ms ease-out}
+@media (pointer: coarse){
+.btn,.btn-primary,.nav.nav-pills button,.nav.nav-pills [role="tab"],button,input,select,[role="tab"]{min-height:44px;min-width:44px}
+input,select,textarea{font-size:max(16px, 1rem)}
+}
+html[data-reduced-motion="true"] *,html[data-reduced-motion="true"] *::before,html[data-reduced-motion="true"] *::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}}
+</style>
+<script>
+(function(){
+"use strict";
+if (window.__goatVizBooted) return;
+window.__goatVizBooted = true;
+
+// Prototype-hardened MessageChannel (Web) + 128-bit bridgeSecret (RN) runtime.
+// Mobile-first viewport-fit=cover & safe-area-inset-bottom compatible.
+var reflectApply = Reflect.apply;
+var objectCreate = Object.create;
+var objectKeys = Object.keys;
+var objectDefineProperty = Object.defineProperty;
+var getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var arraySlice = Array.prototype.slice;
+var jsonStringify = JSON.stringify;
+var dateNow = Date.now;
+var portProto = typeof MessagePort !== "undefined" ? MessagePort.prototype : null;
+var portPostMessage = portProto ? portProto.postMessage : null;
+var portAddListener = portProto ? portProto.addEventListener : null;
+var portStart = portProto ? portProto.start : null;
+var msgEventProto = typeof MessageEvent !== "undefined" ? MessageEvent.prototype : null;
+var getEventData = msgEventProto ? getOwnPropDesc(msgEventProto, "data").get : null;
+var getEventPorts = msgEventProto ? getOwnPropDesc(msgEventProto, "ports").get : null;
+var getEventSource = msgEventProto ? getOwnPropDesc(msgEventProto, "source").get : null;
+var nodeProto = typeof Node !== "undefined" ? Node.prototype : null;
+var elemProto = typeof Element !== "undefined" ? Element.prototype : null;
+var getNodeType = nodeProto ? getOwnPropDesc(nodeProto, "nodeType").get : null;
+var getFirstChild = nodeProto ? getOwnPropDesc(nodeProto, "firstChild").get : null;
+var getNextSibling = nodeProto ? getOwnPropDesc(nodeProto, "nextSibling").get : null;
+var getParentNode = nodeProto ? getOwnPropDesc(nodeProto, "parentNode").get : null;
+var getNodeValueDesc = nodeProto ? getOwnPropDesc(nodeProto, "nodeValue") : null;
+var getNodeValue = getNodeValueDesc ? getNodeValueDesc.get : null;
+var setNodeValue = getNodeValueDesc ? getNodeValueDesc.set : null;
+var nodeAppendChild = nodeProto ? nodeProto.appendChild : null;
+var nodeReplaceChild = nodeProto ? nodeProto.replaceChild : null;
+var nodeRemoveChild = nodeProto ? nodeProto.removeChild : null;
+var getTagName = elemProto ? getOwnPropDesc(elemProto, "tagName").get : null;
+var getNamespaceURI = elemProto ? getOwnPropDesc(elemProto, "namespaceURI").get : null;
+var getAttributes = elemProto ? getOwnPropDesc(elemProto, "attributes").get : null;
+var elemHasAttr = elemProto ? elemProto.hasAttribute : null;
+var elemHasAttrNS = elemProto ? elemProto.hasAttributeNS : null;
+var elemGetAttr = elemProto ? elemProto.getAttribute : null;
+var elemGetAttrNS = elemProto ? elemProto.getAttributeNS : null;
+var elemSetAttr = elemProto ? elemProto.setAttribute : null;
+var elemSetAttrNS = elemProto ? elemProto.setAttributeNS : null;
+var elemRemoveAttr = elemProto ? elemProto.removeAttribute : null;
+var elemRemoveAttrNS = elemProto ? elemProto.removeAttributeNS : null;
+var attrProto = typeof Attr !== "undefined" ? Attr.prototype : null;
+var getAttrName = attrProto ? getOwnPropDesc(attrProto, "name").get : null;
+var getAttrValue = attrProto ? getOwnPropDesc(attrProto, "value").get : null;
+var getAttrLocalName = attrProto ? getOwnPropDesc(attrProto, "localName").get : null;
+var getAttrNamespaceURI = attrProto ? getOwnPropDesc(attrProto, "namespaceURI").get : null;
+var parentWindow = window.parent;
+var parentPostMessage = parentWindow && parentWindow !== window ? parentWindow.postMessage : null;
+var rnBridge = window.ReactNativeWebView || null;
+var rnPostMessage = rnBridge && typeof rnBridge.postMessage === "function" ? rnBridge.postMessage : null;
+if (rnBridge) {
+  try { delete window.ReactNativeWebView; } catch (_) {}
+  try { objectDefineProperty(window, "ReactNativeWebView", { value: undefined, writable: false, configurable: false }); } catch (_) {}
+}
+
+// Seal 128-bit RN bridgeSecret in closure and remove from global window scope.
+var bridgeSecret = "";
+if (typeof window.__GOAT_BRIDGE_SECRET__ === "string") {
+  bridgeSecret = window.__GOAT_BRIDGE_SECRET__;
+  try { delete window.__GOAT_BRIDGE_SECRET__; } catch (_) { window.__GOAT_BRIDGE_SECRET__ = undefined; }
+} else {
+  var secretMeta = document.querySelector('meta[name="goat-bridge-secret"]');
+  if (secretMeta) {
+    bridgeSecret = secretMeta.getAttribute("content") || "";
+    secretMeta.remove();
+  }
+}
+
+var bridgePort = null;
+var readySent = false;
+var hasReceivedPatch = false;
+var lastFinalSeq = -1;
+var isReducedMotion = false;
+var cachedRoot = null;
+var cachedThemeStyle = document.getElementById("goat-viz-theme");
+var lastReportedHeight = 0;
+var lastObservedViewport = 0;
+var vhTrackStreak = 0;
+var vhClamped = false;
+var resizeHistory = [];
+var freezeUntil = 0;
+var activeShortcuts = [];
+var blockedShortcuts = [];
+
+var MIN_HEIGHT = 24;
+var MAX_HEIGHT = 20000;
+var HEIGHT_SLACK = 4;
+
+function sendToHost(type, payload) {
+  // Use null-prototype object so Object.prototype.toJSON cannot steal bridgeSecret.
+  var msg = objectCreate(null);
+  msg.type = type;
+  if (payload && typeof payload === "object") {
+    var keys = objectKeys(payload);
+    for (var i = 0; i < keys.length; i++) {
+      msg[keys[i]] = payload[keys[i]];
+    }
+  }
+  try {
+    if (bridgePort && portPostMessage) {
+      reflectApply(portPostMessage, bridgePort, [msg]);
+      return;
+    }
+    if (rnBridge && rnPostMessage) {
+      if (bridgeSecret) msg.secret = bridgeSecret;
+      reflectApply(rnPostMessage, rnBridge, [reflectApply(jsonStringify, null, [msg])]);
+      return;
+    }
+    if (parentWindow && parentPostMessage) {
+      reflectApply(parentPostMessage, parentWindow, [msg, "*"]);
+    }
+  } catch (_) {}
+}
+
+function getRoot() {
+  if (cachedRoot && cachedRoot.isConnected) return cachedRoot;
+  var body = document.body;
+  var existing = document.getElementById("goat-viz-root");
+  if (existing && body && existing.parentNode === body) {
+    cachedRoot = existing;
+    return cachedRoot;
+  }
+  if (body) {
+    cachedRoot = document.createElement("div");
+    cachedRoot.id = "goat-viz-root";
+    body.appendChild(cachedRoot);
+    return cachedRoot;
+  }
+  return null;
+}
+
+function applyTheme(theme) {
+  if (!theme || typeof theme !== "object") return;
+  var html = document.documentElement;
+  var mode = theme.mode || theme.appearance || (html.classList.contains("dark") ? "dark" : "light");
+  var isDark = mode === "dark";
+  html.classList.toggle("dark", isDark);
+  html.classList.toggle("light", !isDark);
+
+  var highContrast = Boolean(theme.highContrast);
+  html.setAttribute("data-high-contrast", highContrast ? "true" : "false");
+
+  isReducedMotion = Boolean(theme.reducedMotion);
+  html.setAttribute("data-reduced-motion", isReducedMotion ? "true" : "false");
+
+  var fontScale = typeof theme.fontScale === "number" && isFinite(theme.fontScale)
+    ? Math.max(0.85, Math.min(1.35, theme.fontScale))
+    : 1;
+  html.style.setProperty("--goat-font-scale", String(fontScale));
+
+  if (typeof theme.fullscreen === "boolean" && document.body) {
+    document.body.classList.toggle("goat-fullscreen", theme.fullscreen);
+  }
+
+  var vars = theme.tokens || theme.variables;
+  var styleEl = cachedThemeStyle || document.getElementById("goat-viz-theme");
+  if (styleEl && styleEl.tagName === "STYLE" && vars && typeof vars === "object") {
+    var css = ":root{color-scheme:" + (isDark ? "dark" : "light") + ";";
+    var keys = Object.keys(vars);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (/^--[a-z0-9-]+$/.test(k)) {
+        var val = String(vars[k]).replace(/[;{}<>]/g, "");
+        css += k + ":" + val + ";";
+      }
+    }
+    css += "}";
+    styleEl.textContent = css;
+  }
+
+  try {
+    window.dispatchEvent(new CustomEvent("themechange", {
+      detail: {
+        mode: isDark ? "dark" : "light",
+        highContrast: highContrast,
+        reducedMotion: isReducedMotion,
+        fontScale: fontScale,
+        tokens: vars || {}
+      }
+    }));
+  } catch (_) {}
+}
+
+// Apply initial #goat-theme=... URL fragment (used by Web BrowserDocumentFrame to avoid light/dark flash).
+try {
+  var hashMatch = /[#&]goat-theme=([^&]*)/.exec(location.hash || "");
+  if (hashMatch) {
+    applyTheme(JSON.parse(decodeURIComponent(hashMatch[1])));
+    if (history && history.replaceState) {
+      history.replaceState(history.state, "", location.pathname + location.search);
+    }
+  }
+} catch (_) {}
+
+// Trim trailing unclosed tags, comments, <style>, and <script> blocks during streaming.
+function trimUnclosedTail(html, isFinal) {
+  if (isFinal || typeof html !== "string") return html || "";
+  var out = html;
+  var lower = out.toLowerCase();
+
+  var lastStyleOpen = lower.lastIndexOf("<style");
+  if (lastStyleOpen !== -1 && lower.indexOf("</style", lastStyleOpen) === -1) {
+    out = out.slice(0, lastStyleOpen);
+    lower = out.toLowerCase();
+  }
+  var lastScriptOpen = lower.lastIndexOf("<script");
+  if (lastScriptOpen !== -1 && lower.indexOf("</script", lastScriptOpen) === -1) {
+    out = out.slice(0, lastScriptOpen);
+    lower = out.toLowerCase();
+  }
+  var lastCommentOpen = out.lastIndexOf("<!--");
+  if (lastCommentOpen !== -1 && out.indexOf("-->", lastCommentOpen + 4) === -1) {
+    out = out.slice(0, lastCommentOpen);
+  }
+  var lastLt = out.lastIndexOf("<");
+  var lastGt = out.lastIndexOf(">");
+  if (lastLt > lastGt) {
+    out = out.slice(0, lastLt);
+  }
+  return out;
+}
+
+function isDangerousUrl(attrName, rawValue) {
+  var normalized = String(rawValue || "").replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+  if (normalized.indexOf("javascript:") === 0 || normalized.indexOf("vbscript:") === 0) {
+    return true;
+  }
+  if (normalized.indexOf("data:") === 0) {
+    if ((attrName === "src" || attrName === "xlink:href") && /^data:image\/(png|jpeg|jpg|gif|webp|avif|bmp|x-icon);/i.test(normalized)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function stripPartialExecutionAttrs(node, isFinal) {
+  var nType = getNodeType ? reflectApply(getNodeType, node, []) : node.nodeType;
+  if (nType !== 1) return;
+  var rawAttrs = getAttributes ? reflectApply(getAttributes, node, []) : node.attributes;
+  var attrs = rawAttrs ? reflectApply(arraySlice, rawAttrs, []) : [];
+  for (var i = 0; i < attrs.length; i++) {
+    var attr = attrs[i];
+    var rawName = getAttrName ? reflectApply(getAttrName, attr, []) : attr.name;
+    var name = rawName.toLowerCase();
+    var value = (getAttrValue ? reflectApply(getAttrValue, attr, []) : attr.value) || "";
+    var attrNs = getAttrNamespaceURI ? reflectApply(getAttrNamespaceURI, attr, []) : attr.namespaceURI;
+    var attrLocal = getAttrLocalName ? reflectApply(getAttrLocalName, attr, []) : attr.localName;
+    if (!isFinal && (name.indexOf("on") === 0 || name === "srcdoc")) {
+      if (attrNs && elemRemoveAttrNS) {
+        reflectApply(elemRemoveAttrNS, node, [attrNs, attrLocal]);
+      } else if (elemRemoveAttr) {
+        reflectApply(elemRemoveAttr, node, [rawName]);
+      }
+      continue;
+    }
+    var isUrlAttr = name === "href" || name === "src" || name === "action" || name === "formaction" ||
+      name === "xlink:href" || (attrNs === "http://www.w3.org/1999/xlink" && (attrLocal || "").toLowerCase() === "href");
+    if (isUrlAttr && isDangerousUrl(name === "src" ? "src" : (attrNs === "http://www.w3.org/1999/xlink" ? "xlink:href" : name), value)) {
+      if (attrNs && elemRemoveAttrNS) {
+        reflectApply(elemRemoveAttrNS, node, [attrNs, attrLocal]);
+      } else if (elemRemoveAttr) {
+        reflectApply(elemRemoveAttr, node, [rawName]);
+      }
+    }
+  }
+  if (!isFinal) {
+    var tag = getTagName ? reflectApply(getTagName, node, []) : node.tagName;
+    if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+      if (!reflectApply(elemHasAttr, node, ["disabled"])) {
+        reflectApply(elemSetAttr, node, ["disabled", ""]);
+        reflectApply(elemSetAttr, node, ["data-goat-stream-locked", "1"]);
+      }
+    } else if (tag === "A") {
+      reflectApply(elemSetAttr, node, ["aria-disabled", "true"]);
+      reflectApply(elemSetAttr, node, ["data-goat-stream-locked", "1"]);
+    } else if (reflectApply(elemHasAttr, node, ["contenteditable"])) {
+      reflectApply(elemSetAttr, node, ["contenteditable", "false"]);
+      reflectApply(elemSetAttr, node, ["data-goat-stream-locked", "1"]);
+    }
+  }
+  var child = getFirstChild ? reflectApply(getFirstChild, node, []) : node.firstChild;
+  while (child) {
+    stripPartialExecutionAttrs(child, isFinal);
+    child = getNextSibling ? reflectApply(getNextSibling, child, []) : child.nextSibling;
+  }
+}
+
+function syncAttributes(target, source) {
+  var rawExisting = getAttributes ? reflectApply(getAttributes, target, []) : target.attributes;
+  var existing = rawExisting ? reflectApply(arraySlice, rawExisting, []) : [];
+  for (var i = 0; i < existing.length; i++) {
+    var curAttr = existing[i];
+    var name = getAttrName ? reflectApply(getAttrName, curAttr, []) : curAttr.name;
+    var curNs = getAttrNamespaceURI ? reflectApply(getAttrNamespaceURI, curAttr, []) : curAttr.namespaceURI;
+    var curLocal = getAttrLocalName ? reflectApply(getAttrLocalName, curAttr, []) : curAttr.localName;
+    if (name === "data-goat-stream-enter" || name === "data-goat-executed") continue;
+    var present = curNs && elemHasAttrNS
+      ? reflectApply(elemHasAttrNS, source, [curNs, curLocal])
+      : reflectApply(elemHasAttr, source, [name]);
+    if (!present) {
+      if (curNs && elemRemoveAttrNS) {
+        reflectApply(elemRemoveAttrNS, target, [curNs, curLocal]);
+      } else if (elemRemoveAttr) {
+        reflectApply(elemRemoveAttr, target, [name]);
+      }
+    }
+  }
+  var rawIncoming = getAttributes ? reflectApply(getAttributes, source, []) : source.attributes;
+  var incoming = rawIncoming ? reflectApply(arraySlice, rawIncoming, []) : [];
+  for (var j = 0; j < incoming.length; j++) {
+    var attr = incoming[j];
+    var inName = getAttrName ? reflectApply(getAttrName, attr, []) : attr.name;
+    var inVal = (getAttrValue ? reflectApply(getAttrValue, attr, []) : attr.value) || "";
+    var inNs = getAttrNamespaceURI ? reflectApply(getAttrNamespaceURI, attr, []) : attr.namespaceURI;
+    var inLocal = getAttrLocalName ? reflectApply(getAttrLocalName, attr, []) : attr.localName;
+    var existingVal = inNs && elemGetAttrNS
+      ? reflectApply(elemGetAttrNS, target, [inNs, inLocal])
+      : reflectApply(elemGetAttr, target, [inName]);
+    if (existingVal !== inVal) {
+      if (inNs && elemSetAttrNS) {
+        reflectApply(elemSetAttrNS, target, [inNs, inName, inVal]);
+      } else if (elemSetAttr) {
+        reflectApply(elemSetAttr, target, [inName, inVal]);
+      }
+    }
+  }
+}
+
+function markEnter(node) {
+  if (isReducedMotion || !node) return;
+  var nType = getNodeType ? reflectApply(getNodeType, node, []) : node.nodeType;
+  if (nType !== 1) return;
+  reflectApply(elemSetAttr, node, ["data-goat-stream-enter", "1"]);
+  node.addEventListener("animationend", function onEnd() {
+    reflectApply(elemRemoveAttr, node, ["data-goat-stream-enter"]);
+    node.removeEventListener("animationend", onEnd);
+  });
+}
+
+// Zero-dep in-place DOM patcher: DOM-clobbering safe, SVG/MathML namespace aware,
+// retains trailing siblings while streaming to prevent flicker.
+function synchronizeChildren(parent, incomingParent, isFinal) {
+  var current = getFirstChild ? reflectApply(getFirstChild, parent, []) : parent.firstChild;
+  var next = getFirstChild ? reflectApply(getFirstChild, incomingParent, []) : incomingParent.firstChild;
+  while (next) {
+    var nextSibling = getNextSibling ? reflectApply(getNextSibling, next, []) : next.nextSibling;
+    if (!current) {
+      var appended = document.importNode(next, true);
+      markEnter(appended);
+      reflectApply(nodeAppendChild, parent, [appended]);
+      next = nextSibling;
+      continue;
+    }
+    var curType = getNodeType ? reflectApply(getNodeType, current, []) : current.nodeType;
+    var nextType = getNodeType ? reflectApply(getNodeType, next, []) : next.nodeType;
+    var curTag = curType === 1 && getTagName ? reflectApply(getTagName, current, []) : "";
+    var nextTag = nextType === 1 && getTagName ? reflectApply(getTagName, next, []) : "";
+    var curNs = curType === 1 && getNamespaceURI ? reflectApply(getNamespaceURI, current, []) : null;
+    var nextNs = nextType === 1 && getNamespaceURI ? reflectApply(getNamespaceURI, next, []) : null;
+    if (curType === nextType && (curType !== 1 || (curTag === nextTag && curNs === nextNs))) {
+      if (curType === 3 || curType === 8) {
+        var curVal = getNodeValue ? reflectApply(getNodeValue, current, []) : current.nodeValue;
+        var nextVal = getNodeValue ? reflectApply(getNodeValue, next, []) : next.nodeValue;
+        if (curVal !== nextVal) {
+          if (setNodeValue) reflectApply(setNodeValue, current, [nextVal]);
+          else current.nodeValue = nextVal;
+        }
+      } else if (curType === 1) {
+        syncAttributes(current, next);
+        synchronizeChildren(current, next, isFinal);
+      }
+      current = getNextSibling ? reflectApply(getNextSibling, current, []) : current.nextSibling;
+    } else {
+      var replacement = document.importNode(next, true);
+      markEnter(replacement);
+      reflectApply(nodeReplaceChild, parent, [replacement, current]);
+      current = getNextSibling ? reflectApply(getNextSibling, replacement, []) : replacement.nextSibling;
+    }
+    next = nextSibling;
+  }
+  if (isFinal) {
+    while (current) {
+      var toRemove = current;
+      current = getNextSibling ? reflectApply(getNextSibling, current, []) : current.nextSibling;
+      reflectApply(nodeRemoveChild, parent, [toRemove]);
+    }
+  }
+}
+
+function unlockStreamControls(root) {
+  var locked = root.querySelectorAll('[data-goat-stream-locked="1"]');
+  for (var i = 0; i < locked.length; i++) {
+    var el = locked[i];
+    if (elemRemoveAttr) reflectApply(elemRemoveAttr, el, ["data-goat-stream-locked"]);
+    var tag = getTagName ? reflectApply(getTagName, el, []) : el.tagName;
+    if (tag === "A") {
+      if (elemRemoveAttr) reflectApply(elemRemoveAttr, el, ["aria-disabled"]);
+    } else if (elemHasAttr && reflectApply(elemHasAttr, el, ["contenteditable"])) {
+      if (elemSetAttr) reflectApply(elemSetAttr, el, ["contenteditable", "true"]);
+    } else {
+      if (elemRemoveAttr) reflectApply(elemRemoveAttr, el, ["disabled"]);
+    }
+  }
+}
+
+function executePendingScripts(root, scripts) {
+  for (var i = 0; i < scripts.length; i++) {
+    var spec = scripts[i];
+    var s = document.createElement("script");
+    for (var j = 0; j < spec.attrs.length; j++) {
+      s.setAttribute(spec.attrs[j].name, spec.attrs[j].value);
+    }
+    s.dataset.goatExecuted = "1";
+    s.textContent = spec.code;
+    root.appendChild(s);
+  }
+}
+
+function applyPatch(msg) {
+  if (!msg || typeof msg !== "object") return;
+  hasReceivedPatch = true;
+  var rawHtml = typeof msg.html === "string" ? msg.html : "";
+  var isFinal = Boolean(msg.isFinal);
+  var seq = typeof msg.seq === "number" ? msg.seq : 0;
+  var root = getRoot();
+  if (!root) return;
+
+  var safeHtml = trimUnclosedTail(rawHtml, isFinal);
+  var tpl = document.createElement("template");
+  tpl.innerHTML = safeHtml;
+
+  // Strip side-channel/navigation/embedded elements (<meta http-equiv>, <base>, <link>, <iframe>, <object>, <embed>).
+  var blockedEls = reflectApply(arraySlice, tpl.content.querySelectorAll("meta[http-equiv], base, link, iframe, object, embed"), []);
+  for (var b = 0; b < blockedEls.length; b++) {
+    var bp = getParentNode ? reflectApply(getParentNode, blockedEls[b], []) : blockedEls[b].parentNode;
+    if (bp) reflectApply(nodeRemoveChild, bp, [blockedEls[b]]);
+  }
+
+  // Hold <script> tags during streaming; run once in order on isFinal.
+  var pendingScripts = [];
+  var scriptNodes = reflectApply(arraySlice, tpl.content.querySelectorAll("script"), []);
+  for (var i = 0; i < scriptNodes.length; i++) {
+    var node = scriptNodes[i];
+    var attrs = [];
+    var rawAttrs = getAttributes ? reflectApply(getAttributes, node, []) : node.attributes;
+    var scriptAttrs = rawAttrs ? reflectApply(arraySlice, rawAttrs, []) : [];
+    for (var j = 0; j < scriptAttrs.length; j++) {
+      var attrName = getAttrName ? reflectApply(getAttrName, scriptAttrs[j], []) : scriptAttrs[j].name;
+      var attrVal = (getAttrValue ? reflectApply(getAttrValue, scriptAttrs[j], []) : scriptAttrs[j].value) || "";
+      if (attrName.toLowerCase() !== "src") {
+        attrs.push({ name: attrName, value: attrVal });
+      }
+    }
+    pendingScripts.push({ attrs: attrs, code: node.textContent || "" });
+    var sp = getParentNode ? reflectApply(getParentNode, node, []) : node.parentNode;
+    if (sp) reflectApply(nodeRemoveChild, sp, [node]);
+  }
+
+  var child = getFirstChild ? reflectApply(getFirstChild, tpl.content, []) : tpl.content.firstChild;
+  while (child) {
+    stripPartialExecutionAttrs(child, isFinal);
+    child = getNextSibling ? reflectApply(getNextSibling, child, []) : child.nextSibling;
+  }
+
+  synchronizeChildren(root, tpl.content, isFinal);
+
+  var isNewFinal = isFinal && (seq > lastFinalSeq || lastFinalSeq < 0);
+  if (isFinal) {
+    unlockStreamControls(root);
+    if (isNewFinal) {
+      lastFinalSeq = seq;
+      executePendingScripts(root, pendingScripts);
+    }
+    initAutoTabs(root);
+  }
+  measureAndReport(isNewFinal);
+}
+
+// Detect 100vh / viewport-height feedback loops and clamp to natural content height.
+function tracksViewportHeight(docHeight, viewportHeight) {
+  if (viewportHeight <= 0) return false;
+  if (Math.abs(docHeight - viewportHeight) <= 1 && viewportHeight > lastObservedViewport) {
+    vhTrackStreak += 1;
+  } else if (Math.abs(docHeight - viewportHeight) > 4) {
+    vhTrackStreak = 0;
+  }
+  lastObservedViewport = viewportHeight;
+  if (vhTrackStreak >= 2) {
+    vhClamped = true;
+    document.documentElement.style.minHeight = "0px";
+    if (document.body) document.body.style.minHeight = "0px";
+  }
+  return vhClamped;
+}
+
+function measureContentHeight() {
+  var doc = document.documentElement;
+  var root = getRoot();
+  var viewport = window.innerHeight || 0;
+  var docHeight = Math.ceil(Math.max(
+    doc ? doc.scrollHeight : 0,
+    document.body ? document.body.scrollHeight : 0
+  ));
+  if (tracksViewportHeight(docHeight, viewport) && root) {
+    docHeight = Math.ceil(Math.max(root.scrollHeight, root.getBoundingClientRect().height));
+  } else if (root) {
+    var rootH = Math.ceil(root.getBoundingClientRect().height);
+    if (rootH > 0 && rootH < docHeight && vhClamped) {
+      docHeight = rootH;
+    }
+  }
+  return Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, docHeight));
+}
+
+function checkOscillation(height, now) {
+  if (now < freezeUntil) return true;
+  resizeHistory.push({ t: now, h: height });
+  var cutoff = now - 2000;
+  while (resizeHistory.length > 0 && resizeHistory[0].t < cutoff) {
+    resizeHistory.shift();
+  }
+  if (resizeHistory.length > 40) {
+    var seen = {};
+    var distinct = 0;
+    for (var i = 0; i < resizeHistory.length; i++) {
+      var key = String(resizeHistory[i].h);
+      if (!seen[key]) {
+        seen[key] = true;
+        distinct += 1;
+      }
+    }
+    if (distinct <= 8) {
+      freezeUntil = now + 2000;
+      resizeHistory.length = 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+var lastOverflowKey = "";
+function checkOverflow() {
+  if (!rnBridge || !rnPostMessage) return;
+  var doc = document.documentElement;
+  var body = document.body;
+  var x = Math.max(doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0) > window.innerWidth + 1;
+  var y = Math.max(doc ? doc.scrollHeight : 0, body ? body.scrollHeight : 0) > window.innerHeight + 1;
+  var key = (x ? "1" : "0") + "," + (y ? "1" : "0");
+  if (key === lastOverflowKey) return;
+  lastOverflowKey = key;
+  sendToHost("goat/overflow", { x: x, y: y });
+}
+
+function measureAndReport(isFinal) {
+  checkOverflow();
+  var root = getRoot();
+  var height = measureContentHeight();
+  var hasContent = Boolean(root && (root.childElementCount > 0 || (root.textContent && root.textContent.trim().length > 0)));
+  if (!readySent && (height >= 32 || hasContent)) {
+    readySent = true;
+    sendToHost("goat/ready", { height: height });
+  }
+  var now = dateNow();
+  if (!isFinal && checkOscillation(height, now)) return;
+  if (!isFinal && Math.abs(height - lastReportedHeight) < HEIGHT_SLACK) return;
+  if (isFinal && height === lastReportedHeight) {
+    sendToHost("goat/size", { height: height, isFinal: true });
+    return;
+  }
+  lastReportedHeight = height;
+  sendToHost("goat/size", { height: height, isFinal: Boolean(isFinal) });
+}
+
+// Auto-tabs for .nav.nav-pills [data-tab-target] + [data-tab-panel].
+function initAutoTabs(scope) {
+  var lists = (scope || document).querySelectorAll(".nav.nav-pills");
+  for (var i = 0; i < lists.length; i++) {
+    var list = lists[i];
+    if (list.dataset.goatTabsInit === "1") continue;
+    list.dataset.goatTabsInit = "1";
+    var triggers = list.querySelectorAll("[data-tab-target]");
+    if (triggers.length === 0) continue;
+    var active = list.querySelector('[aria-selected="true"], .active') || triggers[0];
+    activateTab(list, active);
+  }
+}
+
+function activateTab(list, trigger) {
+  if (!trigger) return;
+  var targetId = trigger.getAttribute("data-tab-target");
+  var triggers = list.querySelectorAll("[data-tab-target]");
+  for (var i = 0; i < triggers.length; i++) {
+    var isSel = triggers[i] === trigger;
+    triggers[i].setAttribute("aria-selected", isSel ? "true" : "false");
+    triggers[i].classList.toggle("active", isSel);
+  }
+  var container = list.parentElement || document;
+  var panels = container.querySelectorAll("[data-tab-panel]");
+  for (var j = 0; j < panels.length; j++) {
+    panels[j].hidden = panels[j].getAttribute("data-tab-panel") !== targetId;
+  }
+  measureAndReport(false);
+}
+
+// Viewport-clamped [data-tooltip] helper.
+var tooltipEl = null;
+function showTooltip(target) {
+  var text = target && target.getAttribute ? target.getAttribute("data-tooltip") : "";
+  if (!text) return;
+  if (!tooltipEl && document.body) {
+    tooltipEl = document.createElement("div");
+    tooltipEl.id = "goat-viz-tooltip";
+    tooltipEl.setAttribute("role", "tooltip");
+    document.body.appendChild(tooltipEl);
+  }
+  if (!tooltipEl) return;
+  tooltipEl.textContent = text;
+  tooltipEl.setAttribute("data-visible", "true");
+  var rect = target.getBoundingClientRect();
+  var tipRect = tooltipEl.getBoundingClientRect();
+  var left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, rect.left + (rect.width - tipRect.width) / 2));
+  var top = rect.top - tipRect.height - 6;
+  if (top < 8) top = rect.bottom + 6;
+  tooltipEl.style.left = Math.round(left) + "px";
+  tooltipEl.style.top = Math.round(top) + "px";
+}
+function hideTooltip() {
+  if (tooltipEl) tooltipEl.removeAttribute("data-visible");
+}
+
+function handleHostMessage(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.type === "goat/patch") {
+    applyPatch(data);
+  } else if (data.type === "goat/theme") {
+    applyTheme(data);
+  } else if (data.type === "goat/shortcuts") {
+    if (Array.isArray(data.shortcuts)) activeShortcuts = data.shortcuts;
+    if (Array.isArray(data.blocked)) blockedShortcuts = data.blocked;
+  } else if (data.jsonrpc === "2.0" && data.params && typeof data.params === "object") {
+    var p = data.params;
+    if (data.method === "ui/notifications/host-context-changed" && p.styles && typeof p.styles === "object") {
+      applyTheme({
+        mode: p.theme,
+        highContrast: p.highContrast,
+        reducedMotion: p.reducedMotion,
+        fontScale: p.fontScale,
+        tokens: p.styles.variables
+      });
+    } else if (data.method === "goat/notifications/shortcuts" || data.method === "goat/shortcuts") {
+      if (Array.isArray(p.shortcuts)) activeShortcuts = p.shortcuts;
+      if (Array.isArray(p.blocked)) blockedShortcuts = p.blocked;
+    }
+  }
+}
+
+window.addEventListener("message", function(event) {
+  var source = getEventSource ? reflectApply(getEventSource, event, []) : event.source;
+  if (parentWindow && parentWindow !== window && source !== parentWindow) return;
+  var data = getEventData ? reflectApply(getEventData, event, []) : event.data;
+  var ports = getEventPorts ? reflectApply(getEventPorts, event, []) : event.ports;
+  if (data && data.type === "goat/init" && ports && ports[0] && portAddListener && portStart) {
+    bridgePort = ports[0];
+    reflectApply(portAddListener, bridgePort, ["message", function(pe) {
+      var pdata = getEventData ? reflectApply(getEventData, pe, []) : pe.data;
+      handleHostMessage(pdata);
+    }]);
+    reflectApply(portStart, bridgePort, []);
+    sendToHost("goat/init-ack", {});
+    if (data.theme) applyTheme(data.theme);
+    return;
+  }
+  handleHostMessage(data);
+});
+
+// Expose non-writable Mobile injectJavaScript hooks (no-reload incremental streaming & theme sync).
+var applyPatchHook = function(msg) { applyPatch(msg); };
+var applyThemeHook = function(theme) { applyTheme(theme); };
+try {
+  objectDefineProperty(window, "__goatVizPatch", { value: applyPatchHook, writable: false, configurable: false });
+  objectDefineProperty(window, "__goatVizTheme", { value: applyThemeHook, writable: false, configurable: false });
+  objectDefineProperty(window, "__goatVizApplyTheme", { value: applyThemeHook, writable: false, configurable: false });
+} catch (_) {
+  window.__goatVizPatch = applyPatchHook;
+  window.__goatVizTheme = applyThemeHook;
+  window.__goatVizApplyTheme = applyThemeHook;
+}
+
+// Delegated interactions: tabs, #fragment anchors, external links, images, tooltips.
+document.addEventListener("click", function(e) {
+  var path = e.composedPath ? e.composedPath() : [e.target];
+  var tab = null;
+  var link = null;
+  for (var i = 0; i < path.length; i++) {
+    var el = path[i];
+    if (!el || !el.matches) continue;
+    if (!tab && el.matches(".nav.nav-pills [data-tab-target]")) tab = el;
+    if (!link && el.matches("a[href]")) link = el;
+  }
+  if (tab) {
+    var list = tab.closest(".nav.nav-pills");
+    if (list) activateTab(list, tab);
+    return;
+  }
+  if (link) {
+    var href = link.getAttribute("href") || "";
+    if (href.charAt(0) === "#") {
+      e.preventDefault();
+      var anchorId = href.slice(1);
+      if (anchorId) {
+        var anchor = document.getElementById(anchorId) || document.getElementsByName(anchorId)[0];
+        if (anchor && anchor.scrollIntoView) {
+          anchor.scrollIntoView({ behavior: isReducedMotion ? "auto" : "smooth", block: "nearest" });
+        }
+      }
+      return;
+    }
+    e.preventDefault();
+    if (!e.isTrusted) return;
+    var resolved;
+    try { resolved = new URL(href, document.baseURI); } catch (_) { return; }
+    if (!/^https?:$/.test(resolved.protocol)) return;
+    sendToHost("goat/open-link", { href: resolved.href, metaKey: e.metaKey, ctrlKey: e.ctrlKey });
+    return;
+  }
+  var target = path[0];
+  if (e.isTrusted && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey &&
+      target && target.tagName === "IMG" && !target.closest("a[href],button")) {
+    var src = target.currentSrc || target.src;
+    if (src) {
+      var imgs = [];
+      var idx = -1;
+      for (var k = 0; k < document.images.length; k++) {
+        var im = document.images[k];
+        var imSrc = im.currentSrc || im.src;
+        if (!imSrc || im.closest("a[href],button")) continue;
+        if (im === target) idx = imgs.length;
+        imgs.push({ src: imSrc, name: im.alt || im.title || "" });
+      }
+      sendToHost("goat/open-image", { src: src, name: target.alt || target.title || "", images: imgs, index: idx });
+    }
+  }
+}, true);
+
+document.addEventListener("pointerenter", function(e) {
+  var el = e.target && e.target.closest ? e.target.closest("[data-tooltip]") : null;
+  if (el) showTooltip(el);
+}, true);
+document.addEventListener("pointerleave", function(e) {
+  var el = e.target && e.target.closest ? e.target.closest("[data-tooltip]") : null;
+  if (el) hideTooltip();
+}, true);
+
+window.addEventListener("keydown", function(e) {
+  if (!e.isTrusted || e.isComposing || activeShortcuts.length === 0) return;
+  var target = e.composedPath ? e.composedPath()[0] : e.target;
+  if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+  var key = (e.key || "").toLowerCase();
+  var match = function(s) {
+    return s && s.metaKey === e.metaKey && s.ctrlKey === e.ctrlKey && s.shiftKey === e.shiftKey && s.altKey === e.altKey && s.key === key;
+  };
+  if (!activeShortcuts.some(match) || blockedShortcuts.some(match)) return;
+  e.preventDefault();
+  sendToHost("goat/keydown", {
+    key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, repeat: e.repeat
+  });
+}, true);
+
+// Silent runtime error boundary (filters ResizeObserver loop noise).
+window.addEventListener("error", function(e) {
+  var message = (e && e.message) ? String(e.message) : "Widget runtime error";
+  if (/ResizeObserver loop/i.test(message)) return;
+  if (e && e.preventDefault) e.preventDefault();
+  sendToHost("goat/error", {
+    kind: "runtime",
+    message: message.slice(0, 500),
+    line: typeof e.lineno === "number" ? e.lineno : undefined
+  });
+});
+
+window.addEventListener("unhandledrejection", function(e) {
+  var reason = e && e.reason;
+  var message = reason && reason.message ? String(reason.message) : String(reason || "Unhandled promise rejection");
+  if (/ResizeObserver loop/i.test(message)) return;
+  if (e && e.preventDefault) e.preventDefault();
+  sendToHost("goat/error", {
+    kind: "promise",
+    message: message.slice(0, 500)
+  });
+});
+
+// Single rAF-coalesced ResizeObserver passing isFinal=false (never thrashes DOM mutations or bypasses breaker).
+var ro = null;
+var resizeScheduled = false;
+function scheduleMeasure() {
+  if (resizeScheduled) return;
+  resizeScheduled = true;
+  var raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : function(cb) { setTimeout(cb, 16); };
+  raf(function() {
+    resizeScheduled = false;
+    measureAndReport(false);
+  });
+}
+function startObservers() {
+  initAutoTabs(document);
+  if (typeof ResizeObserver !== "undefined" && !ro) {
+    ro = new ResizeObserver(scheduleMeasure);
+    ro.observe(document.documentElement);
+    if (document.body) ro.observe(document.body);
+  }
+  measureAndReport(false);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", startObservers);
+} else {
+  startObservers();
+}
+window.addEventListener("resize", checkOverflow);
+window.addEventListener("load", function() {
+  var root = getRoot();
+  var isStaticDoc = !hasReceivedPatch && Boolean(root && (root.childElementCount > 0 || (root.textContent && root.textContent.trim().length > 0)));
+  measureAndReport(isStaticDoc);
+});
+})();
+</script>

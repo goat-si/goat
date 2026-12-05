@@ -115,9 +115,44 @@ const RULE_ABOUT_GOAT_DOCS: &str = "- About GOAT: answer questions about GOAT it
 
 const RULE_ABOUT_GOAT_SETTINGS: &str = "- About GOAT: read and change settings with `environment.settings_read` and `environment.settings_update`; call `goat_describe` for live GOAT capabilities.";
 
-const RULE_VISUALS_PREVIEW: &str = "- Visuals: when a chart or mockup says more than prose, check an HTML page (or path) with `html.preview`, then publish it with `html.render`.";
+/// Single-pass visual orchestration rule when `html.preview` is listed (explicitly opt-in only).
+const RULE_VISUALS_WITH_PREVIEW: &str = "- Visuals: pick the lightest format—Markdown tables for tabular data, fenced `mermaid` for static diagrams, fenced `chart-json` for standard bar/line/pie/scatter charts, and fenced `live-html` (or `html.render` only when embedding local workspace image paths) for custom/interactive visuals. Emit one self-contained HTML fragment directly in a single pass. NEVER call `html.preview` by default; use `html.preview` ONLY when the user explicitly asks to test/verify or to diagnose a concrete visual defect.";
 
-const RULE_VISUALS_RENDER: &str = "- Visuals: when a chart or mockup says more than prose, publish an HTML page with `html.render`.";
+/// Single-pass visual orchestration rule when `html.preview` is not listed.
+const RULE_VISUALS_NO_PREVIEW: &str = "- Visuals: pick the lightest format—Markdown tables for tabular data, fenced `mermaid` for static diagrams, fenced `chart-json` for standard bar/line/pie/scatter charts, and fenced `live-html` (or `html.render` only when embedding local workspace image paths) for custom/interactive visuals. Emit one self-contained HTML fragment directly in a single pass.";
+
+/// Canonical ~350-token inline visual specification (Part 12 Visualize, `design-and-prompt.md` §2.2).
+/// Combined with `RULE_VISUALS_WITH_PREVIEW`, stays well under 2,500 bytes (and Codex's 4,000-byte cap).
+pub const INLINE_VISUALS_SPEC_WITH_PREVIEW: &str = "## Inline Live Visuals (`live-html` / `html.render`)
+
+1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown in the visual.
+2. **One-pass, zero-preview**: Verify math, IDs, and syntax offline before emitting. Do NOT call `html.preview` unless debugging a broken render or explicitly asked to verify.
+3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>`. Emit semantic HTML + minimal scoped `<style>` and `<script>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs—blocked by strict CSP.
+4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex backgrounds or text. Use host `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and built-in classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, no drop shadows, no `will-change`. For `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `window.addEventListener('themechange', draw)`.
+5. **Mobile-first compact sizing**: Keep root transparent (`padding: 0`, no redundant outer card or banner title). Target `<= 450px` height inline (max 1 compact control row, no nested vertical scroll). Design for `320px` width first (`>= 44px` tap targets on controls, wrap wide tables/charts in `.viz-table-wrap` or `.viz-scroll-x`). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls, flamecharts, or side-by-side comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root containers—give charts explicit pixel heights.";
+
+const INLINE_VISUALS_SPEC_NO_PREVIEW: &str = "## Inline Live Visuals (`live-html` / `html.render`)
+
+1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown in the visual.
+2. **One-pass, zero-preview**: Verify math, IDs, and syntax offline before emitting directly in one pass.
+3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>`. Emit semantic HTML + minimal scoped `<style>` and `<script>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs—blocked by strict CSP.
+4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex backgrounds or text. Use host `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and built-in classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, no drop shadows, no `will-change`. For `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `window.addEventListener('themechange', draw)`.
+5. **Mobile-first compact sizing**: Keep root transparent (`padding: 0`, no redundant outer card or banner title). Target `<= 450px` height inline (max 1 compact control row, no nested vertical scroll). Design for `320px` width first (`>= 44px` tap targets on controls, wrap wide tables/charts in `.viz-table-wrap` or `.viz-scroll-x`). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls, flamecharts, or side-by-side comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root containers—give charts explicit pixel heights.";
+
+/// Compact inline visuals guidance section gated on `html.render` being listed.
+pub fn inline_visuals(listed: impl Fn(&str) -> bool) -> Option<String> {
+    if !listed("html.render") {
+        return None;
+    }
+    Some(
+        if listed("html.preview") {
+            INLINE_VISUALS_SPEC_WITH_PREVIEW
+        } else {
+            INLINE_VISUALS_SPEC_NO_PREVIEW
+        }
+        .to_owned(),
+    )
+}
 
 fn push_rule(out: &mut String, rule: &str) {
     out.push('\n');
@@ -262,9 +297,9 @@ pub fn orchestration_with_options(listed: impl Fn(&str) -> bool, native_subagent
         push_rule(
             &mut out,
             if listed("html.preview") {
-                RULE_VISUALS_PREVIEW
+                RULE_VISUALS_WITH_PREVIEW
             } else {
-                RULE_VISUALS_RENDER
+                RULE_VISUALS_NO_PREVIEW
             },
         );
     }
@@ -802,6 +837,9 @@ pub fn compose_session_instructions(
         }
         if let Some(prs) = pull_requests(&listed) {
             sections.push(prs);
+        }
+        if let Some(visuals_section) = inline_visuals(&listed) {
+            sections.push(visuals_section);
         }
         if ctx.code_mode_listed && listed("code.run") {
             sections.push(code_mode_skill_pointer(ctx.code_mode_skill_path.as_deref()));
@@ -1391,14 +1429,39 @@ mod tests {
         });
         assert!(about_docs.contains("from `docs.search` then `docs.read`"));
 
-        // Visuals: preview variant only when `html.preview` is listed.
+        // Visuals: single-pass zero-preview default; `html.preview` only mentioned as explicitly opt-in when listed.
         let visuals_render = orchestration(|p| p == "html.render");
         assert!(visuals_render.contains("- Visuals:"));
+        assert!(visuals_render.contains("fenced `live-html`"));
         assert!(!visuals_render.contains("html.preview"));
         let visuals_preview = orchestration(|p| matches!(p, "html.preview" | "html.render"));
+        assert!(visuals_preview.contains("NEVER call `html.preview` by default"));
         assert!(
-            visuals_preview.contains("with `html.preview`, then publish it with `html.render`")
+            !visuals_preview.contains("check an HTML page (or path) with `html.preview`, then publish"),
+            "legacy mandatory preview rule must be removed"
         );
+    }
+
+    #[test]
+    fn inline_visuals_spec_fits_compact_budget_and_forbids_mandatory_preview() {
+        let combined_bytes =
+            RULE_VISUALS_WITH_PREVIEW.len() + INLINE_VISUALS_SPEC_WITH_PREVIEW.len();
+        assert!(
+            combined_bytes < 2_500,
+            "combined visual instructions must stay < 2,500 bytes (Codex 4,000 B cap), got {combined_bytes} bytes"
+        );
+        let live_section = inline_visuals(crate::mcp::listed).expect("html.render is listed");
+        assert!(live_section.len() < 2_500);
+        assert!(live_section.contains("One-pass, zero-preview"));
+        assert!(live_section.contains("Fragment only"));
+        assert!(live_section.contains("Do NOT call `html.preview`"));
+        assert!(!live_section.contains("goat_html_preview"));
+        assert!(!live_section.contains("RULE_VISUALS_PREVIEW"));
+        assert!(inline_visuals(|_| false).is_none());
+        let no_preview = inline_visuals(|p| p == "html.render").expect("render only");
+        assert!(!no_preview.contains("html.preview"));
+        assert_backticked_paths_listed(&no_preview, |p| p == "html.render");
+        assert_backticked_paths_listed(&live_section, crate::mcp::listed);
     }
 
     #[test]
