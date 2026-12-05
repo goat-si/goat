@@ -24,9 +24,10 @@ pub fn sandbox_tag() -> &'static str {
     }
 }
 
-/// Generate a fresh per-spawn random profileless AppContainer name (`Goat2.Cell.<32-hex>`).
-/// Fixed AppContainer profile names are forbidden (W1): they create writable package folders and
-/// shared `AppContainerNamedObjects\<SID>` cross-cell channels.
+/// Generate a fresh per-spawn random AppContainer name (`Goat2.Cell.<32-hex>`).
+/// Fixed AppContainer profile names are forbidden (W1): they would keep one writable package folder
+/// and one `AppContainerNamedObjects\<SID>` directory shared by every cell. Each spawn therefore
+/// registers its own random profile and deletes it when the child's Job Object is dropped.
 pub fn random_appcontainer_name() -> String {
     format!("Goat2.Cell.{}", uuid::Uuid::new_v4().simple())
 }
@@ -354,10 +355,16 @@ pub mod platform {
 
     #[link(name = "userenv")]
     unsafe extern "system" {
-        fn DeriveAppContainerSidFromAppContainerName(
+        fn CreateAppContainerProfile(
             psz_app_container_name: *const u16,
+            psz_display_name: *const u16,
+            psz_description: *const u16,
+            p_capabilities: *const core::ffi::c_void,
+            dw_capability_count: u32,
             ppsid_app_container_sid: *mut PSID,
         ) -> i32;
+
+        fn DeleteAppContainerProfile(psz_app_container_name: *const u16) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -428,8 +435,10 @@ pub mod platform {
     }
 
     /// Guard for the child's Job Object: calls `TerminateJobObject` + `CloseHandle` on `kill()` / `Drop`.
+    /// It also owns the child's per-spawn AppContainer profile, deleted after the job is terminated.
     pub struct WinJobGuard {
         handle: HANDLE,
+        profile: Option<AppContainerProfile>,
     }
 
     unsafe impl Send for WinJobGuard {}
@@ -438,6 +447,11 @@ pub mod platform {
     impl WinJobGuard {
         pub fn raw(&self) -> HANDLE {
             self.handle
+        }
+
+        /// The name of the child's AppContainer profile, while it is registered.
+        pub fn profile_name(&self) -> Option<String> {
+            self.profile.as_ref().map(AppContainerProfile::name)
         }
 
         pub fn terminate(&self) {
@@ -460,6 +474,79 @@ pub mod platform {
                 }
                 self.handle = ptr::null_mut();
             }
+            // The profile goes only after the job (and so the child) was terminated.
+            drop(self.profile.take());
+        }
+    }
+
+    /// A per-spawn AppContainer profile registered with `CreateAppContainerProfile`, deleted on drop.
+    ///
+    /// `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` needs a registered
+    /// profile: a SID from `DeriveAppContainerSidFromAppContainerName` alone (no profile) makes
+    /// process creation fail with `ERROR_FILE_NOT_FOUND` (os error 2), which was every screen cell
+    /// on Windows (`helper_unavailable`).
+    pub struct AppContainerProfile {
+        name: Vec<u16>,
+        sid: OwnedSid,
+    }
+
+    // SAFETY: the SID is an immutable heap allocation owned by this value.
+    unsafe impl Send for AppContainerProfile {}
+    unsafe impl Sync for AppContainerProfile {}
+
+    impl AppContainerProfile {
+        /// Registers a fresh random 0-capability profile (`Goat2.Cell.<32-hex>`).
+        pub fn create() -> io::Result<Self> {
+            Self::create_named(&random_appcontainer_name())
+        }
+
+        /// Registers the profile `name`; fails when it already exists.
+        pub(super) fn create_named(name: &str) -> io::Result<Self> {
+            let name_w = to_wide_nul(OsStr::new(name));
+            let display_w = to_wide_nul(OsStr::new("GOAT screen cell"));
+            let mut sid_raw: PSID = ptr::null_mut();
+            // SAFETY: valid NUL-terminated UTF-16 strings, no capabilities, valid out pointer.
+            let hr = unsafe {
+                CreateAppContainerProfile(
+                    name_w.as_ptr(),
+                    display_w.as_ptr(),
+                    display_w.as_ptr(),
+                    ptr::null(),
+                    0,
+                    &mut sid_raw,
+                )
+            };
+            if hr < 0 || sid_raw.is_null() {
+                // A random name never exists already; any failure (ERROR_ALREADY_EXISTS included)
+                // is fail-closed, so a cell never joins another cell's profile.
+                return Err(io::Error::other(format!(
+                    "CreateAppContainerProfile failed: HRESULT 0x{:08x}",
+                    hr as u32
+                )));
+            }
+            Ok(Self {
+                name: name_w,
+                sid: OwnedSid(sid_raw),
+            })
+        }
+
+        /// The profile's name without the trailing NUL.
+        pub fn name(&self) -> String {
+            String::from_utf16_lossy(&self.name[..self.name.len().saturating_sub(1)])
+        }
+
+        fn sid(&self) -> PSID {
+            self.sid.0
+        }
+    }
+
+    impl Drop for AppContainerProfile {
+        fn drop(&mut self) {
+            // SAFETY: valid NUL-terminated UTF-16 name. Best effort: a failure leaves one empty
+            // per-spawn profile behind, never one shared by later cells.
+            unsafe {
+                DeleteAppContainerProfile(self.name.as_ptr());
+            }
         }
     }
 
@@ -467,7 +554,7 @@ pub mod platform {
     impl Drop for OwnedSid {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                // SAFETY: SID allocated by `DeriveAppContainerSidFromAppContainerName`.
+                // SAFETY: SID allocated by `CreateAppContainerProfile`, freed with `FreeSid`.
                 unsafe {
                     FreeSid(self.0);
                 }
@@ -575,7 +662,10 @@ pub mod platform {
         if job.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let guard = WinJobGuard { handle: job };
+        let guard = WinJobGuard {
+            handle: job,
+            profile: None,
+        };
 
         // Strictly NO `JOB_OBJECT_LIMIT_BREAKAWAY_OK` or `SILENT_BREAKAWAY_OK`.
         let mut extended: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
@@ -737,7 +827,7 @@ pub mod platform {
         Ok(())
     }
 
-    /// Spawn `goat2-screen-cell` inside a profileless random-SID 0-capability AppContainer with an
+    /// Spawn `goat2-screen-cell` inside a per-spawn random 0-capability AppContainer profile with an
     /// atomic Job Object, strict Process Mitigation Policies, minimal `{SystemRoot}` environment,
     /// `%SystemRoot%\System32` CWD, and host-side pre-flight verification before resuming execution.
     pub fn spawn_sandboxed(path: &Path) -> io::Result<SandboxedWinChild> {
@@ -747,23 +837,14 @@ pub mod platform {
             != Some("1");
         let mitigations = WinMitigationFlags::strict().with_win32k_disable(win32k_disable);
 
-        // 1. Profileless random-SID 0-capability AppContainer (fail-closed, NO fixed profile fallback).
-        let ac_name = random_appcontainer_name();
-        let ac_name_w = to_wide_nul(OsStr::new(&ac_name));
-        let mut sid_raw: PSID = ptr::null_mut();
-        // SAFETY: valid NUL-terminated UTF-16 name and out pointer.
-        let hr =
-            unsafe { DeriveAppContainerSidFromAppContainerName(ac_name_w.as_ptr(), &mut sid_raw) };
-        if hr < 0 || sid_raw.is_null() {
-            return Err(io::Error::other(format!(
-                "DeriveAppContainerSidFromAppContainerName failed: HRESULT 0x{:08x}",
-                hr as u32
-            )));
-        }
-        let sid = OwnedSid(sid_raw);
+        // 1. Per-spawn random 0-capability AppContainer profile (fail-closed, NO fixed profile
+        //    fallback). It is deleted when the job guard drops, after the child was terminated.
+        let profile = AppContainerProfile::create()?;
+        let sid = profile.sid();
 
-        // 2. Atomic Job Object (no BREAKAWAY_OK).
-        let job = create_job_object()?;
+        // 2. Atomic Job Object (no BREAKAWAY_OK); it owns the profile from here on.
+        let mut job = create_job_object()?;
+        job.profile = Some(profile);
 
         // 3. Minimal environment `{SystemRoot}` and CWD `%SystemRoot%\System32`.
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
@@ -812,7 +893,7 @@ pub mod platform {
             let mut attr_list = AttrListGuard::new(5)?;
 
             let mut sec_caps = SECURITY_CAPABILITIES {
-                AppContainerSid: sid.0,
+                AppContainerSid: sid,
                 Capabilities: ptr::null_mut(),
                 CapabilityCount: 0,
                 Reserved: 0,
@@ -1299,6 +1380,59 @@ mod tests {
             .to_dword64_pair();
         assert_eq!(edr[0] & MITIGATION_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON, 0);
         assert_ne!(edr[0] & MITIGATION_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON, 0);
+    }
+
+    /// Red on Windows before the per-spawn profile: `CreateProcessW` failed with os error 2 for a
+    /// SID that only `DeriveAppContainerSidFromAppContainerName` produced, so no cell ever ran.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sandboxed_cell_spawns_and_evaluates_on_windows() {
+        let helper = crate::screen::test_support::ensure_helper();
+        let mut child = crate::screen::child::ScreenChild::spawn(&helper)
+            .await
+            .expect("the sandboxed goat2-screen-cell starts");
+        let frame = child
+            .run(crate::screen::child::CellRequest {
+                run_id: "r1",
+                turn_id: "t1",
+                cell_id: "c1",
+                code: "return 1 + 1;",
+                reset: true,
+                limits: serde_json::json!({}),
+                wall_ms: 10_000,
+                mode: crate::screen::goat_port::CellMode::Code,
+                code_ctx: None,
+                binding_hints: crate::screen::ScreenBindingHints::empty(),
+                upload_roots: &[],
+            })
+            .await
+            .expect("the cell runs");
+        assert_eq!(frame["status"], "completed", "{frame}");
+        assert_eq!(frame["value"], serde_json::json!(2), "{frame}");
+        child.kill().await;
+    }
+
+    /// Each spawn registers its own profile and deletes it with the child's job.
+    #[cfg(windows)]
+    #[test]
+    fn sandboxed_spawn_deletes_its_profile_with_the_job() {
+        use platform::AppContainerProfile;
+        let helper = crate::screen::test_support::ensure_helper();
+        let first = platform::spawn_sandboxed(&helper).expect("sandboxed spawn");
+        let second = platform::spawn_sandboxed(&helper).expect("second sandboxed spawn");
+        let name = first.job.profile_name().expect("first profile");
+        let other = second.job.profile_name().expect("second profile");
+        assert_ne!(name, other, "every spawn has its own profile");
+        assert!(name.starts_with("Goat2.Cell."), "{name}");
+        assert!(
+            AppContainerProfile::create_named(&name).is_err(),
+            "the profile is registered while the child lives"
+        );
+        drop(first);
+        let again = AppContainerProfile::create_named(&name)
+            .expect("the profile was deleted with the job, so the name is free again");
+        drop(again);
+        drop(second);
     }
 
     #[test]
