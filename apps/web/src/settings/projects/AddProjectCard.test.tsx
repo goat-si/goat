@@ -372,6 +372,29 @@ describe("AddProjectCard machine target", () => {
     expect(onCreated).not.toHaveBeenCalled();
   });
 
+  it("only retries the owner lookup after a remote open succeeds but lookup fails", async () => {
+    const machine = { nodeId: "remote", name: "Studio" };
+    const project = makeProject("same-id", "Remote project", "/remote/project");
+    const command = vi.fn<HostClient["command"]>(async (frame) => {
+      if (frame.type === "open_project_folder") return { type: "command_result", reqId: "r", ok: true, value: { projectOpened: { project, created: true, machine } } };
+      if (frame.type === "get_machine_new_thread_options") return { type: "command_result", reqId: "r", ok: false, error: { code: "unavailable", reason: "offline", message: "Lookup failed", retryable: true } };
+      return { type: "command_result", reqId: "r", ok: true, value: {} };
+    });
+    const { host, onCreated } = mountCard({ command });
+    const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
+    await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    const folder = host.querySelector<HTMLInputElement>('input[aria-label="Folder path"]')!;
+    await typeInto(folder, "/remote/project");
+    await click(getButton(host, "Add project"));
+    expect(host.textContent).toContain("Lookup failed");
+    await act(async () => { folder.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(command.mock.calls.filter(([frame]) => frame.type === "open_project_folder")).toHaveLength(1);
+    await click(getButton(host, "Retry"));
+    expect(command.mock.calls.filter(([frame]) => frame.type === "open_project_folder")).toHaveLength(1);
+    expect(command.mock.calls.filter(([frame]) => frame.type === "get_machine_new_thread_options")).toHaveLength(2);
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
   it("keeps the chosen owner through clone progress and cancellation", async () => {
     const machine = { nodeId: "remote", name: "Studio" };
     const remoteProject = makeProject("same-id", "Remote project", "/work/app");

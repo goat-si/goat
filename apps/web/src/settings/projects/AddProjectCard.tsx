@@ -246,7 +246,7 @@ export function AddProjectCard({
   };
 
   const submit = async () => {
-    if (busy || targetError || (machineId && !machine)) return;
+    if (busy || pendingRemoteProject || targetError || (machineId && !machine)) return;
     if (mode === "clone") {
       if (!parsedClone.ok) {
         setError(
