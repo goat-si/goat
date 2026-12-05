@@ -370,6 +370,8 @@ export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
 export { V1GitActionsControl } from "./forge/V1GitActionsControl.tsx";
 import { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
 export { V1ThreadPrChip };
+// Lane goat2_pr_presentation_parity S3: GOAT 1's work-row pull request chips on the bot home task rows.
+export { BotTaskPullRequestChips as V1BotTaskPullRequestChips, botTaskPullRequestsSpokenLabel } from "./botHome/BotTaskPullRequestChips.tsx";
 export const openThreadPullRequest: typeof Api.openThreadPullRequest = openPrTab;
 export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList = openPrListTab;
 

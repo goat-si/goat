@@ -2,6 +2,7 @@
 // (newest first within each group), with quiet remote peer pills and done-row collapse after 5 items. The list says
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
 import { useEffect, useState } from "react";
+import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -13,6 +14,10 @@ import type { TaskListState } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
+/** ThreadCard.pullRequests (wire only, goat2_pr_card_state); absent from hosts that do not send it yet. */
+type TaskCardWithPullRequests = ThreadCard & {
+  readonly pullRequests?: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }>;
+};
 export const BOT_TASKS_DONE_LIMIT = 5;
 const SKELETON_ROWS = 3;
 
@@ -223,7 +228,7 @@ export function BotOverviewTasks({
                 type="button"
                 data-task={key}
                 data-task-status={bucket}
-                aria-label={peerName ? `${card.title}, ${label}, ${peerName}` : `${card.title}, ${label}`}
+                aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
                 title={card.title}
                 onClick={() => onOpenTask(key)}
                 style={{
@@ -315,6 +320,9 @@ export function BotOverviewTasks({
                   >
                     {meta}
                   </span>
+                  {/* GOAT 1's work-row pull request chips under the status line (GoatBotHomeWork.tsx:574), from the host's
+                      ThreadCard.pullRequests; lane goat2_pr_presentation_parity S3. */}
+                  <V1BotTaskPullRequestChips pullRequests={(card as TaskCardWithPullRequests).pullRequests} />
                 </span>
               </button>
             );

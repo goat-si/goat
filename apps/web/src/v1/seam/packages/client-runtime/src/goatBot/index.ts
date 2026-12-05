@@ -4,3 +4,6 @@
 export * from "../../../../../packages/client-runtime/src/goatBot/face.ts";
 export * from "../../../../../packages/client-runtime/src/goatBot/faceHead.ts";
 export * from "../../../../../packages/client-runtime/src/goatBot/faceMotion.ts";
+// Lane goat2_pr_presentation_parity S3: the work-row pull request chips (v1 index.ts re-exports pullRequestChips.ts),
+// read by the lifted GoatBotPullRequestChips.tsx on the bot home task rows.
+export * from "../../../../../packages/client-runtime/src/goatBot/pullRequestChips.ts";
