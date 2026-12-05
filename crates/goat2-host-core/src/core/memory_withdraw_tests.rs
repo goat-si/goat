@@ -13,7 +13,7 @@ use goat2_contracts::{
 use crate::api::WsHost;
 use crate::core::{Host, HostOptions};
 use crate::diagnostics::MemoryWithdrawalCounts;
-use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use crate::engine::fake::{FakeCall, FakeEngine, FakeScript, WithdrawalMark};
 
 fn seed_memory(data_dir: &Path) {
     let mem_root = data_dir.join("memory");
@@ -79,23 +79,27 @@ async fn new_thread(host: &Host, label: &str) -> ThreadId {
     .unwrap()
 }
 
-/// Sends one message and waits (bounded) until its turn runs on a live session; answers the
-/// instructions that session started with.
-async fn start_session(host: &Host, fake: &FakeEngine, thread: &ThreadId) -> String {
-    let starts = fake.start_instructions().len();
+async fn send_input(host: &Host, thread: &ThreadId, label: &str) {
     host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,
         req_id: "r".into(),
-        client_request_id: format!("{thread}-in"),
+        client_request_id: format!("{thread}-{label}"),
         thread_id: thread.clone(),
-        text: "hello".into(),
+        text: label.into(),
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
     })
     .await
     .unwrap();
+}
+
+/// Sends one message and waits (bounded) until its turn runs on a live session; answers the
+/// instructions that session started with.
+async fn start_session(host: &Host, fake: &FakeEngine, thread: &ThreadId) -> String {
+    let starts = fake.start_instructions().len();
+    send_input(host, thread, "hello").await;
     until("the turn runs", || fake.active_turn(thread).is_some()).await;
     let started = fake.start_instructions();
     assert_eq!(started.len(), starts + 1, "one session start for {thread}");
@@ -145,6 +149,97 @@ fn shutdowns_of(fake: &FakeEngine, thread: &ThreadId) -> usize {
         .iter()
         .filter(|call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == thread))
         .count()
+}
+
+/// Where the first shutdown of `thread`'s session sits among the fake's calls.
+fn first_shutdown_of(fake: &FakeEngine, thread: &ThreadId) -> usize {
+    fake.calls()
+        .iter()
+        .position(|call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == thread))
+        .expect("a shutdown")
+}
+
+fn withdrawal_marks_of(fake: &FakeEngine, thread: &ThreadId) -> Vec<WithdrawalMark> {
+    fake.withdrawal_marks()
+        .into_iter()
+        .filter(|mark| &mark.thread_id == thread)
+        .collect()
+}
+
+/// Review R1 P2-1: the restart before the next turn reaches the actor before
+/// Msg::WithdrawMemory (here the ceiling moves in the memory service, which sends no message).
+/// The stop still withdraws first: exactly one withdraw_memory, answered before the shutdown.
+#[tokio::test]
+async fn a_restart_before_the_withdraw_message_withdraws_once_before_the_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = open_host(dir.path(), None).await;
+    let thread = new_thread(&host, "withdraw-restart").await;
+    let started = start_session(&host, &fake, &thread).await;
+    host.inner
+        .memory
+        .set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
+        .await
+        .unwrap();
+    assert!(fake.finish_turn(&thread, "done"));
+    send_input(&host, &thread, "again").await;
+    until("the next turn runs on a fresh session", || {
+        fake.start_instructions().len() == 2 && fake.active_turn(&thread).is_some()
+    })
+    .await;
+    let marks = withdrawal_marks_of(&fake, &thread);
+    assert_eq!(marks.len(), 1, "one withdrawal before the stop: {marks:?}");
+    let shutdown = first_shutdown_of(&fake, &thread);
+    assert!(
+        marks[0]
+            .answered
+            .is_some_and(|answered| answered <= shutdown),
+        "the withdrawal answered before the shutdown: {marks:?}, shutdown at {shutdown}"
+    );
+    assert_memory_free(&withdrawals_of(&fake, &thread)[0], &started);
+    assert_eq!(host.memory_withdrawals(), MemoryWithdrawalCounts::default());
+    host.shutdown().await;
+}
+
+/// Review R1 P2-1: a restart while the withdrawal is in flight waits for it: the engine gets no
+/// shutdown (which would cancel its entry write) until the withdrawal answers, and no second
+/// withdrawal starts.
+#[tokio::test]
+async fn a_restart_waits_for_the_withdrawal_in_flight_before_the_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = open_host(dir.path(), None).await;
+    let thread = new_thread(&host, "withdraw-in-flight").await;
+    start_session(&host, &fake, &thread).await;
+    let held = fake.hold_withdrawals(&thread);
+    memory_off(&host, "withdraw-in-flight-off").await;
+    until("the withdrawal reaches the engine", || {
+        fake.withdrawals_waiting(&thread) == 1
+    })
+    .await;
+    assert!(fake.finish_turn(&thread, "done"));
+    send_input(&host, &thread, "again").await;
+    // The restart is due now; it must not stop the session while the withdrawal is held.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        shutdowns_of(&fake, &thread),
+        0,
+        "no shutdown while the withdrawal is in flight"
+    );
+    held.release();
+    until("the next turn runs on a fresh session", || {
+        fake.start_instructions().len() == 2 && fake.active_turn(&thread).is_some()
+    })
+    .await;
+    let marks = withdrawal_marks_of(&fake, &thread);
+    assert_eq!(marks.len(), 1, "one withdrawal: {marks:?}");
+    let shutdown = first_shutdown_of(&fake, &thread);
+    assert!(
+        marks[0]
+            .answered
+            .is_some_and(|answered| answered <= shutdown),
+        "the withdrawal answered before the shutdown: {marks:?}, shutdown at {shutdown}"
+    );
+    assert_eq!(host.memory_withdrawals(), MemoryWithdrawalCounts::default());
+    host.shutdown().await;
 }
 
 /// The session's instructions built without memory: what it started with, less the trailing

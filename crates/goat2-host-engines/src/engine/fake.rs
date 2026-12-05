@@ -229,6 +229,10 @@ struct Shared {
     start_instructions: Vec<Option<crate::engine::Instructions>>,
     /// P0-01.8: every EngineSession::withdraw_memory call, in order, with its replacement.
     withdrawals: Vec<(ThreadId, Option<crate::engine::Instructions>)>,
+    /// P0-01.8: for each withdraw_memory call (same order as `withdrawals`), the length of
+    /// `calls` when it arrived and, once it answered, when it answered (None while waiting or
+    /// when its caller gave up): orders it against [FakeCall::Shutdown].
+    withdrawal_marks: Vec<WithdrawalMark>,
     /// Threads whose withdraw_memory waits until its hold is released or dropped
     /// ([FakeEngine::hold_withdrawals]).
     withdraw_holds: HashMap<ThreadId, tokio::sync::watch::Receiver<bool>>,
@@ -723,6 +727,12 @@ impl FakeEngine {
     /// the call arrives, before any hold.
     pub fn withdrawals(&self) -> Vec<(ThreadId, Option<crate::engine::Instructions>)> {
         self.shared.lock().expect("fake").withdrawals.clone()
+    }
+
+    /// P0-01.8: where each withdraw_memory call sits among [FakeEngine::calls] (see
+    /// [WithdrawalMark]), in call order.
+    pub fn withdrawal_marks(&self) -> Vec<WithdrawalMark> {
+        self.shared.lock().expect("fake").withdrawal_marks.clone()
     }
 
     /// From now on withdraw_memory of `thread_id` waits until the returned hold is released (or
@@ -1814,11 +1824,18 @@ impl EngineSession for FakeSession {
         &self,
         replacement: Option<crate::engine::Instructions>,
     ) -> Result<(), EngineError> {
-        let hold = {
+        let (hold, mark) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             shared
                 .withdrawals
                 .push((self.thread_id.clone(), replacement));
+            let arrived = shared.calls.len();
+            shared.withdrawal_marks.push(WithdrawalMark {
+                thread_id: self.thread_id.clone(),
+                arrived,
+                answered: None,
+            });
+            let mark = shared.withdrawal_marks.len() - 1;
             let hold = shared
                 .withdraw_holds
                 .get(&self.thread_id)
@@ -1830,21 +1847,16 @@ impl EngineSession for FakeSession {
                     .entry(self.thread_id.clone())
                     .or_default() += 1;
             }
-            hold
+            (hold, mark)
         };
         if hold.is_some() {
             // Counted down when the wait ends, also when the caller gives up (its bound).
             let _waiting = HeldWithdrawal(self.engine.shared.clone(), self.thread_id.clone());
             wait_for_release(hold).await;
         }
-        if self
-            .engine
-            .shared
-            .lock()
-            .expect("fake")
-            .failing_withdrawals
-            .contains(&self.thread_id)
-        {
+        let mut shared = self.engine.shared.lock().expect("fake");
+        shared.withdrawal_marks[mark].answered = Some(shared.calls.len());
+        if shared.failing_withdrawals.contains(&self.thread_id) {
             return Err(EngineError::Transport("fake withdrawal failure".into()));
         }
         Ok(())
@@ -1889,6 +1901,17 @@ impl Drop for HeldTurnStart {
 
 /// One withdraw_memory waiting on [FakeEngine::hold_withdrawals]; counts it down when it ends.
 struct HeldWithdrawal(Arc<Mutex<Shared>>, ThreadId);
+
+/// P0-01.8: where one withdraw_memory call sits among [FakeEngine::calls]: `arrived` and
+/// `answered` are the number of calls recorded before it arrived and before it answered (None:
+/// still waiting, or its caller gave up). A [FakeCall::Shutdown] at index `i` came after the
+/// answer when `answered <= i`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawalMark {
+    pub thread_id: ThreadId,
+    pub arrived: usize,
+    pub answered: Option<usize>,
+}
 
 impl Drop for HeldWithdrawal {
     fn drop(&mut self) {
