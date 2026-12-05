@@ -188,6 +188,18 @@ pub enum ExecutionState<'a> {
     FinishedWithoutResults,
 }
 
+/// Scoped host-internal token metadata. Never return stored paths to an untrusted caller.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TokenView<'a> {
+    pub environment: &'a str,
+    pub thread_id: &'a str,
+    pub request_id: &'a str,
+    pub plan_hash: &'a str,
+    pub items: &'a [PlanItem],
+    pub expires_at_ms: u64,
+    pub state: ExecutionState<'a>,
+}
+
 // Reserve worst-case JSON for terminal results at issue time so finishing after effects
 // does not fail merely because the ledger filled up in the meantime.
 fn within_budget(ledger: &ConsentLedger) -> bool {
@@ -390,6 +402,52 @@ impl ConsentLedger {
         Ok(())
     }
 
+    /// Look up an opaque token after authenticating its host environment. A supplied
+    /// expected thread is also enforced. Paths are for host execution only.
+    pub fn lookup_token(
+        &self,
+        token: &str,
+        environment: &str,
+        expected_thread: Option<&str>,
+        now_ms: u64,
+    ) -> Result<TokenView<'_>, &'static str> {
+        let record = self
+            .records
+            .iter()
+            .find(|r| {
+                r.token == token
+                    && r.environment == environment
+                    && expected_thread.is_none_or(|thread| thread == r.thread_id)
+            })
+            .ok_or(CONSENT_STALE)?;
+        if match record.status {
+            Status::Issued => now_ms >= record.expires_at_ms,
+            Status::Executing => false,
+            Status::Finished => now_ms >= record.expires_at_ms.saturating_add(RESULT_RETENTION_MS),
+        } || plan_hash(&record.environment, &record.items).map_err(|_| CONSENT_STALE)?
+            != record.plan_hash
+        {
+            return Err(CONSENT_STALE);
+        }
+        let state = match record.status {
+            Status::Issued => ExecutionState::Issued,
+            Status::Executing => ExecutionState::Executing,
+            Status::Finished => match &record.results {
+                Some(results) => ExecutionState::Finished(results),
+                None => ExecutionState::FinishedWithoutResults,
+            },
+        };
+        Ok(TokenView {
+            environment: &record.environment,
+            thread_id: &record.thread_id,
+            request_id: &record.request_id,
+            plan_hash: &record.plan_hash,
+            items: &record.items,
+            expires_at_ms: record.expires_at_ms,
+            state,
+        })
+    }
+
     /// Lookup for host execution only. A token never supplies paths from the caller.
     pub fn lookup(
         &self,
@@ -471,11 +529,14 @@ impl ConsentLedger {
         Ok(())
     }
 
-    /// Prune expired issued records and terminal outcomes after the 24-hour retry
-    /// window following ticket expiry. Executing entries remain reserved across
+    /// Prune expired legacy issued records; retain idempotent keys and terminal
+    /// outcomes for the 24-hour retry window following ticket expiry. Executing entries remain reserved across
     /// restart; recovery must never automatically rerun their effects.
     pub fn prune_expired(&mut self, now_ms: u64) {
         self.records.retain(|r| match r.status {
+            Status::Issued if r.client_request_id.is_some() => {
+                now_ms < r.expires_at_ms.saturating_add(RESULT_RETENTION_MS)
+            }
             Status::Issued => now_ms < r.expires_at_ms,
             Status::Executing => true,
             Status::Finished => now_ms < r.expires_at_ms.saturating_add(RESULT_RETENTION_MS),
@@ -834,5 +895,131 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(ledger.records.len(), 1);
+    }
+    #[test]
+    fn storage_approval_expired_key_cannot_reissue_during_retry_window() {
+        let plan = [item("a", "/a")];
+        let other = [item("b", "/b")];
+        let mut ledger = ConsentLedger::default();
+        let issue = |items, now_ms| IdempotentIssue {
+            environment: "host",
+            thread_id: "thread",
+            client_request_id: "client",
+            request_id: "request",
+            items,
+            now_ms,
+        };
+        ledger.issue_idempotent(issue(&plan, 0)).unwrap();
+        ledger.prune_expired(CONSENT_TTL_MS);
+        assert_eq!(
+            ledger.issue_idempotent(issue(&plan, CONSENT_TTL_MS)),
+            Err(CONSENT_STALE)
+        );
+        assert_eq!(
+            ledger.issue_idempotent(issue(&other, CONSENT_TTL_MS)),
+            Err(CONSENT_STALE)
+        );
+        ledger.prune_expired(CONSENT_TTL_MS + RESULT_RETENTION_MS);
+        assert!(ledger.records.is_empty());
+    }
+    #[test]
+    fn storage_approval_token_lookup_enforces_scope_and_retention() {
+        let plan = [item("a", "/a")];
+        let mut ledger = ConsentLedger::default();
+        let token = ledger
+            .issue("host", "thread", "request", &plan, 10)
+            .unwrap();
+        let view = ledger.lookup_token(&token, "host", None, 11).unwrap();
+        assert_eq!(view.thread_id, "thread");
+        assert_eq!(view.request_id, "request");
+        assert_eq!(view.items, &plan);
+        assert_eq!(view.expires_at_ms, 10 + CONSENT_TTL_MS);
+        assert_eq!(view.state, ExecutionState::Issued);
+        assert_eq!(
+            ledger.lookup_token(&token, "other", None, 11),
+            Err(CONSENT_STALE)
+        );
+        assert_eq!(
+            ledger.lookup_token(&token, "host", Some("other"), 11),
+            Err(CONSENT_STALE)
+        );
+        assert_eq!(
+            ledger.lookup_token(&token, "host", None, 10 + CONSENT_TTL_MS),
+            Err(CONSENT_STALE)
+        );
+        let kind = RequestKind::Approval;
+        let yes = RequestOutcome::Accept;
+        let hash = plan_hash("host", &plan).unwrap();
+        ledger
+            .claim(Claim {
+                token: &token,
+                environment: "host",
+                thread_id: "thread",
+                observed_plan_hash: &hash,
+                now_ms: 11,
+                approval: approval("thread", "request", &kind, &yes),
+            })
+            .unwrap();
+        ledger = serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap();
+        assert_eq!(
+            ledger
+                .lookup_token(
+                    &token,
+                    "host",
+                    Some("thread"),
+                    10 + CONSENT_TTL_MS + RESULT_RETENTION_MS
+                )
+                .unwrap()
+                .state,
+            ExecutionState::Executing
+        );
+        let mut tampered = ledger.clone();
+        tampered.records[0].items[0].bytes += 1;
+        assert_eq!(
+            tampered.lookup_token(&token, "host", None, 12),
+            Err(CONSENT_STALE)
+        );
+        ledger
+            .finish_with_results(
+                &token,
+                "host",
+                "thread",
+                "request",
+                vec![ItemResult {
+                    item_id: "a".into(),
+                    outcome: ItemOutcome::Deleted,
+                    reason: "done".into(),
+                    measured_bytes: Some(7),
+                    recoverable_bytes: Some(7),
+                }],
+            )
+            .unwrap();
+        let mut tampered = ledger.clone();
+        tampered.records[0].items[0].bytes += 1;
+        assert_eq!(
+            tampered.lookup_token(&token, "host", None, 12),
+            Err(CONSENT_STALE)
+        );
+        assert!(matches!(
+            ledger
+                .lookup_token(
+                    &token,
+                    "host",
+                    None,
+                    10 + CONSENT_TTL_MS + RESULT_RETENTION_MS - 1
+                )
+                .unwrap()
+                .state,
+            ExecutionState::Finished(_)
+        ));
+        assert_eq!(
+            ledger.lookup_token(
+                &token,
+                "host",
+                None,
+                10 + CONSENT_TTL_MS + RESULT_RETENTION_MS
+            ),
+            Err(CONSENT_STALE)
+        );
     }
 }
