@@ -18,6 +18,8 @@ import { clearAssetUrlCache } from "../../assets/assetUrls.ts";
 import { ComposerAttachmentStrip } from "../../goat2/composer/ComposerAttachmentStrip.tsx";
 import { TimelineThreadContext, TimelineWorkspaceContext } from "../../goat2/timeline/threadContext.ts";
 import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "./ChatMarkdownMedia.tsx";
+import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
+import { ViewedImagesTimelineRow } from "../../../components/chat/TimelineWorkEntryRow.tsx";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { MessageMediaGrid } from "./MessageMediaGrid.tsx";
 
@@ -385,7 +387,7 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
     expect(host.querySelector('[data-user-video-attachment="vid-assist-1"] video')).not.toBeNull();
   });
 
-  it("promotes completed image_gen.imagegen tool outputs into inline viewed-images timeline rows", () => {
+  it("promotes completed image_gen.imagegen tool outputs into inline viewed-images timeline rows", async () => {
     const itemId = TurnItemId.make("item-img-gen-1");
     const runId = RunId.make("run-1");
     const rows = deriveMessagesTimelineRows({
@@ -449,5 +451,93 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
         label: "Generated skyline",
       },
     ]);
+
+    const onImageExpand = vi.fn();
+    const fakeClient = makeFakeHost(
+      vi.fn(async (body: Record<string, unknown>) => {
+        if (body.type === "get_turn_item") {
+          return {
+            ok: true,
+            value: {
+              turnItem: {
+                id: itemId,
+                threadId: THREAD_ID,
+                runId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 0,
+                status: "completed",
+                title: "Generated skyline",
+                startedAt: NOW_ISO,
+                completedAt: NOW_ISO,
+                updatedAt: NOW_ISO,
+                type: "dynamic_tool",
+                toolName: "image_gen.imagegen",
+                input: null,
+                output: [{ type: "image", mimeType: "image/png", attachmentId: "timg_abc", sizeBytes: 1234 }],
+              },
+            },
+          };
+        }
+        return {
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/timg-generated", expiresAt: Date.now() + 120_000 } },
+        };
+      }),
+    );
+    const host = mount(
+      createElement(
+        HostProvider,
+        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
+        createElement(
+          TimelineThreadContext.Provider,
+          { value: THREAD_ID },
+          createElement(
+            TimelineRowCtx.Provider,
+            {
+              value: {
+                activeThreadEnvironmentId: ENV_ID,
+                threadRef: { environmentId: ENV_ID, threadId: THREAD_ID },
+                workspaceRoot: "/repo",
+                onImageExpand,
+              } as unknown as TimelineRowSharedState,
+            },
+            createElement(ViewedImagesTimelineRow, {
+              row: viewedRow as Extract<typeof viewedRow, { kind: "viewed-images" }>,
+            }),
+          ),
+        ),
+      ),
+    );
+    await vi.waitFor(() => {
+      const img = host.querySelector<HTMLImageElement>('img[alt="Generated skyline"]');
+      expect(img).not.toBeNull();
+      expect(img?.closest("[data-image-gallery]")).not.toBeNull();
+    });
+  });
+
+  it("collects sibling tool output images into a lightbox gallery even without a data-image-gallery wrapper", () => {
+    const parent = document.createElement("div");
+    parent.className = "mt-1.5 space-y-1.5";
+    const items = [
+      { id: "first", name: "First shot", src: "https://example.com/1.png", type: "image" as const },
+      { id: "second", name: "Second shot", src: "https://example.com/2.png", type: "image" as const },
+    ];
+    const imgs: HTMLImageElement[] = [];
+    for (const item of items) {
+      const btn = document.createElement("button");
+      btn.setAttribute("data-markdown-image-expand", "");
+      const img = document.createElement("img");
+      img.src = item.src;
+      markdownImageItems.set(img, item);
+      btn.appendChild(img);
+      parent.appendChild(btn);
+      imgs.push(img);
+    }
+    const gallery = markdownImageGallery(imgs[1]!, items[1]!);
+    expect(gallery.index).toBe(1);
+    expect(gallery.images.map((item) => item.id)).toEqual(["first", "second"]);
   });
 });

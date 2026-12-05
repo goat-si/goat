@@ -5,11 +5,14 @@
 // failure probe, retry, MediaActions right-click) with strict URL scheme sanitization and lightbox
 // expansion via TimelineRowCtx.onImageExpand.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import type { AssetResource } from "@goat/contracts";
 import { videoMimeType } from "@goat/shared/video";
+import { RotateCwIcon, TriangleAlertIcon } from "~/components/solar";
 import { useWebT } from "../../../../i18n/index.ts";
+import { MediaActions } from "../../../components/media/MediaActions.tsx";
 import { MediaVideoPlayer } from "../../../components/media/MediaVideoPlayer.tsx";
+import { Button } from "../../../components/ui/button.tsx";
 import {
   TimelineRowCtx,
   type TimelineRowSharedState,
@@ -36,12 +39,23 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
 
   const assetUrl = useAssetUrlState(environmentId, resource);
   const refreshAssetUrl = useAssetUrlRefresh(environmentId, resource);
+  const [retrying, setRetrying] = useState(false);
 
   const rawSrc = assetUrl._tag === "Success" ? assetUrl.url : (file.previewUrl ?? null);
   const safeSrc = sanitizeMediaUrl(rawSrc, "video");
   const isLoading = resource !== null && assetUrl._tag === "Loading" && safeSrc === null;
   const sourceFailed = !isLoading && safeSrc === null;
   const videoState = isLoading ? "loading" : sourceFailed ? "unavailable" : "ready";
+
+  const handleRetrySource = async () => {
+    if (retrying || resource === null) return;
+    setRetrying(true);
+    try {
+      await refreshAssetUrl();
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const handleExpand = () => {
     if (!ctx?.onImageExpand || environmentId === null) return;
@@ -69,18 +83,44 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
       data-video-state={videoState}
       className="relative flex aspect-video w-full overflow-hidden rounded-lg border border-border/80 bg-black"
     >
-      <MediaVideoPlayer
-        src={safeSrc}
-        sourceFailed={sourceFailed}
-        label={file.name}
-        revision={assetUrl._tag === "Success" ? (assetUrl.fileRevision ?? null) : null}
-        preload="visible"
-        className="block size-full"
-        videoClassName="aspect-auto size-full object-contain"
-        stateClassName="aspect-auto min-h-full rounded-lg border-0 bg-black px-3 py-3 text-2xs text-white/80"
-        onRetry={resource !== null ? refreshAssetUrl : undefined}
-        actionsSource={actionsSource}
-      />
+      {sourceFailed ? (
+        <MediaActions source={actionsSource}>
+          <span
+            role="alert"
+            className="flex size-full flex-col items-center justify-center gap-2 bg-black px-3 py-3 text-center text-2xs text-white/80"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+              {t("chat.videoUnavailable")}
+              {file.name ? ` · ${file.name}` : ""}
+            </span>
+            {resource !== null ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={retrying}
+                onClick={() => void handleRetrySource()}
+              >
+                <RotateCwIcon />
+                {retrying ? t("search.retrying") : t("status.action.retry")}
+              </Button>
+            ) : null}
+          </span>
+        </MediaActions>
+      ) : (
+        <MediaVideoPlayer
+          src={safeSrc}
+          sourceFailed={false}
+          label={file.name}
+          revision={assetUrl._tag === "Success" ? (assetUrl.fileRevision ?? null) : null}
+          preload="visible"
+          className="block size-full"
+          videoClassName="aspect-auto size-full object-contain"
+          stateClassName="aspect-auto min-h-full rounded-lg border-0 bg-black px-3 py-3 text-2xs text-white/80"
+          onRetry={resource !== null ? refreshAssetUrl : undefined}
+          actionsSource={actionsSource}
+        />
+      )}
       {safeSrc !== null && ctx?.onImageExpand && environmentId !== null ? (
         <button
           type="button"
