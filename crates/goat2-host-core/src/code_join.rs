@@ -52,6 +52,8 @@ pub enum CodeJoinError {
 #[derive(Default)]
 pub struct CodeJoins {
     started: Mutex<HashMap<String, Started>>,
+    /// Confirmed joins waiting on the other machine: a `code_join_finish` without confirm ends them.
+    confirmed: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     waiting: Mutex<Vec<CodeJoinRequest>>,
     watcher: OnceLock<()>,
 }
@@ -143,7 +145,7 @@ pub fn requests_of(line: &Value) -> Vec<CodeJoinRequest> {
 impl CodeJoins {
     /// `code_join_start`: Pen's `join.code` toward `address` on the channel's direct port; the code it answers.
     pub async fn start(
-        &self,
+        self: &Arc<Self>,
         data_dir: &Path,
         address: IpAddr,
         name: Option<String>,
@@ -197,6 +199,15 @@ impl CodeJoins {
                     at: Instant::now(),
                 },
             );
+        // A start nobody finishes is dropped after ABANDONED_AFTER (its Pen connection closes, which cancels it), with
+        // or without another start.
+        let this = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(ABANDONED_AFTER).await;
+            if let Some(this) = this.upgrade() {
+                this.prune();
+            }
+        });
         Ok(started)
     }
 
@@ -206,13 +217,40 @@ impl CodeJoins {
         join_id: &str,
         confirm: bool,
     ) -> Result<CodeJoinResult, CodeJoinError> {
-        let Some(mut s) = self
+        let taken = self
             .started
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(join_id)
-        else {
-            return Err(CodeJoinError::UnknownJoin);
+            .remove(join_id);
+        let Some(mut s) = taken else {
+            // A confirmed join still waiting on the other machine: without confirm, this machine's person cancels it
+            // (its Pen connection closes, which ends the join on both machines).
+            let waiting = self
+                .confirmed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(join_id);
+            return match waiting {
+                Some(cancel) if !confirm => {
+                    let _ = cancel.send(());
+                    Ok(CodeJoinResult {
+                        outcome: CodeJoinOutcome::Cancelled,
+                        machines: None,
+                        message: None,
+                    })
+                }
+                Some(cancel) => {
+                    // A second confirm changes nothing: the first one is still waiting.
+                    self.confirmed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(join_id.to_owned(), cancel);
+                    Err(CodeJoinError::Invalid(
+                        "This join is already waiting on the other machine.".into(),
+                    ))
+                }
+                None => Err(CodeJoinError::UnknownJoin),
+            };
         };
         let op = if confirm { "confirm" } else { "cancel" };
         let line = format!("{{\"op\":\"{op}\"}}\n");
@@ -232,7 +270,29 @@ impl CodeJoins {
                 message: None,
             });
         }
-        match read_line(&mut s.reader, FINISH_TIMEOUT).await {
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        self.confirmed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(join_id.to_owned(), cancel);
+        let ended = tokio::select! {
+            r = read_line(&mut s.reader, FINISH_TIMEOUT) => Some(r),
+            _ = cancelled => None,
+        };
+        self.confirmed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(join_id);
+        let Some(ended) = ended else {
+            // Cancelled while waiting: dropping the connection tells Pen.
+            drop(s);
+            return Ok(CodeJoinResult {
+                outcome: CodeJoinOutcome::Cancelled,
+                machines: None,
+                message: None,
+            });
+        };
+        match ended {
             Ok(last) => Ok(outcome_of(&last)),
             Err(CodeJoinError::Unavailable(message) | CodeJoinError::Invalid(message)) => {
                 Ok(CodeJoinResult {

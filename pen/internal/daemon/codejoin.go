@@ -67,7 +67,7 @@ func (b *codeJoinBook) publish() {
 	}
 }
 func (d *Daemon) reserveCodeJoin(remote []byte, name string, c relay.Conn) (*codeJoinRequest, error) {
-	if relayOf(c) != relay.DirectLabel || !ident.ValidName(name) || d.isAccountDeleting() {
+	if relayOf(c) != relay.DirectLabel || !ident.ValidName(name) || d.isAccountDeleting() || d.joiningOut.Load() != 0 {
 		return nil, errNotAdmitted
 	}
 	v := d.view()
@@ -311,10 +311,36 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(errors.New("account deletion is in progress"))
 		return
 	}
-	v := d.view()
-	if len(v.Members) > 1 {
+	if len(d.view().Members) > 1 {
 		fail(errors.New("this node is already in a mesh with other members"))
 		return
+	}
+	if !d.joiningOut.CompareAndSwap(0, 1) {
+		fail(errors.New("another code join is running on this node"))
+		return
+	}
+	// Cleared before any final line goes out (a client may start the next request the moment it reads it).
+	var cleared sync.Once
+	clear := func() { cleared.Do(func() { d.joiningOut.Store(0) }) }
+	defer clear()
+	fail = func(f func(error)) func(error) {
+		return func(err error) {
+			clear()
+			f(err)
+		}
+	}(fail)
+	v := d.view()
+	if len(v.Members) > 1 {
+		clear()
+		fail(errors.New("this node is already in a mesh with other members"))
+		return
+	}
+	startMesh := v.MeshID
+	// stillAlone: the mesh this join replaces is still this node's one-member mesh (an admission that was already
+	// under way when the join started may have finished since).
+	stillAlone := func() bool {
+		now := d.view()
+		return now.MeshID == startMesh && len(now.Members) <= 1
 	}
 	name := req.Name
 	if name == "" {
@@ -431,12 +457,20 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 					fail(errors.New("unexpected go"))
 					return
 				}
+				// Checked before the card goes out: the card is what lets the other machine sign the admit.
+				if !stillAlone() {
+					fail(errors.New("this node's mesh gained members while it was joining; nothing was joined"))
+					return
+				}
 				meshID, recs, e := mesh.Join(ctx, sec, d.id, name)
 				if e != nil {
 					fail(e)
 					return
 				}
 				store, e := mesh.CheckJoined(d.st, d.id, meshID, recs)
+				if e == nil && !stillAlone() {
+					e = errors.New("this node's mesh gained members while it was joining; it keeps its own mesh")
+				}
 				if e == nil {
 					e = d.replaceMesh(store, nil, name)
 				}
@@ -444,6 +478,7 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 					fail(e)
 					return
 				}
+				clear()
 				reply(d.ls())
 				return
 			default:

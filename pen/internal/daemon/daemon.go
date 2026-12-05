@@ -179,6 +179,9 @@ type Daemon struct {
 
 	direct    directState
 	codeJoins codeJoinBook
+	// joiningOut is 1 while this node runs an outgoing code join: it admits nobody meanwhile (invite joins, account
+	// joins and approvals, incoming code joins), so the one-member mesh it is about to replace cannot grow.
+	joiningOut atomic.Int32
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState

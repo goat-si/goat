@@ -10926,6 +10926,18 @@ impl Host {
     }
 }
 
+/// How a code join command failed, as a command error.
+fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::CommandError {
+    match e {
+        crate::code_join::CodeJoinError::Invalid(m) => command_error(Reason::InvalidRequest, m),
+        crate::code_join::CodeJoinError::Unavailable(m) => command_error(Reason::NotAvailable, m),
+        crate::code_join::CodeJoinError::UnknownJoin => command_error(
+            Reason::InvalidRequest,
+            "No code join with that id is waiting here (it ended or was abandoned).",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod dedupe_tests {
 
@@ -14018,17 +14030,5 @@ mod dedupe_tests {
             std::fs::read_to_string(dir.path().join("secrets/managed-secrets.json")).unwrap();
         assert!(!index_text.contains(CANARY_A));
         assert!(!index_text.contains(CANARY_B));
-    }
-}
-
-/// How a code join command failed, as a command error.
-fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::CommandError {
-    match e {
-        crate::code_join::CodeJoinError::Invalid(m) => command_error(Reason::InvalidRequest, m),
-        crate::code_join::CodeJoinError::Unavailable(m) => command_error(Reason::NotAvailable, m),
-        crate::code_join::CodeJoinError::UnknownJoin => command_error(
-            Reason::InvalidRequest,
-            "No code join with that id is waiting here (it ended or was abandoned).",
-        ),
     }
 }

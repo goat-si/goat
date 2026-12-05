@@ -29,6 +29,8 @@ export interface OnboardingSasVerifyProps {
   readonly onBack?: (() => void) | undefined;
   /** Shown instead of the mismatch warning while the join waits on the other machine. */
   readonly notice?: string | null | undefined;
+  /** Ends a join that is waiting on the other machine; stays usable while busy. */
+  readonly onCancel?: (() => void) | undefined;
 }
 
 export function OnboardingSasVerify({
@@ -41,6 +43,7 @@ export function OnboardingSasVerify({
   onMismatch,
   onBack,
   notice = null,
+  onCancel,
 }: OnboardingSasVerifyProps) {
   const webT = useWebT();
   const codeLabelId = useId();
@@ -132,6 +135,18 @@ export function OnboardingSasVerify({
         >
           {webT("onboarding.j3.mismatchAction")}
         </button>
+
+        {onCancel ? (
+          <button
+            type="button"
+            data-onboarding-btn="ghost"
+            data-onboarding-action="sas-cancel"
+            onClick={onCancel}
+            style={{ ...ghostButtonStyle, width: "100%" }}
+          >
+            {webT("onboarding.j0.cancel")}
+          </button>
+        ) : null}
       </div>
 
       {onBack ? (

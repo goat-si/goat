@@ -124,7 +124,7 @@ async fn the_new_machine_starts_confirms_and_joins_on_the_channels_port() {
         _ => vec![json!({"error": "unexpected"})],
     });
     let (dir, seen) = scripted_pen(script);
-    let joins = CodeJoins::default();
+    let joins = Arc::new(CodeJoins::default());
     let started = joins
         .start(dir.path(), ip("100.64.0.20"), Some("office-mac".into()))
         .await
@@ -165,7 +165,7 @@ async fn a_mismatch_cancels_and_pen_refusals_come_back_as_errors() {
         _ => vec![],
     });
     let (dir, seen) = scripted_pen(script);
-    let joins = CodeJoins::default();
+    let joins = Arc::new(CodeJoins::default());
     let started = joins
         .start(dir.path(), ip("100.64.0.20"), None)
         .await
@@ -183,7 +183,7 @@ async fn a_mismatch_cancels_and_pen_refusals_come_back_as_errors() {
 #[tokio::test]
 async fn without_pen_nothing_starts() {
     let dir = tempfile::tempdir().unwrap();
-    let joins = CodeJoins::default();
+    let joins = Arc::new(CodeJoins::default());
     assert!(matches!(
         joins.start(dir.path(), ip("100.64.0.20"), None).await,
         Err(CodeJoinError::Unavailable(_))
@@ -240,4 +240,53 @@ async fn the_member_follows_waiting_machines_and_answers() {
         .await
         .unwrap();
     assert_eq!(gone.state, CodeJoinAnswerState::Absent);
+}
+
+/// Review R1 P2: a confirmed join still waiting on the other machine can be cancelled from this machine.
+#[tokio::test]
+async fn a_confirmed_join_can_be_cancelled_while_it_waits() {
+    let script: Script = Arc::new(|v, _| match v["op"].as_str() {
+        Some("join.code") => {
+            vec![json!({"t": "code", "code": "000002", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})]
+        }
+        // "confirm" gets no answer: the other machine's person has not decided.
+        _ => vec![],
+    });
+    let (dir, _seen) = scripted_pen(script);
+    let joins = Arc::new(CodeJoins::default());
+    let started = joins
+        .start(dir.path(), ip("100.64.0.20"), None)
+        .await
+        .unwrap();
+    let waiting = {
+        let (joins, id) = (joins.clone(), started.join_id.clone());
+        tokio::spawn(async move { joins.finish(&id, true).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !joins
+        .confirmed
+        .lock()
+        .unwrap()
+        .contains_key(&started.join_id)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the confirm never started waiting"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let again = joins.finish(&started.join_id, true).await.unwrap_err();
+    assert!(matches!(again, CodeJoinError::Invalid(_)), "{again:?}");
+    let cancel = joins.finish(&started.join_id, false).await.unwrap();
+    assert_eq!(cancel.outcome, CodeJoinOutcome::Cancelled);
+    let first = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.outcome, CodeJoinOutcome::Cancelled);
+    assert_eq!(
+        joins.finish(&started.join_id, false).await.unwrap_err(),
+        CodeJoinError::UnknownJoin
+    );
 }
