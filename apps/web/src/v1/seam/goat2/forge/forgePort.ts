@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 // GOAT 2 Forge client port (P3-G / S12 Web UI half).
 // Bound 1:1 to generated `@goat2/contracts-rs` frames and result types:
 //   - `host_status.forge === true` capability gate (PART1.md rule 6: no lying controls)
@@ -115,7 +116,7 @@ export function toForgeReadError(
   const code = error?.code ?? "internal";
   const reason = error?.reason ?? "internal";
   if (reason === "no_answer" || code === "timeout") {
-    return new ForgeReadError(`${fallbackMessage.replace(/\.$/, "")}: timed out waiting for the host.`, {
+    return new ForgeReadError(webT("forge.hostTimeout", { message: fallbackMessage.replace(/[.。]$/, "") }), {
       code,
       reason,
       retryable: true,
@@ -262,7 +263,7 @@ interface CacheEntry<T> {
 }
 
 function unavailableError(): Error {
-  return new Error("Forge integration is not enabled on this host.");
+  return new Error(webT("pulls.unavailableDescription"));
 }
 
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
@@ -421,7 +422,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
             })
           : await client.gitStatus(input);
         if (!result.ok) {
-          throw toForgeReadError(result.error, "Could not load Git status.");
+          throw toForgeReadError(result.error, webT("forge.statusFailed"));
         }
         const parsed = result.value?.gitStatus;
         if (!parsed) {
@@ -437,8 +438,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async initGit(input) {
       if (!enabled) throw unavailableError();
       const result = await client.gitInit(input);
-      if (!result.ok) throw new Error(result.error?.message ?? "Git initialization failed.");
-      if (!result.value?.gitInit) throw new Error("Invalid git_init response from host.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.initializationError"));
+      if (!result.value?.gitInit) throw new Error(webT("forge.invalidResponse", { operation: "git_init" }));
       clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId));
       return result.value.gitInit;
     },
@@ -446,8 +447,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       try {
         const result = await client.publishRepository(input, clientRequestId);
-        if (!result.ok) throw new Error(result.error?.message ?? "Repository publishing failed.");
-        if (!result.value?.publishRepository) throw new Error("Invalid publish_repository response from host.");
+        if (!result.ok) throw new Error(result.error?.message ?? webT("forge.publishError"));
+        if (!result.value?.publishRepository) throw new Error(webT("forge.invalidResponse", { operation: "publish_repository" }));
         return result.value.publishRepository;
       } finally { clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId)); }
     },
@@ -455,9 +456,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const result = await client.gitRunAction(input, undefined, options);
-      if (!result.ok) throw new Error(result.error?.message ?? "Git action failed.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.gitActionError"));
       const gitAction = result.value?.gitAction;
-      if (!gitAction) throw new Error("Invalid git_run_action response from host.");
+      if (!gitAction) throw new Error(webT("forge.invalidResponse", { operation: "git_run_action" }));
       if (input.action !== "commit") {
         if (input.threadId !== undefined) {
           threadCache.delete(scopedThreadCacheKey(input.threadId, machineNodeId));
@@ -481,8 +482,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const result = await client.gitPull(input);
-      if (!result.ok) throw new Error(result.error?.message ?? "Git pull failed.");
-      if (!result.value?.gitPull) throw new Error("Invalid git_pull response from host.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.gitPullError"));
+      if (!result.value?.gitPull) throw new Error(webT("forge.invalidResponse", { operation: "git_pull" }));
       threadCache.clear();
       prCache.clear();
       clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, machineNodeId));
@@ -504,7 +505,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
         if (!result.ok) {
-          throw new Error(result.error?.message ?? "Could not load thread pull request.");
+          throw new Error(result.error?.message ?? webT("forge.threadPrLoadFailed"));
         }
         const rawStatus: ThreadPullRequestStatus = result.value?.threadPullRequest ?? {
           pullRequest: null,
@@ -541,8 +542,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
         const result = await client.pullRequestList(input);
-        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? "Could not load pull requests."), result.error);
-        if (!result.value?.pullRequestList) throw new Error("Invalid pull_request_list response from host.");
+        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
+        if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
         return result.value.pullRequestList;
       });
     },
@@ -564,12 +565,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return coalesced(flightKey, async () => {
         const result = await client.pullRequestGet(input);
         if (!result.ok) {
-          throw Object.assign(new Error(result.error?.message ?? "Could not load pull request."), result.error);
+          throw Object.assign(new Error(result.error?.message ?? webT("forge.prLoadFailed")), result.error);
         }
         const detail = result.value?.pullRequestDetail;
         const summary = result.value?.pullRequest ?? detail?.summary;
         if (!summary) {
-          throw new Error("Invalid pull_request_get response from host.");
+          throw new Error(webT("forge.invalidResponse", { operation: "pull_request_get" }));
         }
         const answer: ForgePullRequestGetResult = {
           summary,
@@ -605,7 +606,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         ...(scope?.machine ? { machine: scope.machine } : {}),
       });
       if (!result.ok) {
-        throw new Error(result.error?.message ?? "Could not load forge providers.");
+        throw new Error(result.error?.message ?? webT("forge.providersLoadFailed"));
       }
       return result.value?.forgeProviders ?? [];
     },

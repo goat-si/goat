@@ -2,6 +2,7 @@
 // Exposes the controls supported by window.goat2Desktop.preview: Hard reload, Open DevTools, Device toolbar toggle,
 // Mute / Unmute tab, and Zoom In / Out / Reset.
 import type { MouseEvent } from "react";
+import { useWebT } from "../../../../i18n/index";
 
 import {
   MinusIcon as Minus,
@@ -38,18 +39,19 @@ interface PreviewMoreMenuProps {
 }
 
 function MenuTriggerButton() {
+  const t = useWebT();
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <MenuTrigger
-            render={<Button variant="ghost" size="icon-xs" type="button" aria-label="Preview menu" />}
+            render={<Button variant="ghost" size="icon-xs" type="button" aria-label={t("browser.preview.menuAria")} />}
           />
         }
       >
         <MoreVertical />
       </TooltipTrigger>
-      <TooltipPopup>More</TooltipPopup>
+      <TooltipPopup>{t("providers.catalog.groupMore")}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -62,6 +64,7 @@ export function PreviewMoreMenu({
   deviceToolbarVisible,
   onToggleDeviceToolbar,
 }: PreviewMoreMenuProps) {
+  const t = useWebT();
   const zoomLabel = `${Math.round(zoomFactor * 100)}%`;
   const disabled = !enabled;
   return (
@@ -69,18 +72,18 @@ export function PreviewMoreMenu({
       <MenuTriggerButton />
       <MenuPopup align="end" sideOffset={6}>
         <MenuItem onClick={actions.hardReload} disabled={disabled}>
-          Hard reload
+          {t("browser.preview.hardReload")}
         </MenuItem>
         <MenuItem onClick={actions.openDevTools} disabled={disabled}>
-          Open DevTools
+          {t("browser.preview.openDevTools")}
         </MenuItem>
         {onToggleDeviceToolbar ? (
           <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
-            {deviceToolbarVisible ? "Hide device toolbar" : "Show device toolbar"}
+            {deviceToolbarVisible ? t("browser.preview.hideDeviceToolbar") : t("browser.preview.showDeviceToolbar")}
           </MenuItem>
         ) : null}
         <MenuItem onClick={actions.toggleAudioMuted} disabled={disabled}>
-          {audioMuted ? "Unmute tab" : "Mute tab"}
+          {audioMuted ? t("browser.preview.unmuteTab") : t("browser.preview.muteTab")}
         </MenuItem>
         <MenuSeparator />
         <MenuItem
@@ -89,14 +92,14 @@ export function PreviewMoreMenu({
           className="justify-between"
           disabled={disabled}
         >
-          <span>Zoom</span>
+          <span>{t("browser.preview.zoom")}</span>
           <span className="flex items-center gap-1">
             <Button
               variant="outline"
               size="icon-xs"
               type="button"
               onClick={actions.zoomOut}
-              aria-label="Zoom out"
+              aria-label={t("browser.preview.zoomOut")}
               disabled={disabled}
             >
               <Minus />
@@ -109,7 +112,7 @@ export function PreviewMoreMenu({
               size="icon-xs"
               type="button"
               onClick={actions.zoomIn}
-              aria-label="Zoom in"
+              aria-label={t("browser.preview.zoomIn")}
               disabled={disabled}
             >
               <PlusIcon />
@@ -119,7 +122,7 @@ export function PreviewMoreMenu({
               size="icon-xs"
               type="button"
               onClick={actions.resetZoom}
-              aria-label="Reset zoom"
+              aria-label={t("browser.preview.resetZoom")}
               disabled={disabled}
             >
               <RotateCcw />

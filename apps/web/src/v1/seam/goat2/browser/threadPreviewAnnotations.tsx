@@ -1,3 +1,4 @@
+import { webT, useWebT } from "../../../../i18n/index";
 // S2-15: Browser element picker & page annotation composer chips and legacy send serialization.
 // Mirrors threadReviewComments.tsx: annotations live per thread in composerDraftStore, render as
 // removable chips above the active composer (with sanitized cropped screenshot thumbnails), and
@@ -135,8 +136,8 @@ export function joinPreviewAnnotations(text: string, blocks: string): string {
 export function previewAnnotationsSummary(message: string): string {
   const { text, count } = splitPreviewAnnotations(message);
   if (count === 0) return message;
-  const label = count === 1 ? "1 annotation" : `${count} annotations`;
-  return text === "" ? label : `${text} · ${label}`;
+  const label = webT(count === 1 ? "browser.annotationOne" : "browser.annotationOther", { count });
+  return text === "" ? label : webT("changes.commentSummary", { text, comments: label });
 }
 
 /** Removable preview annotation chips rendered above the thread composer input. */
@@ -147,12 +148,13 @@ export function PreviewAnnotationChips({
   readonly threadId: string;
   readonly annotations: ReadonlyArray<PreviewAnnotationPayload>;
 }) {
+  const t = useWebT();
   if (annotations.length === 0) return null;
   return (
     <div
       data-preview-annotation-chips=""
       className="mb-2 flex flex-wrap gap-1.5"
-      aria-label="Preview annotations to send"
+      aria-label={t("browser.annotationsToSend")}
     >
       {annotations.map((annotation) => {
         const label = previewAnnotationChipLabel(annotation);
@@ -182,7 +184,7 @@ export function PreviewAnnotationChips({
             </span>
             <button
               type="button"
-              aria-label={`Remove preview annotation ${label}`}
+              aria-label={t("browser.removeAnnotation", { label })}
               className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() =>
                 useComposerDraftStore

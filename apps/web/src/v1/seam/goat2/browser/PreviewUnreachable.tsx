@@ -1,29 +1,30 @@
 // GOAT 2 browser load-failure recovery surface (v1 apps/web/src/components/preview/PreviewUnreachable.tsx +
 // errorCodeMessages.ts + previewConstants.ts @ 916b5ccc1b2).
 import { useState } from "react";
+import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index";
 
 import { Button } from "../../../components/ui/button";
 
-const PREVIEW_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
-  ERR_NAME_NOT_RESOLVED: "DNS address could not be found",
-  ERR_NAME_RESOLUTION_FAILED: "DNS address could not be found",
-  ERR_CONNECTION_REFUSED: "Connection refused",
-  ERR_CONNECTION_RESET: "Connection was reset",
-  ERR_CONNECTION_CLOSED: "Connection was closed",
-  ERR_CONNECTION_TIMED_OUT: "Connection timed out",
-  ERR_INTERNET_DISCONNECTED: "No internet connection",
-  ERR_TIMED_OUT: "Connection timed out",
-  ERR_CERT_AUTHORITY_INVALID: "Certificate authority is not trusted",
-  ERR_CERT_COMMON_NAME_INVALID: "Certificate hostname mismatch",
-  ERR_CERT_DATE_INVALID: "Certificate is expired or not yet valid",
-  ERR_TOO_MANY_REDIRECTS: "Too many redirects",
+const PREVIEW_ERROR_CODE_MESSAGES: Readonly<Record<string, WebTranslationKey>> = Object.freeze({
+  ERR_NAME_NOT_RESOLVED: "browser.unreachable.dns",
+  ERR_NAME_RESOLUTION_FAILED: "browser.unreachable.dns",
+  ERR_CONNECTION_REFUSED: "browser.unreachable.refused",
+  ERR_CONNECTION_RESET: "browser.unreachable.reset",
+  ERR_CONNECTION_CLOSED: "browser.unreachable.closed",
+  ERR_CONNECTION_TIMED_OUT: "browser.unreachable.timeout",
+  ERR_INTERNET_DISCONNECTED: "browser.unreachable.offline",
+  ERR_TIMED_OUT: "browser.unreachable.timeout",
+  ERR_CERT_AUTHORITY_INVALID: "browser.unreachable.certAuthority",
+  ERR_CERT_COMMON_NAME_INVALID: "browser.unreachable.certHostname",
+  ERR_CERT_DATE_INVALID: "browser.unreachable.certDate",
+  ERR_TOO_MANY_REDIRECTS: "browser.unreachable.redirects",
 });
 
 export function describePreviewError(description: string): string {
   const friendly = PREVIEW_ERROR_CODE_MESSAGES[description];
-  if (friendly) return friendly;
+  if (friendly) return webT(friendly);
   if (description.length > 0) return description;
-  return "Network error";
+  return webT("browser.unreachable.networkError");
 }
 
 interface PreviewUnreachableProps {
@@ -34,6 +35,7 @@ interface PreviewUnreachableProps {
 }
 
 export function PreviewUnreachable({ url, code, description, onReload }: PreviewUnreachableProps) {
+  const t = useWebT();
   const [showDetails, setShowDetails] = useState(false);
   const host = safeHost(url) ?? url;
   const friendly = describePreviewError(description);
@@ -47,7 +49,7 @@ export function PreviewUnreachable({ url, code, description, onReload }: Preview
       <div className="mx-auto flex w-full max-w-xl flex-1 flex-col px-8 py-12 sm:py-16">
         <ErrorIcon className="mb-6 size-12 text-muted-foreground/70" />
         <h1 className="mb-3 text-2xl font-semibold leading-tight text-foreground">
-          This site can&rsquo;t be reached
+          {t("browser.unreachable.title")}
         </h1>
         <p className="text-sm leading-relaxed text-muted-foreground">
           <span className="font-semibold text-foreground">{host}</span>: {friendly}.
@@ -55,11 +57,11 @@ export function PreviewUnreachable({ url, code, description, onReload }: Preview
 
         {showDetails ? (
           <div className="mt-6 rounded-lg border border-border bg-muted/40 p-4 text-sm">
-            <p className="mb-2 font-medium text-foreground">Try:</p>
+            <p className="mb-2 font-medium text-foreground">{t("browser.unreachable.try")}</p>
             <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-              <li>Checking your connection</li>
-              <li>Confirming the dev server is running</li>
-              <li>Checking the proxy and the firewall</li>
+              <li>{t("browser.unreachable.checkConnection")}</li>
+              <li>{t("browser.unreachable.checkServer")}</li>
+              <li>{t("browser.unreachable.checkProxy")}</li>
             </ul>
           </div>
         ) : null}
@@ -75,11 +77,11 @@ export function PreviewUnreachable({ url, code, description, onReload }: Preview
             size="sm"
             onClick={() => setShowDetails((value) => !value)}
           >
-            {showDetails ? "Hide details" : "Details"}
+            {showDetails ? t("browser.unreachable.hideDetails") : t("threadPr.details")}
           </Button>
           <div className="flex-1" />
           <Button type="button" size="sm" onClick={onReload}>
-            Reload
+            {t("app.reload")}
           </Button>
         </div>
       </div>

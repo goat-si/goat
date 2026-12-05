@@ -1,6 +1,7 @@
+import { webT } from "../../../../i18n/index";
 // v1 PreviewView.tsx handleCapture (apps/web/src/components/preview/PreviewView.tsx:473-709 @916b5ccc1b2) lifted as a
 // function for the GOAT 2 Browser tab (P3-B slice 2b): click = screenshot with v1's toast (Copy image / Copy path /
-// Reveal), Shift-click = start recording, click while recording = stop with v1's "Recording saved" toast (Reveal /
+// Reveal), Shift-click = start recording, click while recording = stop with v1's webT("browser.recordingSaved") toast (Reveal /
 // Copy path), and v1's error toasts. The body below the guard is v1's, unchanged; what v1 read from the component
 // (previewBridge, runtimeTabId, tabId, threadRef, recordingRuntimeTabId; :158-167) comes in as `target`.
 import type { ScopedThreadRef } from "@goat/contracts";
@@ -41,8 +42,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
               toastId,
               stackedThreadToast({
                 type: "error",
-                title: "Unable to copy recording path",
-                description: "Clipboard API unavailable.",
+                title: webT("browser.copyRecordingFailed"),
+                description: webT("browser.clipboardUnavailable"),
                 actionProps: revealAction,
               }),
             );
@@ -63,8 +64,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
                 toastId,
                 stackedThreadToast({
                   type: "error",
-                  title: "Unable to copy recording path",
-                  description: error instanceof Error ? error.message : "An error occurred.",
+                  title: webT("browser.copyRecordingFailed"),
+                  description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
                   actionProps: revealAction,
                 }),
               );
@@ -81,11 +82,11 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
             toastId,
             stackedThreadToast({
               type: "success",
-              title: "Recording saved",
+              title: webT("browser.recordingSaved"),
               actionProps: revealAction,
               data: {
                 secondaryActionProps: {
-                  children: pathCopied ? "Copied!" : "Copy path",
+                  children: pathCopied ? webT("browser.copied") : webT("settings.skillsMcp.copyPath"),
                   disabled: pathCopied,
                   onClick: copyPath,
                 },
@@ -98,11 +99,11 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
         toastId = toastManager.add(
           stackedThreadToast({
             type: "success",
-            title: "Recording saved",
+            title: webT("browser.recordingSaved"),
             actionProps: revealAction,
             data: {
               secondaryActionProps: {
-                children: "Copy path",
+                children: webT("settings.skillsMcp.copyPath"),
                 onClick: copyPath,
               },
               secondaryActionVariant: "outline",
@@ -113,8 +114,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
       (error) => {
         toastManager.add({
           type: "error",
-          title: "Unable to stop recording",
-          description: error instanceof Error ? error.message : "An error occurred.",
+          title: webT("browser.stopRecordingFailed"),
+          description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
         });
       },
     );
@@ -122,11 +123,11 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
   }
   if (record) {
     void startBrowserRecording(runtimeTabId, threadRef, tabId).catch((error) => {
-      const description = error instanceof Error ? error.message : "An error occurred.";
+      const description = error instanceof Error ? error.message : webT("settings.archived.errorGeneric");
       if (isBrowserRecordingStartCancelledError(error)) return;
       toastManager.add({
         type: "error",
-        title: "Unable to start recording",
+        title: webT("browser.startRecordingFailed"),
         description,
       });
     });
@@ -144,7 +145,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
 
       const updateScreenshotToast = (
         type: "success" | "error" = "success",
-        title = "Screenshot saved",
+        title = webT("browser.screenshotSaved"),
         description?: string,
       ) => {
         toastManager.update(
@@ -154,7 +155,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
             title,
             description,
             actionProps: {
-              children: imageCopied ? "Copied!" : "Copy image",
+              children: imageCopied ? webT("browser.copied") : webT("browser.copyImage"),
               disabled: imageCopied,
               onClick: copyImage,
             },
@@ -163,7 +164,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
                 {
                   id: "copy-path",
                   props: {
-                    children: pathCopied ? "Copied!" : "Copy path",
+                    children: pathCopied ? webT("browser.copied") : webT("settings.skillsMcp.copyPath"),
                     disabled: pathCopied,
                     onClick: copyPath,
                   },
@@ -182,8 +183,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
         if (!navigator.clipboard?.writeText) {
           updateScreenshotToast(
             "error",
-            "Unable to copy screenshot path",
-            "Clipboard API unavailable.",
+            webT("browser.copyScreenshotPathFailed"),
+            webT("browser.clipboardUnavailable"),
           );
           return;
         }
@@ -200,8 +201,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
           (error) => {
             updateScreenshotToast(
               "error",
-              "Unable to copy screenshot path",
-              error instanceof Error ? error.message : "An error occurred.",
+              webT("browser.copyScreenshotPathFailed"),
+              error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
             );
           },
         );
@@ -220,8 +221,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
           (error) => {
             updateScreenshotToast(
               "error",
-              "Unable to copy screenshot",
-              error instanceof Error ? error.message : "An error occurred.",
+              webT("browser.copyScreenshotFailed"),
+              error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
             );
           },
         );
@@ -230,9 +231,9 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
       toastId = toastManager.add(
         stackedThreadToast({
           type: "success",
-          title: "Screenshot saved",
+          title: webT("browser.screenshotSaved"),
           actionProps: {
-            children: "Copy image",
+            children: webT("browser.copyImage"),
             onClick: copyImage,
           },
           data: {
@@ -240,7 +241,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
               {
                 id: "copy-path",
                 props: {
-                  children: "Copy path",
+                  children: webT("settings.skillsMcp.copyPath"),
                   onClick: copyPath,
                 },
               },
@@ -256,8 +257,8 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
     (error) => {
       toastManager.add({
         type: "error",
-        title: "Unable to capture screenshot",
-        description: error instanceof Error ? error.message : "An error occurred.",
+        title: webT("browser.captureFailed"),
+        description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
       });
     },
   );

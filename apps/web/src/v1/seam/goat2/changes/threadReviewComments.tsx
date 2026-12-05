@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index";
 // P3-D slice 4 (PRD part3/diff.md section 4, Dev S11): a diff line comment goes from the Changes tab to the thread's
 // composer and, with the next message, to the bot. The comments live in the composer draft seam per thread (the
 // Changes tab's composerDraftTarget); GOAT 2's host takes no context records yet, so the message carries them as v1's
@@ -47,9 +48,10 @@ export function removeReviewComments(threadId: string, commentIds: ReadonlyArray
 /** The thread's comments above its composer's input, each with a remove button (v1 shows them as inline references in
  * its rich prompt; GOAT 2's composer is plain text, so they sit above it and go out after the typed text). */
 export function ReviewCommentChips({ threadId, comments }: { threadId: string; comments: ReadonlyArray<ReviewCommentContext> }) {
+  const t = useWebT();
   if (comments.length === 0) return null;
   return (
-    <div data-review-comment-chips="" className="mb-2 flex flex-wrap gap-1.5" aria-label="Line comments to send">
+    <div data-review-comment-chips="" className="mb-2 flex flex-wrap gap-1.5" aria-label={t("changes.lineCommentsToSend")}>
       {comments.map((comment) => (
         <span
           key={comment.id}
@@ -60,7 +62,7 @@ export function ReviewCommentChips({ threadId, comments }: { threadId: string; c
           <span className="truncate">{reviewCommentChipLabel(comment)}</span>
           <button
             type="button"
-            aria-label={`Remove comment on ${reviewCommentChipLabel(comment)}`}
+            aria-label={t("changes.removeComment", { label: reviewCommentChipLabel(comment) })}
             className="inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
             onClick={() => useComposerDraftStore.getState().removeReviewComment(threadCommentTarget(threadId), comment.id)}
           >
@@ -92,6 +94,6 @@ export function joinReviewComments(text: string, blocks: string): string {
 export function reviewCommentsSummary(message: string): string {
   const { text, count } = splitReviewComments(message);
   if (count === 0) return message;
-  const comments = count === 1 ? "1 line comment" : String(count) + " line comments";
-  return text === "" ? comments : text + " · " + comments;
+  const comments = webT(count === 1 ? "changes.lineCommentOne" : "changes.lineCommentOther", { count });
+  return text === "" ? comments : webT("changes.commentSummary", { text, comments });
 }

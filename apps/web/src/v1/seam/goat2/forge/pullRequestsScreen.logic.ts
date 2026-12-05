@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 // Pure list, filter, sort, grouping, and error-classification logic for the GOAT 2 Pulls screen.
 // Adapted from GOAT 1 `apps/web/src/components/pullRequest/{pullRequestList.logic,pullRequestListOptions}.ts`
 // (T3 Code / goat-si, MIT) to `@goat2/contracts-rs` `PullRequestSummary` / `PullRequestListResult`.
@@ -454,13 +455,13 @@ export function classifyListError(error: unknown): {
     return {
       code: typeof structured.code === "string" ? structured.code : "internal",
       reason: typeof structured.reason === "string" ? structured.reason : "internal",
-      message: error.message || "Could not load pull requests.",
+      message: error.message || webT("pullRequest.loadFailed"),
     };
   }
   return {
     code: "internal",
     reason: "internal",
-    message: "Could not load pull requests.",
+    message: webT("pullRequest.loadFailed"),
   };
 }
 

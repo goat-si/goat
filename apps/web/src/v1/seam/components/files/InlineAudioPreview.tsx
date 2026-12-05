@@ -3,6 +3,7 @@
 // sanitization (allowing only blob:, data:audio/*, http:, https:, or relative / host asset paths)
 // and clean loading/unavailable fallback UI.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import { useWebT } from "../../../../i18n/index";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RotateCwIcon, TriangleAlertIcon, VolumeIcon } from "../../../components/solar";
@@ -17,6 +18,7 @@ export function InlineAudioPreview(props: {
   readonly copyMarkdown?: string;
   readonly onOpen?: () => void;
 }) {
+  const t = useWebT();
   const containerRef = useRef<HTMLSpanElement>(null);
   // Without IntersectionObserver (e.g. unit tests) or when a direct src is given, resolve immediately.
   const [visible, setVisible] = useState(
@@ -97,18 +99,18 @@ export function InlineAudioPreview(props: {
             onClick={props.onOpen}
             className="shrink-0 cursor-pointer rounded-sm text-2xs font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
-            Open
+            {t("inbox.open")}
           </button>
         ) : null}
       </span>
 
       {isLoading ? (
-        <span className="text-2xs text-muted-foreground">Loading audio…</span>
+        <span className="text-2xs text-muted-foreground">{t("files.loadingAudio")}</span>
       ) : unavailable ? (
         <span className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
           <span className="inline-flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
-            <span className="truncate">Audio unavailable</span>
+            <span className="truncate">{t("files.audioUnavailable")}</span>
           </span>
           {(props.resource || loadFailed) ? (
             <button
@@ -118,7 +120,7 @@ export function InlineAudioPreview(props: {
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ring"
             >
               <RotateCwIcon aria-hidden="true" className="size-3" />
-              <span>{retrying ? "Retrying…" : "Retry"}</span>
+              <span>{retrying ? t("search.retrying") : t("status.action.retry")}</span>
             </button>
           ) : null}
         </span>

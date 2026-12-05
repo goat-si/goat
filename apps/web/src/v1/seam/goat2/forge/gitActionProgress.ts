@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 // Adapted from GOAT 1 `packages/client-runtime/src/state/vcsAction.ts:320-393` @ 9a305e95e5b.
 import type { GitActionProgressEvent, GitActionResult, PullRequestSummary } from "@goat2/contracts-rs";
 
@@ -53,7 +54,7 @@ export function applyGitActionProgressEvent(
     case "hook_started":
       return {
         ...current,
-        currentLabel: `Running ${event.hookName}...`,
+        currentLabel: webT("forge.hookRunning", { hook: event.hookName }),
         hookName: event.hookName,
         hookStartedAtMs: nowMs,
         lastOutputLine: null,
@@ -88,8 +89,8 @@ export function resolveGitActionOutcomeCopy(
     return {
       title:
         result.pr.status === "opened_existing"
-          ? `Opened existing ${shortLabel} #${result.pr.summary.number}`
-          : `Opened ${shortLabel} #${result.pr.summary.number}`,
+          ? webT("forge.openedExisting", { kind: shortLabel, number: result.pr.summary.number })
+          : webT("forge.openedNumber", { kind: shortLabel, number: result.pr.summary.number }),
       description: result.pr.summary.title,
       openPullRequest: result.pr.summary,
     };
@@ -98,22 +99,22 @@ export function resolveGitActionOutcomeCopy(
     return {
       title:
         result.pr.number !== undefined
-          ? `Opened ${shortLabel} #${result.pr.number}`
-          : `Opened ${shortLabel}`,
+          ? webT("forge.openedNumber", { kind: shortLabel, number: result.pr.number })
+          : webT("forge.openedKind", { kind: shortLabel }),
       description: result.pr.title ?? null,
     };
   }
   if (result.push.status === "pushed") {
     return {
-      title: result.push.branch ? `Pushed ${result.push.branch}` : "Pushed commits",
+      title: result.push.branch ? webT("forge.pushedBranch", { branch: result.push.branch }) : webT("forge.pushedCommits"),
       description: null,
     };
   }
   if (result.commit.status === "created") {
     return {
-      title: "Changes committed",
+      title: webT("forge.changesCommitted"),
       description: result.commit.subject ?? null,
     };
   }
-  return { title: "Git action completed", description: null };
+  return { title: webT("forge.actionCompleted"), description: null };
 }

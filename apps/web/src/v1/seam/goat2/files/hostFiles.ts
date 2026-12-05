@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 // GOAT 2 Files tab (lane P3-F): the host calls behind v1's project file atoms (seam/state/projects.ts) and asset URLs
 // (seam/state/assets.ts). The mounted Files surface installs its host client here; every call answers v1's result
 // shape or fails with v1's error (ProjectReadFileError / ProjectWriteFileError carrying the host's v1
@@ -75,7 +76,7 @@ const failureOf = (error: HostError): ProjectFileFailure =>
 function connected(): HostClient {
   // A Files tab installs its client; without one (a timeline plan's "Save to workspace") the timeline's client serves.
   const client = filesClient ?? appAtomRegistry.get(timelineHostAtom);
-  if (client === null) throw new Error("Not connected to GOAT host.");
+  if (client === null) throw new Error(webT("settings.machines.notConnected"));
   return client;
 }
 
@@ -162,7 +163,7 @@ export async function listWorkspaceEntries(input: {
 } & WorkspaceFileScope): Promise<ProjectListEntriesResult> {
   const answer = await connected().workspaceListEntries(input.cwd, input.directoryPath ?? "", input.threadId || input.machine ? { ...(input.threadId ? { threadId: input.threadId } : {}), ...(input.machine ? { machine: input.machine } : {}) } : undefined);
   const listing = answer.ok ? answer.value?.workspaceListing : undefined;
-  if (!listing) throw new Error(answer.error?.message ?? "The folder could not be listed.");
+  if (!listing) throw new Error(answer.error?.message ?? webT("files.listFolderFailed"));
   return listing as unknown as ProjectListEntriesResult;
 }
 
@@ -182,7 +183,7 @@ export async function searchWorkspaceEntries(
   const answer = scope ? await client.workspaceSearchEntries(wireInput, scope) : await client.workspaceSearchEntries(wireInput);
   const found = answer.ok ? answer.value?.workspaceSearchEntries : undefined;
   if (!found) {
-    throw new Error(answer.error?.message ?? "Workspace entries could not be searched.");
+    throw new Error(answer.error?.message ?? webT("files.searchFailed"));
   }
   return found as unknown as ProjectSearchEntriesResult;
 }
@@ -204,7 +205,7 @@ export async function searchWorkspaceContents(
   const answer = scope ? await client.workspaceSearchContents(wireInput, scope) : await client.workspaceSearchContents(wireInput);
   const found = answer.ok ? answer.value?.workspaceSearchContents : undefined;
   if (!found) {
-    throw new Error(answer.error?.message ?? "Workspace contents could not be searched.");
+    throw new Error(answer.error?.message ?? webT("search.contentsFailed"));
   }
   return found as unknown as ProjectSearchContentsResult;
 }
@@ -220,6 +221,6 @@ export async function workspaceAssetUrl(
 }> {
   const answer = await connected().workspaceAssetUrl(cwd, relativePath, scope);
   const url = answer.ok ? answer.value?.assetUrl : undefined;
-  if (!url) throw new Error(answer.error?.message ?? "The file could not be shown.");
+  if (!url) throw new Error(answer.error?.message ?? webT("files.showFileFailed"));
   return url as { relativeUrl: string; expiresAt: number };
 }

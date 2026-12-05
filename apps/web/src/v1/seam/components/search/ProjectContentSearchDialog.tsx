@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // Seam (G20) for v1 apps/web/src/components/search/ProjectContentSearchDialog.tsx @916b5ccc1b2:
 // Live workspace content search (Cmd+Shift+F) backed by host workspace_search_contents.
@@ -117,6 +118,7 @@ function renderHighlightedLine(
 export function ProjectContentSearchDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }) {
+  const t = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
   const { activeThreadId, cwd, machine } = resolveActiveThreadCwd(port);
@@ -190,7 +192,7 @@ export function ProjectContentSearchDialog(props: {
           setTruncated(false);
           setRegexFallbackError(null);
           setLoading(false);
-          setError(err instanceof Error ? err.message : "Workspace contents could not be searched.");
+          setError(err instanceof Error ? err.message : webT("search.contentsFailed"));
         });
     }, SEARCH_DEBOUNCE_MS);
 
@@ -273,27 +275,27 @@ export function ProjectContentSearchDialog(props: {
           aria-activedescendant={activeMatch ? `project-content-option-${activeIndex}` : undefined}
           aria-controls="project-content-search-list"
           aria-expanded={matches.length > 0}
-          aria-label="Search workspace contents"
+          aria-label={t("search.workspaceContents")}
           autoFocus
           className="h-7 w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-60"
           disabled={!canSearch || isOffline}
           maxLength={MAX_QUERY_LENGTH}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Search workspace contents..."
+          placeholder={t("search.contentsPlaceholder")}
           role="combobox"
           type="text"
           value={query}
         />
         {loading && (
           <LoaderCircleIcon
-            aria-label="Searching workspace contents"
+            aria-label={t("search.contentsSearching")}
             className="size-4 shrink-0 animate-spin text-muted-foreground"
           />
         )}
-        <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Search options">
+        <div className="flex shrink-0 items-center gap-1" role="group" aria-label={t("search.options")}>
           <button
-            aria-label="Match case"
+            aria-label={t("search.matchCase")}
             aria-pressed={caseSensitive}
             className={toggleButtonClass(caseSensitive)}
             onClick={() => setCaseSensitive((prev) => !prev)}
@@ -302,7 +304,7 @@ export function ProjectContentSearchDialog(props: {
             Aa
           </button>
           <button
-            aria-label="Match whole word"
+            aria-label={t("search.wholeWord")}
             aria-pressed={wholeWord}
             className={toggleButtonClass(wholeWord)}
             onClick={() => setWholeWord((prev) => !prev)}
@@ -311,7 +313,7 @@ export function ProjectContentSearchDialog(props: {
             ab
           </button>
           <button
-            aria-label="Use regular expression"
+            aria-label={t("search.regex")}
             aria-pressed={useRegex}
             className={toggleButtonClass(useRegex)}
             onClick={() => setUseRegex((prev) => !prev)}
@@ -327,22 +329,22 @@ export function ProjectContentSearchDialog(props: {
           className="border-b border-amber-500/30 bg-amber-500/10 px-3.5 py-1.5 text-xs text-amber-700 dark:text-amber-300"
           role="status"
         >
-          Invalid regular expression — searched as plain text: {regexFallbackError}
+          {t("search.regexFallback", { error: regexFallbackError })}
         </div>
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {!canSearch ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Open a thread with a workspace folder to search contents.
+            {t("search.workspaceRequired")}
           </div>
         ) : isOffline ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Not connected to GOAT host.
+            {t("settings.machines.notConnected")}
           </div>
         ) : query.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Type to search across files in this workspace.
+            {t("search.contentsHint")}
           </div>
         ) : error ? (
           <div
@@ -353,15 +355,15 @@ export function ProjectContentSearchDialog(props: {
           </div>
         ) : loading && matches.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            Searching workspace contents...
+            {t("search.contentsSearchingProgress")}
           </div>
         ) : matches.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            No matching lines found.
+            {t("search.noLines")}
           </div>
         ) : (
           <div
-            aria-label="Workspace content matches"
+            aria-label={t("search.contentMatches")}
             className="flex flex-col gap-0.5"
             id="project-content-search-list"
             role="listbox"
@@ -422,14 +424,14 @@ export function ProjectContentSearchDialog(props: {
       <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-foreground/[0.025] px-3.5 py-2 text-xs text-muted-foreground">
         <span>
           {!canSearch
-            ? "Open a thread with a workspace folder"
+            ? t("files.openWorkspaceThread")
             : query.length === 0
-              ? "Search files in workspace"
+              ? t("search.workspaceFilesHint")
               : truncated
-                ? `Showing first ${matches.length} matches (truncated)`
-                : `${matches.length} ${matches.length === 1 ? "match" : "matches"}`}
+                ? t("files.truncatedMatches", { count: matches.length })
+                : t(matches.length === 1 ? "search.matchOne" : "search.matchOther", { count: matches.length })}
         </span>
-        <span className="shrink-0">↑↓ Navigate · ↵ Open · Esc Close</span>
+        <span className="shrink-0">{t("files.keyboardHelp")}</span>
       </div>
     </div>
   );

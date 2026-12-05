@@ -1,3 +1,4 @@
+import { useWebT } from "../../../i18n/index";
 // Seam (P3-W): v1 apps/web/src/components/RightPanelTab.tsx @916b5ccc1b2, adapted: an optional tooltip text (a side chat
 // tab's "Side N · <parent title>", PRD part3/side-chat.md section 3) and an optional unread dot on the icon (same section).
 // Everything else verbatim; relative imports point at the
@@ -380,6 +381,7 @@ export function RightPanelTab(
     unread?: boolean | undefined;
   },
 ) {
+  const t = useWebT();
   const {
     surface,
     title,
@@ -430,7 +432,7 @@ export function RightPanelTab(
       </span>
       {props.renaming ? (
         <input
-          aria-label="Device tab name"
+          aria-label={t("rightPanel.deviceTabName")}
           className="min-w-0 flex-1 rounded-sm bg-background px-1 outline-none ring-1 ring-inset ring-ring"
           defaultValue={title}
           ref={(element) => {
@@ -477,7 +479,7 @@ export function RightPanelTab(
                   narrow ? "size-4" : "size-5",
                 )}
                 onPointerDown={(event) => event.stopPropagation()}
-                aria-label={audio === "muted" ? `Unmute ${title}` : `Mute ${title}`}
+                aria-label={audio === "muted" ? t("rightPanel.unmuteTitle", { title }) : t("rightPanel.muteTitle", { title })}
                 onClick={(event) => {
                   event.stopPropagation();
                   void previewBridge
@@ -493,12 +495,12 @@ export function RightPanelTab(
               </button>
             }
           />
-          <TooltipPopup>{audio === "muted" ? "Unmute tab" : "Mute tab"}</TooltipPopup>
+          <TooltipPopup>{audio === "muted" ? t("browser.preview.unmuteTab") : t("browser.preview.muteTab")}</TooltipPopup>
         </Tooltip>
       )}
       <button
         type="button"
-        aria-label={`Close ${title}`}
+        aria-label={t("rightPanel.closeTitle", { title })}
         tabIndex={-1}
         className={cn(
           "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -523,7 +525,7 @@ export function RightPanelTab(
       id={props.tabId}
       aria-label={title}
       aria-selected={props.active}
-      aria-description={props.unread ? "New answer" : undefined}
+      aria-description={props.unread ? t("rightPanel.newAnswer") : undefined}
       aria-controls={props.active ? props.panelId : undefined}
       tabIndex={props.active ? 0 : -1}
       data-active-tab={props.active}
@@ -558,6 +560,7 @@ function DeviceTabTooltip(props: {
   environmentId: EnvironmentId | null;
   title: string;
 }) {
+  const t = useWebT();
   const target = props.surface.target;
   const { state } = useDeviceState(target ? props.environmentId : null);
   const device = target
@@ -569,7 +572,7 @@ function DeviceTabTooltip(props: {
       <span>{props.title}</span>
       {target ? (
         <span className="text-muted-foreground">
-          {host?.label ?? "Device host"} ·{" "}
+          {host?.label ?? t("rightPanel.deviceHost")} ·{" "}
           {device?.version ?? (target.platform === "ios" ? "iOS" : "Android")}
         </span>
       ) : null}
