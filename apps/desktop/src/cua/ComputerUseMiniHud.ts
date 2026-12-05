@@ -1,3 +1,4 @@
+import { DESKTOP_TEXT_EN, desktopText, desktopPluralId, getDesktopLocale, subscribeDesktopUiStrings, type DesktopTextId } from "../i18n/desktopText.ts";
 // Floating Computer Use Mini-Popup HUD (Lane CM-4).
 // Always-on-top, non-focus-stealing control pill shown while Computer Use is active on a desktop
 // app or browser tab. Window flags and capture protection follow GOAT v1 PreviewSessionPopout.ts
@@ -245,13 +246,28 @@ export function writeMiniHudEnabledPref(file: string, enabled: boolean): void {
  * Runs zero inline scripts (strict CSP `default-src 'none'; style-src 'unsafe-inline'`);
  * DOM updates, elapsed timer, drag deltas, and button clicks are owned by cua-mini-hud-preload.cts.
  */
+const escapeHudText = (text: string): string => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
+/** Translate the known local status labels at the UI boundary; host-provided summaries stay intact. */
+function localizedHudLabel(value: string): string {
+  const ids: readonly DesktopTextId[] = ["hudTarget", "hudActive", "hudWaiting", "hudPaused", "hudThinking", "hudControllingTab", "hudControllingApp", "hudBrowser", "hudOperatingTab", "hudScreenCell", "hudWaitingApproval", "hudTakeoverComplete"];
+  const id = ids.find((key) => DESKTOP_TEXT_EN[key] === value);
+  if (id) return desktopText(id);
+  const activeApps = /^(\d+) apps? active$/.exec(value);
+  if (activeApps) {
+    const count = Number(activeApps[1]);
+    return desktopText(desktopPluralId("hudAppActive", count), { count });
+  }
+  return value;
+}
+
 export function renderMiniHudHtml(): string {
+  const t = (id: Parameters<typeof desktopText>[0]) => escapeHudText(desktopText(id));
   return `<!doctype html>
-<html lang="en">
+<html lang="${getDesktopLocale()}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>GOAT Computer Use</title>
+<title>${t("hudTitle")}</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -455,26 +471,26 @@ button svg {
 </style>
 </head>
 <body>
-<div id="pill" role="region" aria-label="Computer Use Controls" data-phase="acting" data-target-kind="desktop">
+<div id="pill" role="region" aria-label="${t("hudControls")}" data-phase="acting" data-target-kind="desktop">
   <span id="dot" data-phase="acting" aria-hidden="true"></span>
   <div class="meta">
-    <span id="target">Computer Use</span>
+    <span id="target">${t("hudTarget")}</span>
     <span id="sep" aria-hidden="true">&middot;</span>
-    <span id="summary">Active</span>
+    <span id="summary">${t("hudActive")}</span>
     <span id="count" hidden></span>
   </div>
-  <span id="timer" aria-label="Elapsed time">0:00</span>
+  <span id="timer" aria-label="${t("hudElapsed")}">0:00</span>
   <span class="divider" aria-hidden="true"></span>
   <div class="actions">
-    <button id="btn-toggle" type="button" data-action="pause" aria-label="Pause computer use">
+    <button id="btn-toggle" type="button" data-action="pause" aria-label="${t("hudPauseAria")}" data-pause-label="${t("hudPauseAria")}" data-resume-label="${t("hudResumeAria")}">
       <svg id="icon-pause" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2.2" y="2" width="2.6" height="8" rx="0.8"/><rect x="7.2" y="2" width="2.6" height="8" rx="0.8"/></svg>
       <svg id="icon-resume" viewBox="0 0 12 12" fill="currentColor" style="display:none" aria-hidden="true"><path d="M3 2.1c0-.5.55-.82.98-.57l6.4 3.9c.42.26.42.88 0 1.14l-6.4 3.9A.66.66 0 0 1 3 9.9V2.1Z"/></svg>
-      <span id="btn-toggle-label">Pause</span>
+      <span id="btn-toggle-label" data-pause-label="${t("hudPause")}" data-resume-label="${t("hudResume")}">${t("hudPause")}</span>
     </button>
-    <button id="btn-takeover" type="button" aria-label="Take over target">Take over</button>
-    <button id="btn-stop" type="button" aria-label="Stop computer use">
+    <button id="btn-takeover" type="button" aria-label="${t("hudTakeOverAria")}">${t("hudTakeOver")}</button>
+    <button id="btn-stop" type="button" aria-label="${t("hudStopAria")}">
       <svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.8"/></svg>
-      <span>Stop</span>
+      <span id="btn-stop-label">${t("hudStop")}</span>
       <span id="stop-esc" class="kbd" aria-hidden="true" hidden>Esc</span>
     </button>
   </div>
@@ -493,6 +509,7 @@ export class ComputerUseMiniHud {
   private readonly platform: NodeJS.Platform;
   private readonly handlers: MiniHudActionHandlers;
   private readonly log: (message: string) => void;
+  private readonly unsubscribeStrings: () => void;
 
   private enabled: boolean;
   private state: MiniHudState = HIDDEN_MINI_HUD_STATE;
@@ -531,6 +548,7 @@ export class ComputerUseMiniHud {
     this.enabled = options.enabled ?? true;
     this.handlers = options.handlers;
     this.log = options.log ?? (() => {});
+    this.unsubscribeStrings = subscribeDesktopUiStrings(() => { if (this.state.visible && this.enabled) void this.ensureVisibleAndSync(); });
   }
 
   isEnabled(): boolean {
@@ -577,6 +595,7 @@ export class ComputerUseMiniHud {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.unsubscribeStrings();
     this.generation += 1;
     this.state = HIDDEN_MINI_HUD_STATE;
     this.teardownWindow();
@@ -663,7 +682,7 @@ export class ComputerUseMiniHud {
         focusable: false,
         alwaysOnTop: true,
         skipTaskbar: true,
-        title: "GOAT Computer Use",
+        title: desktopText("hudTitle"),
         ...(this.platform === "darwin" ? { type: "panel" as const } : {}),
         webPreferences: {
           preload: this.preload,
@@ -736,7 +755,18 @@ export class ComputerUseMiniHud {
     }
 
     this.reclampWindowPosition();
-    this.window.webContents.send(IPC_CHANNELS.CUA_MINI_HUD_STATE, this.state);
+    this.window.webContents.send(IPC_CHANNELS.CUA_MINI_HUD_STATE, {
+      ...this.state,
+      targetLabel: localizedHudLabel(this.state.targetLabel),
+      actionSummary: localizedHudLabel(this.state.actionSummary),
+      uiStrings: {
+        controls: desktopText("hudControls"), elapsed: desktopText("hudElapsed"),
+        pauseAria: desktopText("hudPauseAria"), resumeAria: desktopText("hudResumeAria"),
+        pause: desktopText("hudPause"), resume: desktopText("hudResume"),
+        takeoverAria: desktopText("hudTakeOverAria"), takeover: desktopText("hudTakeOver"),
+        stopAria: desktopText("hudStopAria"), stop: desktopText("hudStop"),
+      },
+    });
     if (!this.window.isVisible()) {
       // NEVER call show() or focus(): the Mini-HUD must never steal focus from the target app.
       this.window.showInactive();

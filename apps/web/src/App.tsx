@@ -70,6 +70,7 @@ import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
 import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
@@ -105,6 +106,7 @@ function railTrigger(original: P.El, trigger: P.El): P.El {
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  useDesktopStrings();
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).

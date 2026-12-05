@@ -30,6 +30,7 @@ export const IPC_CHANNELS = Object.freeze({
   SYSTEM_WAKE: "goat2:system-wake",
   TRACKPAD_SCROLL_END: "goat2:trackpad-scroll-end",
   TRAY_MENU: "goat2:tray-menu",
+  UI_STRINGS: "goat2:ui-strings",
   TRAY_ACTION: "goat2:tray-action",
   UPDATE_CHECK: "goat2:update-check",
   UPDATE_CONFIRM_WORKSPACE: "goat2:update-confirm-workspace",

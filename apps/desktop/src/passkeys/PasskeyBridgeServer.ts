@@ -1,3 +1,4 @@
+import { desktopText } from "../i18n/desktopText.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -125,19 +126,19 @@ function extractPromptTarget(payload: unknown): {
 
 function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    throw new PasskeyBridgeError("invalid_request", "Missing bridge payload");
+    throw new PasskeyBridgeError("invalid_request", desktopText("passkeyMissingPayload"));
   }
   const p = payload as Record<string, unknown>;
   if (p["version"] !== MAC_PASSKEY_BRIDGE_VERSION) {
-    throw new PasskeyBridgeError("protocol_mismatch", "Unsupported passkey payload version");
+    throw new PasskeyBridgeError("protocol_mismatch", desktopText("passkeyPayloadVersion"));
   }
   const operation = p["operation"];
   if (operation !== "assert" && operation !== "register") {
-    throw new PasskeyBridgeError("invalid_request", "Unknown passkey bridge operation");
+    throw new PasskeyBridgeError("invalid_request", desktopText("passkeyOperationUnknown"));
   }
   const req = p["request"];
   if (typeof req !== "object" || req === null || Array.isArray(req)) {
-    throw new PasskeyBridgeError("invalid_request", "Missing passkey ceremony request");
+    throw new PasskeyBridgeError("invalid_request", desktopText("passkeyCeremonyMissing"));
   }
   const r = req as Record<string, unknown>;
   const rpId = validatePasskeyRpId(r["rpId"]);
@@ -145,7 +146,7 @@ function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
   const challengeB64url = r["challengeB64url"];
   const timeoutMs = r["timeoutMs"];
   if (!isValidUnpaddedBase64Url(challengeB64url, 16, 1024)) {
-    throw new PasskeyBridgeError("invalid_request", "Invalid challenge");
+    throw new PasskeyBridgeError("invalid_request", desktopText("passkeyChallengeInvalid"));
   }
   if (
     typeof timeoutMs !== "number" ||
@@ -153,13 +154,13 @@ function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
     timeoutMs < MIN_PASSKEY_TIMEOUT_MS ||
     timeoutMs > MAX_PASSKEY_TIMEOUT_MS
   ) {
-    throw new PasskeyBridgeError("invalid_request", "Invalid timeoutMs");
+    throw new PasskeyBridgeError("invalid_request", desktopText("passkeyTimeoutInvalid"));
   }
 
   if (operation === "assert") {
     const allow = r["allowCredentialIdsB64url"];
     if (allow !== undefined && (!Array.isArray(allow) || allow.length > 64 || !allow.every((id) => isValidUnpaddedBase64Url(id, 1, 1024)))) {
-      throw new PasskeyBridgeError("invalid_request", "Invalid allowCredentialIdsB64url");
+      throw new PasskeyBridgeError("invalid_request", desktopText("passkeyCredentialIdsInvalid"));
     }
     return {
       operation: "assert",
@@ -193,7 +194,7 @@ function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
     userDisplayName.length > 256 ||
     !isValidUnpaddedBase64Url(userIdB64url, 1, 64)
   ) {
-    throw new PasskeyBridgeError("invalid_request", "Invalid registration fields");
+    throw new PasskeyBridgeError("invalid_request", desktopText("passkeyRegistrationInvalid"));
   }
   return {
     operation: "register",
@@ -354,7 +355,7 @@ export class PasskeyBridgeServer {
     if (requestId !== undefined && active.requestId !== requestId) {
       return { cancelled: false };
     }
-    active.controller.abort(new PasskeyBridgeError("user_cancelled", "Passkey operation cancelled by user"));
+    active.controller.abort(new PasskeyBridgeError("user_cancelled", desktopText("passkeyCancelled")));
     return { cancelled: true };
   }
 
@@ -404,7 +405,7 @@ export class PasskeyBridgeServer {
         this.#activeCeremony?.requestId === activeRequestId
       ) {
         this.#activeCeremony.controller.abort(
-          new PasskeyBridgeError("user_cancelled", "Passkey client disconnected"),
+          new PasskeyBridgeError("user_cancelled", desktopText("passkeyDisconnected")),
         );
       }
     });
@@ -445,7 +446,7 @@ export class PasskeyBridgeServer {
         handled = true;
         failRequest({
           code: "invalid_request",
-          detail: "Passkey bridge request exceeded maximum allowed frame size",
+          detail: desktopText("passkeyOversize"),
         });
         return;
       }
@@ -490,11 +491,11 @@ export class PasskeyBridgeServer {
     try {
       raw = JSON.parse(line);
     } catch {
-      failRequest({ code: "invalid_request", detail: "Malformed JSON request" });
+      failRequest({ code: "invalid_request", detail: desktopText("passkeyMalformed") });
       return;
     }
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-      failRequest({ code: "invalid_request", detail: "Expected JSON object request" });
+      failRequest({ code: "invalid_request", detail: desktopText("passkeyObject") });
       return;
     }
 
@@ -506,7 +507,7 @@ export class PasskeyBridgeServer {
 
     if (envelope["version"] !== MAC_PASSKEY_BRIDGE_VERSION) {
       failRequest(
-        { code: "protocol_mismatch", detail: "Unsupported passkey bridge protocol version" },
+        { code: "protocol_mismatch", detail: desktopText("passkeyProtocol") },
         requestId,
       );
       return;
@@ -514,14 +515,14 @@ export class PasskeyBridgeServer {
 
     if (!verifyBearerToken(this.#authToken, envelope["authToken"])) {
       failRequest(
-        { code: "unauthorized", detail: "Invalid or missing passkey bridge bearer token" },
+        { code: "unauthorized", detail: desktopText("passkeyUnauthorized") },
         requestId,
       );
       return;
     }
 
     if (requestId === undefined) {
-      failRequest({ code: "invalid_request", detail: "Missing requestId" });
+      failRequest({ code: "invalid_request", detail: desktopText("passkeyRequestId") });
       return;
     }
 
@@ -532,7 +533,7 @@ export class PasskeyBridgeServer {
       const bridgeErr =
         error instanceof PasskeyBridgeError
           ? error
-          : new PasskeyBridgeError("invalid_request", "Invalid passkey bridge request");
+          : new PasskeyBridgeError("invalid_request", desktopText("passkeyRequestInvalid"));
       if (bridgeErr.code === "blocked_origin") {
         const target = extractPromptTarget(envelope["payload"]);
         if (target !== null) {
@@ -572,7 +573,7 @@ export class PasskeyBridgeServer {
       failRequest(
         {
           code: "human_presence_required",
-          detail: "Another interactive passkey ceremony is already awaiting user presence",
+          detail: desktopText("passkeyBusy"),
         },
         requestId,
       );
@@ -583,7 +584,7 @@ export class PasskeyBridgeServer {
     const controller = new AbortController();
     const timeoutMs = payload.request.timeoutMs;
     const timer = setTimeout(() => {
-      controller.abort(new PasskeyBridgeError("timed_out", "Passkey ceremony timed out"));
+      controller.abort(new PasskeyBridgeError("timed_out", desktopText("passkeyTimedOut")));
     }, timeoutMs);
 
     const ceremony: ActiveCeremony = {
@@ -611,7 +612,7 @@ export class PasskeyBridgeServer {
     this.#emitState();
 
     if (socket.destroyed) {
-      controller.abort(new PasskeyBridgeError("user_cancelled", "Passkey client disconnected"));
+      controller.abort(new PasskeyBridgeError("user_cancelled", desktopText("passkeyDisconnected")));
     }
 
     try {
@@ -622,7 +623,7 @@ export class PasskeyBridgeServer {
         (payload.operation === "register" &&
           (responsePayload.operation !== "registration" || !isValidRegistrationResponse(responsePayload.response)))
       ) {
-        throw new PasskeyBridgeError("bridge_error", "Native executor returned an invalid response");
+        throw new PasskeyBridgeError("bridge_error", desktopText("passkeyResponseInvalid"));
       }
 
       this.#promptState = {
@@ -646,7 +647,7 @@ export class PasskeyBridgeServer {
       const bridgeErr =
         error instanceof PasskeyBridgeError
           ? error
-          : new PasskeyBridgeError("bridge_error", "Passkey ceremony failed");
+          : new PasskeyBridgeError("bridge_error", desktopText("passkeyFailed"));
       this.#promptState = {
         requestId,
         operation: payload.operation,
