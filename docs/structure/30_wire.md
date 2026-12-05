@@ -85,6 +85,10 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 
 `workspace_list_entries` (command -> `workspaceListing`), `subscribe_workspace` (replace-set per subId), `workspace_watching`, `workspace_changed` (P3-F). Read-only client frames `vcs_diff` / `vcs_patch` answered by `vcs_diff` / `vcs_patch` or an error frame with `reqId`, like `read_page` (P3-D).
 
+## A workspace folder that does not answer (P0 2026-12-05)
+
+Every disk check of a thread's folder on a request path (Files, Git and PR panels, local and from a peer, `git_*`/forge reads, terminals, diffs, checkpoint restores and run starts, MCP workspace tools) runs off the runtime workers through `goat2_engine_api::fs_gate` (re-exported as `goat2_host_worktree::fs_gate`): at most 5 s, at most 2 at once per folder and 256 on the host. A run start whose folder does not answer treats it as overlapping every folder (it waits for every restore), a restore whose folder does not answer refuses, and a restore refuses while a busy thread's folder does not answer. A folder that did not answer in time (a stuck disk or share, or a macOS privacy prompt nobody answers) answers `workspace_not_responding` (unavailable, retryable) at once while its stuck check has not returned and for 30 s after; the request fails and the host keeps serving. An error frame carries the same reason (`vcs_patch` / `vcs_diff_file_contents` code `workspace_not_responding`).
+
 ## Coding MCP catalog (P5-M, 2026-11-30)
 
 One registry, still reached through `goat_describe` / `goat_call`. The Part 5 coding tools are grouped in the catalog as `projects`, `worktrees`, `thread`, `workspace`, `queue` and `operation` with one adapter per group; aliases keep v1 names (`worktree.status`, `thread.status`, `thread.interrupt`, `thread.configuration_read`), `thread.launch` folds into `thread.start`, agent deletes of a project or another thread answer `needs_human`, every write is keyed and paired with a reconcile read (P5-M).
