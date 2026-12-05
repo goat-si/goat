@@ -1364,7 +1364,7 @@ mod tests {
             .unwrap();
         }
         let options = LaunchOptions {
-            binary: "/bin/true".into(),
+            binary: "/usr/bin/true".into(),
             env: vec![
                 ("HOME".into(), root.to_string_lossy().into_owned()),
                 (
