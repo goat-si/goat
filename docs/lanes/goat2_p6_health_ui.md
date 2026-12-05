@@ -27,8 +27,9 @@ version skew and the rail Update control belong to another lane and are not touc
 
 | Slice | What | Status |
 |---|---|---|
-| 1 | Disk warning title, body and "Free up space" in 9 languages (a4) | in progress |
-| 2 | A needs-you OS banner closes when its asks close on any device; closed requests never notify (c3, c4 late arrivals) | in progress |
+| 1 | Disk warning title, body and "Free up space" in 9 languages (a4) | LANDED `30acb80261c` (light check APPROVE @ b02bc3d7c) |
+| 2 | A needs-you OS banner closes when its asks close on any device; closed requests never notify (c3, c4 late arrivals) | LANDED `30acb80261c` (same light check) |
+| 2b | Fix forward of light check P2 1: banners closed by focus, a click, a mode change or a newer banner are forgotten; at most 8 kept per thread | fix-forward, no review (owner review rules) |
 
 ## BLOCKED-on-host (sent to Desk A)
 
@@ -42,3 +43,11 @@ version skew and the rail Update control belong to another lane and are not touc
    `request.closed { requestId }` over the Part 4 mesh and the push channel, so every OS notification can carry
    `goat2-req:<requestId>` and a phone can drop its push when the request closes elsewhere.
 
+
+## Open P2 (fix forward, not this lane's change)
+
+- Light check P2 2 on b02bc3d7c: the notification coordinator keys threads by the bare card id (`previous`, gates, tags,
+  banners), while the client keys relayed cards by `threadKey(id, machine)` (`apps/web/src/host/client.ts`). Two
+  threads with the same id on different machines would share one entry, so one machine's ask closing could close the
+  other's banner. Predates this lane (P5-N); needs the machine-scoped key throughout the coordinator and its tests. c1
+  and c3 hold for distinct thread ids.
