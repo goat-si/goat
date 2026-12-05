@@ -139,6 +139,8 @@ export function updateProject(projects: Project[], f: Frame<"update_project">, n
   if (f.defaultThreadEnvMode === null) delete next.defaultThreadEnvMode;
   else if (f.defaultThreadEnvMode !== undefined) next.defaultThreadEnvMode = f.defaultThreadEnvMode;
   if (f.scripts !== undefined) next.scripts = f.scripts;
+  const repositoryActionsEnabled = (f as typeof f & { repositoryActionsEnabled?: boolean }).repositoryActionsEnabled;
+  if (repositoryActionsEnabled !== undefined) Object.assign(next, { repositoryActionsEnabled });
   if (f.pinned === false) delete next.pinnedAt; else if (f.pinned) next.pinnedAt ??= now;
   if (f.archived === false) delete next.archivedAt; else if (f.archived) next.archivedAt ??= now;
   projects[i] = next;
