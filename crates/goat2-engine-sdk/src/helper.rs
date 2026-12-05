@@ -472,8 +472,14 @@ impl EngineFactory for HelperFactory {
         self.start_gated(spec, None).await
     }
 
+    /// P0-01.8: Cursor and Muse (and the scripted engine) are gated. OpenCode is not, and the
+    /// host keeps its own check for it (lane doc `goat2_p0_send_gate.md`): a restarted OpenCode 2
+    /// session rewrites the server's `goat` instructions entry only before its first prompt,
+    /// and work the OpenCode server runs in between can still read the old entry. Its gating
+    /// code stays in place for the host-to-helper clear of those instructions that comes next.
+    /// Keyed on the driver, so a session reports what its factory does.
     fn send_gate_support(&self) -> bool {
-        true
+        !matches!(self.driver, EngineDriver::Opencode)
     }
 
     /// P0-01.8: the session's instructions reach the helper only in `initialize` (launch
@@ -562,6 +568,7 @@ impl EngineFactory for HelperFactory {
             logs,
             steers,
             gate,
+            send_gate_support: self.send_gate_support(),
         };
         Ok(EngineHandle {
             session: Box::new(session),
@@ -1424,6 +1431,8 @@ struct HelperSession {
     /// every prompt, OpenCode 2 writes them to the session's instructions entry before every
     /// turn), so a `turn.start` the host passes no gate for goes through this one.
     gate: Option<Arc<dyn SendGate>>,
+    /// P0-01.8: the factory's [EngineFactory::send_gate_support] for this driver.
+    send_gate_support: bool,
     /// Some when the engine takes unread steers back if the helper dies (initialize answered
     /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread].
     steers: Option<Arc<Mutex<SteerLedger>>>,
@@ -1666,15 +1675,14 @@ impl EngineSession for HelperSession {
     }
 
     fn send_gate_support(&self) -> bool {
-        true
+        self.send_gate_support
     }
 
     /// P0-01.8: `turn.start` goes out under the turn's gate, or without one under the
     /// session's own ([HelperSession::gate]: the helper hands the session's instructions to the
     /// provider with turn starts). Refused, or never written (its deadline passed while it waited
-    /// for the permit), the turn is `Declined` with nothing written and no retry. Steers stay
-    /// ungated: a steer adds no memory to the turn already running (the host appends recall
-    /// only to a turn start), and a running turn keeps the instructions it started with.
+    /// for the permit), the turn is `Declined` with nothing written and no retry. Steers go
+    /// through the session's gate too ([Self::steer]).
     /// `turn.continue` (the default [EngineSession::start_continuation_gated]) ignores its gate:
     /// every helper engine replays a wake it already ran and sends no instructions or input of
     /// it to the provider.
@@ -1714,6 +1722,12 @@ impl EngineSession for HelperSession {
         )
     }
 
+    /// P0-01.8: `turn.steer` goes out under the session's gate ([HelperSession::gate]): OpenCode
+    /// 1.x sends the session's instructions as `system` with every prompt, steers included, and a
+    /// steer accepted after the agent went idle (before the driver settled the turn) starts a new
+    /// provider call with them. The writer holds the permit across the write and its flush only.
+    /// Refused or never written, the steer is `Declined` with nothing written (the host queues
+    /// the input again as a followup, and the next turn start restarts a withdrawn session).
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         if let Some(reason) = unsupported_attachment(&inputs) {
             return SteerResult::Declined { reason };
@@ -1734,7 +1748,11 @@ impl EngineSession for HelperSession {
                 .push((token, ids));
             Some(token)
         });
-        let result = match self.client.call("turn.steer", params, CALL_TIMEOUT).await {
+        let result = match self
+            .client
+            .call_maybe_gated("turn.steer", params, self.gate.clone(), CALL_TIMEOUT)
+            .await
+        {
             Ok(result) => match status_reason(&result) {
                 (status, _) if status == "accepted" => SteerResult::Accepted,
                 (status, reason) if status == "declined" => SteerResult::Declined { reason },
@@ -1746,6 +1764,11 @@ impl EngineSession for HelperSession {
             Err(CallError::Remote(remote)) => SteerResult::Declined {
                 reason: remote.message,
             },
+            // Refused by the send gate, or never written: nothing reached the helper.
+            Err(CallError::SendRefused) => SteerResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            },
+            Err(CallError::NotSent(reason)) => SteerResult::Declined { reason },
             Err(error) => SteerResult::Unknown {
                 reason: error.to_string(),
             },
