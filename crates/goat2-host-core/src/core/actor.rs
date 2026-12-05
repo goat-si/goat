@@ -14433,6 +14433,63 @@ kind: project
         host.shutdown().await;
     }
 
+    /// A sandbox_probe.json left in the data dir (what an earlier build wrote, or a forgery) does
+    /// not turn code mode on: the host deletes it, and until this start's probe passes the gate
+    /// says pending and no code-mode skill is offered.
+    #[tokio::test]
+    async fn a_forged_probe_file_does_not_enable_code_mode_before_the_probe_passes() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let forged = dir
+            .path()
+            .join(crate::screen::win_sandbox::LEGACY_PROBE_CACHE_FILE);
+        std::fs::write(
+            &forged,
+            r#"{"version":1,"sandbox":"win-appcontainer-v1","helperSha256":"x","osBuild":"y"}"#,
+        )
+        .unwrap();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let release_rx = std::sync::Mutex::new(Some(release_rx));
+        let runner: crate::core::SandboxProbeRunner = Arc::new(move |state, _helper| {
+            let release = release_rx.lock().unwrap().take();
+            Box::pin(async move {
+                let run = state
+                    .probe_once(Duration::from_secs(3600), move || async move {
+                        if let Some(release) = release {
+                            let _ = release.await;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                match run.outcome {
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Failed(reason) => Err(reason),
+                }
+            })
+        });
+        let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
+        assert!(
+            !forged.exists(),
+            "the old probe file is deleted at host open"
+        );
+        assert_eq!(
+            host.sandbox_probe().gate_reason().as_deref(),
+            Some(crate::screen::win_sandbox::PROBE_PENDING_REASON)
+        );
+        let prompt = start_claude_code_mode_thread(&host, &claude).await;
+        assert_eq!(claude.start_skills()[0].code_mode_skill_path, None);
+        assert!(!prompt.contains("<code_mode>"), "{prompt}");
+
+        // The probe passes: now the gate opens.
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), host.sandbox_probe().wait_settled())
+            .await
+            .expect("sandbox probe settles");
+        assert_eq!(host.sandbox_probe().gate_reason(), None);
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn failed_sandbox_probe_keeps_code_mode_off_and_surfaces_its_reason() {
         use std::time::Duration;
@@ -14441,12 +14498,7 @@ kind: project
         let runner: crate::core::SandboxProbeRunner = Arc::new(|state, _helper| {
             Box::pin(async move {
                 let run = state
-                    .probe_once(
-                        "injected-helper-sha",
-                        "injected-os-build",
-                        Duration::from_secs(60),
-                        || async { Err(REASON.to_owned()) },
-                    )
+                    .probe_once(Duration::from_secs(60), || async { Err(REASON.to_owned()) })
                     .await;
                 match run.outcome {
                     crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),

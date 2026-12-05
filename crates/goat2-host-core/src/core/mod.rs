@@ -1295,12 +1295,19 @@ impl Host {
                 ))
             }
         };
-        let sandbox_probe = Arc::new(
-            crate::screen::win_sandbox::SandboxProbeState::with_cache_file(
-                opts.data_dir
-                    .join(crate::screen::win_sandbox::PROBE_CACHE_FILE),
-            ),
-        );
+        // The sandbox probe outcome lives in memory only; a file an earlier build wrote to
+        // remember a pass is deleted and never read.
+        let legacy_probe_file = opts
+            .data_dir
+            .join(crate::screen::win_sandbox::LEGACY_PROBE_CACHE_FILE);
+        match std::fs::remove_file(&legacy_probe_file) {
+            Ok(()) => tracing::info!("deleted the old sandbox probe cache file"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "could not delete the old sandbox probe cache file")
+            }
+        }
+        let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
