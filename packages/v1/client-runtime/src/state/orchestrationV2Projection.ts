@@ -409,8 +409,21 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
-    case "message.updated":
-      return { ...base, messages: upsertEntity(base.messages, event.payload) };
+    case "message.updated": {
+      // Streamed assistant deltas update the newest message; record the replacement
+      // hint so quietThreadAtomFamily compares only that index in O(1).
+      let messageIndex = base.messages.length - 1;
+      while (messageIndex >= 0 && base.messages[messageIndex]!.id !== event.payload.id) {
+        messageIndex -= 1;
+      }
+      return {
+        ...base,
+        messages:
+          messageIndex === -1
+            ? [...base.messages, event.payload]
+            : replaceProjectionArrayItem(base.messages, messageIndex, event.payload),
+      };
+    }
     case "plan.updated":
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {

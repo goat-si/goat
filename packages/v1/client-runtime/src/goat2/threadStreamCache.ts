@@ -3,6 +3,8 @@ import {
   OrchestrationV2ConversationMessage,
   OrchestrationV2TurnItem,
   ThreadId,
+  ThreadTokenUsageSnapshot,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadProjection,
 } from "@goat/contracts";
 import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
@@ -78,7 +80,18 @@ export interface IncrementalThreadStreamCache {
     state: Goat2ThreadState,
     dirtyIds: ReadonlySet<string>,
   ) => ReadonlyArray<ActiveStreamEntry>;
+  readonly projectThreadUsage: (
+    state: Goat2ThreadState,
+  ) => OrchestrationV2ProviderThread | null;
 }
+
+const decodeUsageSnapshot = Schema.decodeUnknownOption(ThreadTokenUsageSnapshot);
+
+const parseUsageDate = (value: string | null | undefined): DateTime.Utc | null => {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const parsed = DateTime.make(value);
+  return Option.isSome(parsed) ? parsed.value : null;
+};
 
 /**
  * O(1) incremental active-item streaming cache matching `projectGoat2Thread(state)` IDs and
@@ -91,6 +104,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
   let activeRunId: string | null = null;
   let activeRunStartedAt: DateTime.Utc | null = null;
   let updatedAt: DateTime.Utc = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
+  let primaryProviderThread: OrchestrationV2ProviderThread | null = null;
   let maxOrdinal = -1;
   let baseMaxOrdinal = -1;
   const usedItemIds = new Set<string>();
@@ -247,6 +261,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       baseSeenMsgIds.clear();
       maxOrdinal = -1;
       baseMaxOrdinal = -1;
+      primaryProviderThread = null;
       initialized = false;
     },
     deleteItem: (rawId) => {
@@ -264,6 +279,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
           : undefined;
       activeRunId = activeRun?.id ?? null;
       activeRunStartedAt = activeRun?.startedAt ?? null;
+      primaryProviderThread = projection.providerThreads[0] ?? null;
       maxOrdinal = -1;
       baseMaxOrdinal = -1;
       usedItemIds.clear();
@@ -274,6 +290,25 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       completedMsgIds.clear();
       runningItemIds.clear();
       cache.clear();
+      const messagesById = new Map<
+        string,
+        { readonly msg: OrchestrationV2ConversationMessage; readonly index: number }
+      >();
+      for (let i = 0; i < projection.messages.length; i += 1) {
+        const msg = projection.messages[i]!;
+        messagesById.set(String(msg.id), { msg, index: i });
+      }
+      // Exact O(1) equivalent of findProjectedMessage's reverse scan: when a reused messageId
+      // matches an older run's message and item.id matches the newer run's scoped message, the
+      // higher-index entry wins.
+      const lookupMessage = (item: OrchestrationV2TurnItem): OrchestrationV2ConversationMessage | undefined => {
+        if (item.type !== "assistant_message" && item.type !== "user_message") return undefined;
+        const byMessageId = messagesById.get(String(item.messageId));
+        const byItemId = messagesById.get(String(item.id));
+        if (byMessageId === undefined) return byItemId?.msg;
+        if (byItemId === undefined) return byMessageId.msg;
+        return byItemId.index >= byMessageId.index ? byItemId.msg : byMessageId.msg;
+      };
       const runningIds = new Set(Object.keys(state.running));
       const activeRawIds = new Set<string>([
         ...runningIds,
@@ -287,10 +322,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         const runId = state.running[rawId]?.runId ?? activeRunId;
         const item = findProjectedItem(projection.turnItems, rawId, runId);
         if (item !== undefined) {
-          const message =
-            item.type === "assistant_message"
-              ? findProjectedMessage(projection.messages, item)
-              : undefined;
+          const message = item.type === "assistant_message" ? lookupMessage(item) : undefined;
           cache.set(rawId, message !== undefined ? { item, message } : { item });
           if (runningIds.has(rawId)) {
             runningProjectedIds.add(String(item.id));
@@ -318,7 +350,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
             const completedKey = `${item.runId}\u0000${cleanRawId}`;
             completedItemIds.set(completedKey, idStr);
             if (item.type === "assistant_message" || item.type === "user_message") {
-              const msg = findProjectedMessage(projection.messages, item);
+              const msg = lookupMessage(item);
               if (msg !== undefined) completedMsgIds.set(completedKey, String(msg.id));
             }
           }
@@ -548,6 +580,18 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         if (entry !== undefined) emitted.push(entry);
       }
       return emitted;
+    },
+    projectThreadUsage: (state) => {
+      if (!initialized || primaryProviderThread === null || state.usage === null) return null;
+      const decoded = decodeUsageSnapshot(state.usage.usage);
+      if (Option.isNone(decoded)) return null;
+      const usageUpdatedAt = parseUsageDate(state.usage.updatedAt);
+      primaryProviderThread = {
+        ...primaryProviderThread,
+        contextUsage: decoded.value,
+        updatedAt: usageUpdatedAt ?? primaryProviderThread.updatedAt,
+      };
+      return primaryProviderThread;
     },
   };
 }

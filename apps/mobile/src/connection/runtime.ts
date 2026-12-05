@@ -422,6 +422,37 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
     },
   };
 
+  // Conservative lower bound on JSON-serialized UTF-8 bytes so oversized long threads skip
+  // synchronous JSON.stringify + UTF-8 byte scans altogether (every UTF-16 code unit encodes to
+  // >= 1 UTF-8 byte and every LogLine object serializes to >= 30 bytes of JSON framing).
+  const threadBaselineExceedsLimit = (baseline: PersistedThreadBaseline): boolean => {
+    let minBytes = 64;
+    for (const line of baseline.state.lines) {
+      minBytes += 30;
+      if (line.type === "input.accepted" && typeof line.text === "string") {
+        minBytes += line.text.length;
+      } else if (line.type === "item.completed" && isPlainObject(line.item)) {
+        const item = line.item as Record<string, unknown>;
+        if (typeof item.text === "string") minBytes += item.text.length;
+        if (typeof item.output === "string") minBytes += item.output.length;
+        if (typeof item.diffStr === "string") minBytes += item.diffStr.length;
+        if (typeof item.markdown === "string") minBytes += item.markdown.length;
+        if (typeof item.input === "string") minBytes += item.input.length;
+      }
+      if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
+    }
+    for (const text of Object.values(baseline.state.streaming)) {
+      minBytes += text.length;
+      if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
+    }
+    for (const entry of Object.values(baseline.state.toolOutput)) {
+      minBytes += entry.text.length;
+      if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
+    }
+    return false;
+  };
+  const oversizedThreadsCleared = new Set<string>();
+
   const thread: MobileGoat2ThreadCursorPersistence = {
     loadCursor: (environmentId, threadId) =>
       parsePersistedThreadCursor(
@@ -445,17 +476,35 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       const baselineKey = `${THREAD_BASELINE_KEY_PREFIX}${threadKey}`;
       const cursorKey = `${THREAD_CURSOR_KEY_PREFIX}${threadKey}`;
       if (baseline === null) {
+        oversizedThreadsCleared.delete(threadKey);
         kv.deleteKeySync(baselineKey);
         removeThreadFromIndex(threadKey);
+        return;
+      }
+      if (threadBaselineExceedsLimit(baseline)) {
+        kv.deleteKeySync(cursorKey);
+        if (!oversizedThreadsCleared.has(threadKey)) {
+          kv.deleteKeySync(baselineKey);
+          removeThreadFromIndex(threadKey);
+          oversizedThreadsCleared.add(threadKey);
+        }
         return;
       }
       const encoded = JSON.stringify(serializeThreadBaseline(baseline));
-      if (utf8ByteLength(encoded) > MAX_THREAD_BASELINE_BYTES) {
-        kv.deleteKeySync(baselineKey);
+      const exceeds =
+        encoded.length * 3 > MAX_THREAD_BASELINE_BYTES &&
+        (encoded.length > MAX_THREAD_BASELINE_BYTES ||
+          utf8ByteLength(encoded) > MAX_THREAD_BASELINE_BYTES);
+      if (exceeds) {
         kv.deleteKeySync(cursorKey);
-        removeThreadFromIndex(threadKey);
+        if (!oversizedThreadsCleared.has(threadKey)) {
+          kv.deleteKeySync(baselineKey);
+          removeThreadFromIndex(threadKey);
+          oversizedThreadsCleared.add(threadKey);
+        }
         return;
       }
+      oversizedThreadsCleared.delete(threadKey);
       kv.setStringSync(baselineKey, encoded);
       touchThreadInIndex(threadKey);
     },

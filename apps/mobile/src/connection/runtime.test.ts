@@ -728,5 +728,36 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
       epoch: "ep-t",
       seq: 22,
     });
+
+    // 4. Oversized thread baselines skip synchronous JSON.stringify completely via lower-bound check.
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const hugeLines = Array.from({ length: 120 }, (_, i) => ({
+      v: 1,
+      seq: i + 1,
+      at: "2026-12-05T00:00:00.000Z",
+      type: "item.completed",
+      runId: "run-1",
+      item: {
+        id: `msg-${i}`,
+        type: "assistant_message",
+        text: "z".repeat(2_500),
+      },
+      engineLocator: null,
+    }));
+    const oversizedByLines = {
+      cursor: { epoch: "ep-big-lines", seq: 120 },
+      state: {
+        ...makeThreadBaseline("thr-huge-lines", 120).state,
+        cursor: { epoch: "ep-big-lines", seq: 120 },
+        lines: hugeLines,
+      },
+    };
+    persistence.thread.saveCursor(envId, "thr-huge-lines", oversizedByLines.cursor);
+    stringifySpy.mockClear();
+    persistence.thread.saveBaseline?.(envId, "thr-huge-lines", oversizedByLines as never);
+    expect(stringifySpy).not.toHaveBeenCalled();
+    expect(persistence.thread.loadBaseline?.(envId, "thr-huge-lines")).toBeNull();
+    expect(persistence.thread.loadCursor(envId, "thr-huge-lines")).toBeNull();
+    stringifySpy.mockRestore();
   });
 });
