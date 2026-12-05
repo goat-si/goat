@@ -425,6 +425,25 @@ mod tests {
     }
 
     #[test]
+    fn windows_cpu_ticks_count_idle_inside_kernel_time() {
+        assert_eq!(probe::filetime(5, 0), 5);
+        assert_eq!(probe::filetime(0, 1), 1 << 32);
+        assert_eq!(
+            probe::filetime(u32::MAX, 2),
+            (2 << 32) | u64::from(u32::MAX)
+        );
+        // Kernel time includes idle: total is kernel + user, not idle + kernel + user.
+        let before = probe::windows_cpu_ticks(100, 300, 100).unwrap();
+        assert_eq!(before, (100, 400));
+        // Next read: 60 more idle, 80 more kernel (of which 60 idle), 20 more user -> busy 40 of 100.
+        let after = probe::windows_cpu_ticks(160, 380, 120).unwrap();
+        let busy = probe::utilization(before, after, false).unwrap();
+        assert!((busy - 0.4).abs() < 1e-9, "{busy}");
+        assert_eq!(probe::windows_cpu_ticks(10, 5, 1), None);
+        assert_eq!(probe::windows_cpu_ticks(0, u64::MAX, 1), None);
+    }
+
+    #[test]
     fn relay_counters_and_telemetry_projections_preserve_values_and_saturate() {
         let mut a = RelayTrafficCounters::default();
         assert_eq!(a.total_bytes(), 0);
