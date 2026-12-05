@@ -19,6 +19,9 @@ use crate::{
     worktree::{inventory::InventoryError, storage_candidates},
 };
 
+#[path = "build_output_rows.rs"]
+mod build_output_rows;
+
 const MAX_ITEMS: usize = 100;
 const SCAN_TIME: Duration = Duration::from_secs(10);
 const MAX_ENTRIES: usize = 100_000;
@@ -63,6 +66,12 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
             }
         })
         .collect();
+    items.extend(build_output_rows::list(
+        host,
+        MAX_ITEMS.saturating_sub(items.len()),
+        deadline,
+        MAX_ENTRIES,
+    ));
     let snapshots = host
         .inner
         .worktree_snapshots
@@ -92,12 +101,16 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
             snapshot_ref: Some(row.snapshot_ref),
         });
     }
+    items.extend(super::storage_acp::scan(
+        &host.inner.opts.data_dir,
+        MAX_ITEMS.saturating_sub(items.len()),
+        deadline,
+    ));
     Ok(StorageCleanupCandidates {
         items,
         partial: result.partial,
         omissions: vec![
-            "Inventory is bounded; build outputs and ACP managed versions are not yet inventoried."
-                .into(),
+            "ACP inventory is bounded and excludes binary installs and packages without matching receipts; exclusive sizes and consumer state are unavailable.".into(),
             "Installed GOAT versions outside the data directory have no trusted local inventory."
                 .into(),
         ],
@@ -119,7 +132,12 @@ async fn resolve_owned_selection(
     let invalid = || {
         InventoryError::InvalidRequest("Storage selection is invalid, stale or unavailable".into())
     };
-    if ids.is_empty() || ids.len() > MAX_ITEMS || ids.iter().any(|id| id.is_empty()) {
+    if ids.is_empty()
+        || ids.len() > MAX_ITEMS
+        || ids
+            .iter()
+            .any(|id| id.is_empty() || id.starts_with(build_output_rows::ID_PREFIX))
+    {
         return Err(invalid());
     }
     let mut unique = HashSet::new();
@@ -211,7 +229,9 @@ async fn request_inner(
     };
     if ids.is_empty()
         || ids.len() > MAX_ITEMS
-        || ids.iter().any(|id| id.is_empty())
+        || ids
+            .iter()
+            .any(|id| id.is_empty() || id.starts_with(build_output_rows::ID_PREFIX))
         || ids.iter().collect::<HashSet<_>>().len() != ids.len()
     {
         return Err(invalid());
@@ -351,7 +371,8 @@ mod tests {
         };
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(root.join("file"), "fixture").unwrap();
-        git(&["add", "file"]);
+        std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+        git(&["add", "file", ".gitignore"]);
         git(&["commit", "-q", "-m", "fixture"]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&[
@@ -432,7 +453,6 @@ mod tests {
             dir.path().display().to_string(),
         );
         opts.storage_cleanup_approval_enabled = true;
-        opts.storage_cleanup_backend_ready_for_test = true;
         let host = Host::open_with_factories(
             opts,
             store,
@@ -493,6 +513,39 @@ mod tests {
         std::fs::write(wt.join("file"), "changed after request").unwrap();
         assert!(
             host.storage_cleanup_request("new".into(), ids.clone(), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            host.inner.store.fold(&owner).unwrap().open_requests.len(),
+            0
+        );
+        std::fs::write(wt.join("file"), "fixture").unwrap();
+        std::fs::create_dir_all(wt.join("nested/node_modules")).unwrap();
+        std::fs::write(wt.join("nested/node_modules/ignored"), "fixture").unwrap();
+        let inventory = candidates(&host).await.unwrap();
+        let worktree = inventory
+            .items
+            .iter()
+            .find(|item| item.kind == "worktree" && item.thread_id.as_ref() == Some(&owner))
+            .unwrap();
+        assert!(!worktree.eligible);
+        assert!(
+            worktree.reason.contains("ignored files"),
+            "{}",
+            worktree.reason
+        );
+        let output = inventory
+            .items
+            .iter()
+            .find(|item| item.path == wt.join("nested/node_modules").to_str().unwrap())
+            .expect("nested build output");
+        assert_eq!(output.kind, "node_modules");
+        assert!(!output.eligible);
+        assert!(output.reason.contains("report-only"));
+        assert!(output.bytes.is_none());
+        assert!(
+            host.storage_cleanup_request("build-output".into(), vec![output.item_id.clone()], None)
                 .await
                 .is_err()
         );
