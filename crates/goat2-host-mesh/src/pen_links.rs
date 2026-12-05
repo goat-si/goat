@@ -236,6 +236,15 @@ impl Bindings {
             .map(|b| b.device_id.clone())
     }
 
+    /// Every bound device id.
+    pub fn devices(&self) -> Vec<String> {
+        self.lock()
+            .bindings
+            .iter()
+            .map(|b| b.device_id.clone())
+            .collect()
+    }
+
     /// Trust on first use: bind the device to this node, or say why not. Never rebinds.
     /// The hold is checked under the table lock (table, then held, as in forget_device and rebind), so a forget can
     /// never fall between the hold check and the bind (pool cc-03 review of S16).
@@ -1718,6 +1727,14 @@ impl PenLinks {
     /// Whether this host's mesh has a binding for `device_id` (only a bound machine is ever linked).
     pub fn is_bound_device(&self, device_id: &str) -> bool {
         self.bindings.node_of(device_id).is_some()
+    }
+
+    /// The device ids this host's mesh is bound to, sorted, at most `limit`.
+    pub fn bound_devices(&self, limit: usize) -> Vec<String> {
+        let mut devices = self.bindings.devices();
+        devices.sort();
+        devices.truncate(limit);
+        devices
     }
 
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding

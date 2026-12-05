@@ -3083,7 +3083,7 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
             )
             .await,
     );
-    let answer = WsHost::thread_child_machines(&peer_a.host, &coord_id);
+    let answer = WsHost::thread_child_machines(&peer_a.host, &coord_id, &["peer-c".to_owned()]);
     assert_eq!(answer.len(), 1, "{answer:?}");
     assert_eq!(
         answer[0]["machine"],
@@ -3091,7 +3091,16 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
     );
     assert!(answer[0]["at"].as_str().is_some_and(|at| !at.is_empty()));
     assert!(
-        WsHost::thread_child_machines(&peer_a.host, &ThreadId::new("other".to_owned())).is_empty()
+        WsHost::thread_child_machines(
+            &peer_a.host,
+            &ThreadId::new("other".to_owned()),
+            &["peer-c".to_owned()]
+        )
+        .is_empty()
+    );
+    // Only the machines the asking viewer named.
+    assert!(
+        WsHost::thread_child_machines(&peer_a.host, &coord_id, &["peer-z".to_owned()]).is_empty()
     );
 
     // A viewer (here A itself, with C bound in its mesh and "peer-x" not) records only C.

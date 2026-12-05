@@ -74,11 +74,20 @@ pub trait WsHost: Send + Sync + 'static {
     fn open_remote_thread_view(&self) -> Option<Box<dyn RemoteThreadView>> {
         None
     }
-    /// The machines `thread_id` (a thread of this host) launched children on, newest first, at
-    /// most 256, each as `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows
-    /// the thread and asks on its thread stream (`ui_thread_view.child_machines/1`). The default is a
-    /// host that launched none.
-    fn thread_child_machines(&self, _thread_id: &ThreadId) -> Vec<serde_json::Value> {
+    /// The machines `thread_id` (a thread of this host) launched children on that are among
+    /// `devices` (the asking peer's bound machines), newest first, each as
+    /// `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows the thread and asks on
+    /// its thread stream (`ui_thread_view.child_machines/1`). The default is a host that launched none.
+    fn thread_child_machines(
+        &self,
+        _thread_id: &ThreadId,
+        _devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    /// The device ids this host's mesh is bound to (at most 64, sorted): the machines it could link,
+    /// named in a child_machines ask so the owner answers only with those. The default is none.
+    fn mesh_bound_devices(&self) -> Vec<String> {
         Vec::new()
     }
     /// Which of `streams` (stream ids of the thread) are still live now. A stream leaves the

@@ -50,6 +50,12 @@ pub(super) async fn forward(
         .is_some()
         .then(|| host.open_remote_thread_view())
         .flatten();
+    // The machines this host could link: the owner answers only with those (at most 64).
+    let devices = if view.is_some() {
+        host.mesh_bound_devices()
+    } else {
+        Vec::new()
+    };
     if let Some(cards) = host.remote_cards() {
         let thread_id = match &frame {
             ClientFrame::SubscribeThread { thread_id, .. }
@@ -119,6 +125,7 @@ pub(super) async fn forward(
             &mut resync,
             from_spare,
             view.as_deref(),
+            &devices,
         )
         .await
         {
@@ -182,9 +189,9 @@ fn launched_machines(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
         .collect()
 }
 
-/// The machines in an owner's `thread_child_machines` answer (at most 256 read: the view keeps the
-/// newest 64 its own mesh is bound to), each with its launch time as written; entries that are not
-/// a valid [MachineRef] are skipped.
+/// The machines in an owner's `thread_child_machines` answer (at most 64 read: the owner answers
+/// only with the machines the ask named), each with its launch time as written; entries that are
+/// not a valid [MachineRef] are skipped.
 fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)> {
     frame
         .get("machines")
@@ -192,7 +199,7 @@ fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)>
         .map(|machines| {
             machines
                 .iter()
-                .take(256)
+                .take(64)
                 .filter_map(|entry| {
                     let machine: MachineRef =
                         serde_json::from_value(entry.get("machine")?.clone()).ok()?;
@@ -204,6 +211,7 @@ fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)>
         .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn relay(
     tx: &Tx,
     opened: CapableStream,
@@ -212,6 +220,7 @@ async fn relay(
     resync: &mut Option<mpsc::UnboundedReceiver<ItemId>>,
     from_spare: bool,
     view: Option<&dyn crate::api::RemoteThreadView>,
+    devices: &[String],
 ) -> Relayed {
     let CapableStream {
         mut socket, hello, ..
@@ -224,6 +233,7 @@ async fn relay(
     // replay holds only the last turns, and a resumed subscription replays none of them).
     let ask_children = view.is_some()
         && want.sub.is_some()
+        && !devices.is_empty()
         && hello
             .hello
             .capabilities
@@ -298,7 +308,7 @@ async fn relay(
                 if done { return Relayed::Ended; }
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;
-                    let ask = serde_json::json!({"type": "child_machines", "subId": want.sub, "threadId": want.thread});
+                    let ask = serde_json::json!({"type": "child_machines", "subId": want.sub, "threadId": want.thread, "devices": devices});
                     if !write(&mut socket, ask.to_string()).await { return lost(answered); }
                 }
             }

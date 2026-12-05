@@ -47,8 +47,20 @@ struct BoundHost {
 
 #[async_trait]
 impl WsHost for BoundHost {
-    fn thread_child_machines(&self, _thread_id: &ThreadId) -> Vec<Value> {
-        self.child_machines.lock().unwrap().clone()
+    fn thread_child_machines(&self, _thread_id: &ThreadId, devices: &[String]) -> Vec<Value> {
+        // As the real owner does: only the machines the ask named.
+        self.child_machines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                entry["machine"]["nodeId"]
+                    .as_str()
+                    .is_some_and(|id| devices.iter().any(|d| d == id))
+            })
+            .take(64)
+            .cloned()
+            .collect()
     }
     fn ui_token(&self) -> String {
         self.host.ui_token()
@@ -640,10 +652,11 @@ async fn a_remote_view_asks_the_owner_for_every_machine_the_coordinator_launched
         None,
     );
     *mesh.a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
-    // B's ledger: 70 newer launches onto machines A's mesh does not know, then one onto C (bound on
-    // A); B's history names none of them. Unknown machines never hide C (final review P2).
-    let mut answer: Vec<Value> = (0..70)
-        .map(|i| json!({"machine": {"nodeId": format!("device-z{i:02}"), "name": "Z"}, "at": "2026-12-05T01:00:00Z"}))
+    // B's ledger: 300 newer launches onto machines A's mesh does not know, then one onto C (bound on
+    // A); B's history names none of them. A's ask names its bound machines, so unknown machines
+    // never hide C (final review P2).
+    let mut answer: Vec<Value> = (0..300)
+        .map(|i| json!({"machine": {"nodeId": format!("device-z{i:03}"), "name": "Z"}, "at": "2026-12-05T01:00:00Z"}))
         .collect();
     answer.push(
         json!({"machine": {"nodeId": "device-c", "name": "cc-02"}, "at": "2026-11-20T00:00:00Z"}),
