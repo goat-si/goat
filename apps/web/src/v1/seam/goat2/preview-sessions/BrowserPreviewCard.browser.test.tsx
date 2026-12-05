@@ -48,6 +48,7 @@ const { rightPanelThreadRef, toggleThreadRightPanel } = await import("../rightPa
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("../browser/Goat2BrowserHost");
 const { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } = await import("../details/V1ThreadDetailsPopover");
 const { usePreviewSessionStack } = await import("./previewSessionStackStore");
+const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
 
 const cleanups: Array<() => void> = [];
 afterEach(async () => {
@@ -253,6 +254,23 @@ it("keeps the card visible and bounded when a tall Details card leaves no room u
 const maskOf = (card: HTMLElement | null) => card?.querySelector<HTMLElement>("[data-browser-card-mask]")?.dataset.browserCardMask ?? null;
 const masked = () => maskOf(article()) !== null || article()?.textContent?.includes("A person is in control") === true;
 const shotCard = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="shot.test"]');
+
+it.each(["working", "stopped"] as const)("never shows a screen-run image in a %s hosted browser card", async (status) => {
+  const { id, fake, client } = await mount({ width: 1600, height: 900 }, 120);
+  const box = document.createElement("div");
+  box.style.cssText = "position:fixed;left:0;top:-2000px;width:300px;height:200px";
+  document.body.append(box);
+  const root = createRoot(box);
+  const card = { id: "fallback-test", threadId: id, tabId: "agent-tab", target: "fallback.test", thread: "Browse", status: "working" as const, kind: "browser" as const, image: `data:image/png;base64,${SHOT_PNG}` };
+  const render = (status: "working" | "stopped") => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}><V1Boundary><PreviewSessionCards cards={[{ ...card, status }]} stopped={false} onStop={() => undefined} onTakeOver={() => undefined} onResume={() => undefined} /></V1Boundary></HostProvider>);
+  cleanups.unshift(() => { root.unmount(); box.remove(); });
+  render(status);
+  fake.emitBrowserTabOwner(id, goat2RuntimeTabId(rightPanelThreadRef(id), "agent-tab"), "agent");
+  if (status === "working") await expect.poll(() => box.querySelector('[data-native-browser-picture="fallback"]')).not.toBeNull();
+  else await expect.poll(() => box.querySelector("article")).not.toBeNull();
+  await expect.poll(() => maskOf(box.querySelector("article"))).toBeNull();
+  expect(box.querySelector("img")).toBeNull();
+});
 
 it("masks an expanded hosted card for human input even before a host takeover arrives", async () => {
   const { frame, runtimeTabId } = await mount({ width: 1600, height: 900 }, 120);

@@ -1349,6 +1349,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_failed_sink_fences_owners_before_reattachment() {
+        let relay = relay();
+        let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), Arc::new(|_, _| false));
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab_ref = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
+        let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
+        assert!(matches!(relay.send(&ThreadId::new("t"), open(), soon()).await, TabSend::Unavailable));
+        let replay = relay.watch_owners(&ThreadId::new("t")).0;
+        assert_eq!(replay[0].owner, BrowserTabOwner::Indeterminate);
+        assert_eq!(changes.try_recv().unwrap().owner, BrowserTabOwner::Indeterminate);
+        relay.detach(seq);
+        let (_next, _) = holding(&relay);
+        assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Indeterminate);
+    }
+
+    #[test]
+    fn closed_tabs_do_not_exhaust_the_live_owner_capacity() {
+        let relay = relay();
+        let (seq, _) = holding(&relay);
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        for index in 0..=TABS_KEPT {
+            let tab_ref = tab("env:t", &format!("tab-{index}"), 1);
+            assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
+            assert!(relay.event_with_controller(seq, &key, &tab_ref, &ScreenTabEventKind::State, Some(&ScreenTabReset::Closed), Some(&ScreenTabController::Agent)));
+        }
+        let new_tab = tab("env:t", "new-tab", 1);
+        assert!(report_owner_for_test(&relay, seq, &key, &new_tab, ScreenTabController::Agent));
+        let live = relay.watch_owners(&ThreadId::new("t")).0;
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].owner, BrowserTabOwner::Agent);
+    }
+
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }

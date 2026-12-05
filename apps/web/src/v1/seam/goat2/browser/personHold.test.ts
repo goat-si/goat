@@ -35,6 +35,17 @@ it("waits for a fresh agent record after input goes idle", () => {
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
+it("retains the confirmed person hold through repeated human input after idle", () => {
+  owner("agent", 1); ready("host-1");
+  notePersonInput(threadId, tabId, "human");
+  owner("person", 2);
+  notePersonInput(threadId, tabId, "none");
+  notePersonInput(threadId, tabId, "human");
+  notePersonInput(threadId, tabId, "none");
+  owner("agent", 3);
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
 it("accepts ordered host ownership only after replay completes", () => {
   owner("agent", 1);
   expect(usePersonHeldBrowserTabs.getState().ready.has(threadId)).toBe(false);
