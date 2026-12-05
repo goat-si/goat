@@ -77,10 +77,41 @@ const node = (title = "Pull request 7") => ({
   headRefName: "feature", baseRefName: "main", author: null, latestReviews: { nodes: [] }, commits: { nodes: [] },
 });
 
+test("GitHub comment write uses one mutation with the admitted credential", async () => {
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestNodeId")) return { body: { data: { repository: { pullRequest: { id: "PR_fixture" } } } } };
+    if (request.query.includes("AddComment")) return { body: { data: { addComment: { clientMutationId: null } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    assert.ok(adapter.writePullRequest);
+    await adapter.writePullRequest("pr.comment", key, { body: "hello" }, credential("synthetic-write"), signal());
+    assert.equal(h.requests.filter((request) => request.query.includes("AddComment")).length, 1);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+    assert.deepEqual(h.noReplay, [true]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub routing identity is read with the admitted credential", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 42, login: "fixture-viewer" } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.writePullRequest!("pr.routing_identity", key, {}, credential("synthetic-write"), signal());
+    assert.deepEqual(result, { accountId: "42", viewer: "fixture-viewer" });
+    assert.equal(h.requests.length, 1);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+  } finally { await h.runtime.dispose(); }
+});
+
 type Incoming = { url: string; authorization: string | undefined; query: string; method: string };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
+  const noReplay: boolean[] = [];
   const processes: string[][] = [];
   let interrupted = false;
   let started: (() => void) | undefined;
@@ -115,10 +146,13 @@ function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const scope = Scope.makeUnsafe();
   const runtime: ProviderRuntime = {
     build: (effect) => managed.runPromise(Scope.provide(scope)(effect)),
-    run: (effect, { signal, credential }) => managed.runPromise(Effect.provideService(effect, HostRequestContext, credential ? { credential } : {}), { signal }),
+    run: (effect, { signal, credential, noWriteReplay }) => {
+      noReplay.push(noWriteReplay === true);
+      return managed.runPromise(Effect.provideService(effect, HostRequestContext, { ...(credential ? { credential } : {}), ...(noWriteReplay ? { noWriteReplay: true } : {}) }), { signal });
+    },
     dispose: async () => { await managed.runPromise(Scope.close(scope, Exit.void)); await managed.dispose(); },
   };
-  return { runtime, requests, processes, onStart, wasInterrupted: () => interrupted };
+  return { runtime, requests, processes, noReplay, onStart, wasInterrupted: () => interrupted };
 }
 
 const response = (request: Incoming, title = "Pull request 7", extra: Record<string, unknown> = {}): Reply => {
@@ -199,6 +233,18 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
     assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one"]);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("checkout info reads the fork through the admitted provider credential", async () => {
+  const h = harness((request) => response(request, "Fork PR", { isCrossRepository: true, headRepository: { nameWithOwner: "contributor/web-fork", viewerPermission: "WRITE" }, headRepositoryOwner: { __typename: "User", login: "contributor" }, headRefOid: "abc123456789" }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const info = await adapter.getCheckoutInfo!(key, credential("synthetic-checkout"), signal());
+    assert.equal(info.headRepositoryNameWithOwner, "contributor/web-fork");
+    assert.equal(info.isCrossRepository, true);
+    assert.equal(info.headRef, "refs/pull/7/head");
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-checkout"));
   } finally { await h.runtime.dispose(); }
 });
 
@@ -521,3 +567,30 @@ test("GitHub preserves a provider-reported retry deadline for PR and status read
     });
   } finally { await statusHarness.runtime.dispose(); }
 });
+
+test("GitHub capabilities carry admitted account and fresh auto-merge metadata", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 42, login: "fixture-viewer" } };
+    return response(request, "Pull request 7", { autoMergeRequest: { mergeMethod: "SQUASH" } });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.writePullRequest!("pr.capabilities", key, {}, credential("synthetic-write"), signal()) as Record<string, unknown>;
+    assert.equal(result.accountId, "42");
+    assert.equal(result.autoMergeEnabled, true);
+    assert.equal(result.autoMergeMethod, "squash");
+    assert.equal(result.workflowApprovalsRequired, 0);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+  } finally { await h.runtime.dispose(); }
+});
+
+for (const [field, expected] of [["accountId", "42"], ["autoMergeEnabled", true], ["autoMergeMethod", "squash"], ["workflowApprovalsRequired", 0]] as const) {
+  test(`GitHub capability field ${field}`, async () => {
+    const h = harness((request) => request.url === "https://api.github.com/user" ? { body: { id: 42, login: "fixture-viewer" } } : response(request, "Pull request 7", { autoMergeRequest: { mergeMethod: "SQUASH" } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const result = await adapter.writePullRequest!("pr.capabilities", key, {}, credential("synthetic-write"), signal()) as Record<string, unknown>;
+      assert.equal(result[field], expected);
+    } finally { await h.runtime.dispose(); }
+  });
+}

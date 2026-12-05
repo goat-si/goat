@@ -30,8 +30,6 @@ const DROPPED: ReadonlyArray<readonly [key: string, command: string]> = [
   ["mod+f6", "workspace.focusNext"],
   ["mod+shift+f6", "workspace.focusPrevious"],
   ["mod+shift+b", "threadPanel.toggle"],
-  ["mod+shift+t", "view.reopenClosed"],
-  ["mod+shift+j", "preview.toggle"],
   ["mod+alt+shift+t", "themeEditor.toggle"],
   ["alt+arrowup", "thread.editQueuedMessage"],
   ["mod+alt+enter", "composer.sendAndNewThread"],
@@ -72,6 +70,9 @@ describe("GOAT 2 default keybindings", () => {
     expect(keyOf("terminal.close")).toEqual(["mod+w"]);
     expect(keyOf("rightPanel.new")).toEqual(["mod+t"]);
     expect(keyOf("rightPanel.close")).toEqual(["mod+w"]);
+    // Right panel handlers (goat2_ts_p3_right_sidebar_parity): reopen a closed view, toggle the browser.
+    expect(keyOf("view.reopenClosed")).toEqual(["mod+shift+t"]);
+    expect(keyOf("preview.toggle")).toEqual(["mod+shift+j"]);
   });
 
   it("count about 35 commands in the global core", () => {

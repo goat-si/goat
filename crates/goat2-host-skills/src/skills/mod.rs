@@ -698,11 +698,17 @@ impl GlobalSkills {
         ctx: &TurnSkillContext<'_>,
         listed: impl Fn(&str) -> bool,
     ) -> String {
-        let names = mentioned_skill_names(text);
-        if names.is_empty() {
-            return text.to_owned();
-        }
-        let skills = self.read_for_turn_with_roots(&names, ctx, listed);
+        self.prepare_turn_text_excluding(text, ctx, listed, &[])
+    }
+
+    pub fn prepare_turn_text_excluding(
+        &self,
+        text: &str,
+        ctx: &TurnSkillContext<'_>,
+        listed: impl Fn(&str) -> bool,
+        excluded: &[String],
+    ) -> String {
+        let skills = self.turn_skill_prefix_excluding(text, ctx, listed, excluded);
         if skills.is_empty() {
             text.to_owned()
         } else if text.is_empty() {
@@ -710,6 +716,24 @@ impl GlobalSkills {
         } else {
             format!("{skills}\n\n{text}")
         }
+    }
+
+    pub fn turn_skill_prefix_excluding(
+        &self,
+        text: &str,
+        ctx: &TurnSkillContext<'_>,
+        listed: impl Fn(&str) -> bool,
+        excluded: &[String],
+    ) -> String {
+        let names: Vec<_> = mentioned_skill_names(text)
+            .into_iter()
+            .filter(|name| !excluded.contains(name))
+            .collect();
+        if names.is_empty() {
+            return String::new();
+        }
+
+        self.read_for_turn_with_roots(&names, ctx, listed)
     }
 }
 
@@ -1926,6 +1950,32 @@ mod tests {
         assert!(mentioned_skill_names("  /compact $cxc-loop").is_empty());
         // Currency amounts and embedded `$` are ignored.
         assert!(mentioned_skill_names("Cost is $100, $5k, $1e6, $42_000 and foo$bar").is_empty());
+    }
+
+    #[test]
+    fn native_provider_name_excludes_only_its_colliding_host_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+        let skills = GlobalSkills::new(&root);
+        write_skill(&root, "review", "HOST_COLLISION");
+        write_skill(&root, "other", "OTHER_HOST_SKILL");
+        let roots = vec![root];
+        let ctx = TurnSkillContext {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            search_roots: &roots,
+            discovered_roots: &[],
+            workspace_boundary: None,
+        };
+        let rendered = skills.prepare_turn_text_excluding(
+            "$review $other",
+            &ctx,
+            |_| false,
+            &["review".into()],
+        );
+        assert!(!rendered.contains("HOST_COLLISION"));
+        assert!(rendered.contains("OTHER_HOST_SKILL"));
+        assert!(rendered.ends_with("$review $other"));
     }
 
     #[test]

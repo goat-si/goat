@@ -17,6 +17,8 @@ export interface ComposerSpeechCapability {
   readonly catalog?: boolean;
   /** The host has its speech engine (the bundled speech helper). */
   readonly helperAvailable?: boolean;
+  /** The host is downloading or checking a model; the status is read again until it is done. */
+  readonly downloading?: boolean;
 }
 
 export interface SpeechTranscribeRequest {
@@ -84,12 +86,15 @@ function parseCapability(raw: unknown): ComposerSpeechCapability | null {
   if (typeof record["backendAttached"] !== "boolean") return null;
   if (record["state"] !== "ready" && record["state"] !== "unavailable") return null;
   const reason = typeof record["reason"] === "string" ? record["reason"] : undefined;
+  const download = record["download"];
+  const downloadState = typeof download === "object" && download !== null ? (download as Record<string, unknown>)["state"] : undefined;
   return {
     backendAttached: record["backendAttached"],
     state: record["state"],
     ...(reason !== undefined ? { reason } : {}),
     ...(record["catalog"] === true ? { catalog: true } : {}),
     ...(record["helperAvailable"] === true ? { helperAvailable: true } : {}),
+    ...(downloadState === "downloading" || downloadState === "verifying" ? { downloading: true } : {}),
   };
 }
 
@@ -151,6 +156,9 @@ export async function transcribeSpeechAudio(
 
 let probeState: ComposerSpeechProbeState = { phase: "idle" };
 let probeInFlight: Promise<void> | null = null;
+/** Re-reads the status while the host downloads a model, so the microphone turns ready even with the dialog closed. */
+let downloadFollowUp: ReturnType<typeof setTimeout> | null = null;
+const DOWNLOAD_FOLLOW_UP_MS = 2_000;
 const probeListeners = new Set<() => void>();
 
 function notifyProbeListeners(): void {
@@ -167,8 +175,11 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
     notifyProbeListeners();
     return Promise.resolve();
   }
-  probeState = { phase: "loading" };
-  notifyProbeListeners();
+  // A re-read keeps showing the last answer instead of flashing "checking".
+  if (probeState.phase !== "resolved") {
+    probeState = { phase: "loading" };
+    notifyProbeListeners();
+  }
 
   const token = resolveHostToken();
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -186,6 +197,12 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
         phase: "resolved",
         capability: parsed ?? UNAVAILABLE_CAPABILITY,
       };
+      if (parsed?.downloading && downloadFollowUp === null && probeListeners.size > 0) {
+        downloadFollowUp = setTimeout(() => {
+          downloadFollowUp = null;
+          void refreshComposerSpeechCapability(fetchImpl);
+        }, DOWNLOAD_FOLLOW_UP_MS);
+      }
     })
     .catch(() => {
       probeState = { phase: "resolved", capability: UNAVAILABLE_CAPABILITY };
@@ -199,6 +216,8 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
 }
 
 export function resetComposerSpeechCapabilityForTest(): void {
+  if (downloadFollowUp !== null) clearTimeout(downloadFollowUp);
+  downloadFollowUp = null;
   probeState = { phase: "idle" };
   probeInFlight = null;
   notifyProbeListeners();
@@ -364,7 +383,11 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
         <VoiceModelDialog
           open
           local={local}
-          onOpenChange={setModelsOpen}
+          onOpenChange={(open) => {
+            setModelsOpen(open);
+            // A download started in the dialog keeps going after it closes; the status follows it.
+            if (!open) void refreshComposerSpeechCapability();
+          }}
           onModelsChanged={() => void refreshComposerSpeechCapability()}
         />
       ) : null}

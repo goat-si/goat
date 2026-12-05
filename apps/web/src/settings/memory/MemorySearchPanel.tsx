@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import type { FormEvent } from "react";
 import type { MemoryIncompleteReason, MemoryScope, MemorySearchResult } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
@@ -273,7 +274,7 @@ export function MemorySearchPanel({
 
       {error ? (
         <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-          {error}
+          <HostErrorText message={error} />
         </div>
       ) : null}
 

@@ -9,6 +9,9 @@ import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestKey } 
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential } from "./runtime.ts";
 import type { ProviderAdapterFactory } from "./types.ts";
+import { runProviderWrite } from "./provider-writes.ts";
+import { bitbucketDirectWrite } from "./bitbucket-direct.ts";
+import { isMutationMethod } from "../pr-writes.ts";
 
 function bound(key: PullRequestKey, snapshot: CredentialSnapshot) {
   let origin: URL;
@@ -79,6 +82,12 @@ export const createBitbucketAdapter: ProviderAdapterFactory = async (runtime) =>
   const reads = prReaders(api, execute);
   return {
     kind: "bitbucket",
+    getCheckoutInfo: reads.checkout,
+    async writePullRequest(method, key, input, credential, signal) {
+      const admitted = bound(key, credential);
+      if (isMutationMethod(method)) return bitbucketDirectWrite(method, key, input, admitted, signal);
+      return runProviderWrite(api, method, key, input, (effect) => execute(effect, key, credential, signal), (value) => checkLink(key, credential, value));
+    },
     getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,

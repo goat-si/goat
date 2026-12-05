@@ -28,6 +28,7 @@ import { clock, duration } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
+import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
@@ -50,14 +51,14 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "./agents/useAgents.ts";
 import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
-import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
+import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -70,6 +71,7 @@ import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
 import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
@@ -105,6 +107,7 @@ function railTrigger(original: P.El, trigger: P.El): P.El {
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  useDesktopStrings();
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
@@ -166,9 +169,11 @@ function WithProviders({ children }: { children: ReactNode }) {
     const stopSnoozeSettings = connectSnoozeSettings(client);
     // Sync appearance theme mode, palettes, and custom/environment themes with host appearance state (localStorage cache fallback).
     const stopAppearanceHost = connectAppearanceHost(client);
+    // P6-K: Settings > Shortcuts saves to this machine's <dataDir>/keybindings.json when the host keeps it.
+    const stopKeybindingsHost = connectKeybindingsHost(client);
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
-    return () => { stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
+    return () => { stopKeybindingsHost(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
   }, [client]);
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }
@@ -238,6 +243,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [splitDialog, setSplitDialog] = useState(false);
   const splitOriginMessage = useRef<string | null>(null);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
+  const [botWorkFocusNonce, setBotWorkFocusNonce] = useState(0);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = useCallback(() => openCommandPalette(), []);
 
@@ -728,6 +734,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
           : <BotInspector key={bot.botId} bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
+              focusWorkNonce={botWorkFocusNonce}
               onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
               onOpenTask={(id) => setUi({ panelThreadId: id })}
               onOpenMemory={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })}
@@ -771,7 +778,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
@@ -1030,7 +1037,7 @@ const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
 
-export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
+export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const snap = useHostSelector((s) => ({
@@ -1107,7 +1114,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const locale = useWebLocale();
-  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale("context.startBotFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
     : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
     : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
@@ -1122,6 +1129,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
@@ -1266,11 +1274,11 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;
     const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
-    if (isCompactCommand(expanded) && !hasCompactableConversation(view, bot.card ?? null)) {
-      setError(webTForLocale("context.startBotFirst", undefined, locale));
+    const sentAttachments = uploads.attachments;
+    if (isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && !hasCompactableConversation(view, bot.card ?? null)) {
+      setError(webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale));
       return;
     }
-    const sentAttachments = uploads.attachments;
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
@@ -1403,6 +1411,17 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
+          footer={
+            <BotLiveStatusFooter
+              fenced={fenced}
+              awaitingUser={dock.active !== null || thread.openRequests.length > 0}
+              running={running || startingTurn}
+              hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running)}
+              hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
+              backgroundActiveCount={agents.counts.running}
+              onOpenWork={onOpenWork}
+            />
+          }
         />
       </V1Boundary>
       </BotChatTranscriptLayer>

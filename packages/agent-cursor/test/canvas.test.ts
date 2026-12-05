@@ -1,6 +1,6 @@
+// The recording's painted cursor is the panel's cursor (GOAT 1 helper arrow and click ring, cursorSpec.json).
 import { expect, it } from "vitest";
-import { paintAgentCursor, parseCubicBezier, rippleProgress } from "../src/canvas/index.ts";
-import { cubicBezier } from "../src/motion/index.ts";
+import { paintAgentCursor, paintClickRing, rippleProgress } from "../src/canvas/index.ts";
 
 /** A 2D context that records the calls and state the painter makes. */
 function recorder() {
@@ -23,86 +23,78 @@ function recorder() {
   return { ctx: ctx as unknown as CanvasRenderingContext2D, calls };
 }
 
-it("paints the spec arrow with its tip on the point and asks for no frame at rest", () => {
+it("paints GOAT 1's helper arrow with its tip on the point and asks for no frame at rest", () => {
   const { ctx, calls } = recorder();
   const next = paintAgentCursor(ctx, { x: 100, y: 50, scale: 2, opacity: 0.35 });
   expect(next).toBeNull();
   expect(calls).toContain("globalAlpha=0.35");
   expect(calls).toContain("translate(100,50)");
-  // 20 px from a 24-unit box at scale 2, then the (4, 2) tip moved onto the origin.
-  expect(calls).toContain(`scale(${+((20 / 24) * 2).toFixed(3)},${+((20 / 24) * 2).toFixed(3)})`);
-  expect(calls).toContain("translate(-4,-2)");
+  expect(calls).toContain("scale(2,2)");
   expect(calls.filter((c) => c.startsWith("moveTo") || c.startsWith("lineTo"))).toEqual([
-    "moveTo(4,2)",
-    "lineTo(4,21)",
-    "lineTo(9,16)",
-    "lineTo(17,16.8)",
+    "moveTo(0,0)",
+    "lineTo(0,22)",
+    "lineTo(6,16)",
+    "lineTo(15,17)",
   ]);
-  expect(calls).toContain("fillStyle=#0D0D0D");
+  expect(calls).toContain("fillStyle=#4585FF");
   expect(calls).toContain("strokeStyle=#FFFFFF");
-  expect(calls).toContain("lineJoin=round");
-  expect(calls.some((c) => c.startsWith("arc("))).toBe(false);
+  expect(calls).toContain("lineWidth=2");
+  expect(calls).toContain("lineJoin=miter");
+  expect(calls).toContain("shadowColor=rgba(0,0,0,0.3)");
+  expect(calls).toContain("shadowOffsetY=6");
+  expect(calls).toContain("shadowBlur=8");
+  expect(calls.some((c) => c.startsWith("arc(") || c.startsWith("ellipse("))).toBe(false);
 });
 
-it("plays the ripple for its 600 ms and then stops asking for frames", () => {
+it("fills the waiting blue while the agent needs you", () => {
+  const { ctx, calls } = recorder();
+  paintAgentCursor(ctx, { x: 0, y: 0, scale: 1, opacity: 1, needsYou: true });
+  expect(calls).toContain("fillStyle=#0169CC");
+});
+
+it("rings a click for 600 ms: radius 20 growing to 30, opacity 0.9 to 0, linear, then stops asking for frames", () => {
+  expect(rippleProgress(300)).toBe(0.5);
+  expect(rippleProgress(600)).toBeNull();
   const { ctx, calls } = recorder();
   const during = paintAgentCursor(ctx, { x: 0, y: 0, scale: 1, opacity: 1, rippleAgeMs: 300 });
   expect(during).toBeGreaterThan(0);
   expect(during).toBeLessThanOrEqual(1000 / 60);
-  expect(calls.some((c) => c.startsWith("arc(0,0,"))).toBe(true);
-  expect(calls).toContain("fillStyle=rgba(13,13,13,0.25)");
+  expect(calls).toContain("arc(0,0,25,0,6.283)");
+  expect(calls).toContain("globalAlpha=0.068");
+  expect(calls).toContain("globalAlpha=0.45");
   const after = recorder();
   expect(paintAgentCursor(after.ctx, { x: 0, y: 0, scale: 1, opacity: 1, rippleAgeMs: 600 })).toBeNull();
   expect(after.calls.some((c) => c.startsWith("arc("))).toBe(false);
 });
 
-it("draws the name tag with the blue dot only when the agent needs you, and nothing when invisible", () => {
+it("paints the same click ring under a person's press, at the given point and scale", () => {
+  const { ctx, calls } = recorder();
+  paintClickRing(ctx, { x: 10, y: 20, scale: 2, ageMs: 0 });
+  expect(calls).toContain("arc(10,20,40,0,6.283)");
+  expect(calls).toContain("lineWidth=4");
+  expect(calls).toContain("strokeStyle=#4585FF");
+});
+
+it("draws the helper's name pill, waiting blue when the agent needs you, and nothing when invisible", () => {
   const plain = recorder();
   paintAgentCursor(plain.ctx, { x: 0, y: 0, scale: 1, opacity: 1, label: "Reviewer" });
-  expect(plain.calls).toContain("fillText(Reviewer,22,28)");
-  expect(plain.calls).not.toContain("fillStyle=#0169CC");
+  // 8 letters at 6 px + 14 px padding = 62 px wide, 18 tall, 14 px right of and 20 px below the tip.
+  expect(plain.calls).toContain("roundRect(14,20,62,18,7)");
+  expect(plain.calls).toContain("fillStyle=rgba(0, 0, 0, 0.82)");
+  expect(plain.calls).toContain("fillText(Reviewer,45,29)");
+  const short = recorder();
+  paintAgentCursor(short.ctx, { x: 0, y: 0, scale: 1, opacity: 1, label: "A" });
+  expect(short.calls).toContain("roundRect(14,20,36,18,7)");
   const waiting = recorder();
   paintAgentCursor(waiting.ctx, { x: 0, y: 0, scale: 1, opacity: 1, label: "Reviewer", needsYou: true });
-  expect(waiting.calls).toContain("fillStyle=#0169CC");
+  expect(waiting.calls).toContain("fillStyle=rgba(1, 105, 204, 0.94)");
   const hidden = recorder();
   expect(paintAgentCursor(hidden.ctx, { x: 0, y: 0, scale: 1, opacity: 0 })).toBeNull();
   expect(hidden.calls).toEqual([]);
 });
 
-it("eases the ripple on the DOM layer's curve (CSS ease-out) at every point of its 600 ms", () => {
-  for (const ms of [60, 150, 300, 450, 540]) {
-    expect(rippleProgress(ms)).toBeCloseTo(cubicBezier(0, 0, 0.58, 1, ms / 600), 12);
-  }
-  // CSS ease-out is not the cubic ease-out this painter used before.
-  expect(rippleProgress(150)).not.toBeCloseTo(1 - (1 - 0.25) ** 3, 3);
-  expect(rippleProgress(600)).toBeNull();
-});
-
-it("stacks a further name tag one step lower, as the DOM layer does", () => {
+it("stacks a further name pill one step lower, as the DOM layer does", () => {
   const stacked = recorder();
   paintAgentCursor(stacked.ctx, { x: 0, y: 0, scale: 1, opacity: 1, label: "Writer", labelStackIndex: 2 });
-  expect(stacked.calls.some((c) => c.startsWith(`roundRect(14,${18 + 2 * 22},`))).toBe(true);
-});
-
-it("parses cubic-bezier() as CSS does and refuses what a browser would refuse", () => {
-  expect(parseCubicBezier("cubic-bezier(0, 0, 0.58, 1)")).toEqual([0, 0, 0.58, 1]);
-  expect(parseCubicBezier("cubic-bezier(0,0,.58,1)")).toEqual([0, 0, 0.58, 1]);
-  expect(parseCubicBezier(" CUBIC-BEZIER( 0.1 , -2 , 5e-1 , 3 ) ")).toEqual([0.1, -2, 0.5, 3]);
-  expect(parseCubicBezier("cubic-bezier(+.5,0,1,1)")).toEqual([0.5, 0, 1, 1]);
-  for (const bad of [
-    "ease-out",
-    "cubic-bezier(1., 0, 0.58, 1)",
-    "cubic-bezier(0,\u00a00, 0.58, 1)",
-    "cubic-bezier(1e3, 0, 0.58, 1)",
-    "cubic-bezier(/* c */ 0, 0, 0.58, 1)",
-    "cubic-bezier(0, 0, 0.58)",
-    "cubic-bezier(0, 0, 0.58, 1, 2)",
-    "cubic-bezier(1.2, 0, 0.58, 1)",
-    "cubic-bezier(0, 0, -0.1, 1)",
-    "cubic-bezier(0 0 0.58 1)",
-    "xcubic-bezier(0, 0, 0.58, 1)",
-    "cubic-bezier(0, 0, 0.58, 1) junk",
-  ]) {
-    expect(() => parseCubicBezier(bad), bad).toThrow(/not a valid CSS cubic-bezier/);
-  }
+  expect(stacked.calls.some((c) => c.startsWith("roundRect(14,64,"))).toBe(true);
 });

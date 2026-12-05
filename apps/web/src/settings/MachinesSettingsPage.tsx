@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Machines: fleet machine list, Home & Relay summary rows with breadcrumb detail subpages,
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
 import { useEffect, useRef, useState } from "react";
@@ -113,7 +114,7 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
     <Row
       title={webT("settings.machines.forgetDevice")}
       last
-      line={error ?? webT("settings.machines.forgetDeviceLine")}
+      line={error ? localizeHostError(error) : webT("settings.machines.forgetDeviceLine")}
       control={
         <button
           type="button"

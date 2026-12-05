@@ -1,5 +1,6 @@
 import {
   ChatAttachment,
+  isGoatBotSessionThreadId,
   ModelSelection,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -60,6 +61,10 @@ import {
   projectGoat2Subagents,
   type ChildSubagentDraft,
 } from "./threadProjectionSubagents.ts";
+import {
+  selectProjectedUserNotified,
+  type Goat2UserNotifiedDraft,
+} from "./threadProjectionUserNotified.ts";
 
 export { projectTurnItem, type ProjectGoat2ThreadOptions };
 
@@ -448,6 +453,7 @@ export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
     (l) =>
       l.type === "item.completed" ||
       l.type === "input.accepted" ||
+      l.type === "user.notified" ||
       l.type === "request.opened" ||
       l.type === "child.started" ||
       l.type === "child.reported",
@@ -807,6 +813,7 @@ export function projectGoat2Thread(
     return localCard !== undefined && !localCard.machine ? localCard : undefined;
   };
   const interruptedRuns: Array<{ readonly seq: number; readonly runId: string; readonly at: DateTime.Utc }> = [];
+  const userNotifiedLines: Array<Goat2UserNotifiedDraft> = [];
   const childDrafts = new Map<string, ChildSubagentDraft>();
   const childReportStatusById = new Map<string, string>();
   const completedSubagentItems: Array<{ readonly seq: number; readonly runId: string; readonly item: TurnItem }> = [];
@@ -862,6 +869,7 @@ export function projectGoat2Thread(
       cancelled: false,
       held: false,
       runId: null,
+      readAt: null,
     };
   };
   const queueInputFactory: Goat2QueueInputFactory = {
@@ -1080,8 +1088,20 @@ export function projectGoat2Thread(
       case "run.accepted":
         acceptedRuns.add(line.runId);
         break;
-      case "user.notified":
+      case "user.notified": {
+        const text = line.text.trim();
+        if (text.length > 0) {
+          userNotifiedLines.push({
+            seq: line.seq,
+            runId: line.runId,
+            kind: line.kind,
+            ...(line.source !== undefined ? { source: line.source } : {}),
+            text,
+            at,
+          });
+        }
         break;
+      }
     }
     applyQueueTrackerLine(
       queueTracker,
@@ -1185,9 +1205,58 @@ export function projectGoat2Thread(
   const pendingQueueSet = new Set(pendingQueueIds);
   const droppedQueueSet = fenced ? new Set(rawPendingQueueIds) : null;
 
+  const liveCard = options?.liveCard ?? threadCard;
+  const snapCard = state.checkpointCard ?? null;
+  const effectiveCard =
+    liveCard === null
+      ? snapCard
+      : snapCard === null
+        ? liveCard
+        : snapCard.cardSeq > liveCard.cardSeq
+          ? snapCard
+          : liveCard;
+  const cardFenced = effectiveCard?.fenced !== undefined && effectiveCard?.fenced !== null;
+  const isBotThread =
+    (typeof meta.botId === "string" && meta.botId.trim().length > 0) ||
+    (typeof effectiveCard?.botId === "string" && effectiveCard.botId.trim().length > 0) ||
+    effectiveCard?.kind === "bot" ||
+    isGoatBotSessionThreadId(threadId);
+  const completedAssistantTextsByRun = new Map<string, Array<string>>();
+  const activeStreamingTexts: Array<string> = [];
+  if (isBotThread && userNotifiedLines.length > 0) {
+    for (const entry of completedByKey.values()) {
+      if (!isKnownTurnItem(entry.item) || entry.item.type !== "assistant_message") continue;
+      const trimmed = entry.item.text.trim();
+      if (trimmed.length === 0) continue;
+      const bucket = completedAssistantTextsByRun.get(entry.runId);
+      if (bucket !== undefined) bucket.push(trimmed);
+      else completedAssistantTextsByRun.set(entry.runId, [trimmed]);
+    }
+    if (!fenced) {
+      for (const [rawId, text] of Object.entries(state.streaming)) {
+        const kind = state.streamKinds[rawId] ?? "assistant_text";
+        if (kind === "assistant_text" && text.trim().length > 0) activeStreamingTexts.push(text.trim());
+      }
+      for (const item of Object.values(state.running)) {
+        if (isKnownTurnItem(item) && item.type === "assistant_message" && item.text.trim().length > 0) {
+          activeStreamingTexts.push(item.text.trim());
+        }
+      }
+    }
+  }
+  const projectedUserNotified = isBotThread
+    ? selectProjectedUserNotified({
+        lines: userNotifiedLines,
+        completedAssistantTextsByRun,
+        activeRunId,
+        activeStreamingTexts,
+      })
+    : [];
+
   type SeqEntry =
     | { readonly kind: "completed"; readonly seq: number; readonly runId: string; readonly item: TurnItem }
     | { readonly kind: "input"; readonly seq: number; readonly input: Goat2InputDraft }
+    | { readonly kind: "user_notified"; readonly seq: number; readonly notified: Goat2UserNotifiedDraft }
     | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft }
     | { readonly kind: "interrupt_result"; readonly seq: number; readonly runId: string; readonly at: DateTime.Utc };
   const timeline: Array<SeqEntry> = [
@@ -1201,22 +1270,11 @@ export function projectGoat2Thread(
           !(droppedQueueSet?.has(i.inputId) ?? false),
       )
       .map((input) => ({ kind: "input" as const, seq: input.seq, input })),
+    ...projectedUserNotified.map((notified) => ({ kind: "user_notified" as const, seq: notified.seq, notified })),
     ...[...childDrafts.values()].map((draft) => ({ kind: "child" as const, seq: draft.seq, draft })),
     ...interruptedRuns
       .map((entry) => ({ kind: "interrupt_result" as const, ...entry })),
   ].sort((a, b) => a.seq - b.seq);
-
-  const liveCard = options?.liveCard ?? threadCard;
-  const snapCard = state.checkpointCard ?? null;
-  const effectiveCard =
-    liveCard === null
-      ? snapCard
-      : snapCard === null
-        ? liveCard
-        : snapCard.cardSeq > liveCard.cardSeq
-          ? snapCard
-          : liveCard;
-  const cardFenced = effectiveCard?.fenced !== undefined && effectiveCard?.fenced !== null;
 
   for (const entry of timeline) {
     if (entry.kind === "interrupt_result") {
@@ -1254,6 +1312,26 @@ export function projectGoat2Thread(
       }
       if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
       projectedItems.push({ item, synthetic: false });
+    } else if (entry.kind === "user_notified") {
+      const itemId = allocId(`user-notified:${entry.seq}`, entry.notified.runId);
+      maxOrdinal += 1;
+      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+        ...makeBaseItem(
+          itemId,
+          threadId,
+          entry.notified.runId,
+          maxOrdinal,
+          "completed",
+          entry.notified.at,
+          entry.notified.at,
+          entry.notified.at,
+        ),
+        type: "assistant_message",
+        messageId: itemId,
+        text: entry.notified.text,
+        streaming: false,
+      });
+      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
     } else if (entry.kind === "child") {
       const itemId = allocId(`child:${entry.draft.childThreadId}`, entry.draft.runId);
       maxOrdinal += 1;
@@ -1296,6 +1374,7 @@ export function projectGoat2Thread(
         : input.deliveredAs === "steer"
           ? "steer"
           : "turn_start";
+      const readAt = isPendingQueued ? null : input.readAt;
       const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(compact({
         ...makeBaseItem(
           itemId,
@@ -1304,8 +1383,8 @@ export function projectGoat2Thread(
           maxOrdinal,
           isPendingQueued ? "pending" : "completed",
           input.at,
-          isPendingQueued ? null : input.at,
-          input.at,
+          readAt,
+          readAt ?? input.at,
         ),
         type: "user_message", createdBy: input.createdBy, creationSource: input.creationSource, messageId: input.inputId,
         senderThreadId: input.senderThreadId, inputIntent, text: input.text, attachments: input.attachments,

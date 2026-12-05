@@ -76,11 +76,37 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
 | `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
+| `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions, accountId?, autoMergeEnabled?, autoMergeMethod?, workflowApprovalsRequired?}` |
+| `pr.routing_identity` | PR identity and credential | `{accountId, viewer}` when the provider can verify a routing identity |
+| `pr.merge_hold` | PR identity and credential | `{reason: null \| "draft" \| "label" \| "description"}` |
+| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields | `{}` or `{summary}` for an action |
+| `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction` | PR identity, credential and the v1 input fields | `{}` |
+| `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
+| `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
 | `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
 | `pr.diff_file_contents` | `{cwd, host, repository, number, commit?, changeType, oldPath, newPath, credential?, pauses?}` | v1 `PullRequestDiffFileContentsResult` |
+| `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
+
+`pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
+PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or
+an unavailable driver.
+PR writes use the request's admitted credential, are dispatched independently, and are never
+retried by the helper. `result_unknown` means a mutation may have been applied: it is returned
+when an in-flight write is cancelled, loses transport, or cannot return a trustworthy result.
+The supervisor must also report an unknown outcome when a helper dies or times out after dispatch.
+The later host wiring maps `ForgeHost::is_pull_request_write_outcome_unknown` to the
+non-retryable `unknown_outcome` command reason.
+`write_precondition` means the helper proved a refusal before invoking the mutation; the host
+maps it to an existing failed precondition rather than an unknown outcome.
+The host must check current provider capabilities and viewer permissions before every write;
+the private helper protocol itself is not an authorization boundary. Input fields and limits are
+adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:838-969`.
+Mutation-scoped HTTP calls refuse redirects, including same-origin 307/308. GitLab mutation
+commands use the direct bound HTTP transport instead of the read-only-probed CLI. Azure DevOps
+remains unavailable until it has a credential-bound transport.
 
 All parameter and result objects below, including nested objects, are closed. A `?` field may be
 omitted but may not be null unless specifically declared nullable. The `fake` seed is valid only

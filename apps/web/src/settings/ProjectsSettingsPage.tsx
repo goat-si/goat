@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Calm GOAT 2 Settings > Projects page wired to all host-backed project contracts & commands.
 import { useEffect, useRef, useState } from "react";
 import type {
@@ -120,7 +121,7 @@ function ProjectDetails({
     try {
       const result = await client.command(body);
       if (!result.ok) {
-        const message = result.error?.message ?? webT("settings.projects.errorGeneric");
+        const message = (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("settings.projects.errorGeneric");
         projectSettingsToast("error", errorTitle, message);
         return { ok: false, errorMessage: message };
       }

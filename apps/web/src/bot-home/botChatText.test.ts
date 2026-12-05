@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
 // W3-Chat S2g: the pure parts of the bot chat polish (table TSV, reply quote, document outline, answers from the log).
 import { describe, expect, it } from "vitest";
-import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
-import { botAnswers, answerFor, documentOutline, replyExcerpt, shareableHtml, withReplyQuote, tableToTsv } from "./botChatText.ts";
+import { blankCard, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
+import {
+  answerFor,
+  botAnswers,
+  documentOutline,
+  isLongBotBubble,
+  latestReadUserMessageId,
+  replyExcerpt,
+  shareableHtml,
+  tableToTsv,
+  withReplyQuote,
+} from "./botChatText.ts";
 
 function tableFrom(html: string): HTMLTableElement {
   const host = document.createElement("div");
@@ -87,5 +97,100 @@ describe("documentOutline", () => {
   it("uses the first heading as the title when no single top heading exists", () => {
     const doc = section("**Findings**") + section("[Fixes](https://example.com)") + "Closing notes. ".repeat(4);
     expect(documentOutline(doc)).toEqual({ title: "Findings", sections: 2, tables: 0 });
+  });
+});
+
+describe("isLongBotBubble", () => {
+  it("folds plain prose longer than 500 chars or 12 lines while skipping short messages and structured documents", () => {
+    expect(isLongBotBubble("Short conversational bubble.")).toBe(false);
+    expect(isLongBotBubble("a".repeat(500))).toBe(false);
+    expect(isLongBotBubble("a".repeat(501))).toBe(true);
+    expect(isLongBotBubble(Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n"))).toBe(false);
+    expect(isLongBotBubble(Array.from({ length: 13 }, (_, i) => `Line ${i + 1}`).join("\n"))).toBe(true);
+    const structuredDoc = "# Title\n\n## One\n\n" + "Detail text here. ".repeat(20) + "\n\n## Two\n\n" + "More detail here. ".repeat(20);
+    expect(documentOutline(structuredDoc)).not.toBeNull();
+    expect(isLongBotBubble(structuredDoc)).toBe(false);
+  });
+});
+
+describe("latestReadUserMessageId", () => {
+  const at = (s: number) => `2026-12-05T00:00:${String(s).padStart(2, "0")}.000Z`;
+  const accepted = (seq: number, inputId: string, clientRequestId?: string, kind: "user" | "system" = "user") =>
+    makeLine(seq, at(seq), {
+      type: "input.accepted",
+      inputId,
+      from: kind === "user" ? { kind: "user" } : { kind: "system" },
+      mode: "followup",
+      text: "hello",
+      clientRequestId: clientRequestId ?? "",
+    });
+
+  it("returns null before a user message is read and resolves across run.started, input.delivered, checkpoint, and bot reply", () => {
+    expect(latestReadUserMessageId(undefined)).toBeNull();
+    expect(latestReadUserMessageId([accepted(1, "in-1", "cr-1")])).toBeNull();
+    // run.started marks inputIds read
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-1", "cr-1"),
+        makeLine(2, at(2), { type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+      ]),
+    ).toBe("req:cr-1");
+    // input.delivered accepted marks read, declined does not
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-1"),
+        makeLine(2, at(2), { type: "input.delivered", inputId: "in-1", runId: "r-1", as: "steer", outcome: "declined" }),
+      ]),
+    ).toBeNull();
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-1"),
+        makeLine(2, at(2), { type: "input.delivered", inputId: "in-1", runId: "r-1", as: "steer", outcome: "accepted" }),
+      ]),
+    ).toBe("in-1");
+    // checkpoint.fold.activeRunInputIds marks read
+    const card = blankCard("t", "bot", "GOAT", at(2), { botId: "main", parent: null, model: "m", cwd: "/repo" });
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-1", "cr-1"),
+        makeLine(2, at(2), {
+          type: "checkpoint",
+          card,
+          fold: {
+            activeRunId: "r-1",
+            activeRunInputIds: ["in-1"],
+            activeRunReachedEngine: true,
+            queuedInputs: [],
+            heldInputs: [],
+            openRequests: [],
+            runningChildIds: [],
+            lastRunOutcome: null,
+            counters: { inputs: 1, runs: 1, items: 0 },
+          },
+        }),
+      ]),
+    ).toBe("req:cr-1");
+    // subsequent bot reply (user.notified or assistant_message) marks preceding user message read
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-1", "cr-1"),
+        makeLine(2, at(2), { type: "user.notified", runId: "r-1", kind: "ack", text: "On it." }),
+      ]),
+    ).toBe("req:cr-1");
+    // newer unread queued message leaves receipt on the previous read user message
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-1", "cr-1"),
+        makeLine(2, at(2), { type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+        accepted(3, "in-2", "cr-2"),
+      ]),
+    ).toBe("req:cr-1");
+    // system input never gets a user read receipt
+    expect(
+      latestReadUserMessageId([
+        accepted(1, "in-sys", "cr-sys", "system"),
+        makeLine(2, at(2), { type: "run.started", runId: "r-1", inputIds: ["in-sys"], generation: 1, engineRef: null }),
+      ]),
+    ).toBeNull();
   });
 });

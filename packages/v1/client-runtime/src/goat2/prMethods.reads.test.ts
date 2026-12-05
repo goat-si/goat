@@ -11,6 +11,7 @@ const timeline = { comments: [], commentCount: 0, commentsTruncated: false, revi
 const diff = { patch: "patch", truncated: false, nextCursor: null };
 const contents = { oldContents: "old", newContents: "new" };
 const linked = { threads: [{ id: "t1", projectId: "p", title: "Thread", archivedAt: null }] };
+const linkedWithProjectless = { threads: [{ id: "t0", projectId: null, title: "Projectless", archivedAt: null }, ...linked.threads] };
 
 describe("GOAT 2 PR read adapters", () => {
   it("exports handlers without modifying the registered method map", () => {
@@ -25,7 +26,7 @@ describe("GOAT 2 PR read adapters", () => {
         const field = ({ pull_request_timeline: "pullRequestTimeline", pull_request_diff: "pullRequestDiff", pull_request_diff_file_contents: "pullRequestDiffFileContents", pull_request_linked_threads: "pullRequestLinkedThreads" } as Record<string, string>)[kind];
         if (!field) return;
         sent.push(request);
-        const value = ({ pullRequestTimeline: timeline, pullRequestDiff: diff, pullRequestDiffFileContents: contents, pullRequestLinkedThreads: linked } as Record<string, unknown>)[field];
+        const value = ({ pullRequestTimeline: timeline, pullRequestDiff: diff, pullRequestDiffFileContents: contents, pullRequestLinkedThreads: linkedWithProjectless } as Record<string, unknown>)[field];
         push({ type: "command_result", reqId: request.reqId, ok: true, value: { [field]: value } });
       } });
       const wire = yield* makeGoat2Wire(host.socket); yield* wire.hello;
@@ -63,5 +64,16 @@ describe("GOAT 2 PR read adapters", () => {
       })));
       expect(error._tag).toBe("PullRequestOperationError");
     }
+  });
+  it("rejects malformed linked rows instead of hiding them", async () => {
+    const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ command: () => undefined, onSend: (frame, { push }) => {
+        if (frame.type === "pull_request_linked_threads") push({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestLinkedThreads: { threads: [{ id: "t", title: "bad", archivedAt: null }] } } });
+      } });
+      const wire = yield* makeGoat2Wire(host.socket); yield* wire.hello;
+      recordGoat2ProjectRoot(wire, "p", "/repo");
+      return yield* Effect.flip(getGoat2PullRequestLinkedThreads(wire, input));
+    })));
+    expect(error._tag).toBe("PullRequestOperationError");
   });
 });

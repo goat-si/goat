@@ -12,6 +12,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
+import { AppPictureAgentCursor } from "./AppPictureAgentCursor.tsx";
 import {
   clearPreviewCardDisconnected,
   clearPreviewCardPrivate,
@@ -94,7 +95,12 @@ export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeo
   );
 }
 
-export function PreviewSessionPicture({ card, stopped = false }: { readonly card: PreviewCard; readonly stopped?: boolean }) {
+/**
+ * `agentCursor`: draw the card's run's app cursor over the live picture (v1 PreviewSessionThumbnail.tsx:262-268). The
+ * host's app cursor names a window, not the card's app, so the stack asks for it only on a thread's one live app card;
+ * a card without its run draws none.
+ */
+export function PreviewSessionPicture({ card, stopped = false, agentCursor = false }: { readonly card: PreviewCard; readonly stopped?: boolean; readonly agentCursor?: boolean }) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const visible = useDocumentVisible();
@@ -187,6 +193,9 @@ export function PreviewSessionPicture({ card, stopped = false }: { readonly card
             data-live-frame="true"
             className={`size-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
           />
+          {agentCursor && liveNow !== null && !isStopped && card.kind === "desktop" && card.threadId && card.runId ? (
+            <AppPictureAgentCursor threadId={card.threadId} runId={card.runId} />
+          ) : null}
         </FittedScreen>
         {stale ? (
           <span

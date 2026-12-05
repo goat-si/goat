@@ -566,6 +566,8 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
             &parent,
             DecisionAnswerInput {
                 id: decision_id,
+                host: None,
+                text: None,
                 option_id: None,
                 answers: Some(
                     serde_json::json!({ "ok": "yes" })

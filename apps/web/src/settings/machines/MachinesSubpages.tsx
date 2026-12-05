@@ -626,13 +626,13 @@ export function MachinesRelaySubpage({
                       ? webT("settings.machines.detailsRouteLocal")
                       : machine.status.path === "relay"
                         ? webT("settings.machines.detailsRouteRelay")
-                        : machine.status.path == null
-                          ? webT("settings.machines.detailsRouteUnknown")
-                          : machine.status.directRoute === "lan"
-                            ? webT("settings.machines.detailsRouteLan")
-                            : machine.status.directRoute === "tailscale"
-                              ? webT("settings.machines.detailsRouteDirectMesh")
-                              : webT("settings.machines.directRoute");
+                        : machine.status.directRoute === "lan"
+                          ? webT("settings.machines.detailsRouteLan")
+                          : machine.status.directRoute === "tailscale"
+                            ? webT("settings.machines.detailsRouteDirectMesh")
+                            : machine.status.path != null
+                              ? webT("settings.machines.detailsRouteConnected")
+                              : "—";
                   return (
                     <div
                       key={id}

@@ -74,9 +74,46 @@ function visible(text: string): boolean {
   return ENGLISH_WORD.test(text);
 }
 
+/** Resolve a rendered identifier through its nearest lexical binding; never cross a shadowing parameter or let. */
+function constantInitializer(identifier: ts.Identifier): ts.Expression | undefined {
+  const name = identifier.text;
+  const binds = (binding: ts.BindingName): boolean => ts.isIdentifier(binding)
+    ? binding.text === name
+    : binding.elements.some((element) => !ts.isOmittedExpression(element) && binds(element.name));
+  for (let scope: ts.Node | undefined = identifier.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some((parameter) => binds(parameter.name))) return undefined;
+    if (ts.isCatchClause(scope) && scope.variableDeclaration && binds(scope.variableDeclaration.name)) return undefined;
+    if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) {
+      for (const declaration of scope.initializer.declarations) {
+        if (!binds(declaration.name)) continue;
+        const init = declaration.initializer;
+        return (scope.initializer.flags & ts.NodeFlags.Const) && ts.isIdentifier(declaration.name) && init &&
+          (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init) || ts.isTemplateExpression(init)) ? init : undefined;
+      }
+    }
+    if (!ts.isSourceFile(scope) && !ts.isBlock(scope)) continue;
+    for (const statement of scope.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (!binds(declaration.name)) continue;
+          if (!(statement.declarationList.flags & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name)) return undefined;
+          const init = declaration.initializer;
+          return init && (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init) || ts.isTemplateExpression(init)) ? init : undefined;
+        }
+      } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name?.text === name) {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** String literals an expression renders as text (both branches of ?:, both sides of ?? and ||, template text). */
 function renderedLiterals(node: ts.Expression, out: string[]): void {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+  if (ts.isIdentifier(node)) {
+    const initializer = constantInitializer(node);
+    if (initializer) renderedLiterals(initializer, out);
+  } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     out.push(node.text);
   } else if (ts.isTemplateExpression(node)) {
     out.push(node.head.text + node.templateSpans.map((span) => "{}" + span.literal.text).join(""));
@@ -121,7 +158,7 @@ export function findHardcodedUiText(file: string, source: string): HardcodedUiTe
     }
   };
   const visit = (node: ts.Node, insideT: boolean): void => {
-    if (ts.isJsxElement(node) && tagName(node) === "T") insideT = true;
+    if (ts.isJsxElement(node) && ["T", "style", "script"].includes(tagName(node))) insideT = true;
     if (ts.isJsxText(node) && !insideT) add(node, "text", node.text);
     if (ts.isJsxAttribute(node) && node.initializer && VISIBLE_ATTRIBUTES.has(node.name.getText(sf))) {
       const init = node.initializer;

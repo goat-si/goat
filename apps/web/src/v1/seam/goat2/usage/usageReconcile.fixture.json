@@ -1,0 +1,342 @@
+{
+  "//": "Part 6 done condition #6 (docs/lanes/goat2_ts_p6_usage_reconcile.md U1/U2): the turns of two GOAT threads arrive twice, as the thread cards' contextUsage (GOAT-run turns) and as the provider CLI history the host ledger reads; a third session ran in a terminal outside GOAT. Totals must count the history once and never add the cards (GOAT 1 counts history only: apps/server/src/usage/UsageService.ts:96-102 @ 916b5ccc1b2).",
+  "cards": {
+    "thr_login": {
+      "id": "thr_login",
+      "kind": "thread",
+      "title": "Fix login redirect",
+      "projectId": null,
+      "botId": null,
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6.1-terra"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "/home/dev/repo"
+      },
+      "engineRef": {
+        "driver": "codex",
+        "id": "019ae5c2-7d10-codex-login"
+      },
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "active": 0,
+        "waiting": 0,
+        "total": 0
+      },
+      "followUpMode": "queue",
+      "archivedAt": null,
+      "updatedAt": "2026-11-30T11:40:00.000Z",
+      "epoch": 1,
+      "appliedSeq": 1,
+      "cardSeq": 1,
+      "contextUsage": {
+        "usedTokens": 52000,
+        "totalProcessedTokens": 410000,
+        "maxTokens": 272000,
+        "inputTokens": 380000,
+        "cachedInputTokens": 300000,
+        "outputTokens": 30000
+      }
+    },
+    "thr_notes": {
+      "id": "thr_notes",
+      "kind": "thread",
+      "title": "Write release notes",
+      "projectId": null,
+      "botId": null,
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "claudeAgent",
+        "modelSelection": {
+          "instanceId": "claudeAgent",
+          "model": "claude-opus-5-5"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "/home/dev/repo"
+      },
+      "engineRef": {
+        "driver": "claudeAgent",
+        "id": "8f3c2b1e-claude-notes"
+      },
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "active": 0,
+        "waiting": 0,
+        "total": 0
+      },
+      "followUpMode": "queue",
+      "archivedAt": null,
+      "updatedAt": "2026-11-30T11:40:00.000Z",
+      "epoch": 1,
+      "appliedSeq": 1,
+      "cardSeq": 1,
+      "contextUsage": {
+        "usedTokens": 41000,
+        "totalProcessedTokens": 120000,
+        "maxTokens": 200000,
+        "inputTokens": 115000,
+        "cachedInputTokens": 90000,
+        "outputTokens": 5000
+      }
+    },
+    "thr_fresh": {
+      "id": "thr_fresh",
+      "kind": "thread",
+      "title": "Plan the migration",
+      "projectId": null,
+      "botId": null,
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6.1-terra"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "/home/dev/repo"
+      },
+      "engineRef": null,
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "active": 0,
+        "waiting": 0,
+        "total": 0
+      },
+      "followUpMode": "queue",
+      "archivedAt": null,
+      "updatedAt": "2026-11-30T11:40:00.000Z",
+      "epoch": 1,
+      "appliedSeq": 1,
+      "cardSeq": 1,
+      "contextUsage": {
+        "usedTokens": 9000,
+        "totalProcessedTokens": 9000,
+        "maxTokens": 272000,
+        "inputTokens": 8000,
+        "outputTokens": 1000
+      }
+    }
+  },
+  "week7d": {
+    "window": "week7d",
+    "totals": {
+      "eventCount": 21,
+      "inputTokens": 115000,
+      "cacheReadTokens": 445000,
+      "cacheWriteTokens": 5000,
+      "outputTokens": 40000,
+      "reasoningTokens": 0,
+      "totalTokens": 605000,
+      "cacheHitRate": 0.7876,
+      "estimatedCostUsd": 1.09,
+      "effectiveCostUsd": 1.09,
+      "pricedEventCount": 21,
+      "unpricedEventCount": 0
+    },
+    "byProvider": [
+      {
+        "provider": "codex",
+        "aggregate": {
+          "eventCount": 15,
+          "inputTokens": 95000,
+          "cacheReadTokens": 355000,
+          "cacheWriteTokens": 0,
+          "outputTokens": 35000,
+          "reasoningTokens": 0,
+          "totalTokens": 485000,
+          "cacheHitRate": 0.7889,
+          "estimatedCostUsd": 0.74,
+          "effectiveCostUsd": 0.74,
+          "pricedEventCount": 15,
+          "unpricedEventCount": 0
+        }
+      },
+      {
+        "provider": "claude",
+        "aggregate": {
+          "eventCount": 6,
+          "inputTokens": 20000,
+          "cacheReadTokens": 90000,
+          "cacheWriteTokens": 5000,
+          "outputTokens": 5000,
+          "reasoningTokens": 0,
+          "totalTokens": 120000,
+          "cacheHitRate": 0.7826,
+          "estimatedCostUsd": 0.35,
+          "effectiveCostUsd": 0.35,
+          "pricedEventCount": 6,
+          "unpricedEventCount": 0
+        }
+      }
+    ],
+    "byModel": [
+      {
+        "provider": "codex",
+        "model": "gpt-6.1-terra",
+        "aggregate": {
+          "eventCount": 15,
+          "inputTokens": 95000,
+          "cacheReadTokens": 355000,
+          "cacheWriteTokens": 0,
+          "outputTokens": 35000,
+          "reasoningTokens": 0,
+          "totalTokens": 485000,
+          "cacheHitRate": 0.7889,
+          "estimatedCostUsd": 0.74,
+          "effectiveCostUsd": 0.74,
+          "pricedEventCount": 15,
+          "unpricedEventCount": 0
+        }
+      },
+      {
+        "provider": "claude",
+        "model": "claude-opus-5-5",
+        "aggregate": {
+          "eventCount": 6,
+          "inputTokens": 20000,
+          "cacheReadTokens": 90000,
+          "cacheWriteTokens": 5000,
+          "outputTokens": 5000,
+          "reasoningTokens": 0,
+          "totalTokens": 120000,
+          "cacheHitRate": 0.7826,
+          "estimatedCostUsd": 0.35,
+          "effectiveCostUsd": 0.35,
+          "pricedEventCount": 6,
+          "unpricedEventCount": 0
+        }
+      }
+    ],
+    "byDay": [
+      {
+        "day": "2026-11-29",
+        "provider": "codex",
+        "aggregate": {
+          "eventCount": 15,
+          "inputTokens": 95000,
+          "cacheReadTokens": 355000,
+          "cacheWriteTokens": 0,
+          "outputTokens": 35000,
+          "reasoningTokens": 0,
+          "totalTokens": 485000,
+          "cacheHitRate": 0.7889,
+          "estimatedCostUsd": 0.74,
+          "effectiveCostUsd": 0.74,
+          "pricedEventCount": 15,
+          "unpricedEventCount": 0
+        }
+      },
+      {
+        "day": "2026-11-30",
+        "provider": "claude",
+        "aggregate": {
+          "eventCount": 6,
+          "inputTokens": 20000,
+          "cacheReadTokens": 90000,
+          "cacheWriteTokens": 5000,
+          "outputTokens": 5000,
+          "reasoningTokens": 0,
+          "totalTokens": 120000,
+          "cacheHitRate": 0.7826,
+          "estimatedCostUsd": 0.35,
+          "effectiveCostUsd": 0.35,
+          "pricedEventCount": 6,
+          "unpricedEventCount": 0
+        }
+      }
+    ],
+    "bySession": [
+      {
+        "provider": "codex",
+        "sessionId": "019ae5c2-7d10-codex-login",
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "firstSeen": "2026-11-29T09:00:00.000Z",
+        "lastSeen": "2026-11-29T18:00:00.000Z",
+        "aggregate": {
+          "eventCount": 12,
+          "inputTokens": 80000,
+          "cacheReadTokens": 300000,
+          "cacheWriteTokens": 0,
+          "outputTokens": 30000,
+          "reasoningTokens": 0,
+          "totalTokens": 410000,
+          "cacheHitRate": 0.7895,
+          "estimatedCostUsd": 0.62,
+          "effectiveCostUsd": 0.62,
+          "pricedEventCount": 12,
+          "unpricedEventCount": 0
+        }
+      },
+      {
+        "provider": "claude",
+        "sessionId": "8f3c2b1e-claude-notes",
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "firstSeen": "2026-11-30T08:00:00.000Z",
+        "lastSeen": "2026-11-30T10:00:00.000Z",
+        "aggregate": {
+          "eventCount": 6,
+          "inputTokens": 20000,
+          "cacheReadTokens": 90000,
+          "cacheWriteTokens": 5000,
+          "outputTokens": 5000,
+          "reasoningTokens": 0,
+          "totalTokens": 120000,
+          "cacheHitRate": 0.7826,
+          "estimatedCostUsd": 0.35,
+          "effectiveCostUsd": 0.35,
+          "pricedEventCount": 6,
+          "unpricedEventCount": 0
+        }
+      },
+      {
+        "provider": "codex",
+        "sessionId": "019ae5c2-9a44-terminal-only",
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "firstSeen": "2026-11-29T20:00:00.000Z",
+        "lastSeen": "2026-11-29T21:00:00.000Z",
+        "aggregate": {
+          "eventCount": 3,
+          "inputTokens": 15000,
+          "cacheReadTokens": 55000,
+          "cacheWriteTokens": 0,
+          "outputTokens": 5000,
+          "reasoningTokens": 0,
+          "totalTokens": 75000,
+          "cacheHitRate": 0.7857,
+          "estimatedCostUsd": 0.12,
+          "effectiveCostUsd": 0.12,
+          "pricedEventCount": 3,
+          "unpricedEventCount": 0
+        }
+      }
+    ]
+  },
+  "expected": {
+    "totalTokens": 605000,
+    "sessions": 3,
+    "cardsContextTotal": 539000,
+    "threadRows": {
+      "thr_login": "Fix login redirect",
+      "thr_notes": "Write release notes"
+    },
+    "cliSessionRows": [
+      "019ae5c2-9a44-terminal-only"
+    ]
+  }
+}
