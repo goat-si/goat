@@ -26,6 +26,10 @@ pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 /// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
 /// thread it launched there without sending it another input.
 pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
+/// Peer serves `PeerRpcBody::DecisionList`, `DecisionRead` and `DecisionAnswer`: an agent lists,
+/// reads and answers the decisions and questions of the threads it launched there, with the
+/// authority a local parent has over its workers' items.
+pub const MESH_CAP_REMOTE_DECISIONS: &str = "remote_dispatch.decisions/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -84,11 +88,14 @@ pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
+/// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
+/// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
+pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 33] = [
+pub const MESH_CAPABILITIES: [&str; 35] = [
     "cards",
     "host_status",
     "usage",
@@ -98,6 +105,7 @@ pub const MESH_CAPABILITIES: [&str; 33] = [
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
+    MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
@@ -122,6 +130,7 @@ pub const MESH_CAPABILITIES: [&str; 33] = [
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
+    MESH_CAP_OPENCODEX_CHILD_SYNC,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

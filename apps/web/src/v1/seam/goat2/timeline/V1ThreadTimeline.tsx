@@ -4,7 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
@@ -57,9 +57,9 @@ import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/
 import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import {
-  extractConversationSubagents,
   type ConversationSubagentCandidate,
 } from "./conversationLinks.ts";
+import { timelineBodyPropsEqual, useStableTimelineProps, type V1ThreadTimelineBodyProps } from "./stableTimelineProps.ts";
 import {
   TimelineConversationLinkContext,
   TimelineCheckpointPendingContext,
@@ -68,7 +68,6 @@ import {
   TimelineProjectedItemsContext,
   TimelineThreadContext,
   TimelineWorkspaceContext,
-  type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
 import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
@@ -178,7 +177,14 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
 export { renderComputerUseHistoryEntry };
+
+/** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
+  const { body, conversationLinkContext } = useStableTimelineProps(props);
+  return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><V1ThreadTimelineMemo {...body} /></TimelineConversationLinkContext.Provider>;
+}
+
+const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {
   const {
     threadId, lines, streaming, streamKinds, running, childCards: childCardsProp, onOpenThread,
     parentThreadLink, forkedFromLink, variant = "thread", footer, history, cwd, awaitingUser = null,
@@ -186,7 +192,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
-    isGitRepo: isGitRepoProp, onSetComposerDraft, conversationSubagents, onOpenAgentsPanel, rowsFilter,
+    isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter,
     enableFind = false, skills,
     botName,
     locale,
@@ -799,19 +805,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : undefined;
   const undecodable = projected.undecodable.length;
 
-  const mergedConversationSubagents = useMemo(
-    () => extractConversationSubagents(lines, running, conversationSubagents),
-    [lines, running, conversationSubagents],
-  );
-  const conversationLinkContext = useMemo<TimelineConversationLinkContextValue>(
-    () => ({
-      subagents: mergedConversationSubagents,
-      onOpenThread,
-      ...(onOpenAgentsPanel ? { onOpenAgentsPanel } : {}),
-    }),
-    [mergedConversationSubagents, onOpenThread, onOpenAgentsPanel],
-  );
-
   const statusLine = useThreadStatusLineNode({ card, client, onUnsnooze, onUnsettle });
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
 
@@ -824,7 +817,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit || checkpointPending === "checking" || checkpointPending === "error" ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <SetupRefusalContext.Provider value={setupRefusal}>
-        <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={historyScreenCellImages}>
         <ToolRowDecorationsContext value={historyToolDecorations}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
@@ -988,7 +980,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         </ComposerHandleContext.Provider>
         </ToolRowDecorationsContext>
         </ScreenCellImagesContext>
-        </TimelineConversationLinkContext.Provider>
         </SetupRefusalContext.Provider>
         </TimelineProjectedItemsContext.Provider>
         </TimelineCopyToComposerContext.Provider>
@@ -997,4 +988,4 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );
-}
+}, timelineBodyPropsEqual);

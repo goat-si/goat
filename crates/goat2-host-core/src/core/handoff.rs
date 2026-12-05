@@ -249,7 +249,7 @@ pub(crate) fn prepend_handoff_context(prompt_context: &str, inputs: &mut [Engine
         return;
     }
     if let Some(first) = inputs.first_mut() {
-        first.text = format!("{prompt_context}\n\nUser message:\n{}", first.text);
+        first.prepend_context(&format!("{prompt_context}\n\nUser message:\n"));
     }
 }
 

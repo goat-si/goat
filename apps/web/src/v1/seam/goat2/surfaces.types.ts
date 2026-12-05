@@ -854,6 +854,7 @@ export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { read
 /** What the dock sends back: resolve_request's outcome with answers / optionId. */
 export type V1DockResolve = { readonly requestId: string } & (
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
   | { readonly outcome: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" }
@@ -876,6 +877,8 @@ export declare function useV1RequestDock(input: {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText): decisions take one too. */
+  readonly decisionFreeText?: boolean;
   /** Display name of the bot requesting computer use (defaults to "GOAT"). */
   readonly botName?: string;
   /** Opens Settings > Computer use directly from the permission-needed dock card. */
@@ -1304,6 +1307,7 @@ export declare function useV1ComposerTriggers(input: {
 
 export declare function useV1ProviderCommands(entry: import("@goat2/contracts-rs").ServerProviderEntry | undefined, cwd: string | null): {
   readonly commands: ReadonlyArray<V1ProviderSlashCommand>;
+  readonly skills: ReadonlyArray<V1ProviderSkill>;
   readonly refresh: () => void;
 };
 
@@ -1598,7 +1602,7 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly onOpenSettings: () => void;
 }>;
 
-/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + local CLI usage ledger + active thread token snapshots. */
+/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
 export declare const V1UsageScreen: ComponentType<{
   readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly providersRefused: string | null;
@@ -1607,6 +1611,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
+  readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;

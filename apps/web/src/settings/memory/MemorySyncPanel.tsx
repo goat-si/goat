@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import type { MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
@@ -402,7 +403,7 @@ export function MemorySyncPanel({
 
           {actionError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-              {actionError}
+              <HostErrorText message={actionError} />
             </div>
           ) : null}
         </div>

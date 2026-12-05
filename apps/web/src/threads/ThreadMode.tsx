@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
@@ -11,7 +12,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
+import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
 import { setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
@@ -27,6 +28,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
+import { quietCardsEqual } from "./quietCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -59,7 +61,7 @@ import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
-import { useAgents } from "../agents/useAgents.ts";
+import { useAgents, useAgentsSelect } from "../agents/useAgents.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
@@ -142,7 +144,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
   }, [client]);
-  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error ? localizeHostError(error) : error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
 }
 
 const REMOTE_CARD_WAIT_MS = 10_000;
@@ -236,17 +238,22 @@ const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, fir
  * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
  * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
  * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>): ThreadCard | null {
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
   if (c.archivedAt) return null;
   if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
-  const unread = unreadOf(c, ui.threadId, marks, manualUnread);
+  const unread = unreadOf(live, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
-export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false): Record<string, ThreadCard> {
+/** live: the store's current cards, when cards is the sidebar's quiet copy (quietCards.ts): a running row keeps its
+ * quiet card for what it draws, but read state is decided on the current card, so reading a running thread clears its
+ * unread mark at once (GOAT 1 decides unread on the visit, not on the quiet shell). */
+export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false, live: Readonly<Record<string, ThreadCard>> = cards): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
-  for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards);
+  for (const key in cards) {
+    const c = cards[key];
+    if (c === undefined) continue;
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards, live[key] ?? c);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -483,9 +490,16 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const hostProjects = useHostProjects();
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
-  const panelAgents = useAgents(client, ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
-  const nativeAgent = nativePlace ? panelAgents.entries.find(entry => entry.key === nativePlace.key && entry.origin === "provider_native") : undefined;
+  // Part 3 #4: only what this screen draws from the agents projection (the count, the open native agent), so a thread
+  // with 30 running children does not re-render here with each agents publish (ThreadColumn reads the full list).
+  const nativeKey = nativePlace?.key ?? null;
+  const panelAgents = useAgentsSelect(client, ui.threadId, (projection) => ({
+    total: projection.counts.total,
+    complete: projection.complete,
+    nativeAgent: nativeKey === null ? undefined : projection.entries.find(entry => entry.key === nativeKey && entry.origin === "provider_native"),
+  }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
+  const nativeAgent = panelAgents.nativeAgent;
   const [nativeHistoryError, setNativeHistoryError] = useState<string | null>(null);
   useEffect(() => {
     if (!nativePlace) return;
@@ -548,7 +562,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);
-    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + (r.error?.message ?? "the host did not take this.")); });
+    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); });
   };
   // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
   // is recorded and writes the outcome on the card later, so each request remembers the card's last outcome and
@@ -560,7 +574,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
       if (r.ok) return;
       titleWatch.current.delete(threadId);
-      setSidebarError("Failed to regenerate thread title: " + (r.error?.message ?? "the host did not take this."));
+      setSidebarError("Failed to regenerate thread title: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
     });
   };
   // A store listener (no render): any thread's card may carry the outcome, and most card frames carry none.
@@ -611,7 +625,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         setSidebarError(null);
         void client.command({ type: "archive_thread", threadId, archived: true, ...scope }).then((r) => {
           if (!r.ok) {
-            setSidebarError("Could not archive: " + (r.error?.message ?? "the host did not take this."));
+            setSidebarError("Could not archive: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
             return;
           }
           pushSidebarUndo({
@@ -620,7 +634,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             onUndo: async () => {
               const restored = await client.command({ type: "archive_thread", threadId, archived: false, ...scope });
               if (!restored.ok) {
-                setSidebarError("Could not restore: " + (restored.error?.message ?? "the host did not take this."));
+                setSidebarError("Could not restore: " + ((restored.error?.message ? localizeHostError(restored.error.message) : null) ?? "the host did not take this."));
               }
             },
           });
@@ -644,7 +658,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       onConfirmed: () => {
         setSidebarError(null);
         void client.deleteThread(threadId, machine).then((r) => {
-          if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
+          if (!r.ok) { setSidebarError("Failed to delete thread: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
           notifyDeleteReceiptsChanged();
@@ -688,7 +702,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             setSidebarError(null);
             // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
             return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
-              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + (r.error?.message ?? "the host did not take this."));
+              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
               return r.ok;
             });
           }}
@@ -744,7 +758,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread}
-          agentsCount={panelAgents.counts.total}
+          agentsCount={panelAgents.total}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
@@ -836,7 +850,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
@@ -978,7 +992,7 @@ export async function executeReturnToBotAction(args: {
     if (result.ok && args.cardId) {
       args.clearThreadAgentCursor(args.cardId);
     } else if (!result.ok) {
-      args.setError(result.error?.message ?? args.translate("cua.returnToBot.failed"));
+      args.setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? args.translate("cua.returnToBot.failed"));
     }
     return;
   }
@@ -997,8 +1011,11 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
-  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations), [cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
+  const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
+  const client = useClient();
+  // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
+  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   return <ThreadSidebarList cards={listCards} {...props} />;
 }
 
@@ -1198,7 +1215,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const skipSetup = async (expectedRunId: string) => {
     if (!card || card.machine) throw new Error(webT("worktree.setupRefusal.unavailable"));
     const retry = await run(setupSkipCommand(card.id, expectedRunId));
-    if (!retry.ok) throw new Error(retry.error?.message ?? webT("worktree.setupRefusal.failed"));
+    if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
@@ -1408,8 +1425,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
     const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = editing !== null ? [] : uploads.attachments;
-    if (!editing && isCompactCommand(expanded) && !hasCompactableConversation(view, card)) {
-      setError(webT("context.startFirst", undefined, locale));
+    if (!editing && isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && reviewComments.length === 0 && browserAnnotations.length === 0 && !hasCompactableConversation(view, card)) {
+      setError(webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale));
       return;
     }
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
@@ -1560,7 +1577,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
-  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT("context.startFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale)
     : snap.connection !== "open" ? webT("context.offline", undefined, locale)
     : modelPending ? webT("context.waitModel", undefined, locale)
     : editing !== null ? webT("context.finishEditing", undefined, locale)
@@ -1575,6 +1592,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
@@ -1863,7 +1881,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
@@ -1885,9 +1903,9 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
-        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
+        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ?? <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
+          {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
         <V1ThreadComposer
           variant="thread"

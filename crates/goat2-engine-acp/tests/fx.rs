@@ -51,6 +51,7 @@ fn spec(
         log.to_string_lossy().into_owned(),
     );
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,
@@ -115,6 +116,11 @@ async fn start_with(
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: "i".into(),
         text: text.into(),
         attachments: vec![],

@@ -115,6 +115,23 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = (conn_id, conn_alive);
         self.command(command).await
     }
+    /// Phone commands carry a trusted transport identity, never a client-supplied flag.
+    /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        if matches!(command, Command::ChangeThreadWorkspace { .. }) {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "Phone workspace changes are unavailable.",
+            ));
+        }
+        self.command_from_connection(conn_id, conn_alive, command)
+            .await
+    }
     /// Release per-connection UI state (machine interests and opened pins) when a UI socket closes.
     fn disconnect_ui(&self, conn_id: u64) {
         let _ = conn_id;
@@ -179,6 +196,30 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
+    }
+    /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`), current rules and every
+    /// saved change; None = this host keeps no keybindings (`host_status.keybindings` false).
+    fn watch_keybindings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::KeybindingEntry>>> {
+        None
+    }
+    /// Where the keybindings file lives on this machine, shown in Settings > Shortcuts; None together
+    /// with `watch_keybindings`.
+    fn keybindings_config_path(&self) -> Option<String> {
+        None
+    }
+    /// Replace this machine's custom keyboard shortcuts (`keybindings_save`; with `if_absent` only when
+    /// the file does not exist yet): the rules now saved, or why nothing was written.
+    fn save_keybindings(
+        &self,
+        _rules: Vec<goat2_contracts::KeybindingEntry>,
+        _if_absent: bool,
+    ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "keyboard shortcuts are not kept by this host",
+        )))
     }
     /// Live host-wide computer-use control state, current value and every change.
     fn watch_computer_use_state(
@@ -339,6 +380,19 @@ pub trait WsHost: Send + Sync + 'static {
     /// Wakes with [WsHost::watch_host_status].
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
+    }
+    /// Every machine's provider limits for `subscribe_fleet_usage` (lane goat2_p6_fleet_usage):
+    /// this machine's providers list and each bound machine's last status, machines without a
+    /// reading left out, sorted by node id. None = not known yet (the feed waits); Err = the feed
+    /// is off on this host, with the reason. Wakes with [WsHost::watch_host_status] and
+    /// [WsHost::watch_providers]. A host that returns Some here also answers
+    /// [WsHost::serves_fleet_usage] true.
+    fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+        None
+    }
+    /// `host_status.fleetUsage`: this host serves `subscribe_fleet_usage`.
+    fn serves_fleet_usage(&self) -> bool {
+        false
     }
     /// Remote cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).

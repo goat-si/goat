@@ -21,7 +21,7 @@ mod tests;
 
 pub use host_diagnostics::{
     DataDirVolumeProblem, HostDiagnostics, HostDiagnosticsOptions, HostDiagnosticsSnapshot,
-    StallSummary,
+    MemoryWithdrawalCounts, StallSummary,
 };
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,

@@ -73,7 +73,8 @@ test("remote machine New worktree draft fetches remote refs, defaults per v1, an
   });
 
   const toolbar = page.locator("[data-new-thread-toolbar]");
-  await toolbar.getByLabel("Run on").selectOption("studio-node");
+  await toolbar.getByLabel("Run on").click();
+  await page.locator('[data-machine-row="studio-node"]').click();
   await page.getByLabel("Project").selectOption("remote-api");
   await toolbar.getByLabel("Workspace").selectOption("worktree");
 
@@ -188,7 +189,8 @@ test("remote machine New worktree draft falls back to From current branch and HE
   });
 
   const toolbar = page.locator("[data-new-thread-toolbar]");
-  await toolbar.getByLabel("Run on").selectOption("legacy-node");
+  await toolbar.getByLabel("Run on").click();
+  await page.locator('[data-machine-row="legacy-node"]').click();
   await page.getByLabel("Project").selectOption("legacy-repo");
   await toolbar.getByLabel("Workspace").selectOption("worktree");
 

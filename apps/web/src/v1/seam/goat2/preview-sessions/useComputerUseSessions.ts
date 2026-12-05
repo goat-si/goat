@@ -42,6 +42,7 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
   const result = new Map<string, PreviewCard>();
   for (const card of Object.values(state.cards)) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
+    const runId = card.activeRunId;
     const view = state.threads[card.id];
     if (!view) continue;
     const images = screenCellImagesByToolItem(view.lines);
@@ -50,7 +51,7 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
       const id = JSON.stringify([card.id, card.activeRunId, target.kind, target.bundleId ?? target.label, tabId ?? ""]);
       const previous = result.get(id);
-      result.set(id, { id, threadId: card.id, target: target.label, thread: card.title, status: "working", kind: target.kind === "tab" ? "browser" : "desktop", ...(target.bundleId ? { bundleId: target.bundleId } : {}), ...(image ? { imageRef: image } : previous?.imageRef ? { imageRef: previous.imageRef } : {}), ...(tabId ? { tabId } : {}) });
+      result.set(id, { id, threadId: card.id, target: target.label, thread: card.title, status: "working", kind: target.kind === "tab" ? "browser" : "desktop", runId, ...(target.bundleId ? { bundleId: target.bundleId } : {}), ...(image ? { imageRef: image } : previous?.imageRef ? { imageRef: previous.imageRef } : {}), ...(tabId ? { tabId } : {}) });
     };
     for (const line of view.lines) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
