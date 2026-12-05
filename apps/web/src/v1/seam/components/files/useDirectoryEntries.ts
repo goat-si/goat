@@ -18,10 +18,16 @@ import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 // watched folder changes (a burst asks once). A failed ask keeps the last colours.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
+import {
+  isAbsoluteWorkspacePath,
+  joinWorkspaceDirectoryPath,
+  stripWorkspaceDirectoryPrefix,
+} from "../../goat2/files/fileReadError.ts";
 import { useEffect, useRef, useState } from "react";
 
 import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
+import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { readExpandedDirectories } from "../../../components/files/fileTreeExpansion";
 
 type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
@@ -47,9 +53,28 @@ export function openWatchSet(expanded: readonly string[], listed: (path: string)
   return [...new Set(["", ...[...open].filter((path) => path !== "" && listed(path) && shown(path))])].sort();
 }
 
-export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
+export function useDirectoryEntries(
+  environmentId: EnvironmentId,
+  cwd: string,
+  options?: { readonly hostFolder?: boolean; readonly workspaceRoot?: string },
+) {
   const client = useClient();
   const threadId = useTimelineThreadId();
+  const hostFolder = options?.hostFolder === true;
+  const workspaceRoot = options?.workspaceRoot ?? cwd;
+  const isRemoteThread = useHostSelector(
+    (s) =>
+      threadId !== null &&
+      (findThreadCard(s.state.cards, threadId)?.machine != null || threadKeyParts(threadId) !== null),
+    Object.is,
+  );
+  // Local outside-repo host folders omit `threadId` so worktree threads are not rejected by
+  // `check_thread_read_cwd`; remote outside-repo host folders keep `threadId` + the thread's
+  // workspace `cwd` and pass the folder in `directoryPath` so the host routes to the owning machine.
+  const listCwd = hostFolder && isRemoteThread ? workspaceRoot : cwd;
+  const baseDirectory = hostFolder && isRemoteThread ? cwd : "";
+  const listScope =
+    threadId && (!hostFolder || isRemoteThread) ? { threadId } : undefined;
   const connection = useHostSelector((s) => s.connection, Object.is);
   const [directories, setDirectories] = useState(new Map<string, readonly ProjectEntry[]>());
   const [errors, setErrors] = useState(new Map<string, string>());
@@ -65,6 +90,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   // Listed folders a refresh has not read again yet. `revalidate` reads one once it is on screen.
   const stale = useRef(new Set<string>());
   const active = useRef(true);
+  const effectGeneration = useRef(0);
   const running = useRef(0);
   const waiting = useRef<Array<() => void>>([]);
   const watch = useRef<Watch | null>(null);
@@ -80,6 +106,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   const gitStatusRunning = useRef(false);
   const gitStatusAgain = useRef(false);
   const askGitStatus = () => {
+    if (hostFolder) return;
     if (gitStatusRunning.current) {
       gitStatusAgain.current = true;
       return;
@@ -112,23 +139,41 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   };
 
   const startRequest = (directoryPath: string, refresh: boolean, silent: boolean): Promise<void> => {
+    const requestGeneration = effectGeneration.current;
     loaded.current.add(directoryPath);
     requested.current.add(directoryPath);
     stale.current.delete(directoryPath);
     const request = (async () => {
       if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
       else running.current++;
-      const result = active.current ? await client.workspaceListEntries(cwd, directoryPath, threadId ? { threadId } : undefined) : undefined;
+      const wireDirectoryPath = joinWorkspaceDirectoryPath(baseDirectory, directoryPath);
+      const result =
+        active.current && effectGeneration.current === requestGeneration
+          ? await client.workspaceListEntries(listCwd, wireDirectoryPath, listScope)
+          : undefined;
       const next = waiting.current.shift();
       if (next) next();
       else running.current--;
       return result;
     })()
       .then((result) => {
-        if (!active.current || !result) return;
+        if (!active.current || effectGeneration.current !== requestGeneration || !result) return;
         const listing = result.ok ? result.value?.workspaceListing : undefined;
         if (listing) {
-          const children = listing.entries.filter(
+          const normalizedEntries =
+            baseDirectory.length === 0
+              ? listing.entries
+              : listing.entries.flatMap((entry) => {
+                  const stripped = stripWorkspaceDirectoryPrefix(entry.path, baseDirectory);
+                  if (
+                    stripped.length === 0 ||
+                    (stripped === entry.path && isAbsoluteWorkspacePath(entry.path))
+                  ) {
+                    return [];
+                  }
+                  return stripped === entry.path ? [entry] : [{ ...entry, path: stripped }];
+                });
+          const children = normalizedEntries.filter(
             (entry) =>
               entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))) === directoryPath,
           ) as unknown as readonly ProjectEntry[];
@@ -164,6 +209,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
         }
       })
       .finally(() => {
+        if (effectGeneration.current !== requestGeneration) return;
         requests.current.delete(directoryPath);
         if (!active.current) return;
         if (!silent) setPending((count) => count - 1);
@@ -241,20 +287,39 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
 
   const subscribe = () => {
     watch.current?.close();
+    if (hostFolder && isRemoteThread) {
+      watch.current = null;
+      return;
+    }
     watch.current = client.watchWorkspace(
       cwd,
       watched.current,
       (frame) => receiveRef.current(frame),
-      threadId ? { threadId } : undefined,
+      listScope,
     );
   };
   useEffect(() => {
     active.current = true;
+    const isRerun = effectGeneration.current > 0;
+    effectGeneration.current += 1;
+    if (isRerun) {
+      requests.current.clear();
+      followUpRefreshes.current.clear();
+      loaded.current.clear();
+      requested.current.clear();
+      stale.current.clear();
+      listings.current = new Map();
+      setDirectories(new Map());
+      setErrors(new Map());
+      setPending(1);
+      setLoadingDirectories(new Set([""]));
+    }
     if (!requests.current.has("") && !loaded.current.has("")) void startRequest("", false, false);
     subscribe();
     askGitStatus();
     return () => {
       active.current = false;
+      effectGeneration.current += 1;
       watch.current?.close();
       watch.current = null;
       if (gitStatusTimer.current !== null) clearTimeout(gitStatusTimer.current);
@@ -262,7 +327,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     };
     // v1 keys this effect on its request function; the panel remounts for another cwd.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, cwd, threadId]);
+  }, [client, cwd, threadId, isRemoteThread, listCwd, baseDirectory]);
 
   // A folder read fails at once while the host is unreachable; read it again once the connection is back
   // rather than leaving the error until someone retries by hand (v1 followed the session generation).

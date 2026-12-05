@@ -207,6 +207,19 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     return { transport, host: mounted.host, onOpenWork, subId: threadSubId(transport) };
   }
 
+  it("shows the watchdog's stall notice as a quiet line, not a bot reply (goat2_p7_host_events S2)", async () => {
+    const { transport, host, subId } = await openChat();
+    const notice = '"Fix CI" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.';
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "user.notified", runId: null, kind: "notice", text: notice, source: "watchdog", stall: { threadId: "t-w", runId: "r-w", lastActivityAt: "2026-12-04T23:40:00Z" } } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 1 } });
+    });
+    await flush();
+    expect(host.textContent).toContain(notice);
+    const replies = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]')];
+    expect(replies.some((el) => el.textContent?.includes("made no progress"))).toBe(false);
+  });
+
   it("stamps data-bot-group on multi-bubble user.notified replies and single replies", async () => {
     const { transport, host, subId } = await openChat();
     act(() => {
@@ -277,6 +290,27 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     await flush();
     expect(md.dataset.botFolded).toBe("true");
     act(() => openThreadFindQueryForId(THREAD, "needle-15"));
+    await flush();
+    expect(md.dataset.botFolded).toBe("false");
+  });
+
+  it("folds a long reply with headings in place, with no document card repeating it under the bubble", async () => {
+    const { transport, host } = await openChat();
+    const filler = "The build is green and the release notes are drafted for review. ".repeat(5);
+    const status = "## 잘 진행 중인 부분\n\n" + filler + "\n\n## 남은 일\n\n" + filler;
+    expect(status.length).toBeGreaterThanOrEqual(650);
+    act(() => emitAssistant(transport, THREAD, 1, "msg-status", status));
+    await flush();
+
+    const row = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-status"]')!;
+    expect(row.querySelector("[data-bot-doc-card]")).toBeNull();
+    expect(row.querySelector("[data-bot-slot=\"doc\"]")).toBeNull();
+    expect(row.textContent).not.toContain("2 sections");
+    const md = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    expect(md.dataset.botFolded).toBe("true");
+    const toggle = row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]");
+    expect(toggle?.textContent).toContain("Show more");
+    act(() => toggle?.click());
     await flush();
     expect(md.dataset.botFolded).toBe("false");
   });

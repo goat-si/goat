@@ -22,6 +22,7 @@ import { worktreeSetupPresentation } from "./worktree-setup-state";
 import { HumanHandoffCard } from "./HumanHandoffCard";
 import type { MarkdownLinkHandlers, MarkdownStyleSet } from "./AssistantMarkdownBlocks";
 import { AssistantMarkdownContent } from "./AssistantMarkdownContent";
+import { LiveAssistantMarkdownContent } from "./LiveAssistantMarkdownContent";
 import * as Dialog from "../../components/ui/Dialog";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
@@ -269,6 +270,7 @@ import {
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment } from "../../state/assets";
 import { MessageAttachmentImage } from "./MessageAttachmentImage";
+import { MessageImageCollage } from "./MessageImageCollage";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { readEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { projectEnvironment } from "../../state/projects";
@@ -586,28 +588,38 @@ function MessageAttachmentList(props: {
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
 }) {
-  return props.attachments.map((attachment) =>
-    isImageAttachment(attachment) ? (
-      <MessageAttachmentImage
-        key={attachment.id}
-        environmentId={props.environmentId}
-        attachmentId={attachment.id}
-        name={attachment.name}
-        mimeType={attachment.mimeType}
-        className="mt-1.5 aspect-[1.3] w-full rounded-[18px] bg-subtle-strong"
-        onPressPreview={props.onPressPreview}
-      />
-    ) : isFileAttachment(attachment) ? (
-      <MessageAttachmentFile
-        key={attachment.id}
-        environmentId={props.environmentId}
-        attachment={attachment}
-        onPressPreview={props.onPressPreview}
-        onPlaybackStart={props.onPlaybackStart}
-      />
-    ) : (
-      <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
-    ),
+  const imageItems = props.attachments.flatMap((attachment) =>
+    isImageAttachment(attachment) ? [{ attachment }] : [],
+  );
+  const nonImageAttachments = props.attachments.filter(
+    (attachment) => !isImageAttachment(attachment),
+  );
+  return (
+    <>
+      {imageItems.length > 0 ? (
+        <View className="mt-1.5">
+          <MessageImageCollage
+            environmentId={props.environmentId}
+            images={imageItems}
+            tileBackgroundClassName="bg-subtle-strong"
+            onPressPreview={props.onPressPreview}
+          />
+        </View>
+      ) : null}
+      {nonImageAttachments.map((attachment) =>
+        isFileAttachment(attachment) ? (
+          <MessageAttachmentFile
+            key={attachment.id}
+            environmentId={props.environmentId}
+            attachment={attachment}
+            onPressPreview={props.onPressPreview}
+            onPlaybackStart={props.onPlaybackStart}
+          />
+        ) : (
+          <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
+        ),
+      )}
+    </>
   );
 }
 
@@ -852,6 +864,7 @@ function renderFeedEntry(
   info: { item: ThreadFeedRow; index: number },
   props: Pick<
     ThreadFeedProps,
+    | "detailRef"
     | "environmentId"
     | "offline"
     | "onUseArtifactTemplate"
@@ -1010,7 +1023,12 @@ function renderFeedEntry(
   }
 
   if (entry.type === "viewed-images") {
-    const thumbnailWidth = Math.floor((props.contentWidth - VIEWED_IMAGE_GAP) / 2);
+    const toolImages = entry.toolImages ?? [];
+    const totalCount = entry.images.length + toolImages.length;
+    const thumbnailWidth =
+      totalCount === 1
+        ? Math.min(props.contentWidth, 260)
+        : Math.floor((props.contentWidth - VIEWED_IMAGE_GAP) / 2);
     return (
       <View className="flex-row flex-wrap pb-2" style={{ gap: VIEWED_IMAGE_GAP }}>
         {entry.images.map(({ path, pending }) => (
@@ -1027,6 +1045,24 @@ function renderFeedEntry(
             ) : (
               props.renderViewedImage({ href: path, alt: null, title: null })
             )}
+          </View>
+        ))}
+        {toolImages.map((img) => (
+          <View
+            key={`tool-image:${img.threadId}:${img.itemId}:${img.index}`}
+            style={{ width: thumbnailWidth }}
+          >
+            <ThreadMarkdownImage
+              environmentId={props.environmentId}
+              resource={{
+                _tag: "tool-output-image",
+                threadId: img.threadId,
+                itemId: img.itemId,
+                index: img.index,
+              }}
+              alt={img.label}
+              onPressPreview={props.onPressPreview}
+            />
           </View>
         ))}
       </View>
@@ -1351,50 +1387,108 @@ function renderFeedEntry(
                 )}
                 {/* An empty container still takes a gap, which pads every attachment-free bubble. */}
                 {visibleAttachments.length > 0 ? (
-                  <View className={inlineAttachmentIds.size ? "flex-row flex-wrap gap-2" : "gap-2"}>
-                    {visibleAttachments.map((attachment) => {
-                      return isImageAttachment(attachment) ? (
-                        <MessageAttachmentImage
-                          key={attachment.id}
-                          environmentId={props.environmentId}
-                          attachmentId={attachment.id}
-                          name={attachment.name}
-                          mimeType={attachment.mimeType}
-                          handoff={sentImageHandoff(
-                            props.environmentId,
-                            message.id,
-                            attachments.indexOf(attachment),
-                          )}
-                          className={
-                            inlineAttachmentIds.size
-                              ? "h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
-                              : "aspect-[1.3] w-full rounded-[14px] bg-user-bubble-foreground/15"
-                          }
-                          onPressPreview={props.onPressPreview}
-                        />
-                      ) : isFileAttachment(attachment) && videoMimeType(attachment) !== null ? (
-                        <UserMessageVideo
-                          key={attachment.id}
-                          environmentId={props.environmentId}
-                          messageId={message.id}
-                          index={attachments.indexOf(attachment)}
-                          local={null}
-                          uploaded={attachment}
-                          onPlaybackStart={props.onPlaybackStart}
-                        />
-                      ) : isFileAttachment(attachment) ? (
-                        <MessageAttachmentFile
-                          key={attachment.id}
-                          environmentId={props.environmentId}
-                          attachment={attachment}
-                          onPressPreview={props.onPressPreview}
-                          onPlaybackStart={props.onPlaybackStart}
-                        />
-                      ) : (
-                        <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
-                      );
-                    })}
-                  </View>
+                  inlineAttachmentIds.size ? (
+                    <View className="flex-row flex-wrap gap-2">
+                      {visibleAttachments.map((attachment) => {
+                        return isImageAttachment(attachment) ? (
+                          <MessageAttachmentImage
+                            key={attachment.id}
+                            environmentId={props.environmentId}
+                            attachmentId={attachment.id}
+                            name={attachment.name}
+                            mimeType={attachment.mimeType}
+                            handoff={sentImageHandoff(
+                              props.environmentId,
+                              message.id,
+                              attachments.indexOf(attachment),
+                            )}
+                            className="h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
+                            onPressPreview={props.onPressPreview}
+                          />
+                        ) : isFileAttachment(attachment) && videoMimeType(attachment) !== null ? (
+                          <UserMessageVideo
+                            key={attachment.id}
+                            environmentId={props.environmentId}
+                            messageId={message.id}
+                            index={attachments.indexOf(attachment)}
+                            local={null}
+                            uploaded={attachment}
+                            onPlaybackStart={props.onPlaybackStart}
+                          />
+                        ) : isFileAttachment(attachment) ? (
+                          <MessageAttachmentFile
+                            key={attachment.id}
+                            environmentId={props.environmentId}
+                            attachment={attachment}
+                            onPressPreview={props.onPressPreview}
+                            onPlaybackStart={props.onPlaybackStart}
+                          />
+                        ) : (
+                          <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <View className="gap-2">
+                      {(() => {
+                        const imageItems = visibleAttachments.flatMap((attachment) =>
+                          isImageAttachment(attachment)
+                            ? [
+                                {
+                                  attachment,
+                                  handoff: sentImageHandoff(
+                                    props.environmentId,
+                                    message.id,
+                                    attachments.indexOf(attachment),
+                                  ),
+                                },
+                              ]
+                            : [],
+                        );
+                        const otherAttachments = visibleAttachments.filter(
+                          (attachment) => !isImageAttachment(attachment),
+                        );
+                        return (
+                          <>
+                            {imageItems.length > 0 ? (
+                              <MessageImageCollage
+                                environmentId={props.environmentId}
+                                images={imageItems}
+                                tileBackgroundClassName="bg-user-bubble-foreground/15"
+                                onPressPreview={props.onPressPreview}
+                              />
+                            ) : null}
+                            {otherAttachments.map((attachment) =>
+                              isFileAttachment(attachment) && videoMimeType(attachment) !== null ? (
+                                <UserMessageVideo
+                                  key={attachment.id}
+                                  environmentId={props.environmentId}
+                                  messageId={message.id}
+                                  index={attachments.indexOf(attachment)}
+                                  local={null}
+                                  uploaded={attachment}
+                                  onPlaybackStart={props.onPlaybackStart}
+                                />
+                              ) : isFileAttachment(attachment) ? (
+                                <MessageAttachmentFile
+                                  key={attachment.id}
+                                  environmentId={props.environmentId}
+                                  attachment={attachment}
+                                  onPressPreview={props.onPressPreview}
+                                  onPlaybackStart={props.onPlaybackStart}
+                                />
+                              ) : (
+                                <MessageAttachmentUnknown
+                                  key={attachment.id}
+                                  name={attachment.name}
+                                />
+                              ),
+                            )}
+                          </>
+                        );
+                      })()}
+                    </View>
+                  )
                 ) : null}
                 {presentation.standingInstructions ? (
                   <StandingInstructionsRow block={presentation.standingInstructions} />
@@ -1503,7 +1597,7 @@ function renderFeedEntry(
       );
     }
 
-    if (renderedText.trim().length === 0 && attachments.length === 0) {
+    if (!message.streaming && renderedText.trim().length === 0 && attachments.length === 0) {
       return null;
     }
 
@@ -1518,10 +1612,12 @@ function renderFeedEntry(
         )}
         {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
       >
-        {renderedText.trim().length > 0 ? (
+        {message.streaming || renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-            <AssistantMarkdownContent
-              markdown={renderedText}
+            <LiveAssistantMarkdownContent
+              detailRef={props.detailRef}
+              projectedItem={message.projectedItem}
+              fallbackText={message.text}
               streaming={message.streaming}
               environmentId={props.environmentId}
               markdownStyles={styles}
@@ -1902,12 +1998,22 @@ export function deriveIsolatedFeedRowProps(
       string,
       { readonly title: string; readonly compacting: string }
     >;
+    readonly unsettledTurnId?: RunId | null;
+    readonly copiedRowId?: string | null;
+    readonly dispatchingMessageId?: MessageId | null;
+    readonly canEditPending?: boolean;
+    readonly expandedWorkRows?: Readonly<Record<string, boolean>>;
   },
 ): {
   readonly isFailedRun: boolean;
   readonly isTerminalAssistantMessage: boolean;
   readonly compactionLabelTitle: string | undefined;
   readonly compactionLabelCompacting: string | undefined;
+  readonly isUnsettledTurn: boolean;
+  readonly copiedRowId: string | null;
+  readonly isDispatchingPending: boolean;
+  readonly canEditPending: boolean;
+  readonly rowExpandedKey: string;
 } {
   const isFailedRun =
     entry.type === "message" &&
@@ -1919,11 +2025,54 @@ export function deriveIsolatedFeedRowProps(
     lookups.terminalAssistantMessageIds.has(entry.message.id);
   const compactionLabels =
     entry.type === "activity-group" ? lookups.compactionLabelsByEntryId.get(entry.id) : undefined;
+  const unsettledTurnId = lookups.unsettledTurnId ?? null;
+  const isUnsettledTurn =
+    unsettledTurnId !== null &&
+    ((entry.type === "message" && entry.message.runId === unsettledTurnId) ||
+      (entry.type === "activity-group" && entry.runId === unsettledTurnId));
+  const copiedCandidate = lookups.copiedRowId ?? null;
+  const copiedRowId =
+    copiedCandidate !== null &&
+    entry.type === "activity-group" &&
+    entry.activities.some((activity) => activity.id === copiedCandidate)
+      ? copiedCandidate
+      : null;
+  const dispatchingMessageId = lookups.dispatchingMessageId ?? null;
+  const isDispatchingPending =
+    dispatchingMessageId !== null &&
+    entry.type === "message" &&
+    entry.pendingMessage?.messageId === dispatchingMessageId;
+  const canEditPending =
+    lookups.canEditPending === true &&
+    entry.type === "message" &&
+    entry.pendingMessage !== undefined;
+  const expandedWorkRows = lookups.expandedWorkRows;
+  let rowExpandedKey = "";
+  if (expandedWorkRows !== undefined) {
+    if (entry.type === "message") {
+      const id = entry.message.id;
+      const a = expandedWorkRows[`automation:${id}`] ? "1" : "";
+      const b = expandedWorkRows[`agent:${id}`] ? "2" : "";
+      const c = expandedWorkRows[`message:${id}`] ? "3" : "";
+      if (a || b || c) rowExpandedKey = `${a}${b}${c}`;
+    } else if (entry.type === "activity-group") {
+      for (const activity of entry.activities) {
+        if (expandedWorkRows[activity.id]) {
+          rowExpandedKey = rowExpandedKey ? `${rowExpandedKey}\n${activity.id}` : activity.id;
+        }
+      }
+    }
+  }
   return {
     isFailedRun,
     isTerminalAssistantMessage,
     compactionLabelTitle: compactionLabels?.title,
     compactionLabelCompacting: compactionLabels?.compacting,
+    isUnsettledTurn,
+    copiedRowId,
+    isDispatchingPending,
+    canEditPending,
+    rowExpandedKey,
   };
 }
 
@@ -1940,6 +2089,11 @@ export const IsolatedFeedEntry = memo(
     readonly isTerminalAssistantMessage: boolean;
     readonly compactionLabelTitle: string | undefined;
     readonly compactionLabelCompacting: string | undefined;
+    readonly isUnsettledTurn?: boolean;
+    readonly copiedRowId?: string | null;
+    readonly isDispatchingPending?: boolean;
+    readonly canEditPending?: boolean;
+    readonly rowExpandedKey?: string;
     readonly render: () => ReactNode;
   }) {
     return props.render();
@@ -1951,7 +2105,12 @@ export const IsolatedFeedEntry = memo(
     prev.isFailedRun === next.isFailedRun &&
     prev.isTerminalAssistantMessage === next.isTerminalAssistantMessage &&
     prev.compactionLabelTitle === next.compactionLabelTitle &&
-    prev.compactionLabelCompacting === next.compactionLabelCompacting,
+    prev.compactionLabelCompacting === next.compactionLabelCompacting &&
+    prev.isUnsettledTurn === next.isUnsettledTurn &&
+    prev.copiedRowId === next.copiedRowId &&
+    prev.isDispatchingPending === next.isDispatchingPending &&
+    prev.canEditPending === next.canEditPending &&
+    prev.rowExpandedKey === next.rowExpandedKey,
 );
 
 export const ThreadFeed = memo(function ThreadFeed({
@@ -2541,7 +2700,9 @@ export const ThreadFeed = memo(function ThreadFeed({
     onHeaderMaterialVisibilityChange?.(visible);
   };
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
-  const workGroupScrollPositions = new Map<string, ThreadWorkGroupScrollPosition>();
+  const [workGroupScrollPositions] = useState(
+    () => new Map<string, ThreadWorkGroupScrollPosition>(),
+  );
   const clearUserScrollSettle = () => {
     if (userScrollSettleTimerRef.current !== null) {
       clearTimeout(userScrollSettleTimerRef.current);
@@ -2578,20 +2739,31 @@ export const ThreadFeed = memo(function ThreadFeed({
   const worktreeSetupSnapshot = props.worktreeSetup?.snapshot ?? null;
   const worktreeSetupTurnStarted = props.worktreeSetup?.turnStarted ?? false;
   const worktreeSetupDetailsSnapshot = props.worktreeSetupDetails?.snapshot ?? null;
-  // LegendList does not invalidate visible rows when only the renderItem closure changes.
-  // Keep reference stability across streaming deltas (using snapshot fields instead of ephemeral
-  // wrapper objects) so only the active streaming row re-renders.
+  const detailEnvId = props.detailRef?.environmentId ?? null;
+  const detailThreadId = props.detailRef?.threadId ?? null;
+  const stableDetailRef = useMemo(
+    () =>
+      detailEnvId !== null && detailThreadId !== null
+        ? { environmentId: detailEnvId, threadId: detailThreadId }
+        : null,
+    [detailEnvId, detailThreadId],
+  );
+  // Global appearance key shared by every IsolatedFeedEntry: excludes per-row flags
+  // (`unsettledTurnId`, `copiedRowId`, `dispatchingMessageId`, `canEditPending`,
+  // `expandedWorkRows`) so turn start/settle or row-local state never invalidates
+  // every mounted historical row.
+  const canEditPending = props.onEditPendingMessage !== null;
   const listAppearanceData = useMemo(
     () => ({
       setupDetailsOpen: setupDetails.isOpen,
       formatMessageTime,
       disclosureLayout,
+      detailRef: stableDetailRef,
       environmentId: props.environmentId,
       threadId: props.threadId,
       workspaceRoot: props.workspaceRoot,
       threadTitle: props.threadTitle,
       duoColumns,
-      onEditPendingMessage: props.onEditPendingMessage,
       onUseArtifactTemplate: props.onUseArtifactTemplate,
       // Handoff cards read it through renderItem; a visible card must follow a reconnect.
       offline: props.offline,
@@ -2600,11 +2772,6 @@ export const ThreadFeed = memo(function ThreadFeed({
       worktreeSetupTurnStarted,
       worktreeSetupDetailsSnapshot,
       preparingWorktree: props.preparingWorktree,
-      dispatchingMessageId: props.dispatchingMessageId,
-      unsettledTurnId,
-      copiedRowId,
-      expandedWorkGroups,
-      expandedWorkRows,
       workRowSizing,
       iconSubtleColor,
       markdownStyles,
@@ -2621,12 +2788,12 @@ export const ThreadFeed = memo(function ThreadFeed({
       setupDetails.isOpen,
       formatMessageTime,
       disclosureLayout,
+      stableDetailRef,
       props.environmentId,
       props.threadId,
       props.workspaceRoot,
       props.threadTitle,
       duoColumns,
-      props.onEditPendingMessage,
       props.onUseArtifactTemplate,
       props.offline,
       reduceMotion,
@@ -2634,11 +2801,6 @@ export const ThreadFeed = memo(function ThreadFeed({
       worktreeSetupTurnStarted,
       worktreeSetupDetailsSnapshot,
       props.preparingWorktree,
-      props.dispatchingMessageId,
-      unsettledTurnId,
-      copiedRowId,
-      expandedWorkGroups,
-      expandedWorkRows,
       workRowSizing,
       iconSubtleColor,
       markdownStyles,
@@ -2650,6 +2812,26 @@ export const ThreadFeed = memo(function ThreadFeed({
       contentWidth,
       props.skills,
       workflowOpening,
+    ],
+  );
+  // LegendList only re-runs renderItem for unchanged data rows when extraData changes;
+  // include row-local triggers here while IsolatedFeedEntry bails out on unaffected rows.
+  const listExtraData = useMemo(
+    () => ({
+      listAppearanceData,
+      dispatchingMessageId: props.dispatchingMessageId,
+      canEditPending,
+      unsettledTurnId,
+      copiedRowId,
+      expandedWorkRows,
+    }),
+    [
+      listAppearanceData,
+      props.dispatchingMessageId,
+      canEditPending,
+      unsettledTurnId,
+      copiedRowId,
+      expandedWorkRows,
     ],
   );
   const jumpRunId =
@@ -3261,6 +3443,11 @@ export const ThreadFeed = memo(function ThreadFeed({
       failedRunIds,
       terminalAssistantMessageIds,
       compactionLabelsByEntryId,
+      unsettledTurnId,
+      copiedRowId,
+      dispatchingMessageId: props.dispatchingMessageId,
+      canEditPending,
+      expandedWorkRows,
     });
     return (
       <DisclosureRow
@@ -3292,8 +3479,14 @@ export const ThreadFeed = memo(function ThreadFeed({
                     isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
                     compactionLabelTitle={rowIsolation.compactionLabelTitle}
                     compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
+                    isUnsettledTurn={rowIsolation.isUnsettledTurn}
+                    copiedRowId={rowIsolation.copiedRowId}
+                    isDispatchingPending={rowIsolation.isDispatchingPending}
+                    canEditPending={rowIsolation.canEditPending}
+                    rowExpandedKey={rowIsolation.rowExpandedKey}
                     render={() =>
                       renderFeedEntry(info, {
+                      detailRef: stableDetailRef,
                       setupFoldRowId,
                       worktreeSetup: props.worktreeSetup ?? null,
                       setupDetailsOpen: setupDetails.isOpen,
@@ -3471,7 +3664,7 @@ export const ThreadFeed = memo(function ThreadFeed({
                 : maintainVisibleContentPosition
             }
             data={presentedFeed}
-            extraData={listAppearanceData}
+            extraData={listExtraData}
             renderItem={renderItem}
             viewabilityConfig={THREAD_MEDIA_VIEWABILITY_CONFIG}
             keyExtractor={(entry) => entry.id}

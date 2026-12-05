@@ -50,12 +50,12 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/MarkdownFileLink.tsx | ChatMarkdown.tsx |
 | apps/web/src/components/chat/MarkdownThreadLink.tsx | ChatMarkdown.tsx |
 | apps/web/src/components/chat/McpAppFrame.tsx | TimelineAssistantRows.tsx |
+| apps/web/src/components/chat/MessageMediaGrid.tsx | TimelineAssistantRows.tsx, TimelineUserMessageRow.tsx |
 | apps/web/src/components/chat/OpenInPicker.logic.ts | FilePreviewPanel.tsx |
 | apps/web/src/components/chat/OutputLoadError.tsx | CommandOutputPanel.tsx, V2ItemInspector.tsx |
 | apps/web/src/components/chat/ScreenCellThumbnails.tsx | TimelineWorkEntryRow.tsx |
 | apps/web/src/components/chat/SecretRequestCard.tsx | TimelineV2EventRow.tsx |
 | apps/web/src/components/chat/SkillInlineText.tsx | ChatMarkdown.tsx |
-| apps/web/src/components/chat/SnapShotAttachmentDetails.tsx | TimelineUserMessageRow.tsx |
 | apps/web/src/components/chat/ThreadAutomationsPanel.tsx | ThreadDetailsPanel.tsx |
 | apps/web/src/components/chat/ThreadDetailsPrRows.tsx | BranchToolbarBranchSelector.tsx |
 | apps/web/src/components/chat/ThreadDetailsThreadPrRows.tsx | ThreadDetailsPanel.tsx |
@@ -64,8 +64,8 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/TimelineEnvironmentRows.tsx | MessagesTimeline.tsx |
 | apps/web/src/components/chat/TurnMemoryDetails.tsx | MessagesTimeline.tsx |
 | apps/web/src/components/chat/UserMessageContextChips.tsx | TimelineUserMessageRow.tsx |
-| apps/web/src/components/chat/UserVideoAttachment.tsx | TimelineUserMessageRow.tsx |
 | apps/web/src/components/chat/V2LifecycleRow.tsx | MessagesTimeline.tsx, TimelineUserMessageRow.tsx, TimelineV2EventRow.tsx, TimelineWorkEntryRow.tsx, timelineRowContext.ts, useTimelineRows.ts |
+| apps/web/src/components/chat/ViewedToolImages.tsx | TimelineWorkEntryRow.tsx |
 | apps/web/src/components/chat/WorkflowOpeningBlock.tsx | TimelineUserMessageRow.tsx |
 | apps/web/src/components/chat/citationProcedure.ts | MessagesTimeline.tsx, useAssistantCitationTarget.ts |
 | apps/web/src/components/chat/composerReply.tsx | TimelineAssistantRows.tsx |
@@ -81,7 +81,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/composerContextPresentation.tsx | SettingsFontPreviews.tsx |
 | apps/web/src/components/device/useDocumentVisible.ts | DeviceStreamView.tsx, DeviceWorkspace.tsx |
 | apps/web/src/components/files/BinaryFilePreview.tsx | AttachmentFilePreview.tsx |
-| apps/web/src/components/files/InlineAudioPreview.tsx | ChatMarkdown.tsx, TimelineUserMessageRow.tsx |
+| apps/web/src/components/files/InlineAudioPreview.tsx | ChatMarkdown.tsx, TimelineAssistantRows.tsx, TimelineUserMessageRow.tsx |
 | apps/web/src/components/files/OfficeFilePreview.tsx | AttachmentFilePreview.tsx |
 | apps/web/src/components/files/ProjectFilePicker.tsx | CommandPaletteDialog.tsx |
 | apps/web/src/components/files/useDirectoryEntries.ts | FileBrowserPanel.tsx |
@@ -90,7 +90,6 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/goatBot/goatBotPaletteNewBot.ts | CommandPalette.tsx |
 | apps/web/src/components/goatBot/goatBotThreadFollowMenu.ts | CommandPalette.tsx |
 | apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx | CommandPalette.tsx |
-| apps/web/src/components/media/AttachmentImage.tsx | TimelineUserMessageRow.tsx |
 | apps/web/src/components/preview/PreviewFaviconIcon.tsx | PreviewAddressBar.tsx |
 | apps/web/src/components/preview/browserClaimPaletteItem.tsx | CommandPalette.tsx |
 | apps/web/src/components/preview/findAvailability.ts | CommandPalette.tsx |
@@ -157,6 +156,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/goat2/device/webI18n.ts | DeviceControlsRail.tsx, DeviceHostUpdates.tsx, DevicePanel.tsx, DeviceSetup.tsx |
 | apps/web/src/goat2/device/webglFrameRenderer.ts | frame.ts |
 | apps/web/src/goat2/environment.ts | PullRequestInlineDraft.tsx, PullRequestReviewAnnotation.tsx, PullRequestTimelineTab.tsx |
+| apps/web/src/goat2/files/fileReadError.ts | filePreviewMode.ts |
 | apps/web/src/goat2/forge/forgePort.ts | PullRequestCodeTab.tsx |
 | apps/web/src/goat2/timeline/messageFileMentions.ts | TimelineUserMessageRow.logic.ts |
 | apps/web/src/goat2/timeline/screenCellRow.ts | TimelineWorkEntryRow.tsx |
@@ -1564,6 +1564,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineLiveRun | LIFT | apps/web/src/components/chat/timelineLiveRun.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/goatMcpToolPresentation | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/toolOutput | LIFT | packages/shared/src/toolOutput.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/work-log/item-detail | LIFT | packages/client-runtime/src/work-log/itemDetail.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/htmlRender | LIFT | packages/shared/src/htmlRender.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/mcpApp | LIFT | packages/shared/src/mcpApp.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/toolActivity | LIFT | packages/shared/src/toolActivity.ts |
@@ -1918,14 +1919,18 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/ThreadWorkspaceBanner.tsx | ../ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
 | apps/web/src/components/chat/ThreadWorkspaceBanner.tsx | ../../state/server | BRIDGE | apps/web/src/state/server.ts |
 | apps/web/src/components/chat/ThreadWorkspaceBanner.tsx | ../../state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
+| apps/web/src/components/chat/TimelineAssistantRows.tsx | @goat/shared/filePreview | LIFT | packages/shared/src/filePreview.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | @goat/shared/markdownPipeline | LIFT | packages/shared/src/markdownPipeline.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | @goat/client-runtime/state/thread-workflows | LIFT | packages/client-runtime/src/state/threadWorkflows.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | react | EXTERNAL | react |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ../../types | LIFT | apps/web/src/types.ts |
+| apps/web/src/components/chat/TimelineAssistantRows.tsx | ../../seam/components/chat/MessageMediaGrid | BRIDGE | apps/web/src/components/chat/MessageMediaGrid.tsx |
+| apps/web/src/components/chat/TimelineAssistantRows.tsx | ../files/InlineAudioPreview | BRIDGE | apps/web/src/components/files/InlineAudioPreview.tsx |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ../ChatMarkdown | LIFT | apps/web/src/components/ChatMarkdown.tsx |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/components/chat/TimelineAssistantRows.tsx | ./PierreEntryIcon | LIFT | apps/web/src/components/chat/PierreEntryIcon.tsx |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ~/lib/assistantTextSelection | LIFT | apps/web/src/lib/assistantTextSelection.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ~/lib/composerContextRecords | LIFT | apps/web/src/lib/composerContextRecords.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ~/state/responseSubagents | BRIDGE | apps/web/src/state/responseSubagents.ts |
@@ -1993,7 +1998,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./copySnapshot | BRIDGE | apps/web/src/components/chat/copySnapshot.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ~/i18n/index | BRIDGE | apps/web/src/i18n/index.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../seam/goat2/timeline/threadContext | BRIDGE | apps/web/src/goat2/timeline/threadContext.ts |
-| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./UserVideoAttachment | BRIDGE | apps/web/src/components/chat/UserVideoAttachment.tsx |
+| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../seam/components/chat/MessageMediaGrid | BRIDGE | apps/web/src/components/chat/MessageMediaGrid.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../files/InlineAudioPreview | BRIDGE | apps/web/src/components/files/InlineAudioPreview.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./TimelineSentByLabel | LIFT | apps/web/src/components/chat/TimelineSentByLabel.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../state/environments | BRIDGE | apps/web/src/state/environments.ts |
@@ -2018,9 +2023,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./V2LifecycleRow | BRIDGE | apps/web/src/components/chat/V2LifecycleRow.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./UserMessageIntentMarker | LIFT | apps/web/src/components/chat/UserMessageIntentMarker.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../assets/assetUrls | BRIDGE | apps/web/src/assets/assetUrls.ts |
-| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../media/AttachmentImage | BRIDGE | apps/web/src/components/media/AttachmentImage.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./ExpandedImagePreview | BRIDGE | apps/web/src/components/chat/ExpandedImagePreview.tsx |
-| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./SnapShotAttachmentDetails | BRIDGE | apps/web/src/components/chat/SnapShotAttachmentDetails.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./guestMessageStyle | LIFT | apps/web/src/components/chat/guestMessageStyle.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./MessageCopyButton | LIFT | apps/web/src/components/chat/MessageCopyButton.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../promptLinks/copyPromptLink | BRIDGE | apps/web/src/components/promptLinks/copyPromptLink.ts |
@@ -2076,6 +2079,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../seam/goat2/worktree/setupRefusalContext | BRIDGE | apps/web/src/goat2/worktree/setupRefusalContext.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./WorkLog | LIFT | apps/web/src/components/chat/WorkLog.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./ScreenCellThumbnails | BRIDGE | apps/web/src/components/chat/ScreenCellThumbnails.tsx |
+| apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./ViewedToolImages | BRIDGE | apps/web/src/components/chat/ViewedToolImages.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | @goat/client-runtime/work-log/user-input | LIFT | packages/client-runtime/src/work-log/userInput.ts |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
@@ -3060,6 +3064,7 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | apps/web/src/components/files/filePathCopyShortcut.ts | ~/components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
 | apps/web/src/components/files/filePathCopyShortcut.ts | ~/filePathCopy | LIFT | apps/web/src/filePathCopy.ts |
 | apps/web/src/components/files/filePreviewMode.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/components/files/filePreviewMode.ts | ../../seam/goat2/files/fileReadError | BRIDGE | apps/web/src/goat2/files/fileReadError.ts |
 | apps/web/src/components/files/filePreviewMode.ts | @goat/client-runtime/media-reference | LIFT | packages/client-runtime/src/mediaReference.ts |
 | apps/web/src/components/files/filePreviewMode.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
 | apps/web/src/components/files/fileSaveCoordinator.ts | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |

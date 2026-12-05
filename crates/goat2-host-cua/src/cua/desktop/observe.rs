@@ -11,9 +11,9 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
 use super::bound::{
-    BoundWindow, KeptTree, ReadReceipt, build_desktop_read_args, build_observe_timing,
-    kept_elements, kept_screenshot_observation_id, model_diff_rows, read_receipt,
-    retain_pairing_titles, structural_diff, with_timing,
+    BoundWindow, DesktopReadExtras, KeptTree, ReadReceipt, apply_desktop_read_extras,
+    build_desktop_read_args, build_observe_timing, kept_elements, kept_screenshot_observation_id,
+    model_diff_rows, read_receipt, retain_pairing_titles, structural_diff, with_timing,
 };
 use super::driver_replies::{WarningSource, driver_value, driver_warnings};
 use super::frames::{bounds_of, element_frames, same_rect, window_origin};
@@ -437,6 +437,7 @@ struct Reader<'a> {
     driver: &'a dyn ObserveDriver,
     call: &'a ObserveCall,
     since: Option<String>,
+    extras: DesktopReadExtras,
     retired: bool,
     warnings: Vec<String>,
     driver_ms: i64,
@@ -459,7 +460,7 @@ impl Reader<'_> {
             && filter.is_none())
         .then(|| self.since.clone())
         .flatten();
-        let args = build_desktop_read_args(
+        let mut args = build_desktop_read_args(
             bound.pid,
             window_id,
             self.call.capture,
@@ -469,6 +470,15 @@ impl Reader<'_> {
             filter,
             since.as_deref(),
         );
+        let mut effective_extras = self.extras.clone();
+        if !allow_diff
+            || self.retired
+            || window_id != bound.window_id
+            || bound.snapshot_id.is_none()
+        {
+            effective_extras.diff_from_snapshot_id = None;
+        }
+        apply_desktop_read_extras(&mut args, &effective_extras);
         let reply = self
             .driver
             .read(bound, args.clone(), self.call.deadline_ms)
@@ -578,10 +588,44 @@ pub async fn run_observe(
         && base_observation_id == bound.observation_id)
         .then(|| bound.snapshot_id.clone())
         .flatten();
+    let diff_from_snapshot_id = match args.get("diff_from_snapshot_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Some(_) => {
+            return Err(err(
+                "invalid_argument",
+                "diff_from_snapshot_id must be a non-empty string.",
+            ));
+        }
+    };
+    let compact_tree = match args.get("compact_tree") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => {
+            return Err(err("invalid_argument", "compact_tree must be a boolean."));
+        }
+    };
+    let settle_before_read_ms = match args.get("settle_before_read_ms") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_u64().filter(|ms| *ms <= 500) {
+            Some(ms) => Some(ms),
+            None => {
+                return Err(err(
+                    "invalid_argument",
+                    "settle_before_read_ms must be an integer from 0 to 500.",
+                ));
+            }
+        },
+    };
     let mut reader = Reader {
         driver,
         call,
         since: since.clone(),
+        extras: DesktopReadExtras {
+            diff_from_snapshot_id,
+            compact_tree,
+            settle_before_read_ms,
+        },
         retired: false,
         warnings: Vec::new(),
         driver_ms: 0,

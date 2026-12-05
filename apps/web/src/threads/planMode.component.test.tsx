@@ -38,6 +38,7 @@ import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { selectCodexModel } from "./testSelectModel.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -417,6 +418,7 @@ it("selects /plan and /default from the slash menu", async () => {
 it("omits interactionMode from a local start while the switch is off", async () => {
   gate.enabled = false;
   const { host, transport } = mountThreadColumn({ card: null });
+  selectCodexModel(host);
   expect(modeButton(host)).toBeNull();
   write("start local");
   await enter(host);
@@ -425,17 +427,34 @@ it("omits interactionMode from a local start while the switch is off", async () 
   expect(start).not.toHaveProperty("interactionMode");
 });
 
+it("keeps a new draft unsent until a model is explicitly picked", async () => {
+  const { host, transport } = mountThreadColumn({ card: null });
+  write("start after selection");
+  await enter(host);
+  expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(0);
+  expect(editor?.getValue()).toBe("start after selection");
+  selectCodexModel(host);
+  await enter(host);
+  expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(1);
+  expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
+    text: "start after selection", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+  });
+});
+
 it("hides the control and omits interactionMode for a remote target even with the switch on", async () => {
   const { host, transport } = mountThreadColumn({ card: null });
+  selectCodexModel(host);
   expect(modeButton(host)).not.toBeNull();
   act(() => targetNewThreadMachine({ nodeId: "remote", name: "remote" }));
   // S1b: Send waits for the remote machine's catalog; the picker would load it over the peer options RPC.
   act(() => setRemoteNewThreadOptions({ nodeId: "remote", name: "remote" }, [], handoffEntries(), []));
+  selectCodexModel(host);
   expect(modeButton(host)).toBeNull();
   write("start remote");
   await enter(host);
   const start = transport.sent.find((f) => f.type === "start_thread");
   expect(start).toHaveProperty("machine.nodeId", "remote");
+  expect(start).toMatchObject({ modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } });
   expect(start).not.toHaveProperty("interactionMode");
 });
 
@@ -445,6 +464,7 @@ it("starts a remote worktree from HEAD when no ref picker is available", async (
   const project = { id: "remote-repo", title: "Repo", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", deletedAt: null };
   act(() => targetNewThreadMachine(machine));
   act(() => setRemoteNewThreadOptions(machine, [project], handoffEntries(), [project.id]));
+  selectCodexModel(host);
   const projectPicker = host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
   act(() => { projectPicker.value = project.id; projectPicker.dispatchEvent(new Event("change", { bubbles: true })); });
   const workspacePicker = host.querySelector<HTMLSelectElement>('select[aria-label="Workspace"]')!;
@@ -452,7 +472,7 @@ it("starts a remote worktree from HEAD when no ref picker is available", async (
   expect(host.textContent).toContain("From current branch");
   write("start remote worktree");
   await enter(host);
-  expect(transport.sent.find((f) => f.type === "start_thread")).toMatchObject({ machine, workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
+  expect(transport.sent.find((f) => f.type === "start_thread")).toMatchObject({ machine, modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
 });
 
 it("hides the toggle on a remote card with a supported provider", () => {
@@ -462,6 +482,7 @@ it("hides the toggle on a remote card with a supported provider", () => {
 
 it("sends a selected mode on a local start when enabled", async () => {
   const { host, transport } = mountThreadColumn({ card: null });
+  selectCodexModel(host);
   act(() => modeButton(host)!.click());
   write("start in plan mode");
   await enter(host);
@@ -471,6 +492,7 @@ it("sends a selected mode on a local start when enabled", async () => {
 
 it("omits interactionMode for an unsupported provider on a local start", async () => {
   const { host, transport } = mountThreadColumn({ card: null, supported: false });
+  selectCodexModel(host);
   expect(modeButton(host)).toBeNull();
   write("start with unsupported provider");
   await enter(host);
@@ -502,6 +524,7 @@ describe("production plan switch (owner 2026-12-05: Plan mode is off everywhere)
 
   it("renders no Plan/Build toggle and no /plan command for a provider that supports Plan", async () => {
     const { host, transport } = mountThreadColumn({ card: null });
+    selectCodexModel(host);
     expect(modeButton(host)).toBeNull();
     act(() => editor!.insertText("/pl"));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });

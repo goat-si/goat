@@ -65,4 +65,3 @@ void *goat_pressure_start(int writer_fd) {
 void goat_pressure_stop(void *handle) {
     if (handle) { GoatPressureWatch *watch = (__bridge_transfer GoatPressureWatch *)handle; (void)watch; }
 }
-

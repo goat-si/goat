@@ -894,20 +894,21 @@ mod tests {
             resolve_antigravity_executable(None, Path::new("agy_acp_server"), &env),
             Err(NOT_INSTALLED)
         );
-        std::fs::write(dir.path().join("agy"), b"").unwrap();
-        // Only an executable file counts (v1 AntigravityInstallationLookup.ts:60-70).
+        // Only an executable file counts (v1 AntigravityInstallationLookup.ts:60-70): on Windows
+        // one with a PATHEXT extension (an extensionless `agy` is not a program there). The
+        // lookup names the file with PATHEXT's spelling (`.CMD`), as v1's `which` does.
+        let agy = dir
+            .path()
+            .join(if cfg!(windows) { "agy.CMD" } else { "agy" });
+        std::fs::write(&agy, b"").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                dir.path().join("agy"),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(
             resolve_antigravity_executable(None, Path::new("agy_acp_server"), &env),
-            Ok(dir.path().join("agy"))
+            Ok(agy)
         );
         assert_eq!(
             resolve_antigravity_executable(
@@ -1201,11 +1202,15 @@ mod tests {
     #[test]
     fn antigravity_probe_sets_can_logout_from_agent_capability_and_auth_mode() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let agy = dir.path().join("agy");
         #[cfg(unix)]
         crate::test_script::write_script(&agy, "#!/bin/sh\nexit 0\n");
+        // Windows runs only a file with a PATHEXT extension.
         #[cfg(not(unix))]
-        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+        let agy = dir.path().join("agy.cmd");
+        #[cfg(not(unix))]
+        std::fs::write(&agy, "@exit /b 0\r\n").unwrap();
         let profile_dir = dir.path().join("profile");
         let build = |auth: crate::agents::antigravity_auth::AntigravityAuthConfig,
                      can_logout: bool| {

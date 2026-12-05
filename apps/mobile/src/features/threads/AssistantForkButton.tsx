@@ -6,7 +6,7 @@ import { Platform, Pressable, type ColorValue } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { useEnvironmentServerConfig, useProject, useThreadShell } from "../../state/entities";
+import { useEnvironmentServerConfig, useProject, useQuietThreadShell } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2-item-support";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { FORK_RESPONSE_PICKER, forkChoices, responseForkChoice } from "./threadForkChoices";
@@ -26,7 +26,7 @@ export function AssistantForkButton(props: {
     sourceThreadId,
     sourceItemId: props.projectedItem.sourceItemId,
   });
-  const shell = useThreadShell(scopeThreadRef(props.environmentId, sourceThreadId));
+  const shell = useQuietThreadShell(scopeThreadRef(props.environmentId, sourceThreadId));
   const project = useProject(shell ? scopeProjectRef(props.environmentId, shell.projectId) : null);
   const serverConfig = useEnvironmentServerConfig(props.environmentId);
   const { start } = useForkThread();
