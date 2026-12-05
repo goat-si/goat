@@ -45,7 +45,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
   generation: (scope: PrActionScope) => number;
   invalidate: (scope: PrActionScope) => void;
 }): PrActionsPort {
-  const capabilityAccounts = new Map<string, { fingerprint: string; generation: number; epoch: number; scope: PrActionScope }>();
+  const capabilityAccounts = new Map<string, { fingerprint: string; generation: number; epoch: number; scope: PrActionScope; accountId?: string }>();
   const supports = (method: PrActionMethod) => hooks.enabled() && hooks.supports(method);
   const unavailable = () => new PrActionError(undefined, "Pull request actions unavailable on this host.");
   function ownerError(scope: PrActionScope, error: CommandError | undefined, fallback: string): PrActionError {
@@ -73,7 +73,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
       }
     }
   }
-  async function checkAccount(scope: PrActionScope): Promise<void> {
+  async function checkAccount(scope: PrActionScope): Promise<string | undefined> {
     const key = hooks.scopeKey(scope), previous = capabilityAccounts.get(key);
     if (!previous || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: "Pull request permissions changed. Refresh and try again.", retryable: false }, "");
     const actual = await fingerprint(scope);
@@ -82,22 +82,25 @@ export function createPrActionsPort(client: HostClient, hooks: {
       else { capabilityAccounts.delete(key); hooks.invalidate(scope); }
       throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
     }
+    return previous.accountId;
   }
-  async function mutation(scope: PrActionScope, method: PrActionMethod, run: () => ReturnType<HostClient["pullRequestUpdate"]>): Promise<void> {
+  async function mutation(scope: PrActionScope, method: PrActionMethod, run: (accountId: string | undefined) => ReturnType<HostClient["pullRequestUpdate"]>): Promise<void> {
     if (!supports(method)) throw unavailable();
-    await checkAccount(scope);
+    const accountId = await checkAccount(scope);
     if (!supports(method)) throw unavailable();
     let result: Awaited<ReturnType<HostClient["pullRequestUpdate"]>>;
-    try { result = await run(); }
+    try { result = await run(accountId); }
     catch {
       capabilityAccounts.delete(hooks.scopeKey(scope));
       hooks.invalidate(scope);
       throw new PrActionError({ code: "unknown_outcome", reason: "transport_error", message: "The action may have applied. Check the PR before trying again.", retryable: false }, "");
     }
-    if (result.ok || result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome") {
+    const accountRefused = !result.ok && accountId !== undefined && result.error?.code === "failed_precondition" && result.error.message === "The signed-in account could not be verified.";
+    if (result.ok || accountRefused || result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome") {
       capabilityAccounts.delete(hooks.scopeKey(scope));
       hooks.invalidate(scope);
     }
+    if (accountRefused) throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "The forge account changed or could not be verified. Refresh permissions and try again.", retryable: false }, "");
     if (!result.ok) throw ownerError(scope, result.error, "Pull request action failed.");
   }
   async function candidateRead(scope: PrActionScope, method: PrActionMethod, run: () => ReturnType<HostClient["pullRequestReviewerCandidates"]>) {
@@ -133,24 +136,34 @@ export function createPrActionsPort(client: HostClient, hooks: {
         capabilityAccounts.delete(hooks.scopeKey(scope));
         throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed while loading permissions.", retryable: false }, "");
       }
+      const accountId = result.value.pullRequestCapabilities.accountId;
+      const currentAccount = capabilityAccounts.get(hooks.scopeKey(scope));
+      if (currentAccount && currentAccount.accountId !== accountId) {
+        capabilityAccounts.delete(hooks.scopeKey(scope)); hooks.invalidate(scope);
+        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
+      }
       for (const [key, entry] of capabilityAccounts) if (entry.epoch !== epoch) capabilityAccounts.delete(key);
       const key = hooks.scopeKey(scope);
       capabilityAccounts.delete(key);
       if (capabilityAccounts.size >= 64) { const oldest = capabilityAccounts.keys().next().value; if (oldest !== undefined) capabilityAccounts.delete(oldest); }
-      capabilityAccounts.set(key, { fingerprint: after, generation, epoch, scope });
+      capabilityAccounts.set(key, { fingerprint: after, generation, epoch, scope, ...(accountId ? { accountId } : {}) });
       return result.value.pullRequestCapabilities;
     },
-    runPrAction: (input, id) => mutation(input, "pull_request_run_action", () => client.pullRequestRunAction(input, id)),
-    updatePr: (input, id) => mutation(input, "pull_request_update", () => client.pullRequestUpdate(input, id)),
-    commentPr: (input, id) => mutation(input, "pull_request_comment", () => client.pullRequestComment(input, id)),
-    updatePrComment: (input, id) => mutation(input, "pull_request_update_comment", () => client.pullRequestUpdateComment(input, id)),
-    replyPrThread: (input, id) => mutation(input, "pull_request_reply_thread", () => client.pullRequestReplyThread(input, id)),
-    setPrThreadResolution: (input, id) => mutation(input, "pull_request_set_thread_resolution", () => client.pullRequestSetThreadResolution(input, id)),
-    setPrReaction: (input, id) => mutation(input, "pull_request_set_reaction", () => client.pullRequestSetReaction(input, id)),
-    submitPrReview: (input, id) => mutation(input, "pull_request_submit_review", () => client.pullRequestSubmitReview(input, id)),
+    runPrAction: (input, id) => mutation(input, "pull_request_run_action", (accountId) => client.pullRequestRunAction(bindAccount(input, accountId), id)),
+    updatePr: (input, id) => mutation(input, "pull_request_update", (accountId) => client.pullRequestUpdate(bindAccount(input, accountId), id)),
+    commentPr: (input, id) => mutation(input, "pull_request_comment", (accountId) => client.pullRequestComment(bindAccount(input, accountId), id)),
+    updatePrComment: (input, id) => mutation(input, "pull_request_update_comment", (accountId) => client.pullRequestUpdateComment(bindAccount(input, accountId), id)),
+    replyPrThread: (input, id) => mutation(input, "pull_request_reply_thread", (accountId) => client.pullRequestReplyThread(bindAccount(input, accountId), id)),
+    setPrThreadResolution: (input, id) => mutation(input, "pull_request_set_thread_resolution", (accountId) => client.pullRequestSetThreadResolution(bindAccount(input, accountId), id)),
+    setPrReaction: (input, id) => mutation(input, "pull_request_set_reaction", (accountId) => client.pullRequestSetReaction(bindAccount(input, accountId), id)),
+    submitPrReview: (input, id) => mutation(input, "pull_request_submit_review", (accountId) => client.pullRequestSubmitReview(bindAccount(input, accountId), id)),
     async getPrReviewerCandidates(input) { const value = await candidateRead(input, "pull_request_reviewer_candidates", () => client.pullRequestReviewerCandidates(input)); if (!value?.pullRequestReviewerCandidates) throw new Error("Invalid reviewer candidates response from host."); return value.pullRequestReviewerCandidates; },
-    requestPrReviewers: (input, id) => mutation(input, "pull_request_request_reviewers", () => client.pullRequestRequestReviewers(input, id)),
+    requestPrReviewers: (input, id) => mutation(input, "pull_request_request_reviewers", (accountId) => client.pullRequestRequestReviewers(bindAccount(input, accountId), id)),
     async getPrLabelCandidates(input) { const value = await candidateRead(input, "pull_request_label_candidates", () => client.pullRequestLabelCandidates(input)); if (!value?.pullRequestLabelCandidates) throw new Error("Invalid label candidates response from host."); return value.pullRequestLabelCandidates; },
-    setPrLabels: (input, id) => mutation(input, "pull_request_set_labels", () => client.pullRequestSetLabels(input, id)),
+    setPrLabels: (input, id) => mutation(input, "pull_request_set_labels", (accountId) => client.pullRequestSetLabels(bindAccount(input, accountId), id)),
   };
+}
+function bindAccount<T extends { input: { expectedAccountId?: string } }>(request: T, accountId: string | undefined): T {
+  const { expectedAccountId: _ignored, ...input } = request.input;
+  return { ...request, input: { ...input, ...(accountId ? { expectedAccountId: accountId } : {}) } } as T;
 }

@@ -26,20 +26,68 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
     if (frame?.type !== "forge_providers") throw new Error(`missing provider frame ${index}`);
     emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { forgeProviders: [{ kind: "github", label: "GitHub", status: "available", version: null, installHint: "", detail: null, auth: { status: "authenticated", host: "github.com", account, detail: null } }] } });
   };
-  const loadCapabilities = async (scope: { cwd: string; pullRequest: typeof pr; threadId: string; machine: { nodeId: string; name: string } }, providerIndex: number) => {
+  const loadCapabilities = async (scope: { cwd: string; pullRequest: typeof pr; threadId: string; machine: { nodeId: string; name: string } }, providerIndex: number, accountId?: string) => {
     const promise = port.getPrCapabilities?.(scope);
     answerProvider(providerIndex, "alice"); await flush();
     const frame = sent.filter((item) => item.type === "pull_request_capabilities").at(-1);
     if (frame?.type !== "pull_request_capabilities") throw new Error("missing capabilities frame");
     expect(frame).toMatchObject({ threadId: scope.threadId, machine: scope.machine });
-    emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestCapabilities: permissions } }); await flush();
+    const result = { ...permissions, ...(accountId ? { accountId } : {}) };
+    emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestCapabilities: result } }); await flush();
     answerProvider(providerIndex + 1, "alice");
-    await expect(promise).resolves.toEqual(permissions);
+    await expect(promise).resolves.toEqual(result);
   };
   return { sent, emit, flush, port, stop: () => { stop(); client.close(); }, answerProvider, loadCapabilities };
 }
 const scope = { cwd: "/repo", pullRequest: pr, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
 describe("PR actions transport", () => {
+  it("binds every PR write to the account from its capability read", async () => {
+    const methods = [
+      ["pull_request_run_action", (p: ReturnType<typeof harness>["port"]) => p.runPrAction?.({ ...scope, input: { action: "close" } }, "id")],
+      ["pull_request_update", (p: ReturnType<typeof harness>["port"]) => p.updatePr?.({ ...scope, input: { title: "title" } }, "id")],
+      ["pull_request_comment", (p: ReturnType<typeof harness>["port"]) => p.commentPr?.({ ...scope, input: { body: "body" } }, "id")],
+      ["pull_request_update_comment", (p: ReturnType<typeof harness>["port"]) => p.updatePrComment?.({ ...scope, input: { commentId: "1", kind: "issue-comment", body: "body" } }, "id")],
+      ["pull_request_reply_thread", (p: ReturnType<typeof harness>["port"]) => p.replyPrThread?.({ ...scope, input: { threadId: "1", body: "body" } }, "id")],
+      ["pull_request_set_thread_resolution", (p: ReturnType<typeof harness>["port"]) => p.setPrThreadResolution?.({ ...scope, input: { threadId: "1", resolved: true } }, "id")],
+      ["pull_request_set_reaction", (p: ReturnType<typeof harness>["port"]) => p.setPrReaction?.({ ...scope, input: { content: "thumbs-up", reacted: true } }, "id")],
+      ["pull_request_submit_review", (p: ReturnType<typeof harness>["port"]) => p.submitPrReview?.({ ...scope, input: { verdict: "approve", body: "", comments: [] } }, "id")],
+      ["pull_request_request_reviewers", (p: ReturnType<typeof harness>["port"]) => p.requestPrReviewers?.({ ...scope, input: { reviewers: [], requested: true } }, "id")],
+      ["pull_request_set_labels", (p: ReturnType<typeof harness>["port"]) => p.setPrLabels?.({ ...scope, input: { labels: [], applied: true } }, "id")],
+    ] as const;
+    for (const [name, invoke] of methods) {
+      const h = harness(); await h.loadCapabilities(scope, 0, "account-123");
+      const write = invoke(h.port); h.answerProvider(2, "alice"); await h.flush();
+      const frame = h.sent.find((entry) => entry.type === name);
+      expect(frame).toMatchObject({ input: { expectedAccountId: "account-123" }, machine: scope.machine });
+      if (!frame || !("reqId" in frame)) throw new Error(`missing ${name}`);
+      h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+      await expect(write).resolves.toBeUndefined(); h.stop();
+    }
+  });
+  it("invalidates capabilities and reports an account verification refusal without retrying", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0, "account-123"); const version = h.port.getVersion();
+    const write = h.port.runPrAction?.({ ...scope, input: { action: "close" } }, "id");
+    h.answerProvider(2, "alice"); await h.flush();
+    const frame = h.sent.find((entry) => entry.type === "pull_request_run_action");
+    if (frame?.type !== "pull_request_run_action") throw new Error("missing action");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason: "failed_precondition", message: "The signed-in account could not be verified.", retryable: false } });
+    await expect(write).rejects.toMatchObject({ reason: "account_changed", message: expect.stringMatching(/account changed.*refresh/i) });
+    expect(h.port.getVersion()).toBeGreaterThan(version);
+    expect(h.sent.filter((entry) => entry.type === "pull_request_run_action")).toHaveLength(1); h.stop();
+  });
+  it("invalidates when a fresh capability read reports a different stable account under the same provider status", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0, "account-a"); const version = h.port.getVersion();
+    const read = h.port.getPrCapabilities?.(scope);
+    h.answerProvider(2, "alice"); await h.flush();
+    const frame = h.sent.filter((entry) => entry.type === "pull_request_capabilities").at(-1);
+    if (frame?.type !== "pull_request_capabilities") throw new Error("missing capability read");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestCapabilities: { ...permissions, accountId: "account-b" } } }); await h.flush();
+    h.answerProvider(3, "alice");
+    await expect(read).rejects.toMatchObject({ reason: "account_changed" });
+    expect(h.port.getVersion()).toBeGreaterThan(version);
+    await expect(h.port.runPrAction?.({ ...scope, input: { action: "close" } }, "id")).rejects.toMatchObject({ reason: "stale_capability" });
+    expect(h.sent.filter((entry) => entry.type === "pull_request_run_action")).toHaveLength(0); h.stop();
+  });
   it("routes reviewer search and request to the remote owner", async () => {
     const h = harness(); await h.loadCapabilities(scope, 0);
     const read = h.port.getPrReviewerCandidates?.({ ...scope, input: { query: "alice" } });

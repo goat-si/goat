@@ -14,12 +14,13 @@ import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { installForgePort } from "./forgePort";
 import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface";
+import type { PullRequestPermissionsResult } from "@goat2/contracts-rs";
 
 const permissions = { capabilities: { diff: true, comment: true, actions: ["merge", "ready", "draft", "close", "reopen", "update-branch", "delete-branch", "revert"], mergeMethods: ["merge", "squash"], updateMethods: ["merge", "rebase"], deleteBranch: true, search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: true, comment: false } }, viewerPermissions: { actions: ["merge", "ready", "draft", "close", "reopen", "update-branch", "delete-branch", "revert"], updateMethods: ["merge", "rebase"], comment: true, resolve: false, verdicts: [], requestReviewers: false, editChangeRequest: true } };
 let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
 beforeEach(async () => { await page.viewport(1440, 900); });
 afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing")); });
-function show(options: { detail?: typeof PR_DETAIL; caps?: typeof permissions; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn> } = {}) {
+function show(options: { detail?: typeof PR_DETAIL; caps?: PullRequestPermissionsResult; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn> } = {}) {
   const detail = options.detail ?? { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const }, checks: [{ name: "build", status: "success" as const, description: "ok", url: null }] };
   const base = createTestForgePort({ enabled: true, detail });
   const methods = options.methods ?? ["pull_request_capabilities", "pull_request_run_action", "pull_request_update"];
@@ -130,6 +131,37 @@ it("preserves title draft and error for failed precondition", async () => {
   await page.getByRole("button", { name: "Save title" }).click();
   await expect.element(page.getByText(/Head changed/), { timeout: 2500 }).toBeVisible();
   await expect.element(page.getByLabelText("Pull request title")).toHaveValue("New title");
+});
+it("refreshes capabilities after an account verification refusal without resending", async () => {
+  const fake = new FakeHost(demoWorld());
+  const sent: import("../../../../host/wire.ts").ClientFrame[] = [];
+  let deliver: ((frame: import("../../../../host/wire.ts").HostFrame) => void) | undefined;
+  const provider = { kind: "github", label: "GitHub", status: "available" as const, version: null, installHint: "", detail: null, auth: { status: "authenticated" as const, host: "github.com", account: "alice", detail: null } };
+  const transport: import("../../../../host/transport.ts").Transport = {
+    get state() { return fake.state; }, onState: (cb) => fake.onState(cb), close: () => fake.close(),
+    onFrame: (cb) => { deliver = cb; return fake.onFrame((frame) => cb(frame.type === "host_status" ? { ...frame, forge: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_update"] } : frame)); },
+    send(frame) {
+      sent.push(frame);
+      if (frame.type === "subscribe_pull_request") return;
+      if (frame.type === "forge_providers") { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { forgeProviders: [provider] } })); return; }
+      if (frame.type === "pull_request_get") { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDetail: PR_DETAIL } })); return; }
+      if (frame.type === "pull_request_capabilities") { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestCapabilities: { ...permissions, accountId: "stable-account" } } })); return; }
+      if (frame.type === "pull_request_update") { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason: "failed_precondition", message: "The signed-in account could not be verified.", retryable: false } })); return; }
+      fake.send(frame);
+    },
+  };
+  client = new HostClient(transport, { outbox: memoryStorage(), cache: null });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  await page.getByRole("button", { name: "Edit title" }).click();
+  await page.getByLabelText("Pull request title").fill("Keep this title");
+  await page.getByRole("button", { name: "Save title" }).click();
+  await expect.element(page.getByText(/forge account changed.*refresh/i)).toBeVisible();
+  await expect.element(page.getByLabelText("Pull request title")).toHaveValue("Keep this title");
+  await expect.poll(() => sent.filter((frame) => frame.type === "pull_request_capabilities").length).toBeGreaterThan(1);
+  expect(sent.filter((frame) => frame.type === "pull_request_update")).toHaveLength(1);
+  expect(sent.find((frame) => frame.type === "pull_request_update")).toMatchObject({ input: { expectedAccountId: "stable-account", title: "Keep this title" } });
 });
 it("preserves description and warns on unknown outcome without retry", async () => {
   const update = vi.fn(async () => { throw Object.assign(new Error("disconnected"), { code: "unknown_outcome" }); });
@@ -308,4 +340,35 @@ it("hides auto-merge and workflow approval without their state", async () => {
   show({ caps: { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } } });
   await page.getByRole("button", { name: "More pull request actions" }).click();
   expect(document.body.textContent).not.toMatch(/auto-merge|approve workflows/i);
+});
+it("enables auto-merge with the selected method and approves pending workflows", async () => {
+  const added = ["enable-auto-merge", "disable-auto-merge", "approve-workflows"];
+  const caps = { ...permissions, autoMergeEnabled: false, workflowApprovalsRequired: 2, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } };
+  const { action } = show({ caps });
+  await page.getByLabelText("Merge method").selectOptions("squash");
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Enable auto-merge" }).click();
+  await page.getByRole("menuitem", { name: "Confirm enable-auto-merge?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "enable-auto-merge", mergeMethod: "squash" } });
+  await expect.element(page.getByText(/2 workflows/i)).toBeVisible();
+  await page.getByRole("button", { name: "Approve workflows to run" }).click();
+  await page.getByRole("button", { name: "Confirm approve?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(2);
+  expect(action.mock.calls[1]?.[0]).toMatchObject({ input: { action: "approve-workflows" } });
+});
+it("shows the armed auto-merge method and disables it when permitted", async () => {
+  const added = ["enable-auto-merge", "disable-auto-merge"];
+  const caps = { ...permissions, autoMergeEnabled: true, autoMergeMethod: "squash" as const, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } };
+  const { action } = show({ caps });
+  await expect.element(page.getByText(/auto-merge.*squash/i)).toBeVisible();
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Disable auto-merge" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "disable-auto-merge" } });
+});
+it("hides reported auto-merge and workflow actions when permissions do not allow them", async () => {
+  show({ caps: { ...permissions, autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 2, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "disable-auto-merge", "approve-workflows"] } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  expect(document.body.textContent).not.toMatch(/auto-merge|approve workflows|awaiting approval/i);
 });

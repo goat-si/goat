@@ -6,6 +6,7 @@ import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
 import type {
   PullRequestDetail,
   PullRequestDetailTab,
+  PullRequestMergeMethod,
   PullRequestRef,
 } from "@goat2/contracts-rs";
 import {
@@ -47,7 +48,7 @@ import { usePrPeople } from "./usePrPeople.ts";
 import { usePrCheckout } from "./usePrCheckout.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
-import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
+import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
@@ -114,6 +115,7 @@ export function V1PullRequestDetailSurface({
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
+  const [mergeSelection, setMergeSelection] = useState<{ scope: string; method: PullRequestMergeMethod } | null>(null);
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
   const [checkoutScope, setCheckoutScope] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
@@ -122,6 +124,7 @@ export function V1PullRequestDetailSurface({
   const machineNodeId = resolvedMachine.machineNodeId ?? null;
   const machine = resolvedMachine.scopeObj?.machine ?? (resolvedMachine.machineNodeId && client ? machineForNode(client.getSnapshot().state.cards, resolvedMachine.machineNodeId) : undefined);
   const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
+  const mergeMethod = mergeSelection?.scope === actionScopeKey ? mergeSelection.method : "merge";
   const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
   const people = usePrPeople(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, discussion);
   const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending: discussion.pending });
@@ -286,7 +289,7 @@ export function V1PullRequestDetailSurface({
 
           <div className="flex shrink-0 items-center gap-1">
             {summary ? <Tooltip><TooltipTrigger render={<Button size="xs" variant="outline" aria-label="Check out" disabled={!available("git_prepare_pull_request_thread") || !cwd || !threadId || !canWriteSource || !checkout.canStart} onClick={() => setCheckoutScope(actionScopeKey)} />}><GitBranchIcon aria-hidden className="size-3.5" /><span>Check out</span></TooltipTrigger><TooltipPopup>{!available("git_prepare_pull_request_thread") ? "Pull request checkout is unavailable on this host." : !checkout.canStart ? "The current thread's model is unavailable." : "Check out this pull request"}</TooltipPopup></Tooltip> : null}
-            {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} /> : null}
+            {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} /> : null}
             {summary ? (
               <a
                 href={summary.url}
@@ -298,7 +301,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
-            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -450,6 +453,8 @@ export function V1PullRequestDetailSurface({
                   ) : null}
                 </div>
                 <PullRequestChecksList checks={activeDetail.checks ?? []} />
+                <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
+                <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
               </section>
 
               {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
