@@ -24389,6 +24389,10 @@
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
         },
+        "remoteMoreThreadCommands": {
+          "description": "This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to\nthat machine (a host before this field refuses the `machine` field). Omitted when false.",
+          "type": "boolean"
+        },
         "remotePanels": {
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
           "type": "boolean"
@@ -24403,6 +24407,10 @@
         },
         "remoteSettings": {
           "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "type": "boolean"
+        },
+        "remoteSideChatFork": {
+          "description": "This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and\n`fork_thread` with `machine` to the machine that owns the thread, which creates the side\nchat or fork there. A host before this field refuses both. Omitted when false.",
           "type": "boolean"
         },
         "remoteSkills": {

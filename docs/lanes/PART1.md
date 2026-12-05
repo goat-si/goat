@@ -127,8 +127,11 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      that candidate; otherwise it prints DISCARDED, pushes nothing (exit 5) and reruns as a normal train
      (landing-speed.md 4.8). Flake rule unchanged: isolated 3x rerun, then `GOAT2_MERGE_SKIP_TESTS` + a deflake lane.
      **Sharded long stage (owner 2026-12-05, opt-in):** `--batch --shard local:2[,jun@macbookpro2]` runs the long
-     test stage as one queue over two slots on the desk and every idle shard Mac (same verdict rules; a lone red is
+     test stage as one queue over two slots on the desk and every idle shard Mac (same verdict rules; every red binary is
      rerun alone 3x on the desk itself; landing-speed.md 4.4 and section 7 row 10).
+     **Resumable rounds (owner 2026-12-05):** `--batch` records every passed stage by its inputs (Rust inputs = paths
+     outside `RUST_FREE`; per test binary with `--shard`), so a rerun with one more skip, or after a TS/docs-only goat2
+     move, keeps what passed; every red binary gets 3 isolated reruns before it can fail the round.
   4. **Push early when others depend on you.** A lane whose work other lanes build on pushes its branch as soon as
      the shared part is stable, so dependents start from it; after it lands they rebase onto goat2.
   5. **Do not wait for CI on a base that is red for a recorded reason** (the failing job and the lane fixing it are

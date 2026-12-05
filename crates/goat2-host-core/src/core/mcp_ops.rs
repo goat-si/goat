@@ -6835,6 +6835,7 @@ impl McpHost for Host {
             // v1 decodes the title as TrimmedNonEmptyString (baseSchemas.ts:10-19): stored trimmed.
             title: args.title.map(|title| title.trim().to_string()),
             worktree,
+            machine: None,
         };
         command_surface(super::commands::handle(self, command).await)
     }

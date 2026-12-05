@@ -8779,6 +8779,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The source thread's machine when it runs on another one: this host forwards the fork there\nand the fork is created on that machine (host status `remoteSideChatFork`; a host before it\nrefuses the field)."
+        },
         "parent": {
           "maxLength": 256,
           "minLength": 1,
@@ -8910,7 +8914,7 @@
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
-          "description": "Destination machine; omitted for the local host. If offline, the UI keeps the send\nqueued. It never automatically resends; `clientRequestId` makes execution at most once."
+          "description": "Destination machine; omitted for the local host. If offline, the UI keeps the send\nqueued. It never automatically resends; `clientRequestId` makes execution at most once.\nWith `sideChatOf`, the parent's machine: the side chat starts there (host status\n`remoteSideChatFork`)."
         },
         "mode": {
           "anyOf": [
@@ -9042,6 +9046,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteMoreThreadCommands`; a host before it refuses the field)."
         },
         "nativeTurnId": {
           "maxLength": 256,
@@ -9542,6 +9550,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteMoreThreadCommands`; a host before it refuses the field)."
         },
         "orderKey": {
           "maxLength": 128,

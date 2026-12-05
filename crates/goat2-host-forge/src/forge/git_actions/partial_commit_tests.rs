@@ -364,3 +364,44 @@ async fn operation_ref_check_fails_closed_on_cut_off_output() {
         "a cut-off answer must fail the check, got {capped:?}"
     );
 }
+
+/// A rooted staging path names a file outside the repository: `/x` on Unix, and on Windows
+/// also `\\x` and `/x` (no drive letter, so `Path::is_absolute` is false there: the root of
+/// the current drive). The action refuses it before running git, with the selected file and
+/// HEAD untouched.
+#[tokio::test]
+async fn rooted_staging_paths_are_refused_before_git() {
+    let (_dir, work) = init_repo(&[]);
+    std::fs::write(work.join("a.txt"), "selected\n").unwrap();
+    let before = git_ok(&work, &["rev-parse", "HEAD"]);
+    let mut rooted = vec!["/x", "/a.txt"];
+    if cfg!(windows) {
+        rooted.extend(["\\x", "\\a.txt", "/", "\\"]);
+    }
+    for path in rooted {
+        let result = run_stacked_action(
+            &Git::default(),
+            &NoPrDriver,
+            commit_input(&work, &["a.txt", path]),
+        )
+        .await;
+        match result {
+            Err(failure) => assert!(
+                matches!(
+                    &failure.error,
+                    GitActionError::InvalidRequest(message)
+                        if message == "Commit file paths must be relative to the repository."
+                ),
+                "{path:?} must be refused as a non-relative path, got {:?}",
+                failure.error
+            ),
+            Ok(result) => panic!("{path:?} must be refused, the action ran: {result:?}"),
+        }
+        assert_eq!(git_ok(&work, &["rev-parse", "HEAD"]), before, "{path:?}");
+        assert_eq!(
+            git_ok(&work, &["status", "--porcelain"]),
+            "?? a.txt",
+            "{path:?}"
+        );
+    }
+}

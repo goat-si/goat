@@ -57,7 +57,7 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
-import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -442,8 +442,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
-  const sideChats = sideChat.useSideChats(sideChatAvailable ? selected.id : null, threadCards);
-  const sideChatShown = sideChat.useSideChatOpen(selected?.id ?? null) && sideChatAvailable;
+  // By the thread's key (its machine-scoped key on another machine), as the right panel is: a remote thread's side
+  // chats start on its machine (host_status remoteSideChatFork) and are its tabs here.
+  const sideChats = sideChat.useSideChats(sideChatAvailable ? selectedKey : null, threadCards);
+  const sideChatShown = sideChat.useSideChatOpen(selectedKey) && sideChatAvailable;
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
   const sideChatsRef = useRef(sideChats);
   sideChatsRef.current = sideChats;
@@ -1037,6 +1039,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // the machine); an older host cannot, so those controls stay read-only and say why.
   const remoteCommands = useRemoteThreadCommands();
   const remoteLocked = Boolean(card?.machine) && !remoteCommands;
+  // A remote thread's held Codex turn is stopped on its machine (host_status remoteMoreThreadCommands).
+  const remoteMoreCommands = useRemoteMoreThreadCommands();
   const providerEntries = card?.machine ? threadMachineProviders.entries : !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
@@ -1764,14 +1768,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const heldNativeTurnId =
-    card && !card.machine && card.startHold?.reason === "unowned_turn"
+    card && (!card.machine || remoteMoreCommands) && card.startHold?.reason === "unowned_turn"
       ? (card.startHold.nativeTurnId ?? null)
       : null;
   const handleStopHeldTurn = async (nativeTurnId: string) => {
-    if (!card || card.machine || stoppingHeldTurn) return;
+    if (!card || (card.machine && !remoteMoreCommands) || stoppingHeldTurn) return;
     setStoppingHeldTurn(true);
     try {
-      const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId });
+      const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId, ...(card.machine ? { machine: card.machine } : {}) });
       if (!mounted.current) return;
       if (!r.ok) {
         setError(r.error?.message || "Could not stop the Codex turn.");
