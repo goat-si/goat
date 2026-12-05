@@ -175,3 +175,21 @@ The draft hero now requests thread shells for activity sorting when its project 
 | Hidden CPU | 7.49% | 9.22% |
 
 One run per side. Churn main-thread time rose as the browser processed more commits. Both real runs completed all phases and failed the aggregate budget. The initial mesh-30 attempt could not launch full Chromium on lidge. Both real results above use the same lane-local Playwright Chromium 1255 and system setuid sandbox helper. The real baseline was replayed after the slice measurement with both production files restored to d80f1702c14.
+
+### Q21 slice 2 — remote project membership
+
+Slice 1 landed as `c2ead3cc0e1`. The header and list now share the same project objects and weak per-card matches while the project feed and grouping settings stay the same. A sort or a filtered view can reorder those groups without resolving each remote card's repository again. Project replacement, grouping mode and grouping overrides invalidate the matches.
+
+With the same two existing cards, replacing one card and reading sorted and filtered views looked up the unchanged card **5 → 1** times and the replacement **2 → 1** times. Across 100 seeded card/project/settings changes, group order and remote matches equaled a fresh build. Forced GC collected the first 25 superseded maps and cards in a sequence of 30. Terra xhigh approved fd8c7915bd.
+
+| Production mesh-scale, consecutive runs on lidge | c2ead3cc0e | fd8c7915bd |
+|---|---:|---:|
+| Card changes / commits during five seconds of churn | 2,507 / 222 | 2,508 / 387 |
+| Remote repository folder self time (CDP samples) | 191 ms | 1 ms |
+| Whole project timestamp sort self time | 210 ms | 209 ms |
+| Main-thread time | 4,615 ms | 4,797 ms |
+| Long tasks / time in long tasks | 36 / 2,795 ms | 1 / 52 ms |
+
+The pair printed the full CPU ranking to measure the folder function below the top-12 cutoff. Absolute long-task counts varied under concurrent machine load. In the independent first pair, the same scenario had 12 → 46 long tasks and 314 → 146 commits. Both comparisons measured 2,500 or more changes per run.
+
+The real mesh gate after this slice still missed every visible long-task budget (return/focus/drop/overflow/epoch: 1/1/2/2/11) and first interaction (31.4/21.2 ms). Of the 1,465 ms reset, 1,253 ms elapsed between the client's reset and caught-up events and 212 ms from caught-up to paint. During that first interval the sidebar committed 12 partial lists, the largest with 9,906 cards. Its 38 store notifications took 203 ms in total and 565 ms of the interval fell inside long tasks. Those durations overlap.

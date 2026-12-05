@@ -58,6 +58,7 @@ export interface SidebarProjectGroupsOptions {
 interface GroupCacheEntry {
   readonly mode: ProjectGroupingSettings["sidebarProjectGroupingMode"];
   readonly overridesKey: string;
+  readonly canonical: SidebarProjectSnapshot[];
   readonly sortOrder: SidebarProjectSortOrder;
   readonly cards: Readonly<Record<string, Goat2SidebarCard>> | undefined;
   readonly groups: SidebarProjectSnapshot[];
@@ -264,17 +265,27 @@ export function sidebarProjectGroupsOf(
   ) {
     return hit.groups;
   }
-  const unsorted = buildSidebarProjectSnapshots({
-    projects,
-    settings: grouping,
-    groupScratchProjects: true,
-    primaryEnvironmentId: GOAT2_ENVIRONMENT_ID,
-    resolveEnvironmentLabel: () => null,
-  });
+  const unsorted = hit && hit.mode === grouping.sidebarProjectGroupingMode && hit.overridesKey === overridesKey
+    ? hit.canonical
+    : buildSidebarProjectSnapshots({
+        projects,
+        settings: grouping,
+        groupScratchProjects: true,
+        primaryEnvironmentId: GOAT2_ENVIRONMENT_ID,
+        resolveEnvironmentLabel: () => null,
+      });
+  // All orderings of the same groups use the same per-card matcher, including manual order.
+  let matches = remoteGroupCache.get(unsorted);
+  if (!matches) {
+    matches = new WeakMap();
+    remoteGroupCache.set(unsorted, matches);
+  }
   const groups = sortProjectSnapshots(unsorted, cards, sortOrder);
+  remoteGroupCache.set(groups, matches);
   groupCache.set(projects, {
     mode: grouping.sidebarProjectGroupingMode,
     overridesKey,
+    canonical: unsorted,
     sortOrder,
     cards,
     groups,

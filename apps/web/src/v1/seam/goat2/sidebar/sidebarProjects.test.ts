@@ -2,10 +2,87 @@ import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 const at = "2026-11-29T00:00:00Z";
 const project = (id: string, patch: Record<string, unknown> = {}) =>
   ({ id, title: id, workspaceRoot: "/Users/you/" + id, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null, ...patch }) as unknown as Project;
+
+const grouping = { sidebarProjectGroupingMode: "repository" as const, sidebarProjectGroupingOverrides: {} };
+const remote = (id: string, root: string): Goat2SidebarCard => ({
+  id, kind: "user", projectId: null, machine: { nodeId: "remote" }, engine: { cwd: root },
+  workspace: { root }, archivedAt: null, updatedAt: at,
+}) as unknown as Goat2SidebarCard;
+
+describe("project match reuse", () => {
+  it("only reads match inputs for changed cards across sorted and filtered maps", () => {
+    const projects = environmentProjectsOf([project("a"), project("b")]);
+    const reads = [0, 0, 0];
+    const tracked = (index: number) => new Proxy(remote(String(index), index === 1 ? "/remote/b" : "/remote/a"), {
+      get(target, key, receiver) { if (key === "repositoryKey") reads[index]!++; return Reflect.get(target, key, receiver); },
+    });
+    const a = tracked(0), b = tracked(1), changed = tracked(2);
+    const first = sidebarProjectGroupsOf(projects, { grouping, sortOrder: "updated_at", cards: { a, b } });
+    expect(reads).toEqual([1, 1, 0]);
+    const second = sidebarProjectGroupsOf(projects, { grouping, sortOrder: "updated_at", cards: { a, b: changed } });
+    remoteCardGroupOf(a, second); remoteCardGroupOf(changed, second);
+    const filtered = sidebarProjectGroupsOf(projects, { grouping, sortOrder: "created_at", cards: { a } });
+    remoteCardGroupOf(a, filtered);
+    expect(reads).toEqual([1, 1, 1]);
+    expect(second.find((g) => g.displayName === "a")).toBe(first.find((g) => g.displayName === "a"));
+  });
+
+  it("agrees with a fresh grouping through card, project, preference and order changes", () => {
+    let seed = 91;
+    const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
+    const identity = (key: string) => ({ canonicalKey: key, locator: { source: "git-remote", remoteName: "origin", remoteUrl: `https://${key}.git` } });
+    let projects = environmentProjectsOf([
+      project("a", { repositoryIdentity: identity("github.com/example/a") }),
+      project("b", { workspaceRoot: "/other/a" }), project("c"),
+    ]);
+    let cards: Record<string, Goat2SidebarCard> = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(i), remote(String(i), `/remote/${["a", "b", "c"][i % 3]}`)]));
+    for (let step = 0; step < 100; step++) {
+      const id = String(Math.floor(random() * 12));
+      cards = { ...cards };
+      if (random() < 0.15) delete cards[id];
+      else cards[id] = { ...remote(id, `/remote/${["a", "b", "c", "unknown"][Math.floor(random() * 4)]}`),
+        repositoryKey: random() < 0.5 ? "github.com/example/a" : null,
+        updatedAt: new Date(Date.parse(at) + Math.floor(random() * 100000)).toISOString(),
+      } as Goat2SidebarCard;
+      if (step % 13 === 0) projects = environmentProjectsOf([
+        project("a", { title: `A ${step}`, repositoryIdentity: identity("github.com/example/a") }),
+        project("b", { workspaceRoot: step % 2 ? "/other/a" : "/other/b", archivedAt: step % 26 === 0 ? at : null }),
+        project("c"),
+      ]).slice().reverse();
+      const settings = { sidebarProjectGroupingMode: (["repository", "repository_path", "separate"] as const)[Math.floor(random() * 3)]!, sidebarProjectGroupingOverrides: step % 5 === 0 ? { "github.com/example/a": "separate" as const } : {} };
+      const sortOrder = (["manual", "updated_at", "created_at"] as const)[Math.floor(random() * 3)]!;
+      const options = { grouping: settings, sortOrder, cards };
+      const cached = sidebarProjectGroupsOf(projects, options);
+      const fresh = sidebarProjectGroupsOf([...projects], options);
+      expect(cached, `groups step ${step}`).toEqual(fresh);
+      for (const card of Object.values(cards)) {
+        expect(remoteCardGroupOf(card, cached)?.projectKey ?? null, `match step ${step}`).toBe(remoteCardGroupOf(card, fresh)?.projectKey ?? null);
+      }
+    }
+  });
+
+  it("does not retain earlier card maps or replaced cards", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    const projects = environmentProjectsOf([project("a")]);
+    let cards = { a: remote("a", "/remote/a") };
+    const earlier: Array<{ cards: WeakRef<object>; card: WeakRef<object> }> = [];
+    for (let i = 0; i < 30; i++) {
+      cards = { a: { ...cards.a, updatedAt: new Date(Date.parse(at) + i * 1000).toISOString() } };
+      sidebarProjectGroupsOf(projects, { grouping, sortOrder: "updated_at", cards });
+      earlier.push({ cards: new WeakRef(cards), card: new WeakRef(cards.a) });
+    }
+    for (let i = 0; i < 3; i++) { await new Promise((resolve) => setTimeout(resolve, 0)); gc(); }
+    expect(earlier.slice(0, 25).filter((entry) => entry.cards.deref() || entry.card.deref())).toHaveLength(0);
+    expect(cards.a).toBeDefined();
+  });
+});
 
 describe("sidebar projects (host projects -> v1 project snapshots)", () => {
   it("decodes each project on its own: one v1 cannot read is skipped, the others stay", () => {
