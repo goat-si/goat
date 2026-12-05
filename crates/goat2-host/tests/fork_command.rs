@@ -227,6 +227,7 @@ async fn harness_with_store(
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -402,6 +403,7 @@ async fn fork_runtime_mode_respects_parent_ceiling() {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -514,6 +516,7 @@ async fn fork_replay_after_parent_deletion_returns_existing_child() {
                 request_hash: None,
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -608,6 +611,7 @@ async fn pre_parent_fork_creation_receipt_still_replays() {
                 request_hash: Some(hash),
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1728,6 +1732,7 @@ async fn fork_unavailable_refusals_are_retried_with_same_key() {
         request_hash: None,
         engine: source_card.engine.clone(),
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     };
     t.host
         .store()

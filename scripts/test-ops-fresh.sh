@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Harness for the origin/goat2 freshness guard of scripts/dev-machine-check.sh, scripts/disk-preflight.sh and
-# scripts/sweep-lane.sh (owner 2026-12-04: cc-04's ~/Developer/goat2 was 1,592 commits behind, so its
+# scripts/sweep-lane.sh (owner 2026-12-04: one lane VM's ~/Developer/goat2 was 1,592 commits behind, so its
 # dev-machine-check demanded auto_clean_unused_units_days=7 while goat2 says 3). A fixture origin's goat2 is one
 # commit ahead of a checkout whose copies print "STALE RULES"; run from the checkout, every script must apply
 # origin/goat2's rules and say so, and must leave the checkout as it was.

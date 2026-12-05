@@ -693,7 +693,9 @@ where
         // on macOS can abort the child (goat2-engine-acp process.rs). The program therefore gets
         // /dev/null as stdin and stdout; callers set only stderr, the group and the like.
         let policy_file = create_unlinked_policy_file(&payload)?;
-        let (status, status_writer) = std::io::pipe()?;
+        // Made under the host's spawn lock (goat2_engine_api::spawn_guard) until both ends are
+        // close-on-exec, so no guarded spawn on another thread inherits the status pipe.
+        let (status, status_writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args(["-c", r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>/dev/null"#])
             .arg(launcher)

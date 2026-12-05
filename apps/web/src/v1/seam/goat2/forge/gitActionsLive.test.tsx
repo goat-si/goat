@@ -102,6 +102,33 @@ async function flush() {
 }
 
 describe("V1GitActionsControl ChangesAction and live refresh", () => {
+  it("runs pull for a behind branch when the host advertises support", async () => {
+    const base = makePort(async () => ({ ...baseGitStatus(0, 0), aheadCount: 0, behindCount: 1 }));
+    const pullGit = vi.fn(async () => ({ status: "pulled" as const, refName: "main", upstreamRef: "origin/main" }));
+    installForgePort({ ...base, supportsGitPull: () => true, pullGit });
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary>));
+    await flush();
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Pull");
+    expect(button).toBeDefined();
+    await act(async () => { button!.click(); });
+    await flush();
+    expect(pullGit).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", threadId: "t1" }));
+  });
+  it("offers automatic messages only while the host advertises readiness", async () => {
+    installForgePort(makePort(async () => ({ ...baseGitStatus(), behindCount: 1 })));
+    let listener: ((status: { gitTextGeneration?: boolean } | null) => void) | undefined;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof listener) => { listener = callback; return () => {}; } } as unknown as HostClient;
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
+    await flush();
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    await act(async () => button!.click());
+    const message = document.body.querySelector('textarea[aria-label="Commit message"]') as HTMLTextAreaElement;
+    expect(message.placeholder).toBe("Describe your changes");
+    await act(async () => listener?.({ gitTextGeneration: true }));
+    expect(message.placeholder).toBe("Leave empty to auto-generate");
+    await act(async () => listener?.(null));
+    expect(message.placeholder).toBe("Describe your changes");
+  });
   it.each([true, false])("binds status and action to the correct scope (draft=%s)", async (draft) => {
     const read = vi.fn<ForgePort["getGitStatus"]>(async () => ({ ...baseGitStatus(), behindCount: 1 }));
     const base = makePort(read);
@@ -118,6 +145,16 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(button).toBeDefined();
     await act(async () => { button!.click(); });
     await flush();
+    const message = document.body.querySelector('textarea[aria-label="Commit message"]') as HTMLTextAreaElement;
+    expect(message.placeholder).toBe("Describe your changes");
+    const submit = [...document.body.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit" && item.closest('[role="dialog"]'));
+    expect(submit?.disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(message, "Manual commit");
+      message.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { submit!.click(); });
+    await flush();
     expect(action).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", action: "commit", ...(draft ? { cwdOnlyIntent: "local_draft" } : { threadId: "real-thread" }) }));
     if (draft) expect(action.mock.calls[0]?.[0].threadId).toBeUndefined();
   });
@@ -128,7 +165,9 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     let finish!: (value: Awaited<ReturnType<ForgePort["runGitAction"]>>) => void;
     const action = vi.fn<ForgePort["runGitAction"]>(() => new Promise((resolve) => { finish = resolve; }));
     installForgePort({ ...base, runGitAction: action });
-    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary>));
+    // Text generation ready: the Commit quick action runs directly (without it, it opens the message dialog).
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: (status: { gitTextGeneration?: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; } } as unknown as HostClient;
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
     await flush();
     const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
     expect(button).toBeDefined();

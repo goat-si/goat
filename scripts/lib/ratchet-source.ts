@@ -124,10 +124,11 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   return findings;
 }
 
-// Sites that spawn a child or make a pipe or socketpair. On macOS std/tokio/mio set close-on-exec in a
-// second call, so each must run inside goat2_engine_api::spawn_guard (docs/lanes/goat2_spawn_cloexec.md).
+// Sites that spawn a child or make a pipe, socketpair or pseudo-terminal. On macOS std/tokio/mio set
+// close-on-exec in a second call, and `openpty` never sets it (on any system), so each must run inside
+// goat2_engine_api::spawn_guard with its close-on-exec calls (docs/lanes/goat2_spawn_cloexec.md).
 // Calls, and paths to the creating functions (a function reference runs wherever it is called).
-const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\b|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\b|\b(?:io|libc|unistd)::pipe\b|(?<!\bfn\s+)\bpipe\s*\(|(?<!\bfn\s+)\bsocketpair\b|(?<!\bfn\s+)\bposix_spawnp?\b/gu;
+const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\b|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\b|\b(?:io|libc|unistd)::pipe\b|(?<!\bfn\s+)\bpipe\s*\(|(?<!\bfn\s+)\bsocketpair\b|(?<!\bfn\s+)\bopenpty\b|(?<!\bfn\s+)\bposix_spawnp?\b/gu;
 // Spawn and wait in one call: never guarded, the lock would be held for the child's whole life.
 const SPAWN_AND_WAIT = /\.\s*output\s*\(\s*\)|\bCommand(?:Ext)?::(?:output|status)\s*\(/gu;
 // `.status()` is also an HTTP response's or a service's: it counts when its statement builds a Command
@@ -166,13 +167,20 @@ function insideSpawnGuard(code: string, index: number, end: number): boolean {
 /** Production spawn, pipe and socketpair sites outside the spawn lock, in source order. */
 export function unlockedSpawnSites(file: string, code: string): RatchetFinding[] {
   const sites: RatchetFinding[] = [];
+  // A `use` declaration only names a function (`use libc::openpty;`), so each one is a range to skip.
+  // It starts an item (after `;`, `{`, `}` or the file start, looked behind so back-to-back
+  // declarations each match), and its tree holds only paths, braces, commas, `*` and `as`: neither
+  // `impl Trait + use <'a>` nor a macro body like `{ use cmd.spawn() };` is one.
+  const uses = [...code.matchAll(/(?<=^|[;{}])\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?use\s[\w:\s{},*]*;/gu)]
+    .map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
+  const inUse = (index: number) => uses.some(([start, end]) => index >= start && index < end);
   addMatches(sites, file, code, SPAWN_AND_WAIT, "unlocked-spawns-and-pipes");
   for (const m of code.matchAll(STATUS_CALL)) {
     if (!COMMAND_STATEMENT.test(statementBefore(code, m.index ?? 0))) continue;
     sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
   }
   for (const m of code.matchAll(SPAWN_OR_DESCRIPTOR)) {
-    if (insideSpawnGuard(code, m.index ?? 0, (m.index ?? 0) + m[0].length)) continue;
+    if (inUse(m.index ?? 0) || insideSpawnGuard(code, m.index ?? 0, (m.index ?? 0) + m[0].length)) continue;
     sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
   }
   return sites.sort((a, b) => a.line - b.line);

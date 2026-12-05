@@ -47,7 +47,7 @@ const EXTENDED_PATHS: [&str; 12] = [
     "channel.status",
 ];
 
-const AGENT_WRITABLE_SETTINGS: [&str; 12] = [
+const AGENT_WRITABLE_SETTINGS: [&str; 15] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -60,6 +60,9 @@ const AGENT_WRITABLE_SETTINGS: [&str; 12] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "sourceControlWritingStyle",
+    "sourceControlCustomInstructions",
+    "followChangeRequestTemplates",
 ];
 
 const PERSON_ONLY_SETTINGS: [&str; 13] = [
@@ -212,6 +215,7 @@ impl TestEnv {
             client_request_id: "init-refresh".to_owned(),
             instance_id: None,
             refresh_models: Some(true),
+            machine: None,
         })
         .await
         .unwrap();
@@ -605,8 +609,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(all["status"], "ok", "{all}");
-    assert_eq!(all["value"]["total"], 27);
-    assert_eq!(all["value"]["agentWritableCount"], 12);
+    // 25 + automatic updates (2 person-only) + source-control text generation (3 agent-writable).
+    assert_eq!(all["value"]["total"], 30);
+    assert_eq!(all["value"]["agentWritableCount"], 15);
     assert_eq!(all["value"]["personOnlyCount"], 15);
 
     let entries = all["value"]["settings"].as_array().unwrap();
@@ -646,8 +651,8 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(agent_only["status"], "ok");
-    assert_eq!(agent_only["value"]["total"], 12);
-    assert_eq!(agent_only["value"]["agentWritableCount"], 12);
+    assert_eq!(agent_only["value"]["total"], 15);
+    assert_eq!(agent_only["value"]["agentWritableCount"], 15);
     assert_eq!(agent_only["value"]["personOnlyCount"], 0);
 
     // Filter by writableBy: "person_only"
@@ -952,6 +957,7 @@ async fn secret_list_security_canary_returns_metadata_only() {
                 value: Some(PROVIDER_CANARY.to_owned()),
                 sensitive: Some(true),
             }],
+            machine: None,
         })
         .await
         .unwrap();
@@ -1048,6 +1054,7 @@ async fn bot_crud_and_main_bot_invariants() {
             display_name: None,
             config: ProviderConfigPatch::default(),
             environment: vec![],
+            machine: None,
         })
         .await
         .unwrap();

@@ -92,6 +92,7 @@ pub enum AttachError {
 struct Entry {
     machine: Arc<MachineRef>,
     cards: MachineCards,
+    replay_wake: Arc<tokio::sync::Notify>,
     synced: bool,
     reachable: bool,
 }
@@ -211,10 +212,12 @@ impl RemoteCards {
         }
         let cards = MachineCards::new((*machine).clone(), self.cap);
         let generation = cards.generation().clone();
+        let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
             Entry {
                 cards,
+                replay_wake: replay_wake.clone(),
                 machine: machine.clone(),
                 synced: false,
                 reachable: true,
@@ -224,7 +227,21 @@ impl RemoteCards {
             hub: self.clone(),
             machine,
             generation,
+            replay_wake,
         })
+    }
+
+    /// Pin a thread on an attached machine and wake its card link if replay is needed.
+    pub fn pin_thread(&self, node_id: &str, id: ThreadId) -> bool {
+        let mut machines = self.lock();
+        let Some(entry) = machines.get_mut(node_id) else {
+            return false;
+        };
+        entry.cards.pin(id);
+        if entry.cards.needs_replay() {
+            entry.replay_wake.notify_one();
+        }
+        true
     }
 
     /// Machines in this hub and whether each currently holds the requested thread card.
@@ -393,9 +410,14 @@ pub struct Feed {
     hub: Arc<RemoteCards>,
     machine: Arc<MachineRef>,
     generation: Epoch,
+    replay_wake: Arc<tokio::sync::Notify>,
 }
 
 impl Feed {
+    pub(crate) fn replay_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.replay_wake.clone()
+    }
+
     pub fn machine(&self) -> &MachineRef {
         &self.machine
     }

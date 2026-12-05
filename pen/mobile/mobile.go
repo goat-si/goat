@@ -164,18 +164,24 @@ func parseLines(raw string) []string {
 	return out
 }
 
-// NodeFromHints describes a node with its relays (newline-separated, at least one, as NewNode) and
-// newline-separated direct candidates that are hints, such as addresses the phone found by LAN discovery: a hint
-// that is not a dialable LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a
-// bad hint never costs the relays. Every candidate still has to complete the Noise handshake with noisePub.
+// NodeFromHints describes a node with its relays (newline-separated) and newline-separated direct candidates that are
+// hints, such as addresses the phone found by LAN discovery or read from a pairing QR: a hint that is not a dialable
+// LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a bad hint never costs the
+// relays. The node needs a relay or at least one usable hint: a machine paired from a pairing QR version 2 without a
+// relay (CONTRACT v1.7 "Pairing QR") has only its addresses. Every candidate still has to complete the Noise handshake
+// with noisePub.
 //
 // It is not named NewNode...: gomobile binds a New<Type> function as a Java constructor of Type, and this one's
 // signature would collide with NewNodeWithDirect's.
 func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) {
-	n, err := NewNode(nodeID, noisePub, relays)
-	if err != nil {
-		return nil, err
+	if !ident.ValidNodeID(nodeID) {
+		return nil, fmt.Errorf("mobile: bad node id %q", nodeID)
 	}
+	key, err := ident.DecodeKey(noisePub)
+	if err != nil {
+		return nil, fmt.Errorf("mobile: bad noise key: %v", err)
+	}
+	n := &Node{nodeID: nodeID, noisePub: key, relays: parseLines(relays)}
 	seen := map[string]bool{}
 	for _, line := range parseLines(directHints) {
 		canon, err := parseDirectCandidate(line)
@@ -184,6 +190,9 @@ func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) 
 		}
 		seen[canon] = true
 		n.direct = append(n.direct, canon)
+	}
+	if len(n.relays) == 0 && len(n.direct) == 0 {
+		return nil, errors.New("mobile: a node needs at least one relay or one dialable direct address")
 	}
 	return n, nil
 }

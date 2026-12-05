@@ -15,7 +15,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
-import { DateTime, Effect, Exit, Queue, Stream } from "effect";
+import { Effect, Exit, Queue, Stream } from "effect";
 import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
@@ -29,6 +29,16 @@ import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thr
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
+import { enableGoat2Push, mergeCardCursor } from "./push.ts";
+import {
+  isPromiseLike,
+  makePersistThrottle,
+  makeRemoteMachineScope,
+  projectShellEquals,
+  SHELL_BASELINE_PERSIST_EVERY_MS,
+  valuesEqual,
+  type RemoteMachineScope,
+} from "./shellLive.ts";
 import {
   folderProjectIdOf,
   folderProjectShell,
@@ -195,25 +205,14 @@ const projectCard = (
   envId: string,
   hostNodeId: string | undefined,
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
+  machineScope: RemoteMachineScope = makeRemoteMachineScope(byKey, inbox),
 ): OrchestrationV2ThreadShell | null => {
   const activeChildren =
     localActiveChildren ?? indexActiveBackgroundChildren(byKey.values(), hostNodeId);
   if (!card.machine) return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId);
   const { machine, ...localView } = card;
-  const scopedById = new Map<string, ThreadCard>();
-  for (const candidate of byKey.values()) {
-    if (candidate.machine?.nodeId === machine.nodeId) {
-      const { machine: _candidateMachine, ...candidateLocal } = candidate;
-      scopedById.set(candidate.id, candidateLocal);
-    }
-  }
-  const scopedInbox: Array<DecisionItem> = [];
-  for (const item of inbox) {
-    if (item.machine?.nodeId === machine.nodeId) {
-      const { machine: _itemMachine, ...itemLocal } = item;
-      scopedInbox.push(itemLocal);
-    }
-  }
+  const scopedById = machineScope.cards(machine.nodeId);
+  const scopedInbox = machineScope.inbox(machine.nodeId);
   const remoteParentKey = encodeRemoteMachineThreadId(machine.nodeId, localView.id);
   const remoteChildren = activeChildren.get(remoteParentKey) ?? [];
   const projected = projectThreadShell(
@@ -288,58 +287,6 @@ const dockOf = (inbox: readonly DecisionItem[], includeRemote: boolean) => {
   return docks;
 };
 
-function valuesEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (DateTime.isDateTime(a) && DateTime.isDateTime(b)) {
-    return DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!valuesEqual(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const left = a as Record<string, unknown>;
-  const right = b as Record<string, unknown>;
-  const leftKeys = Object.keys(left);
-  const rightKeys = Object.keys(right);
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (const key of leftKeys) {
-    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
-    if (!valuesEqual(left[key], right[key])) return false;
-  }
-  return true;
-}
-
-function projectShellEquals(
-  a: OrchestrationProjectShell | undefined,
-  b: OrchestrationProjectShell | undefined,
-): boolean {
-  if (a === b) return true;
-  if (a === undefined || b === undefined) return false;
-  return (
-    a.id === b.id &&
-    a.title === b.title &&
-    a.hasCustomTitle === b.hasCustomTitle &&
-    a.workspaceRoot === b.workspaceRoot &&
-    a.defaultThreadEnvMode === b.defaultThreadEnvMode &&
-    a.autoPull === b.autoPull &&
-    a.faviconPath === b.faviconPath &&
-    valuesEqual(a.createdAt, b.createdAt) &&
-    valuesEqual(a.updatedAt, b.updatedAt) &&
-    valuesEqual(a.pinnedAt, b.pinnedAt) &&
-    valuesEqual(a.archivedAt, b.archivedAt) &&
-    valuesEqual(a.defaultModelSelection, b.defaultModelSelection) &&
-    valuesEqual(a.repositoryIdentity, b.repositoryIdentity) &&
-    valuesEqual(a.projectIcon, b.projectIcon) &&
-    valuesEqual(a.scripts, b.scripts)
-  );
-}
-
-const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
-  value !== null && (typeof value === "object" || typeof value === "function") && "then" in value && typeof (value as { then?: unknown }).then === "function";
 
 /**
  * v1 subscribeShell over GOAT 2 cards.
@@ -361,6 +308,8 @@ export function subscribeGoat2Shell(
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);
         const includeRemote = options?.includeRemote ?? false;
+        // push/1: the host coalesces live card frames (one cards_changed, then one cards_caught_up per window).
+        const push = yield* enableGoat2Push(wire);
         const loadCursorHook = options?.loadCursor ?? defaultShellCursorPersistence?.loadCursor;
         const saveCursorHook = options?.saveCursor ?? defaultShellCursorPersistence?.saveCursor;
         const loadBaselineHook = options?.loadBaseline ?? defaultShellCursorPersistence?.loadBaseline;
@@ -492,8 +441,7 @@ export function subscribeGoat2Shell(
           if (closed) return;
           for (const item of items) Queue.offerUnsafe(queue, item);
         };
-        const persistCursorIfChanged = () => {
-          if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
+        const writePersistedCursor = () => {
           if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, lastCursor)) return;
           lastPersistedCursor = lastCursor;
           if (saveCursorHook !== undefined) {
@@ -523,7 +471,22 @@ export function subscribeGoat2Shell(
             }
           }
         };
+        // The baseline holds every card: write it at once, then at most every 2 s while the cursor keeps moving
+        // (a 25-machine fleet moves it several times a second). The pair written is always this entry's cursor and
+        // cards, so a cold start resumes from an older cursor at worst.
+        const persistThrottle = makePersistThrottle(writePersistedCursor, SHELL_BASELINE_PERSIST_EVERY_MS);
+        const persistCursorIfChanged = () => {
+          if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
+          if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, lastCursor)) return;
+          persistThrottle.request();
+        };
         const saveCursorStore = () => {
+          // The entry is where an afterSequence resume starts, so it never holds cards or a cursor the consumer has not
+          // been sent: a live batch still waiting for its timer goes out first (flushPendingCards saves after it).
+          if (live && !closed && dirtyCardIds.size > 0) {
+            flushPendingCards();
+            return;
+          }
           cursorStore.set(envId, {
             cursor: lastCursor,
             cards: new Map(cards),
@@ -584,6 +547,7 @@ export function subscribeGoat2Shell(
           shouldEmit: boolean,
           computed?: OrchestrationV2ThreadShell | null,
           localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
+          machineScope?: RemoteMachineScope,
         ) => {
           const card = cards.get(key);
           const before = shells.get(key);
@@ -591,7 +555,7 @@ export function subscribeGoat2Shell(
             computed !== undefined
               ? computed
               : card
-                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren)
+                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope)
                 : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
@@ -628,8 +592,9 @@ export function subscribeGoat2Shell(
           cardFolder.clear();
           folderShells.clear();
           const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
+          const machineScope = makeRemoteMachineScope(cards, inbox);
           for (const [key, card] of cards) {
-            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren);
+            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope);
             if (shell) {
               shells.set(key, shell);
               const folderId = joinFolder(key, card);
@@ -646,13 +611,16 @@ export function subscribeGoat2Shell(
         ) => {
           if (ids.size === 0) return;
           const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
+          const machineScope = makeRemoteMachineScope(cards, inbox);
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
           for (const key of ids) {
             const oldFolder = removeFromFolder(key);
             if (oldFolder) touchedFolders.add(oldFolder);
             const card = cards.get(key);
-            const shell = card ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren) : null;
+            const shell = card
+              ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope)
+              : null;
             computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
               const newFolder = joinFolder(key, card);
@@ -711,6 +679,7 @@ export function subscribeGoat2Shell(
             Effect.sync(() => {
               closed = true;
               cancelCardFlush();
+              persistThrottle.close();
               endGoat2BotsSync(wire);
             }),
         );
@@ -744,6 +713,32 @@ export function subscribeGoat2Shell(
           ],
           { concurrency: "unbounded" },
         );
+
+        // One card frame (card_changed, or one card of cards_changed): kept when not older than the held version.
+        const takeCard = (card: ThreadCard) => {
+          if (!includeRemote && card.machine) return;
+          const key = cardStoreKey(card.id, card.machine);
+          const previous = cards.get(key);
+          if (previous && previous.cardSeq > card.cardSeq) return;
+          cards.set(key, card);
+          rememberRemoteMachine(wire, card.machine);
+          recordGoat2ThreadCard(wire, card);
+          if (!card.machine) {
+            recordGoat2ThreadCardMeta(wire, {
+              threadId: card.id,
+              appliedSeq: card.appliedSeq,
+              cwd: card.engine.cwd,
+              projectId: card.projectId,
+              followUpMode: card.followUpMode,
+              ...(card.openAsks !== undefined ? { openAsks: card.openAsks } : {}),
+            });
+            if (card.botId !== null) notifyGoat2BotTaskChange(wire);
+          }
+          const parentKeys = parentStoreKeysFor(card, wire.hostNodeId);
+          const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
+          dirty?.add(key);
+          for (const pk of parentKeys) dirty?.add(pk);
+        };
 
         const handleSignal = (signal: Signal) =>
           Effect.sync(() => {
@@ -797,8 +792,9 @@ export function subscribeGoat2Shell(
               docks = nextDocks;
               if (live) {
                 const localActiveChildren = indexActiveBackgroundChildren(cards.values());
+                const machineScope = makeRemoteMachineScope(cards, inbox);
                 for (const key of touched) {
-                  if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren);
+                  if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren, machineScope);
                 }
                 emit(out);
                 saveCursorStore();
@@ -859,44 +855,30 @@ export function subscribeGoat2Shell(
                 return;
               } else if (f.type === "cards_caught_up") {
                 markGoat2BotsSnapshotReady(wire);
+                const cursor = f.delta === true ? mergeCardCursor(lastCursor, f.cursor) : f.cursor;
                 if (live) {
-                  flushPendingCards();
-                  lastCursor = f.cursor;
+                  lastCursor = cursor;
                   caughtUp = true;
-                  saveCursorStore();
+                  if (push) {
+                    // Under push/1 this caught_up ends one host batch: show it now (the flush saves this cursor).
+                    if (dirtyCardIds.size > 0) flushPendingCards();
+                    else saveCursorStore();
+                    return;
+                  }
+                  // Live, the host sends caught_up ~50 ms after each change (ws LATER_CAUGHT_UP_EVERY). Flushing here
+                  // cut every 250 ms batch short; the pending flush saves this cursor with the cards it emits, and a
+                  // socket lost before it leaves the saved entry at the older cursor, which replays those cards.
+                  if (cardFlushTimer === null && dirtyCardIds.size === 0) saveCursorStore();
                   return;
                 }
-                lastCursor = f.cursor;
+                lastCursor = cursor;
                 caughtUp = true;
-              } else if (f.type === "card_changed") {
-                if (!includeRemote && f.card.machine) return;
-                const key = cardStoreKey(f.card.id, f.card.machine);
-                const previous = cards.get(key);
-                if (previous && previous.cardSeq > f.card.cardSeq) return;
-                cards.set(key, f.card);
-                rememberRemoteMachine(wire, f.card.machine);
-                recordGoat2ThreadCard(wire, f.card);
-                if (!f.card.machine) {
-                  recordGoat2ThreadCardMeta(wire, {
-                    threadId: f.card.id,
-                    appliedSeq: f.card.appliedSeq,
-                    cwd: f.card.engine.cwd,
-                    projectId: f.card.projectId,
-                    followUpMode: f.card.followUpMode,
-                    ...(f.card.openAsks !== undefined ? { openAsks: f.card.openAsks } : {}),
-                  });
-                  if (f.card.botId !== null) notifyGoat2BotTaskChange(wire);
-                }
-                const parentKeys = parentStoreKeysFor(f.card, wire.hostNodeId);
+              } else if (f.type === "card_changed" || f.type === "cards_changed") {
+                // cards_changed (push/1): the newest version of each card in one host window, same rules per card.
+                for (const card of f.type === "card_changed" ? [f.card] : f.cards) takeCard(card);
                 if (live) {
-                  dirtyCardIds.add(key);
-                  for (const pk of parentKeys) dirtyCardIds.add(pk);
-                  scheduleCardFlush();
+                  if (dirtyCardIds.size > 0) scheduleCardFlush();
                   return;
-                }
-                if (exactResume && !wasReset) {
-                  catchupDirtyCards.add(key);
-                  for (const pk of parentKeys) catchupDirtyCards.add(pk);
                 }
               } else if (f.type === "card_removed") {
                 if (!includeRemote && f.machine) return;

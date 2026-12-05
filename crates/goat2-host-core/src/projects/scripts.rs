@@ -554,7 +554,9 @@ impl ProjectScripts {
                     "its thread was stopped, deleted or settled while it was starting",
                 ));
             }
-            let child = cmd.spawn()?;
+            // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); it never
+            // takes running_scripts, so holding that here cannot deadlock.
+            let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
             // The parent's copies of the launcher's descriptors close here (sandboxed scripts).
             #[cfg(unix)]
             {
@@ -1510,12 +1512,14 @@ async fn run_shell_script(
         cmd.env(k, v);
     }
     cmd.stdin(Stdio::null()).kill_on_drop(true);
-    let (merged, writer) = std::io::pipe()?;
+    // The merged output pipe is made, and the child spawned, under the host's spawn lock
+    // (goat2_engine_api::spawn_guard) in two separate calls.
+    let (merged, writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
     cmd.stdout(Stdio::from(writer.try_clone()?))
         .stderr(Stdio::from(writer));
     cmd.process_group(0);
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
-    let mut child = cmd.spawn()?;
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
     drop(cmd);
 
     let mut group_guard = crate::worktree::git::GroupGuard::new(child.id());

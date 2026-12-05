@@ -1,0 +1,444 @@
+//! P0-01.8 (GOAT 1 #3973): the ACP stdin writer and its send gate.
+//!
+//! The `agent-client-protocol` connection serializes every outgoing message and hands it to our
+//! line sink in the order it was sent. A write that carries GOAT memory (a `session/new`, `load`
+//! or `resume` with the session's instructions, a `session/prompt` with the preamble or recalled
+//! memory) is registered here by its JSON-RPC id before it is published
+//! ([GatedRequests::register]), so the gate rides with that frame: the sink recognises the line by
+//! its id and hands it to the writer task as gated.
+//!
+//! The writer task owns the agent's stdin. Gated lines wait for their permit one at a time, in
+//! their own order, while ungated lines (answers to the agent's requests, `session/cancel`, mode
+//! and model writes) keep being written. The permit is taken right before the write and held
+//! across the write and its flush only, never across a queue or a reply. A refused line is never
+//! written ([Sent::Refused]); a line whose caller stopped waiting (its deadline passed or it was
+//! dropped) is never written either, even once permitted. The library's `$/cancel_request` for a
+//! gated request that was never written is dropped too: the agent never saw that id.
+//!
+//! Order invariant: an ungated line queued after a gated one can be written before it. No ungated
+//! line refers to an unwritten gated request: the turn id of a prompt is only handed out once its
+//! prompt is written ([Sent::Written]), and session setup sends nothing else while it waits.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use goat2_engine_api::{SendGate, SendPermit, SendRefused};
+use serde_json::Value;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot};
+
+/// Sees each line right after its write and flush (tests).
+pub(crate) type LineHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// What became of a gated request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// Written and flushed under a permit.
+    Written,
+    /// The gate refused it: nothing was written.
+    Refused,
+    /// The write failed part way (the agent's stdin is gone): it may have reached the agent.
+    WriteFailed,
+}
+
+pub(crate) struct Waiting {
+    gate: Arc<dyn SendGate>,
+    /// Dropped without an answer when the line is never written (the connection closed).
+    verdict: oneshot::Sender<Sent>,
+}
+
+/// Gated requests of one connection, by JSON-RPC id (the id as JSON text).
+#[derive(Default)]
+pub(crate) struct GatedRequests {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Registered and not yet seen by the sink.
+    registered: HashMap<String, Waiting>,
+    /// Gated requests not written (yet, or ever): a `$/cancel_request` for one is dropped.
+    unwritten: HashSet<String>,
+}
+
+/// How the sink handles one outgoing line.
+enum Line {
+    Plain,
+    Gated(String, Waiting),
+    /// A `$/cancel_request` for a gated request the agent never received.
+    Drop,
+}
+
+impl GatedRequests {
+    /// Register the request `id` (its JSON) as gated by `gate`, before it is published. The
+    /// receiver answers once the writer wrote or refused it; it errs when the line is never
+    /// written for another reason (the connection closed). Dropping it means the caller stopped
+    /// waiting: the line is then never written.
+    pub(crate) fn register(&self, id: String, gate: Arc<dyn SendGate>) -> oneshot::Receiver<Sent> {
+        let (verdict, rx) = oneshot::channel();
+        let mut inner = self.lock();
+        inner.unwritten.insert(id.clone());
+        inner.registered.insert(id, Waiting { gate, verdict });
+        rx
+    }
+
+    /// Forget a registered request that was never published (its publication failed).
+    pub(crate) fn forget(&self, id: &str) {
+        let mut inner = self.lock();
+        inner.registered.remove(id);
+        inner.unwritten.remove(id);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn classify(&self, line: &str) -> Line {
+        let mut inner = self.lock();
+        if inner.unwritten.is_empty() {
+            return Line::Plain;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return Line::Plain;
+        };
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            return Line::Plain;
+        };
+        if method == "$/cancel_request" {
+            if let Some(id) = message.pointer("/params/requestId").map(Value::to_string)
+                && inner.unwritten.remove(&id)
+            {
+                inner.registered.remove(&id);
+                return Line::Drop;
+            }
+            return Line::Plain;
+        }
+        match message.get("id").map(Value::to_string) {
+            Some(id) => match inner.registered.remove(&id) {
+                Some(waiting) => Line::Gated(id, waiting),
+                None => Line::Plain,
+            },
+            None => Line::Plain,
+        }
+    }
+
+    fn written(&self, id: &str) {
+        self.lock().unwritten.remove(id);
+    }
+}
+
+/// One line for the writer task.
+pub(crate) enum Out {
+    /// Written at once; `ack` gets the write's result.
+    Plain {
+        line: String,
+        ack: oneshot::Sender<std::io::Result<()>>,
+    },
+    Gated {
+        id: String,
+        line: String,
+        waiting: Waiting,
+    },
+}
+
+/// The connection's line sink: ungated lines are written in order (the sink waits for each, so a
+/// failed write ends the connection as before); a gated line is handed to the writer task and the
+/// sink goes on.
+pub(crate) fn sink(
+    writer: mpsc::UnboundedSender<Out>,
+    gated: Arc<GatedRequests>,
+) -> impl futures::Sink<String, Error = std::io::Error> {
+    futures::sink::unfold(
+        (writer, gated),
+        |(writer, gated), line: String| async move {
+            let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+            match gated.classify(&line) {
+                Line::Drop => {}
+                Line::Gated(id, waiting) => {
+                    writer
+                        .send(Out::Gated { id, line, waiting })
+                        .map_err(|_| closed())?;
+                }
+                Line::Plain => {
+                    let (ack, written) = oneshot::channel();
+                    writer
+                        .send(Out::Plain { line, ack })
+                        .map_err(|_| closed())?;
+                    written.await.map_err(|_| closed())??;
+                }
+            }
+            Ok((writer, gated))
+        },
+    )
+}
+
+type Acquiring = BoxFuture<
+    'static,
+    (
+        String,
+        String,
+        Waiting,
+        Option<Result<SendPermit, SendRefused>>,
+    ),
+>;
+
+/// The writer task: owns the agent's stdin until the sink is dropped (the connection ended) or a
+/// write fails. Gated lines still waiting then are never written; their callers' verdicts are
+/// dropped. Stdin is closed on the way out, so the agent reads EOF.
+pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
+    mut stdin: W,
+    mut lines: mpsc::UnboundedReceiver<Out>,
+    gated: Arc<GatedRequests>,
+    hook: Option<LineHook>,
+) {
+    let mut waiting: VecDeque<(String, String, Waiting)> = VecDeque::new();
+    let mut acquiring: Option<Acquiring> = None;
+    loop {
+        if acquiring.is_none()
+            && let Some((id, line, mut next)) = waiting.pop_front()
+        {
+            acquiring = Some(Box::pin(async move {
+                let gate = Arc::clone(&next.gate);
+                // A caller that stops waiting ends the wait: its line is never written.
+                let permit = tokio::select! {
+                    permit = gate.acquire() => Some(permit),
+                    () = next.verdict.closed() => None,
+                };
+                (id, line, next, permit)
+            }));
+        }
+        tokio::select! {
+            biased;
+            out = lines.recv() => match out {
+                Some(Out::Plain { line, ack }) => {
+                    let result = write_line(&mut stdin, &line).await;
+                    if result.is_ok() && let Some(hook) = &hook {
+                        hook(&line);
+                    }
+                    let failed = result.is_err();
+                    let _ = ack.send(result);
+                    if failed {
+                        break;
+                    }
+                }
+                Some(Out::Gated { id, line, waiting: next }) => waiting.push_back((id, line, next)),
+                None => break,
+            },
+            (id, line, next, permit) = async {
+                match acquiring.as_mut() {
+                    Some(acquire) => acquire.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                acquiring = None;
+                match permit {
+                    // The caller stopped waiting: never written.
+                    None => {}
+                    Some(Err(SendRefused)) => {
+                        let _ = next.verdict.send(Sent::Refused);
+                    }
+                    Some(Ok(permit)) => {
+                        if next.verdict.is_closed() {
+                            // Its deadline passed while it waited: never written.
+                            drop(permit);
+                            continue;
+                        }
+                        let result = write_line(&mut stdin, &line).await;
+                        if result.is_ok() && let Some(hook) = &hook {
+                            hook(&line);
+                        }
+                        // Across the write and its flush only: the reply is awaited by the
+                        // caller, never under the permit.
+                        drop(permit);
+                        if result.is_ok() {
+                            gated.written(&id);
+                            let _ = next.verdict.send(Sent::Written);
+                        } else {
+                            let _ = next.verdict.send(Sent::WriteFailed);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    drop(acquiring);
+    drop(waiting);
+    let _ = stdin.shutdown().await;
+}
+
+async fn write_line<W: AsyncWrite + Unpin>(stdin: &mut W, line: &str) -> std::io::Result<()> {
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.write_all(b"\n").await?;
+    stdin.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::SinkExt;
+    use tokio::io::AsyncBufReadExt;
+    use tokio::sync::Semaphore;
+
+    /// Gives a permit once `allow` has one; refuses when `refuse` is set.
+    struct Gate {
+        allow: Arc<Semaphore>,
+        refuse: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl SendGate for Gate {
+        async fn acquire(&self) -> Result<SendPermit, SendRefused> {
+            if self.refuse {
+                return Err(SendRefused);
+            }
+            self.allow.acquire().await.unwrap().forget();
+            Ok(SendPermit::new(()))
+        }
+    }
+
+    fn gate(allow: &Arc<Semaphore>, refuse: bool) -> Arc<dyn SendGate> {
+        Arc::new(Gate {
+            allow: Arc::clone(allow),
+            refuse,
+        })
+    }
+
+    fn request(id: &str, method: &str) -> String {
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}}).to_string()
+    }
+
+    fn cancel(id: &str) -> String {
+        serde_json::json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": id}})
+            .to_string()
+    }
+
+    struct Pipe {
+        sink: std::pin::Pin<Box<dyn futures::Sink<String, Error = std::io::Error> + Send>>,
+        gated: Arc<GatedRequests>,
+        read: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    }
+
+    fn pipe() -> Pipe {
+        let (stdin, agent) = tokio::io::duplex(1 << 16);
+        let gated = Arc::new(GatedRequests::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(write_lines(stdin, rx, Arc::clone(&gated), None));
+        Pipe {
+            sink: Box::pin(sink(tx, Arc::clone(&gated))),
+            gated,
+            read: tokio::io::BufReader::new(agent).lines(),
+        }
+    }
+
+    impl Pipe {
+        /// The connection ends: the sink (the writer's only sender) is dropped.
+        fn end(self) -> tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>> {
+            drop(self.sink);
+            self.read
+        }
+    }
+
+    async fn read_line(
+        read: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    ) -> Option<String> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), read.next_line())
+            .await
+            .expect("a line or EOF in time")
+            .unwrap()
+    }
+
+    async fn next_line(pipe: &mut Pipe) -> Option<String> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), pipe.read.next_line())
+            .await
+            .expect("a line or EOF in time")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_ungated_line_passes_a_gated_one_waiting_for_its_permit() {
+        let mut pipe = pipe();
+        let allow = Arc::new(Semaphore::new(0));
+        let verdict = pipe.gated.register("\"g\"".into(), gate(&allow, false));
+        pipe.sink
+            .send(request("g", "session/prompt"))
+            .await
+            .unwrap();
+        pipe.sink
+            .send(request("u", "session/set_mode"))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_line(&mut pipe).await.unwrap(),
+            request("u", "session/set_mode")
+        );
+        allow.add_permits(1);
+        assert_eq!(verdict.await, Ok(Sent::Written));
+        assert_eq!(
+            next_line(&mut pipe).await.unwrap(),
+            request("g", "session/prompt")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_permitted_line_whose_caller_stopped_waiting_is_never_written() {
+        let mut pipe = pipe();
+        let allow = Arc::new(Semaphore::new(0));
+        let verdict = pipe.gated.register("\"g\"".into(), gate(&allow, false));
+        pipe.sink.send(request("g", "session/new")).await.unwrap();
+        // The caller's deadline: it stops waiting, and the library cancels the request.
+        drop(verdict);
+        allow.add_permits(1);
+        pipe.sink.send(cancel("g")).await.unwrap();
+        pipe.sink
+            .send(request("u", "session/set_mode"))
+            .await
+            .unwrap();
+        let mut read = pipe.end();
+        assert_eq!(
+            read_line(&mut read).await.unwrap(),
+            request("u", "session/set_mode")
+        );
+        assert_eq!(
+            read_line(&mut read).await,
+            None,
+            "only the ungated line was written"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_line_and_its_cancel_are_never_written() {
+        let mut pipe = pipe();
+        let allow = Arc::new(Semaphore::new(0));
+        let verdict = pipe.gated.register("\"g\"".into(), gate(&allow, true));
+        pipe.sink
+            .send(request("g", "session/prompt"))
+            .await
+            .unwrap();
+        assert_eq!(verdict.await, Ok(Sent::Refused));
+        pipe.sink.send(cancel("g")).await.unwrap();
+        // A cancel for a request the agent did receive still goes out.
+        pipe.sink.send(cancel("other")).await.unwrap();
+        let mut read = pipe.end();
+        assert_eq!(read_line(&mut read).await.unwrap(), cancel("other"));
+        assert_eq!(read_line(&mut read).await, None);
+    }
+
+    #[tokio::test]
+    async fn closing_while_a_gated_line_waits_writes_nothing_and_closes_stdin() {
+        let mut pipe = pipe();
+        let allow = Arc::new(Semaphore::new(0));
+        let verdict = pipe.gated.register("\"g\"".into(), gate(&allow, false));
+        pipe.sink
+            .send(request("g", "session/prompt"))
+            .await
+            .unwrap();
+        let mut read = pipe.end();
+        assert!(
+            verdict.await.is_err(),
+            "never written: the caller's verdict is dropped"
+        );
+        assert_eq!(read_line(&mut read).await, None);
+    }
+}

@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 import type { MemoryStatusFeed, MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import { SettingsScopeSentence } from "../settingsScope.tsx";
 import {
   CheckIcon,
   ClockIcon,
@@ -155,6 +156,7 @@ export function MemorySettingsHeader({
           </div>
         ) : null}
       </header>
+      <SettingsScopeSentence compact />
 
       {headerError ? (
         <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>

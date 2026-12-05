@@ -20,6 +20,8 @@ layer = 2
 test-support = []
 
 [dependencies]
+# The process-wide spawn lock (spawn_guard): device helpers, agent-device and installers spawn under it.
+goat2-engine-api.workspace = true
 goat2-host-kit.workspace = true
 async-trait.workspace = true
 axum.workspace = true

@@ -5,6 +5,7 @@ import {
   OrchestrationV2ProviderTurn,
   OrchestrationV2RunAttempt,
   OrchestrationV2TurnItem,
+  OrchestrationV2ProviderGoal,
   PREVIEW_HANDOFF_PATH,
   ProviderInstanceId,
   ProviderThreadId,
@@ -313,6 +314,7 @@ function buildProviderCapabilities(
       exposesNativeThreadId: caps?.threads?.exposesNativeThreadId ?? true,
     },
     turns: {
+      ...(caps?.turns?.supportsNativeGoals !== undefined ? { supportsNativeGoals: caps.turns.supportsNativeGoals } : {}),
       exposesNativeTurnId: caps?.turns?.exposesNativeTurnId ?? false,
       emitsTurnStarted: caps?.turns?.emitsTurnStarted ?? true,
       emitsTurnCompleted: caps?.turns?.emitsTurnCompleted ?? true,
@@ -401,6 +403,7 @@ export function projectProviderSessionsAndThreads(input: {
   readonly activeRunId: string | null;
   readonly runCount: number;
   readonly decodedUsage: Option.Option<ThreadTokenUsageSnapshot>;
+  readonly goal: ThreadCard["goal"] | null;
   readonly usageUpdatedAt: DateTime.Utc | null;
   readonly createdAt: DateTime.Utc;
   readonly updatedAt: DateTime.Utc;
@@ -410,7 +413,15 @@ export function projectProviderSessionsAndThreads(input: {
   readonly providerSessions: Array<Record<string, unknown>>;
   readonly providerThreads: Array<Record<string, unknown>>;
 } {
-  const goal = extractCardGoal(input.options?.threadCard);
+  // The card folds the whole log, so it is the authority when the caller has it; without a card
+  // the goal replayed from this page of the log is used (goal.updated, cleared on a switch).
+  const logGoal = Schema.decodeUnknownOption(OrchestrationV2ProviderGoal)(input.goal);
+  const goal =
+    input.options?.threadCard != null
+      ? extractCardGoal(input.options.threadCard)
+      : Option.isSome(logGoal)
+        ? logGoal.value
+        : null;
   const hasProviderSignal =
     input.engineRef !== null ||
     Option.isSome(input.decodedUsage) ||

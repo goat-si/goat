@@ -51,12 +51,21 @@ const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-
 
 fn codex_commands(_managed: bool) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
     use goat2_contracts::ServerProviderSlashCommand as Command;
-    // Goal and feedback require native dispatch and are advertised only once that lands.
-    vec![Command {
-        name: "compact".into(),
-        description: Some("Summarize the conversation and reduce context usage".into()),
-        input: None,
-    }]
+    // Feedback still requires native dispatch.
+    vec![
+        Command {
+            name: "compact".into(),
+            description: Some("Summarize the conversation and reduce context usage".into()),
+            input: None,
+        },
+        Command {
+            name: "goal".into(),
+            description: Some("Set a goal Codex keeps working toward until it is done".into()),
+            input: Some(goat2_contracts::ServerProviderSlashCommandInput {
+                hint: "Objective, or pause, resume, clear".into(),
+            }),
+        },
+    ]
 }
 
 /// Probe the Codex this factory would start.
@@ -1893,19 +1902,20 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&normal).unwrap(),
             json!([
-                {"name":"compact","description":"Summarize the conversation and reduce context usage"}
+                {"name":"compact","description":"Summarize the conversation and reduce context usage"},
+                {"name":"goal","description":"Set a goal Codex keeps working toward until it is done","input":{"hint":"Objective, or pause, resume, clear"}}
             ])
         );
         assert_eq!(
             normal.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            ["compact"]
+            ["compact", "goal"]
         );
         assert_eq!(
             codex_commands(true)
                 .iter()
                 .map(|c| c.name.as_str())
                 .collect::<Vec<_>>(),
-            ["compact"]
+            ["compact", "goal"]
         );
     }
 

@@ -109,6 +109,7 @@ async fn worktree_list_reads_only_own_thread_and_own_children() {
                     request_hash: None,
                     engine: engine.clone(),
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -271,6 +272,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
                     request_hash: None,
                     engine: engine.clone(),
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -310,6 +312,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
                 request_hash: None,
                 engine: engine.clone(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -509,6 +512,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 request_hash: None,
                 engine: engine.clone(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -541,6 +545,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 request_hash: None,
                 engine: engine.clone(),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -608,6 +613,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 request_hash: None,
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -889,6 +895,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -955,6 +962,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 request_hash: None,
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

@@ -1285,6 +1285,7 @@ pub mod drive {
             include_remote: None,
             sub_id: "cards".into(),
             after: None,
+            options: None,
         })?;
         if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
             return Err("the host never sent cards_caught_up".into());
@@ -1361,6 +1362,7 @@ pub mod drive {
                     include_remote: None,
                     sub_id: "cards".into(),
                     after: None,
+                    options: None,
                 })?;
                 if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
                     failure = Some(format!(

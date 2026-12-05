@@ -182,11 +182,15 @@ pub struct SetupScriptEnvOptions<'a> {
 static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn probe_pnpm_store_path() -> Option<PathBuf> {
-    let output = std::process::Command::new("pnpm")
-        .args(["store", "path"])
+    let mut pnpm = std::process::Command::new("pnpm");
+    pnpm.args(["store", "path"])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| pnpm.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -1696,13 +1700,15 @@ pub async fn run_setup_script_cancellable(
         cmd.env(k, v);
     }
     cmd.stdin(Stdio::null()).kill_on_drop(true);
-    let (merged, writer) = std::io::pipe()?;
+    // The merged output pipe is made, and the shell spawned, under the host's spawn lock
+    // (goat2_engine_api::spawn_guard) in two separate calls.
+    let (merged, writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
     cmd.stdout(Stdio::from(writer.try_clone()?))
         .stderr(Stdio::from(writer));
     cmd.process_group(0);
     // The person's own setup commands (often npm or pnpm): no inspector from the host's environment.
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
-    let mut child = cmd.spawn()?;
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
     // The command holds the parent's copies of the pipe's write end; without them the reader sees
     // the end of output once the script (and anything it left running) closes its own.
     drop(cmd);

@@ -366,6 +366,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
             request_hash: Some("a".repeat(64)),
             engine: fixture.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         },
         source_root: root.clone(),
         snapshot_oid: Some(oid),
@@ -542,6 +543,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
                 request_hash: None,
                 engine: fixture.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1112,6 +1114,7 @@ mod removal_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -1256,6 +1259,746 @@ mod removal_tests {
         assert!(remaining[0].live);
 
         host.shutdown().await;
+    }
+    // GOAT 1 #3690 (P1-04.2): a restore that sets a folder aside (a folder left with only node_modules
+    // or .next, restore.rs move_leftovers_aside) must not leave the thread's terminals running in the
+    // moved folder under its old name: as a removal does (remove_host.rs still_free), the host closes
+    // its terminals inside the folder right before it moves, and leaves others alone.
+    #[tokio::test]
+    async fn restore_closes_terminals_in_a_folder_it_sets_aside() {
+        use std::sync::Arc;
+
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, ProjectId, ProjectText, ThreadCreated, ThreadId,
+            ThreadKind, ThreadWorkspace, WorkspaceRestoreMode,
+        };
+        use serde_json::json;
+
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use crate::terminal::fake_core::FakeCore;
+        use crate::terminal::{TerminalConfig, TerminalService};
+        use crate::worktree::restore::restore_thread_workspace;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/term-restore").await;
+        let sibling = f.data.join("worktrees").join("term-restore-sibling");
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&f.data)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj"),
+                title: ProjectText::parse("proj").unwrap(),
+                workspace_root: f.root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+
+        let (store, _) = LaneAStore::open(&f.data).unwrap();
+        let engine: EngineConfig = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": wt.display().to_string()
+        }))
+        .unwrap();
+        let workspace: ThreadWorkspace = serde_json::from_value(json!({
+            "mode": "worktree",
+            "root": f.root.display().to_string(),
+            "worktreePath": wt.display().to_string(),
+            "branch": "r/term-restore",
+            "baseRef": null,
+            "managed": true,
+            "preparation": null
+        }))
+        .unwrap();
+        let tid = ThreadId::from("thr_wt_restore_term");
+        store
+            .create(
+                &tid,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "wt restore term".into(),
+                    project_id: Some(ProjectId::new("proj")),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: Some(workspace),
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+
+        // The checkout went (removed outside GOAT); a tool left only node_modules in its folder.
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        let leftovers = wt.join("node_modules");
+        std::fs::create_dir_all(&leftovers).unwrap();
+
+        // A live terminal this host does not own (another GOAT server's, the person's own) inside
+        // the folder: the one per-user terminal daemon lists it (R2, macmini @495a05cf7c).
+        let mut not_ours = crate::terminal::fake_core::record("t1", json!({}), "live");
+        not_ours["cwd"] = json!(leftovers.display().to_string());
+        let core = FakeCore::start(vec![not_ours]).await;
+        let mut opts = HostOptions::new(
+            f.data.clone(),
+            1,
+            "token".into(),
+            f.root.display().to_string(),
+        );
+        opts.terminal_config = Some(TerminalConfig {
+            data_dir: f.data.clone(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 5_000,
+            history_bytes: 1 << 20,
+        });
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let terminals: Arc<TerminalService> = host.inner.terminals.clone();
+        let refused = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Restore)
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message
+                .contains("A terminal that is not this thread"),
+            "{refused:?}"
+        );
+        assert!(leftovers.is_dir() && !wt.join(".git").exists());
+        core.finish("t1", "exited", Some(0));
+        let t_wt = terminals
+            .open(tid.as_str(), &wt.display().to_string(), vec![], 80, 24)
+            .await
+            .unwrap();
+        let t_inside = terminals
+            .open(
+                tid.as_str(),
+                &leftovers.display().to_string(),
+                vec![],
+                80,
+                24,
+            )
+            .await
+            .unwrap();
+        let t_sibling = terminals
+            .open(tid.as_str(), &sibling.display().to_string(), vec![], 80, 24)
+            .await
+            .unwrap();
+
+        // R1 (macmini @7299347eaa): no terminal opens while a restore or removal holds the folder.
+        {
+            let held = crate::worktree::lease::try_lease(&wt).unwrap();
+            let refused = terminals
+                .open(tid.as_str(), &wt.display().to_string(), vec![], 80, 24)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(refused, crate::terminal::TerminalError::Cwd(_)),
+                "{refused:?}"
+            );
+            drop(held);
+        }
+        // A live terminal of another thread inside the folder refuses the move: nothing is killed
+        // and nothing moves.
+        let t_other = terminals
+            .open(
+                "thr_someone_else",
+                &leftovers.display().to_string(),
+                vec![],
+                80,
+                24,
+            )
+            .await
+            .unwrap();
+        let refused = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Restore)
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message
+                .contains("A terminal that is not this thread"),
+            "{refused:?}"
+        );
+        assert!(leftovers.is_dir() && !wt.join(".git").exists());
+        assert!(
+            !core.log().iter().any(|l| l.starts_with("kill ")),
+            "{:?}",
+            core.log()
+        );
+        terminals.close(&t_other.address).await.unwrap();
+
+        let restored = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Restore)
+            .await
+            .expect("restore");
+        assert!(wt.join(".git").exists(), "{restored:?}");
+
+        let log = core.log();
+        for addr in [&t_wt.address, &t_inside.address] {
+            assert!(
+                log.contains(&format!("kill {addr}")),
+                "a terminal kept its shell in the set-aside folder: {log:?}"
+            );
+        }
+        assert!(
+            !log.contains(&format!("kill {}", t_sibling.address)),
+            "{log:?}"
+        );
+        let remaining = terminals.list(tid.as_str()).await.unwrap();
+        assert_eq!(remaining.len(), 1, "{remaining:?}");
+        assert_eq!(remaining[0].address, t_sibling.address);
+
+        host.shutdown().await;
+    }
+    /// A Host bound to one thread on a managed worktree of the fixture's project (no terminals).
+    async fn worktree_thread_host(
+        f: &Fixture,
+        wt: &Path,
+        branch: &str,
+        tid: &goat2_contracts::ThreadId,
+    ) -> crate::core::Host {
+        worktree_thread_host_with_scripts(f, wt, branch, tid, serde_json::Value::Null).await
+    }
+
+    /// As `worktree_thread_host`, with the project's scripts (a JSON array, or null for none).
+    async fn worktree_thread_host_with_scripts(
+        f: &Fixture,
+        wt: &Path,
+        branch: &str,
+        tid: &goat2_contracts::ThreadId,
+        scripts: serde_json::Value,
+    ) -> crate::core::Host {
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, ProjectId, ProjectText, ThreadCreated, ThreadKind,
+            ThreadWorkspace,
+        };
+        use serde_json::json;
+
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&f.data)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj"),
+                title: ProjectText::parse("proj").unwrap(),
+                workspace_root: f.root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: (!scripts.is_null()).then(|| serde_json::from_value(scripts).unwrap()),
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+        let (store, _) = LaneAStore::open(&f.data).unwrap();
+        let engine: EngineConfig = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": wt.display().to_string()
+        }))
+        .unwrap();
+        let workspace: ThreadWorkspace = serde_json::from_value(json!({
+            "mode": "worktree",
+            "root": f.root.display().to_string(),
+            "worktreePath": wt.display().to_string(),
+            "branch": branch,
+            "baseRef": null,
+            "managed": true,
+            "preparation": null
+        }))
+        .unwrap();
+        store
+            .create(
+                tid,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    bot_work_kind: None,
+                    title: "fresh".into(),
+                    project_id: Some(ProjectId::new("proj")),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: Some(workspace),
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let opts = HostOptions::new(
+            f.data.clone(),
+            1,
+            "token".into(),
+            f.root.display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    /// Storage Cleanup's removal of the thread's worktree: snapshot, then rename to trash.
+    async fn clean_up(f: &Fixture, host: &crate::core::Host, wt: &Path, branch: &str, tid: &str) {
+        use crate::worktree::handles::OpenHandles;
+        use crate::worktree::removal::{RemovalInput, RemovalOutcome, remove};
+        let input = RemovalInput {
+            thread_id: tid.into(),
+            project_id: Some("proj".into()),
+            worktree_path: wt.to_path_buf(),
+            branch: Some(branch.into()),
+            base_ref: None,
+            reason: "test cleanup".into(),
+            trash_root: f.data.join("trash").join("worktrees"),
+        };
+        let complete = OpenHandles {
+            complete: true,
+            holders: Vec::new(),
+        };
+        let out = remove(
+            &f.git,
+            &host.inner.worktree_snapshots,
+            &input,
+            Some(&complete),
+            async || None,
+        )
+        .await;
+        assert!(matches!(out, RemovalOutcome::Removed { .. }), "{out:?}");
+        assert!(!wt.exists());
+    }
+
+    // GOAT 1 #3666: "Start in a new worktree" after Storage Cleanup brings the cleanup snapshot along
+    // (tracked and untracked changes and the index, verified as Restore verifies one). A branch that
+    // moved since starts fresh without it, as before: that is the way out when Restore refuses the
+    // snapshot, and the snapshot ref stays for manual recovery.
+    #[tokio::test]
+    async fn start_fresh_brings_back_the_cleanup_snapshot_and_skips_it_on_a_moved_branch() {
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode, WorkspaceRestoredFrom};
+
+        use crate::worktree::restore::restore_thread_workspace;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-snap").await;
+        std::fs::write(wt.join("README.md"), "edited, never committed\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "untracked\n").unwrap();
+        std::fs::write(wt.join("staged.txt"), "staged\n").unwrap();
+        sh(&wt, &["add", "staged.txt"]);
+        let tid = ThreadId::from("thr_fresh_snapshot");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-snap", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-snap", tid.as_str()).await;
+
+        let fresh = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("start fresh");
+        assert_eq!(
+            fresh.restored_from,
+            WorkspaceRestoredFrom::Snapshot,
+            "{fresh:?}"
+        );
+        let new_path = std::path::PathBuf::from(fresh.worktree_path.0.clone());
+        assert_ne!(new_path, wt);
+        assert_eq!(
+            std::fs::read_to_string(new_path.join("README.md")).unwrap(),
+            "edited, never committed\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_path.join("new.txt")).unwrap(),
+            "untracked\n"
+        );
+        assert_eq!(
+            sh(&new_path, &["diff", "--cached", "--name-only"]),
+            "staged.txt"
+        );
+        host.shutdown().await;
+
+        // The other order: the branch moved after the cleanup; the snapshot no longer applies.
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-moved").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_moved");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-moved", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-moved", tid.as_str()).await;
+        std::fs::write(f.root.join("other.txt"), "moved on\n").unwrap();
+        sh(&f.root, &["add", "other.txt"]);
+        sh(&f.root, &["commit", "-q", "-m", "moved"]);
+        sh(&f.root, &["branch", "-f", "r/fresh-moved", "HEAD"]);
+        let snapshot_refs = sh(
+            &f.root,
+            &["for-each-ref", "--format=%(refname)", "refs/goat"],
+        );
+        assert!(!snapshot_refs.is_empty(), "the cleanup left a snapshot ref");
+        let fresh = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("start fresh on the moved branch");
+        assert_ne!(
+            fresh.restored_from,
+            WorkspaceRestoredFrom::Snapshot,
+            "{fresh:?}"
+        );
+        let new_path = std::path::PathBuf::from(fresh.worktree_path.0.clone());
+        assert_eq!(
+            std::fs::read_to_string(new_path.join("other.txt")).unwrap(),
+            "moved on\n"
+        );
+        assert_ne!(
+            std::fs::read_to_string(new_path.join("README.md")).unwrap(),
+            "edited\n"
+        );
+        assert_eq!(
+            sh(
+                &f.root,
+                &["for-each-ref", "--format=%(refname)", "refs/goat"]
+            ),
+            snapshot_refs,
+            "the snapshot ref stays for manual recovery"
+        );
+        host.shutdown().await;
+    }
+
+    // #3666 R1 P1: the latest snapshot of the thread is one of an earlier worktree (the new one was
+    // later deleted by hand without a snapshot); a second fresh start must not bring it back.
+    #[tokio::test]
+    async fn start_fresh_never_brings_back_a_snapshot_of_an_earlier_worktree() {
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode, WorkspaceRestoredFrom};
+
+        use crate::worktree::restore::restore_thread_workspace;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-stale").await;
+        std::fs::write(wt.join("README.md"), "old worktree edit\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_stale");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-stale", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-stale", tid.as_str()).await;
+        let first = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("first fresh start");
+        assert_eq!(first.restored_from, WorkspaceRestoredFrom::Snapshot);
+        let second_path = std::path::PathBuf::from(first.worktree_path.0.clone());
+        // The person throws that edit away and deletes the folder by hand: no new snapshot.
+        std::fs::remove_dir_all(&second_path).unwrap();
+
+        let again = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("second fresh start");
+        assert_ne!(
+            again.restored_from,
+            WorkspaceRestoredFrom::Snapshot,
+            "{again:?}"
+        );
+        let third_path = std::path::PathBuf::from(again.worktree_path.0.clone());
+        assert_ne!(
+            std::fs::read_to_string(third_path.join("README.md")).unwrap(),
+            "old worktree edit\n"
+        );
+        host.shutdown().await;
+    }
+
+    // #3666 R1 P1: a setup script that rewrites a file the snapshot brought back fails the fresh
+    // start's final check, as Restore's does, instead of reporting the snapshot as restored.
+    #[tokio::test]
+    async fn start_fresh_fails_when_the_setup_script_rewrites_the_restored_snapshot() {
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode};
+
+        use crate::worktree::restore::{RestoreErrorKind, restore_thread_workspace};
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-setup").await;
+        std::fs::write(wt.join("README.md"), "restored edit\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_setup");
+        let scripts = serde_json::json!([{
+            "id": "setup",
+            "name": "Setup",
+            "command": "printf 'setup wrote this\\n' > README.md",
+            "icon": "configure",
+            "runOnWorktreeCreate": true,
+            "async": false,
+        }]);
+        let host = worktree_thread_host_with_scripts(&f, &wt, "r/fresh-setup", &tid, scripts).await;
+        clean_up(&f, &host, &wt, "r/fresh-setup", tid.as_str()).await;
+
+        let failed = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .unwrap_err();
+        assert_eq!(failed.kind, RestoreErrorKind::VerifyFailed, "{failed:?}");
+        host.shutdown().await;
+    }
+
+    // #3666 R1 P2: with the local branch gone, a pushed copy that moved on after the cleanup is where
+    // the fresh start begins (the snapshot no longer applies there); and a leftover `.git` in a folder
+    // git no longer lists does not count as the old worktree, so the snapshot still comes along.
+    #[tokio::test]
+    async fn start_fresh_follows_a_moved_pushed_branch_and_ignores_a_stale_dot_git() {
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode, WorkspaceRestoredFrom};
+
+        use crate::worktree::restore::restore_thread_workspace;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-remote").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_remote");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-remote", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-remote", tid.as_str()).await;
+        std::fs::write(f.root.join("pushed.txt"), "pushed later\n").unwrap();
+        sh(&f.root, &["add", "pushed.txt"]);
+        sh(&f.root, &["commit", "-q", "-m", "pushed later"]);
+        sh(
+            &f.root,
+            &["update-ref", "refs/remotes/origin/r/fresh-remote", "HEAD"],
+        );
+        sh(&f.root, &["branch", "-D", "r/fresh-remote"]);
+        let fresh = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("start fresh from the pushed branch");
+        assert_ne!(
+            fresh.restored_from,
+            WorkspaceRestoredFrom::Snapshot,
+            "{fresh:?}"
+        );
+        let new_path = std::path::PathBuf::from(fresh.worktree_path.0.clone());
+        assert_eq!(
+            std::fs::read_to_string(new_path.join("pushed.txt")).unwrap(),
+            "pushed later\n"
+        );
+        host.shutdown().await;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-dotgit").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_dotgit");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-dotgit", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-dotgit", tid.as_str()).await;
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /nonexistent/goat2-stale\n").unwrap();
+        let fresh = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("start fresh beside a stale .git");
+        assert_eq!(
+            fresh.restored_from,
+            WorkspaceRestoredFrom::Snapshot,
+            "{fresh:?}"
+        );
+        let new_path = std::path::PathBuf::from(fresh.worktree_path.0.clone());
+        assert_eq!(
+            std::fs::read_to_string(new_path.join("README.md")).unwrap(),
+            "edited\n"
+        );
+        host.shutdown().await;
+    }
+    // GOAT 1 #3757 / PR #4032: a removing sweep over many worktrees probes each one about twice (its
+    // removal and the recheck under the lease), not the whole repository per candidate.
+    #[tokio::test]
+    async fn a_removing_sweep_probes_each_worktree_a_bounded_number_of_times() {
+        use crate::worktree::inventory::{STATUS_PROBES, host_context};
+        use crate::worktree::remove_host::host_cleanup_sweep;
+
+        const N: usize = 8;
+        let f = fixture().await;
+        let mut paths = Vec::new();
+        for i in 0..N {
+            paths.push(worktree(&f, &format!("r/sweep-{i}")).await);
+        }
+        let host = project_host(&f).await;
+        let ctx = host_context(&host).unwrap();
+        let key = std::fs::canonicalize(&f.root).unwrap();
+        STATUS_PROBES.lock().unwrap().remove(&key);
+
+        let swept = host_cleanup_sweep(&host, &ctx, Some(&f.root))
+            .await
+            .unwrap();
+        assert_eq!(swept.removed.len(), N, "{swept:?}");
+        assert!(paths.iter().all(|p| !p.exists()));
+        let probes = STATUS_PROBES
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
+        assert!(
+            probes <= 2 * N + 2,
+            "{probes} git status probes for {N} worktrees (whole-repository scans per candidate)"
+        );
+        host.shutdown().await;
+    }
+
+    // #3666 review P2 (b58f0231f8): a snapshot Restore already brought back is not brought back
+    // again by a later fresh start (the person may have thrown those changes away since), and a
+    // fresh start that brings one back marks it restored as Restore does.
+    #[tokio::test]
+    async fn start_fresh_skips_a_snapshot_already_restored_and_marks_the_one_it_uses() {
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode, WorkspaceRestoredFrom};
+
+        use crate::worktree::restore::restore_thread_workspace;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-used").await;
+        std::fs::write(wt.join("README.md"), "restored once\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_used");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-used", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-used", tid.as_str()).await;
+        let restored = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Restore)
+            .await
+            .expect("restore in place");
+        assert_eq!(restored.restored_from, WorkspaceRestoredFrom::Snapshot);
+        // The person throws the restored edit away, then deletes the folder by hand.
+        sh(&wt, &["checkout", "--", "README.md"]);
+        std::fs::remove_dir_all(&wt).unwrap();
+        let fresh = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("fresh start");
+        assert_ne!(
+            fresh.restored_from,
+            WorkspaceRestoredFrom::Snapshot,
+            "{fresh:?}"
+        );
+        host.shutdown().await;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/fresh-mark").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let tid = ThreadId::from("thr_fresh_mark");
+        let host = worktree_thread_host(&f, &wt, "r/fresh-mark", &tid).await;
+        clean_up(&f, &host, &wt, "r/fresh-mark", tid.as_str()).await;
+        let fresh = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Fresh)
+            .await
+            .expect("fresh start");
+        assert_eq!(fresh.restored_from, WorkspaceRestoredFrom::Snapshot);
+        let rows = host.inner.worktree_snapshots.rows().unwrap();
+        assert!(
+            rows.iter()
+                .filter(|r| r.thread_id == tid.as_str())
+                .all(|r| r.restored_at.is_some()),
+            "{rows:?}"
+        );
+        host.shutdown().await;
+    }
+
+    // GOAT 1 #3757: the scheduled cleanup plans over many worktrees without a `git status` per
+    // worktree; only one its rules reach reads what it needs (commits on no remote, local changes).
+    #[tokio::test]
+    async fn the_scheduled_plan_probes_no_worktree_status_up_front() {
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules};
+
+        use crate::worktree::cleanup_run::plan;
+        use crate::worktree::inventory::STATUS_PROBES;
+
+        const N: usize = 8;
+        let f = fixture().await;
+        let mut paths = Vec::new();
+        for i in 0..N {
+            paths.push(worktree(&f, &format!("r/plan-{i}")).await);
+        }
+        // One worktree holds a commit no remote or other branch has: it must stay.
+        std::fs::write(paths[0].join("only-here.txt"), "only here\n").unwrap();
+        sh(&paths[0], &["add", "only-here.txt"]);
+        sh(&paths[0], &["commit", "-q", "-m", "only here"]);
+        let host = project_host(&f).await;
+        let key = std::fs::canonicalize(&f.root).unwrap();
+        STATUS_PROBES.lock().unwrap().remove(&key);
+
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_on_delete = true;
+        let later = chrono::Utc::now().timestamp_millis() + 2 * 60 * 60 * 1000;
+        let decisions = plan(&host, &rules, later).await.unwrap();
+        let removed: Vec<_> = decisions
+            .iter()
+            .filter(|d| d.remove.is_some())
+            .map(|d| std::fs::canonicalize(&d.facts.entry.path).unwrap())
+            .collect();
+        assert_eq!(removed.len(), N - 1, "{decisions:?}");
+        let kept = decisions
+            .iter()
+            .find(|d| real_path(&d.facts.entry.path) == real_path(&paths[0]))
+            .unwrap();
+        assert_eq!(kept.keep, "has commits on no remote or other branch");
+        let probes = STATUS_PROBES
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(
+            probes, 0,
+            "{probes} git status probes to plan {N} worktrees"
+        );
+        host.shutdown().await;
+    }
+
+    fn real_path(p: &Path) -> PathBuf {
+        std::fs::canonicalize(p).unwrap()
+    }
+
+    /// A Host with the fixture's repository as its one project and no threads.
+    async fn project_host(f: &Fixture) -> crate::core::Host {
+        use goat2_contracts::{ProjectId, ProjectText};
+
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&f.data)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj"),
+                title: ProjectText::parse("proj").unwrap(),
+                workspace_root: f.root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+        let (store, _) = LaneAStore::open(&f.data).unwrap();
+        let opts = HostOptions::new(
+            f.data.clone(),
+            1,
+            "token".into(),
+            f.root.display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host
     }
 }
 
@@ -1496,6 +2239,7 @@ mod worktree_safety_tests {
                     request_hash: None,
                     engine: fixture.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();

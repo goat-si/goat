@@ -31,6 +31,7 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
     nodeId: machine.nodeId,
     noisePub: machine.noisePub,
     relays: [...machine.relays],
+    ...(machine.direct !== undefined && machine.direct.length > 0 ? { direct: [...machine.direct] } : {}),
     purpose: "pairing",
     loadNoiseKey: async () => {
       const key = await SecureStore.getItemAsync(machine.phoneKeyRef);
