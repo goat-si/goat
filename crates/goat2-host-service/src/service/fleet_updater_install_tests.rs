@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::test_support::*;
 use super::*;
 use crate::service::runtime_install::{
-    DESKTOP_MANAGED, OCX_UNPINNED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
+    DESKTOP_MANAGED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
 };
 
 #[cfg(unix)]
@@ -47,6 +47,9 @@ enum OnUpdate {
     /// What OpenCodex 2.100.14 does for an npm install asked `update --yes --json`: a refusal
     /// on stdout, nothing on stderr, exit 10.
     RefuseOnStdout,
+    /// The pinned-update contract's other outcomes: exit code and result JSON (OpenCodex
+    /// `update.orchestrated/1`, `ocx.update.result/1`), plus a stderr line.
+    Outcome(i32, &'static str, &'static str),
 }
 
 struct Machine {
@@ -89,18 +92,28 @@ impl Machine {
             ),
             OnUpdate::Nothing => "exit 0".to_owned(),
             OnUpdate::RefuseOnStdout => "echo '{\"schema\":\"ocx.update.result/1\",\"applied\":false,\"error\":\"plan-unavailable\"}'; exit 10".to_owned(),
+            OnUpdate::Outcome(code, json, stderr) => {
+                format!("printf '%s\\n' '{json}'; printf '%s\\n' '{stderr}' >&2; exit {code}")
+            }
         };
         exe(
             path,
             &format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\n\
                  if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{}' 2>/dev/null || exit 1; exit 0; fi\n\
+                 if [ \"$1 $2\" = \"update --plan\" ]; then cat '{}' 2>/dev/null || echo '{{\"canApply\":true,\"updateInFlight\":false,\"planToken\":\"tok_0123456789abcdef\"}}'; exit 0; fi\n\
                  echo \"{label} $*\" >> '{}'\n[ \"$1\" = update ] || exit 1\n{update}\n",
                 state.display(),
                 path.with_extension("role").display(),
+                path.with_extension("plan").display(),
                 self.log.display()
             ),
         );
+    }
+
+    /// What the fake OpenCodex at `path` answers to `ocx update --plan --json` (no file: can apply).
+    fn plan(&self, path: &Path, json: &str) {
+        std::fs::write(path.with_extension("plan"), json).unwrap();
     }
 
     /// What the fake OpenCodex at `path` answers to `ocx link status --json` (no file: it fails).
@@ -277,7 +290,7 @@ async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
     assert!(err.contains("plan-unavailable"), "{err}");
     assert_eq!(
         m.changes(),
-        "bun-ocx update --yes --json --version 2.100.14\n"
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
     );
 }
 
@@ -317,6 +330,27 @@ async fn an_update_that_leaves_the_version_unchanged_is_not_updated() {
     assert!(err.contains("still reports 1.5.22"), "{err}");
 }
 
+/// cc-09 "Codex: still on 0.167.2": when the update leaves what runs unchanged, the failure names
+/// the other copies on the login PATH, so the shadowing is visible.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_that_changed_nothing_names_the_other_copies_on_path() {
+    let m = Machine::new();
+    let first = m.home.join(".local/bin/agy");
+    m.runtime(&first, "agy", "1.5.22", OnUpdate::Nothing);
+    let second = m.root.join("other/bin/agy");
+    m.runtime(&second, "agy2", "1.5.24", OnUpdate::Nothing);
+    m.record(&[first.parent().unwrap(), second.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("still reports 1.5.22"), "{err}");
+    assert!(err.contains(&second.display().to_string()), "{err}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn desktop_only_opencodex_is_shown_but_never_offered_or_run() {
@@ -354,55 +388,205 @@ async fn a_cli_and_desktop_opencodex_are_two_rows_and_only_the_cli_one_updates()
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
     assert_eq!(
         m.changes(),
-        "bun-ocx update --yes --json --version 2.100.14\n",
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n",
         "only the CLI install's own updater ran"
     );
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn npm_and_desktop_opencodex_are_two_rows_neither_updated_by_goat() {
+async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_is_offered() {
     let m = Machine::new();
     let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(
+        &npm_bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{}"),
+    );
     let desktop_bin = m.desktop("2.100.13");
     m.record(&[&npm_bin, &desktop_bin]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
     let cli = entry(&rows, OPENCODEX_RUNTIME);
     let app = entry(&rows, OPENCODEX_DESKTOP);
-    assert_eq!(cli.reason.as_deref(), Some(OCX_UNPINNED));
+    assert!(cli.selectable, "{cli:?}");
     assert_eq!(app.reason.as_deref(), Some(DESKTOP_MANAGED));
-    assert!(!cli.selectable && !app.selectable);
-    assert_eq!(m.changes(), "");
+    assert!(!app.selectable);
+    live.apply_runtime_update(&local(), cli).await.unwrap();
+    assert_eq!(
+        m.changes(),
+        "npm-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n",
+        "the Desktop install ran"
+    );
 }
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
     home_and_children_rows()
 }
 
-/// Review R2 P1: `ocx update` on an npm or pnpm install always takes the newest release through
-/// its own manager (OpenCodex 2.100.14 bin/ocx.mjs:341-345), so GOAT cannot hold it to the
-/// offered version or the owning registry: such an install is shown, never updated.
+/// OpenCodex's pinned update (`update.orchestrated/1`, since 2.97.0) covers npm, pnpm and bun
+/// installs through the package's own `ocx` launcher: one command, with the npm prefix first on
+/// the recorded login PATH.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_npm_opencodex_is_never_updated_unpinned() {
+async fn an_npm_opencodex_updates_with_one_pinned_ocx_command() {
     let m = Machine::new();
     let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
     m.role(
         &bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
-        Some("{}"),
+        Some("{\"link\":{\"role\":\"child\"}}"),
     );
     m.record(&[&bin]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
     let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.open_codex_role, Some(OpenCodexRole::Child));
+    let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(
+        m.changes(),
+        "npm-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
+    );
+}
+
+/// An OpenCodex older than 2.97.0 cannot take an exact version: it is updated by hand once.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opencodex_before_the_pinned_update_is_updated_manually_once() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.96.4", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
     assert!(!ocx.selectable, "{ocx:?}");
+    let why = ocx.reason.as_deref().unwrap_or("");
     assert!(
-        ocx.reason.as_deref().unwrap_or("").contains("ocx update"),
-        "{ocx:?}"
+        why.contains("2.97.0") && why.contains("manually once"),
+        "{why}"
     );
     assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
-    assert_eq!(m.changes(), "", "an unpinned ocx update ran");
+    assert_eq!(m.changes(), "");
+}
+
+async fn ocx_outcome(on_update: OnUpdate) -> String {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", on_update);
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    live.apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap_err()
+}
+
+const UNVERIFIED: &str = r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":false,"healthy":false,"rolledBack":false,"error":"outcome-unverified"}"#;
+
+/// Review R2 P1 (pinned slice): OpenCodex's own install-local state decides whether an update may
+/// start (its plan's updateInFlight reads its on-disk update mutex, lease and marker,
+/// sync-update-mutex.mjs:228-234). An update OpenCodex reports in flight, for example one that
+/// ended unverified (exit 12) or that another controller started, is never started again.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opencodex_update_in_flight_is_not_started_again() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Outcome(12, UNVERIFIED, ""));
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows1 = rows(&live).await;
+    let ocx = entry(&rows1, OPENCODEX_RUNTIME);
+    let first = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(first.contains("could not verify"), "{first}");
+    m.plan(
+        &entry_path,
+        r#"{"canApply":false,"updateInFlight":true,"reason":"update-in-flight","planToken":"tok_0123456789abcdef"}"#,
+    );
+    let rows2 = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows2, OPENCODEX_RUNTIME))
+        .await
+        .unwrap_err();
+    assert!(err.contains("in flight"), "{err}");
+    assert_eq!(
+        m.changes().lines().count(),
+        1,
+        "a second update ran: {}",
+        m.changes()
+    );
+}
+
+/// The update is bound to the plan OpenCodex just made (`--expect-plan`), so it refuses itself
+/// if the install or its runtime changed in between.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_opencodex_update_is_bound_to_its_plan() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    live.apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap();
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
+    );
+}
+
+/// A plan OpenCodex refuses starts nothing and says why.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_opencodex_plan_starts_nothing() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{}"));
+    m.plan(
+        &entry_path,
+        r#"{"canApply":false,"updateInFlight":false,"reason":"runtime-ownership-refused","planToken":"tok_0123456789abcdef"}"#,
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap_err();
+    assert!(err.contains("runtime-ownership-refused"), "{err}");
+    assert_eq!(m.changes(), "");
+}
+
+/// Exit 11: the update failed and OpenCodex verified the previous version is active again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_pinned_update_says_the_previous_version_is_active_again() {
+    let err = ocx_outcome(OnUpdate::Outcome(
+        11,
+        r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":true,"healthy":true,"rolledBack":true,"error":"runtime-unhealthy"}"#,
+        "opencodex: update failed (runtime-unhealthy): the new proxy did not answer",
+    ))
+    .await;
+    assert!(err.contains("runtime-unhealthy"), "{err}");
+    assert!(err.contains("2.100.12 is active again"), "{err}");
+    assert!(err.contains("rolled back"), "{err}");
+}
+
+/// Exit 12: unverified or still running; GOAT says so and does not call it failed or updated.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unverified_pinned_update_is_reported_as_unverified() {
+    let err = ocx_outcome(OnUpdate::Outcome(
+        12,
+        r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":false,"healthy":false,"rolledBack":false,"error":"outcome-unverified"}"#,
+        "",
+    ))
+    .await;
+    assert!(err.contains("outcome-unverified"), "{err}");
+    assert!(err.contains("could not verify"), "{err}");
 }
 
 /// Review R2 P1: a machine whose OpenCodex role cannot be read may be a Child; it is not offered.
@@ -466,7 +650,7 @@ async fn a_bun_opencodex_updates_pinned_to_the_offered_version() {
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
     assert_eq!(
         m.changes(),
-        "bun-ocx update --yes --json --version 2.100.14\n"
+        "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
     );
 }
 
@@ -652,6 +836,8 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         real: "/home/u/.local/bin/agy".into(),
         version_text: "1.5.22".into(),
         kind,
+        shadowed: Vec::new(),
+        first_on_path: true,
     };
     let native = install(InstallKind::native(&["update"]));
     let refused = install(InstallKind::Refused(

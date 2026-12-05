@@ -416,7 +416,11 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
         if let Ok(reading) =
             tokio::task::spawn_blocking(move || goat2_fleet::probe::read(&data_dir)).await
         {
-            status.sample = goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission);
+            status.sample = goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission)
+                .map(|mut sample| {
+                    sample.folders_not_responding = hs.folders_not_responding;
+                    sample
+                });
         }
     }
     status

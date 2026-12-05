@@ -574,6 +574,18 @@ pub struct RepositoryIdentity {
     pub origin: Option<RepositoryOrigin>,
 }
 
+impl RepositoryIdentity {
+    /// The key the sidebar groups projects by across machines: `origin.canonicalKey ?? canonicalKey`
+    /// (v1 `repositoryGroupingKeyOf`, environment.ts:428-430 @ 916b5ccc1b2).
+    pub fn grouping_key(&self) -> &str {
+        self.origin
+            .as_ref()
+            .map_or(self.canonical_key.as_str(), |origin| {
+                origin.canonical_key.as_str()
+            })
+    }
+}
+
 /// v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are
 /// written absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).
 /// Timestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).

@@ -1,6 +1,6 @@
 # lane F: v1 message markdown (owner 2026-11-29: Part 1 requirement). Assistant answers render with v1's ChatMarkdown.
-# GOAT 2 adaptation (Part 12 Visualize): render streaming ```live-html fences via LiveVisualFrame inside RenderErrorBoundary
-adapted:apps/web/src/components/ChatMarkdown.tsx 045807293b3cf3ac216a83faf410fb97eafef981d46c14b20f54dd1d1ebeef7d
+# GOAT 2 adaptation (Part 12 Visualize): render streaming ```live-html fences via LiveVisualFrame and ```chart-json fences via ChartJsonCard inside RenderErrorBoundary
+adapted:apps/web/src/components/ChatMarkdown.tsx 132d46a723286845d1a5b6b974514fc9a25caa476e778e62764bbe98b6d8dc7f
 apps/web/src/components/chat/markdownRenderer.ts
 apps/web/src/components/chat/markdownStreamBlocks.ts
 # GOAT 2 adaptation (Perf #10): cap Shiki syntax-highlight LRU cache at 16 MB instead of 50 MB

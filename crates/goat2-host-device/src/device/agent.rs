@@ -701,6 +701,16 @@ impl AgentSessionReleaser {
             .cloned()
     }
 
+    /// Whether any dropped device session is still waiting for its `agent-device close` to finish.
+    pub fn has_pending(&self) -> bool {
+        !self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pending
+            .is_empty()
+    }
+
     fn retire(&self, target: &AgentSessionTarget, drop_gen: u64) {
         let mut guard = self
             .state

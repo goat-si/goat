@@ -1,6 +1,7 @@
 [
   {
     "path": "ssh.thread_launch",
+    "hostRoutable": true,
     "name": "goat_ssh_thread_launch",
     "summary": "Launch a thread on a remote host (SSH compatibility alias)",
     "description": "Launch a top-level thread on a remote Pen 2 host with an explicit working directory and title. Bridges directly to thread.launch.",

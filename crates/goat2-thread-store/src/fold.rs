@@ -35,6 +35,7 @@ pub fn initial(
         provider_wait: None,
         start_hold: None,
         run_stop: None,
+        repository_key: None,
         handoff_pending: None,
         id: id.clone(),
         kind: created.kind.clone(),

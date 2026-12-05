@@ -10,8 +10,7 @@
 //! can be judged by them; on Linux MemAvailable capped by the limited cgroups this process runs in
 //! (v1 read its own cgroup only), plus PSI (the machine's and every limited cgroup's); on Windows
 //! Task Manager's Available (v1 read Node's os.freemem(), the same ullAvailPhys), the commit charge
-//! against its limit and Windows' own low-memory event, plus CPU and disk, which v1 read through
-//! Node and GOAT 2 did not read on Windows at all.
+//! against its limit and Windows' own low-memory event (v1 judged Windows by free memory alone).
 
 use std::path::Path;
 use std::time::Duration;
@@ -128,6 +127,21 @@ pub fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f6
         return None;
     }
     Some((1.0 - idle as f64 / total as f64).clamp(0.0, 1.0))
+}
+
+/// A Windows FILETIME (100 ns units, split in two 32-bit halves) as one number.
+pub fn filetime(low: u32, high: u32) -> u64 {
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// (idle, total) ticks from GetSystemTimes, in the shape `utilization` takes. Windows counts idle
+/// time inside the kernel time, so the total is kernel + user (v1 reads the same counters through
+/// Node's os.cpus(): idle, sys = kernel - idle, user). None when the counters are inconsistent.
+pub fn windows_cpu_ticks(idle: u64, kernel: u64, user: u64) -> Option<(u64, u64)> {
+    if idle > kernel {
+        return None;
+    }
+    Some((idle, kernel.checked_add(user)?))
 }
 
 // libc marks the mach host calls deprecated in favour of the mach2 crate; they are the same
@@ -387,6 +401,11 @@ mod sys {
     }
 }
 
+/// Windows: free space for this user (GetDiskFreeSpaceExW, as libuv's statfs reports bavail), physical
+/// memory (GlobalMemoryStatusEx: ullAvailPhys, Task Manager's Available, which v1's os.freemem() returns,
+/// standby included; plus the commit charge against its limit and the low-memory event, lane
+/// goat2_fleet_macos_memory_pressure) and whole-host CPU ticks (GetSystemTimes). No load average: v1
+/// drops Windows' os.loadavg() [0, 0, 0] (hostCapacity.ts loadAverageForPlatform).
 #[cfg(windows)]
 mod sys {
     use super::MemoryReading;
@@ -410,36 +429,33 @@ mod sys {
             .filter(|n| !n.is_empty())
     }
 
-    /// Windows has no load average.
     pub fn load_one() -> Option<f64> {
         None
     }
 
-    /// (free bytes for this user, volume size), as GetDiskFreeSpaceExW reports them.
+    /// (free bytes for this user, volume size). A volume reporting size 0 could not be read (v1
+    /// diskFromStatfs treats zero blocks on Windows as missing data).
     pub fn disk(path: &Path) -> Option<(u64, u64)> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let (mut free, mut total) = (0u64, 0u64);
-        // SAFETY: wide is NUL-terminated; the out pointers are valid u64s; the last may be null.
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
-        };
-        (ok != 0).then_some((free, total))
+        let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+        // SAFETY: wide is NUL-terminated and the out pointers are valid u64s.
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
+        (ok != 0 && total > 0).then_some((free.min(total), total))
     }
 
-    /// (idle, total) in 100 ns units since boot, from GetSystemTimes: kernel time includes idle,
-    /// so the total is kernel + user (as Node's os.cpus() sums them per CPU).
     pub fn cpu_ticks() -> Option<(u64, u64)> {
-        let zero = FILETIME {
+        let zero = || FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
         };
-        let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+        let (mut idle, mut kernel, mut user) = (zero(), zero(), zero());
         // SAFETY: three valid FILETIME out pointers.
         if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
             return None;
         }
-        let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
-        Some((t(idle), t(kernel).checked_add(t(user))?))
+        let t = |f: FILETIME| super::filetime(f.dwLowDateTime, f.dwHighDateTime);
+        super::windows_cpu_ticks(t(idle), t(kernel), t(user))
     }
 
     /// Task Manager's Available (ullAvailPhys: standby + free + zeroed), the commit charge against
@@ -449,7 +465,7 @@ mod sys {
         // SAFETY: MEMORYSTATUSEX is plain data; zeroed is a valid value.
         let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        // SAFETY: m is a MEMORYSTATUSEX with dwLength set.
+        // SAFETY: m is a MEMORYSTATUSEX with dwLength set, as the call requires.
         if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullTotalPhys == 0 {
             return None;
         }

@@ -9,13 +9,16 @@ import {
   confirmDialog,
   copyThreadReferenceMarkdown,
   getThreadConfirmations,
+  hasClosedRightPanelViews,
   hasFavoriteEditorBridge,
   isConfirmDialogActive,
   isDefaultKeybindingCommand,
   openPathInFavoriteEditor,
+  reopenClosedRightPanelView,
   resolveKeybindingCommand,
   shortcutActionToast,
   toggleThreadDiffPanel,
+  toggleThreadBrowser,
   toggleThreadRightPanel,
 } from "@v1/surfaces";
 import type { HostClient } from "../host/client.ts";
@@ -110,6 +113,9 @@ export interface DailyShortcutDispatchDeps {
   readonly toggleModelPicker?: ((detail: ModelPickerToggleRequest) => boolean) | undefined;
   readonly toggleRightPanel?: ((threadId: string | null) => void) | undefined;
   readonly toggleDiffPanel?: ((threadId: string | null) => void) | undefined;
+  readonly toggleBrowser?: ((threadId: string | null) => boolean) | undefined;
+  readonly reopenClosedView?: typeof reopenClosedRightPanelView | undefined;
+  readonly hasClosedViews?: (() => boolean) | undefined;
   readonly closeRightPanelTab?: ((threadId: string | null) => boolean) | undefined;
   readonly copyThreadReference?: ((card: ThreadCard) => Promise<void> | void) | undefined;
   readonly hasFavoriteEditor?: (() => boolean) | undefined;
@@ -233,6 +239,27 @@ export function dispatchDailyShortcut(
       event.preventDefault();
       (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
       return true;
+
+    case "toggle_browser":
+      // GOAT 1 togglePreviewPanel (useRightPanelActions.ts:186-199): only where a built-in browser exists (desktop).
+      if (cur.ui.mode !== "threads") return false;
+      if (!(deps.toggleBrowser ?? toggleThreadBrowser)(cur.ui.threadId)) return false;
+      event.preventDefault();
+      return true;
+
+    case "reopen_closed_view": {
+      // GOAT 1 ReopenClosedViewShortcut.tsx:198-224: claimed only when something was closed; the reopened tab's thread
+      // is shown (v1 navigates to it).
+      if (cur.ui.mode !== "threads" || !(deps.hasClosedViews ?? hasClosedRightPanelViews)()) return false;
+      event.preventDefault();
+      if (event.repeat) return true;
+      const reopened = (deps.reopenClosedView ?? reopenClosedRightPanelView)((threadId) => {
+        const card = cur.cards[threadId];
+        return { known: card !== undefined && card.archivedAt === null, hasWorkspace: card !== undefined && Boolean(effectiveThreadCwd(card)) };
+      });
+      if (reopened !== null && reopened !== cur.ui.threadId) deps.setUi({ mode: "threads", threadId: reopened, nativeAgent: null });
+      return true;
+    }
 
     case "close_active": {
       if (cur.ui.mode === "threads") {

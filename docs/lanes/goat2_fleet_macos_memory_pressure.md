@@ -174,8 +174,11 @@ Sources: Aside research run 2026-12-05.
   [Chromium](https://github.com/chromium/chromium/blob/24389bd776ca380bdef779d39231912b0e30486f/components/memory_pressure/threshold_memory_pressure_evaluator.h#L47-L56),
   [Firefox](https://github.com/mozilla-firefox/firefox/blob/4158417dea796e9d702a01e278d551921d77e9a8/xpcom/base/AvailableMemoryWatcherWin.cpp#L298-L315)
 - **GOAT before this lane**: v1 read Node's `os.freemem()` on Windows (the same `ullAvailPhys`,
-  `HostResources.ts:169-170`). GOAT 2 read nothing on Windows: no CPU, memory or disk, so `host.status` on
-  DESKTOP-7ITA50E showed no CPU or memory and disk 0 of 0, and the Machines card showed dashes.
+  `HostResources.ts:169-170`). GOAT 2 read nothing on Windows when this lane started: `host.status` on
+  DESKTOP-7ITA50E showed no CPU or memory and disk 0 of 0, and the Machines card showed dashes. Lane
+  goat2_win_fleet_probe landed that reading the same day (goat2 a33f2cfb3c4: GetDiskFreeSpaceExW,
+  GlobalMemoryStatusEx ullAvailPhys, GetSystemTimes); this lane merges onto it and adds the commit charge and the
+  low-memory event.
 
 ## 4. Recommended model (what this lane builds)
 
@@ -247,11 +250,11 @@ and pressure reasons keep `signal: "memory"`.
   available and total memory by the tightest limited level (`memory::CgroupLevel`, `cgroup_memory`); PSI is the worst
   of `/proc/pressure/memory` and every limited level's `memory.pressure`; the machine's own MemAvailable/MemTotal ride along
   as `Reading::machine_memory`, and pressure judges those (plus PSI), never the cache-counting estimate.
-- `crates/goat2-fleet/src/probe.rs` Windows (new `cfg(windows)` module, `windows-sys` for goat2-fleet with the
-  FileSystem, Memory and SystemInformation features): Available and the commit charge/limit from
-  `GlobalMemoryStatusEx`, the `LowMemoryResourceNotification` state, CPU from `GetSystemTimes`, disk from
-  `GetDiskFreeSpaceExW`. Windows hosts now produce a HostSample, so the Machines card, Fleet table and placement see
-  them for the first time.
+- `crates/goat2-fleet/src/probe.rs` Windows: on top of goat2_win_fleet_probe's reading (a33f2cfb3c4: Available from
+  `GlobalMemoryStatusEx`, CPU from `GetSystemTimes`, disk from `GetDiskFreeSpaceExW`, kept as it landed), the commit
+  charge against its limit from the same `GlobalMemoryStatusEx` call and the `LowMemoryResourceNotification` state
+  (`windows-sys` gains the Win32_System_Memory feature for goat2-fleet). Windows hosts produce a HostSample, so the
+  Machines card, Fleet table and placement see them.
 - `crates/goat2-host-kit/src/pressure.rs`: Windows' low-memory event is critical ("Windows reports low memory"); the
   commit charge is elevated at 90% and critical at 97% of its limit ("memory commit 92% of its limit (threshold
   90%)"); both `Settings` fields, 0 turns the check off. Review r1 P2s are fixed in slice 1 (a Mac whose sysctl
@@ -292,9 +295,9 @@ Windows and Linux fixtures (also in `crates/goat2-fleet/src/memory/fixtures/`):
 
 | Fixture | How | Before (GOAT 2) | After |
 |---|---|---|---|
-| windows-idle (DESKTOP-7ITA50E, 31 GiB) | at rest | no memory reading at all | Available 18.4 GB (55%), commit 51%: ok |
-| windows-commit | 16 GiB committed, untouched | no reading | commit 92%: elevated |
-| windows-low-available | 16 GiB written | no reading | Available 2.6 GB (8%): elevated (v1 threshold) |
+| windows-idle (DESKTOP-7ITA50E, 31 GiB) | at rest | no memory reading at all (before a33f2cfb3c4) | Available 18.4 GB (55%), commit 51%: ok |
+| windows-commit | 16 GiB committed, untouched | no commit signal | commit 92%: elevated |
+| windows-low-available | 16 GiB written | no reading before a33f2cfb3c4 | Available 2.6 GB (8%): elevated (v1 threshold) |
 | linux-cgroup-limited (pen-cc-03) | GOAT host's cgroup, 15.7 GB limit, 7.4 GB active file cache | MemAvailable 12.4 GB shown and judged | 4.7 GB shown (as Docker/kubelet), judged by MemAvailable 76% + PSI: ok |
 | linux-host (lidge) | no cgroup limit | MemAvailable | unchanged |
 

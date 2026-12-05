@@ -139,7 +139,16 @@ function providerLookup(providers: ReadonlyArray<ServerProviderEntry> | null): R
   return byId;
 }
 
-function machineOf(record: Goat2FleetMachine, providers: ReadonlyMap<string, AgentIdentity>): FleetMachine {
+/**
+ * A machine the host reaches through the relay says so under its name, as GOAT 1 names a machine it reaches through
+ * Pen ("via Pen", fleet.ts:572-573, fleetMachineDescription.ts:63 @ 916b5ccc1b2). A direct link says nothing there,
+ * as in GOAT 1; the Machines table names both.
+ */
+function machineOf(
+  record: Goat2FleetMachine,
+  providers: ReadonlyMap<string, AgentIdentity>,
+  viaRelayLabel: string,
+): FleetMachine {
   const work = (
     record as {
       work?: {
@@ -153,7 +162,7 @@ function machineOf(record: Goat2FleetMachine, providers: ReadonlyMap<string, Age
   return {
     id: record.status.machine.nodeId,
     label: record.status.machine.name,
-    subtitle: null,
+    subtitle: record.status.path === "relay" ? viaRelayLabel : null,
     viaLabel: null,
     kind: "environment",
     os: null,
@@ -187,12 +196,14 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
   let lastLive = false;
   let lastRefused = false;
   let lastProviders: ReadonlyArray<ServerProviderEntry> | null = null;
+  let lastViaRelay = "";
   let lastView: Goat2FleetView | null = null;
   return (
     input: Goat2FleetSnapshot,
     connected: boolean,
     refused = false,
     providerEntries: ReadonlyArray<ServerProviderEntry> | null = null,
+    viaRelayLabel = "via relay",
   ): Goat2FleetView => {
     const live = connected && !refused;
     if (
@@ -200,7 +211,8 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       input === lastInput &&
       live === lastLive &&
       refused === lastRefused &&
-      providerEntries === lastProviders
+      providerEntries === lastProviders &&
+      viaRelayLabel === lastViaRelay
     )
       return lastView;
     const seenAt = now();
@@ -218,7 +230,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     let allRunningKnown = true;
     let allAttentionKnown = true;
     for (const record of input.machines) {
-      const machine = machineOf(record, providers);
+      const machine = machineOf(record, providers, viaRelayLabel);
       machines.push(machine);
       records.set(machine.id, record);
       connections.set(machine.id, connectionOf(record, live, refused));
@@ -290,6 +302,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     lastLive = live;
     lastRefused = refused;
     lastProviders = providerEntries;
+    lastViaRelay = viaRelayLabel;
     lastView = view;
     return view;
   };
