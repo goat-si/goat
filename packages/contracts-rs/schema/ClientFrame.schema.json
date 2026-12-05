@@ -736,6 +736,29 @@
       ],
       "type": "string"
     },
+    "GitPreparePullRequestThreadMode": {
+      "enum": [
+        "local",
+        "worktree"
+      ],
+      "type": "string"
+    },
+    "GitPullRequestReference": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/PullRequestRef"
+        }
+      ]
+    },
     "GitRefName": {
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
@@ -4505,6 +4528,10 @@
           "maximum": 60000,
           "minimum": 500,
           "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host subscribes there and relays\nits frames (host status `remotePreview`), latest-only, with that machine's Pause,\nPrivate and Stop applied before any queued picture. A host before it refuses the field."
         },
         "maxWidth": {
           "format": "uint32",
@@ -11390,6 +11417,117 @@
     },
     {
       "additionalProperties": false,
+      "description": "The SSH hosts a person can pick in Add a machine: literal `Host` names from `~/.ssh/config` and the files it\nincludes (Pen's aliases among them), GOAT's own aliases and `known_hosts` entries no config names. Names\nonly: never a host name, user, port or identity file. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "ssh_hosts_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Connect a machine over SSH (Add a machine): check the host and its key, install GOAT there and join it to\nthis fleet. `target` is a ssh alias or an address (`user@host`, `host:port`, `[v6]:port`); `user` and\n`port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint and a\nsingle-use `trustToken` the host bound to the resolved endpoint and that key; the person connects again\nwith the same target and the token, and the host pins the key only when it re-resolves the same endpoint\nand re-collects the same key. Each call takes a fresh `clientRequestId`. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+          "type": "string"
+        },
+        "trustToken": {
+          "description": "The `trustToken` of the `needs_trust` result whose key the person approved.",
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "type": {
+          "const": "ssh_connect",
+          "type": "string"
+        },
+        "user": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "target"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Forget an SSH host GOAT added for an address: remove its alias and pinned key (`~/.ssh/goat2-hosts`). The\nmachine stays in the fleet until it is forgotten there. Local UI socket only.",
+      "properties": {
+        "alias": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "ssh_forget",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "alias"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.",
       "properties": {
         "clientRequestId": {
@@ -12341,6 +12479,58 @@
         "clientRequestId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "mode": {
+          "$ref": "#/$defs/GitPreparePullRequestThreadMode"
+        },
+        "reference": {
+          "$ref": "#/$defs/GitPullRequestReference"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "git_prepare_pull_request_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "reference",
+        "mode"
       ],
       "type": "object"
     }

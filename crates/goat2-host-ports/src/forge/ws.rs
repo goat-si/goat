@@ -33,6 +33,13 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             retryable: false,
             details: None,
         },
+        ForgeHostError::RetryablePrecondition(msg) => CommandError {
+            code: AgentSurfaceErrorCode::FailedPrecondition,
+            reason: "failed_precondition".to_owned(),
+            message: msg,
+            retryable: true,
+            details: None,
+        },
         ForgeHostError::NotFound(msg) => CommandError {
             code: AgentSurfaceErrorCode::NotFound,
             reason: "not_found".to_owned(),
@@ -68,6 +75,17 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Failed(msg) => command_error(Reason::Internal, msg),
+        ForgeHostError::Partial { message, recovery } => CommandError {
+            code: AgentSurfaceErrorCode::FailedPrecondition,
+            reason: "partial_checkout".into(),
+            message: if recovery.is_empty() {
+                message
+            } else {
+                format!("{message} {}", recovery.join(" "))
+            },
+            retryable: false,
+            details: Some(serde_json::json!({"partial": true, "recovery": recovery})),
+        },
     }
 }
 

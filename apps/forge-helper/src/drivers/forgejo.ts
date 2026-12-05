@@ -56,6 +56,7 @@ export const createForgejoAdapter: ProviderAdapterFactory = async (runtime) => {
   const reads = prReaders(api, (effect, key, credential, signal) => { admitted(key, credential); return execute(effect, credential, signal); });
   return {
     kind: "forgejo",
+    getCheckoutInfo: reads.checkout,
     async writePullRequest(method, key, input, credential, signal) {
       admitted(key, credential);
       return runProviderWrite(api, method, key, input, (effect) => execute(effect, credential, signal, true), (value) => checkLink(key, credential, value));

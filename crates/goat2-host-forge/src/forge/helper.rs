@@ -708,6 +708,7 @@ impl ScopedForgeBackend for HelperBackend {
                 json!({"cwd":cwd, "credential":credential}),
             ),
             ForgeOperation::PullRequestList
+            | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
             | ForgeOperation::PullRequestDiff
             | ForgeOperation::PullRequestDiffFileContents => {
@@ -746,6 +747,7 @@ impl ScopedForgeBackend for HelperBackend {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
                     ForgeOperation::PullRequestList
+                    | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
                     | ForgeOperation::PullRequestDiff
                     | ForgeOperation::PullRequestDiffFileContents => Err(ForgeError::Transport),
@@ -1561,6 +1563,7 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             Some("write_precondition") => Err(ForgeError::WritePrecondition),
             Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
             Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
+            Some("checkout_unsupported") => Err(ForgeError::CheckoutUnsupported),
             Some("transport" | "bad_request" | "result_unknown") => Err(ForgeError::Transport),
             _ => return false,
         }

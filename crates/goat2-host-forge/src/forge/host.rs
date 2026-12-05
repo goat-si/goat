@@ -45,6 +45,8 @@ use super::{
 use crate::secrets::ReferenceReader;
 use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
+#[path = "pr_checkout.rs"]
+mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
 #[path = "pr_writes.rs"]
@@ -414,6 +416,8 @@ pub enum ForgeHostError {
     #[error("{0}")]
     Precondition(String),
     #[error("{0}")]
+    RetryablePrecondition(String),
+    #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
     Unavailable(String),
@@ -427,6 +431,11 @@ pub enum ForgeHostError {
     Timeout(String),
     #[error("{0}")]
     Failed(String),
+    #[error("{message}")]
+    Partial {
+        message: String,
+        recovery: Vec<String>,
+    },
 }
 
 /// Structured error returned by [`ForgeHost::git_run_action`] carrying whether any repository
@@ -456,6 +465,7 @@ impl From<ForgeError> for ForgeHostError {
         match value {
             ForgeError::NotFound => Self::NotFound(value.to_string()),
             ForgeError::Unavailable => Self::Unavailable(value.to_string()),
+            ForgeError::CheckoutUnsupported => Self::Unavailable(value.to_string()),
             ForgeError::Unauthenticated | ForgeError::Forbidden => {
                 Self::Unavailable(value.to_string())
             }

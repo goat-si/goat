@@ -21,6 +21,7 @@ import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../..
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";
 import { normalizeWireProject } from "../wireProject";
+import { remoteCardMatch } from "../remoteProject.ts";
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
@@ -64,6 +65,35 @@ interface GroupCacheEntry {
 
 const groupCache = new WeakMap<ReadonlyArray<EnvironmentProject>, GroupCacheEntry>();
 
+/** Per group list, per card object: the group a thread on another machine sits under (remoteProject.ts). */
+const remoteGroupCache = new WeakMap<ReadonlyArray<SidebarProjectSnapshot>, WeakMap<object, SidebarProjectSnapshot | null>>();
+
+/**
+ * The project group a thread on another machine belongs to here: the one group (No project left out) with a project
+ * folder named like the thread's repository folder (remoteProject.ts; GOAT 1 merges a machine's project into the group by
+ * repository identity, projectGrouping.ts:120-167). Null for a thread on this machine.
+ */
+export function remoteCardGroupOf(
+  card: Goat2SidebarCard,
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+): SidebarProjectSnapshot | null {
+  if (!card.machine) return null;
+  let byCard = remoteGroupCache.get(groups);
+  if (byCard === undefined) {
+    byCard = new WeakMap();
+    remoteGroupCache.set(groups, byCard);
+  }
+  const hit = byCard.get(card);
+  if (hit !== undefined) return hit;
+  const group = remoteCardMatch(
+    card,
+    groups.filter((candidate) => !candidate.isScratch),
+    (candidate) => [candidate.workspaceRoot, ...candidate.memberProjects.map((member) => member.workspaceRoot)],
+  );
+  byCard.set(card, group);
+  return group;
+}
+
 function isProjectGroupingSettings(
   options: ProjectGroupingSettings | SidebarProjectGroupsOptions | undefined,
 ): options is ProjectGroupingSettings {
@@ -97,10 +127,13 @@ function sortProjectSnapshots(
   if (cards) {
     for (const rawCard of Object.values(cards)) {
       const card = rawCard as CardWithTimestamps;
-      if (card.kind === "bot" || card.archivedAt !== null || card.sideChatOf || card.projectId === null) {
-        continue;
-      }
-      const key = groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
+      if (card.kind === "bot" || card.archivedAt !== null || card.sideChatOf) continue;
+      // A thread on another machine counts for the group it shows under (remoteCardGroupOf).
+      const key = card.machine
+        ? remoteCardGroupOf(card, projects)?.projectKey
+        : card.projectId === null
+          ? undefined
+          : groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
       if (!key) continue;
       const entry: ThreadSortInput = {
         createdAt: card.createdAt ?? card.updatedAt,
@@ -275,6 +308,32 @@ export function scopedProjectKeysOf(groups: ReadonlyArray<SidebarProjectSnapshot
   const chosen = groups.filter((g) => scopeKeys.includes(g.projectKey));
   if (chosen.length === 0) return null;
   return new Set(chosen.flatMap((g) => g.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`)));
+}
+
+/**
+ * The chosen scope's keys plus the `environment:project` key of each thread on another machine that shows under a chosen
+ * group (remoteCardGroupOf), so v1's scope check (isInSidebarProjectScope) keeps it. The same set when none does.
+ */
+export function remoteScopedProjectKeysOf<T extends { readonly environmentId: string; readonly projectId: string }>(
+  scoped: ReadonlySet<string> | null,
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+  shells: ReadonlyArray<T>,
+  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
+  keyOf: (shell: T) => string,
+): ReadonlySet<string> | null {
+  if (scoped === null) return null;
+  let out: Set<string> | null = null;
+  for (const shell of shells) {
+    const card = cardByKey.get(keyOf(shell));
+    if (!card?.machine) continue;
+    const key = `${shell.environmentId}:${shell.projectId}`;
+    if (scoped.has(key) || out?.has(key)) continue;
+    const group = remoteCardGroupOf(card, groups);
+    if (!group?.memberProjectRefs.some((ref) => scoped.has(`${ref.environmentId}:${ref.projectId}`))) continue;
+    out ??= new Set(scoped);
+    out.add(key);
+  }
+  return out ?? scoped;
 }
 
 /** The physical project IDs a chosen scope covers; undefined = all projects (v1 Sidebar.tsx:972-978). */

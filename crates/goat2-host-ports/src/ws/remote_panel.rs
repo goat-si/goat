@@ -35,6 +35,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitPreparePullRequestThread { machine, .. }
         | ClientFrame::GitInit { machine, .. }
         | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
@@ -62,7 +63,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. }
-        | ClientFrame::RescanGlobalSkills { machine, .. } => {
+        | ClientFrame::RescanGlobalSkills { machine, .. }
+        | ClientFrame::SubscribePreviewFrames { machine, .. } => {
             *machine = None;
             true
         }
@@ -93,6 +95,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
+            | ClientFrame::GitPreparePullRequestThread { .. }
             | ClientFrame::GitInit { .. }
             | ClientFrame::PublishRepository { .. }
             | ClientFrame::GitDeleteBranch { .. }
@@ -106,6 +109,8 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
     matches!(
         frame,
         ClientFrame::GitRunAction { .. }
+            | ClientFrame::GitPreparePullRequestThread { .. }
+            | ClientFrame::GitPull { .. }
             | ClientFrame::PublishRepository { .. }
             | ClientFrame::PullRequestRunAction { .. }
             | ClientFrame::PullRequestUpdate { .. }
@@ -118,4 +123,26 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
     )
+}
+
+#[cfg(test)]
+mod forge_write_tests {
+    use super::*;
+    #[test]
+    fn git_pull_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
+}
+
+#[cfg(test)]
+mod pr_checkout_peer_tests {
+    use super::*;
+    #[test]
+    fn pr_checkout_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_prepare_pull_request_thread","reqId":"r","clientRequestId":"c","cwd":"/repo","reference":"7","mode":"local","threadId":"t"})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
 }

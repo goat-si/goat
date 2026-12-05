@@ -1,7 +1,7 @@
 // Work Peek: a worker thread in the bot home's right panel (UX-AGENT-ACTION-01, owner D3/D4 2026-12-04). The bot chat no
 // longer shows task cards, so this panel carries them: what the task is for (the brief the bot gave it), where it is (the
 // latest step, a live elapsed time), a Stop that says what stays, the result first once it ends, and the activity as the
-// evidence, with "Go to thread" for the full log. Loading, out of reach, a missing task and a failed load each say so
+// evidence, with "Open in Threads" for the full log. Loading, out of reach, a missing task and a failed load each say so
 // (UX-STATE-01); none of them renders as an empty panel.
 import { useEffect, useId, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
@@ -168,10 +168,9 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         {card ? (
           <button
             type="button"
-            aria-label="Go to thread"
-            title="Go to thread"
+            data-worker-open-in-threads=""
             onClick={onOpen}
-            style={{ ...iconButtonStyle, backgroundColor: "var(--goat2-surface-muted, #F3F3F3)" }}
+            style={{ ...iconButtonStyle, backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, fontWeight: 500, gap: 6, lineHeight: "16px", paddingInline: 10, width: "auto", whiteSpace: "nowrap" }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
               <path d="M15 3h6v6" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -179,6 +178,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
               <path d="m3 21 7-7" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M9 21H3v-6" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
+            {copy.peekOpenInThreads}
           </button>
         ) : null}
         <button

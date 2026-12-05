@@ -21,6 +21,7 @@ use futures_util::future::{AbortHandle, Abortable, BoxFuture, FutureExt, Shared}
 use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
+pub mod checkout_info;
 pub mod credentials;
 pub mod git_actions;
 pub mod helper;
@@ -62,6 +63,7 @@ pub struct PullRequestListRef {
 /// All parameters that affect a PR read belong to its flight and cache key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PrReadParams {
+    CheckoutInfo,
     Timeline,
     Diff {
         cursor: Option<String>,
@@ -79,6 +81,7 @@ pub enum PrReadParams {
 impl PrReadParams {
     fn operation(&self) -> ForgeOperation {
         match self {
+            Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
             Self::Timeline => ForgeOperation::PullRequestTimeline,
             Self::Diff { .. } => ForgeOperation::PullRequestDiff,
             Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
@@ -237,6 +240,7 @@ impl DispatchFence {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(untagged)]
 pub enum ForgeRead {
+    CheckoutInfo(checkout_info::CheckoutInfo),
     Summary(PullRequestSummary),
     Detail(PullRequestDetail),
     Activity(PullRequestActivity),
@@ -256,6 +260,7 @@ pub struct ExecutionContext {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ForgeOperation {
+    PullRequestCheckoutInfo,
     PullRequestSummary,
     PullRequestDetail,
     PullRequestActivity,
@@ -297,6 +302,8 @@ pub enum ForgeError {
     PayloadTooLarge,
     #[error("Cursor Origin pull request lists are unavailable until the account can be verified.")]
     OriginViewerUnavailable,
+    #[error("This forge does not publish a supported pull request head ref for checkout.")]
+    CheckoutUnsupported,
     #[error("forge transport failed")]
     Transport,
     #[error("forge is busy")]
@@ -899,7 +906,8 @@ impl ForgeService {
                             .map_err(map_backend_error)?;
                         if !matches!(
                             (params, &read),
-                            (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                            (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
+                                | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -930,6 +938,7 @@ impl ForgeService {
                             .await
                             .map(ForgeRead::Providers),
                         ForgeOperation::PullRequestList
+                        | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
                         | ForgeOperation::PullRequestDiff
                         | ForgeOperation::PullRequestDiffFileContents => {
@@ -998,7 +1007,8 @@ impl ForgeService {
                     let valid = match &key.request {
                         RequestKey::PrRead(_, params) => matches!(
                             (params, &result),
-                            (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                            (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
+                                | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -1075,7 +1085,7 @@ impl ForgeService {
                     ForgeRead::Detail(value) if value.summary.state == PullRequestState::Merged => {
                         MERGED_DETAIL_TTL
                     }
-                    ForgeRead::Providers(_) => Duration::ZERO,
+                    ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,
                     ForgeRead::Diff(_) | ForgeRead::DiffFileContents(_) => Duration::ZERO,
                     _ => DETAIL_TTL,
                 };

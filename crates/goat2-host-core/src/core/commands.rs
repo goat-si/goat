@@ -1918,6 +1918,9 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    let pull_receipt = matches!(&frame, Command::GitPull { .. });
+    let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
+    let git_receipt = checkout_receipt || pull_receipt;
     let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
@@ -1927,7 +1930,15 @@ async fn handle_merge_back_inner(
         Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
         _ => None,
     };
+    let checkout_running = git_receipt
+        && host
+            .inner
+            .in_flight
+            .lock()
+            .expect("in flight")
+            .contains_key(&key);
     if durable
+        && !checkout_running
         && !(pr_write
             && host
                 .inner
@@ -2357,29 +2368,48 @@ async fn handle_merge_back_inner(
         drop(guard);
         return reply;
     }
-    // Reserve the key durably before a forge mutation can reach its transport. Identical
-    // in-flight retries have already joined above; a receipt here is from a previous execution.
-    if pr_write {
+    // Reserve uncertain outcomes durably before any Git or forge mutation.
+    if git_receipt || pr_write {
         let key_host = host.clone();
         let keys = tokio::task::spawn_blocking(move || key_host.keys())
             .await
             .map_err(|_| {
                 command_error(Reason::NotAvailable, "command receipt store unavailable")
             })?;
-        match super::command_receipts::reserve_pr_write(&keys, &key, &args).await {
-            Ok(None) => {}
-            Ok(Some(super::command_receipts::Found::Conflict)) => {
-                return Err(command_error(
-                    Reason::IdempotencyConflict,
-                    "clientRequestId was already used with different arguments",
-                ));
+        if git_receipt {
+            let reserved = if pull_receipt {
+                super::command_receipts::reserve_git_pull(&keys, &key, &args).await
+            } else {
+                super::command_receipts::reserve_checkout(&keys, &key, &args).await
+            };
+            match reserved.map_err(|_| {
+                command_error(Reason::NotAvailable, "command receipt store unavailable")
+            })? {
+                super::command_receipts::CheckoutReservation::Fresh => {}
+                super::command_receipts::CheckoutReservation::Conflict => {
+                    return Err(command_error(
+                        Reason::IdempotencyConflict,
+                        "clientRequestId was already used with different arguments",
+                    ));
+                }
+                super::command_receipts::CheckoutReservation::Replay(reply) => return *reply,
             }
-            Ok(Some(super::command_receipts::Found::Replay(reply))) => return *reply,
-            Err(()) => {
-                return Err(command_error(
-                    Reason::NotAvailable,
-                    "command receipt store unavailable",
-                ));
+        } else {
+            match super::command_receipts::reserve_pr_write(&keys, &key, &args).await {
+                Ok(None) => {}
+                Ok(Some(super::command_receipts::Found::Conflict)) => {
+                    return Err(command_error(
+                        Reason::IdempotencyConflict,
+                        "clientRequestId was already used with different arguments",
+                    ));
+                }
+                Ok(Some(super::command_receipts::Found::Replay(reply))) => return *reply,
+                Err(()) => {
+                    return Err(command_error(
+                        Reason::NotAvailable,
+                        "command receipt store unavailable",
+                    ));
+                }
             }
         }
     }
@@ -2404,6 +2434,7 @@ async fn handle_merge_back_inner(
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
+            | Command::GitPull { .. }
             | Command::PullRequestRunAction { .. }
             | Command::PullRequestUpdate { .. }
             | Command::PullRequestComment { .. }
@@ -2414,9 +2445,9 @@ async fn handle_merge_back_inner(
             | Command::PullRequestSetReaction { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
-            | Command::GitPull { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
+            | Command::GitPreparePullRequestThread { .. }
             | Command::GitInit { .. }
             | Command::PublishRepository { .. }
             | Command::GitDeleteBranch { .. }
@@ -2491,6 +2522,7 @@ async fn handle_merge_back_inner(
                     | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
+                    | Command::GitPreparePullRequestThread { .. }
                     | Command::GitInit { .. }
                     | Command::PublishRepository { .. }
                     | Command::GitDeleteBranch { .. }
@@ -2517,6 +2549,8 @@ async fn handle_merge_back_inner(
             | Command::ListBotNotes { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
+            // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
+            | Command::SshHostsList { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -2538,7 +2572,29 @@ async fn handle_merge_back_inner(
         Some(guard) => guard,
         None => host.inner.command_lock.lock(command_label).await,
     };
-    let executed = if durable && !passing_refusal(&executed) {
+    let executed = if git_receipt {
+        let reply_ref = match &executed {
+            Ok(v) => Ok(v),
+            Err(r) => Err(&r.error),
+        };
+        let key_host = host.clone();
+        let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
+        let stored = match keys {
+            Ok(keys) => {
+                if pull_receipt {
+                    super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref).await
+                } else {
+                    super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
+                }
+            }
+            Err(_) => Err(()),
+        };
+        if stored.is_err() {
+            Err(command_error(Reason::UnknownOutcome, "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
+        } else {
+            executed.map_err(Refused::cached)
+        }
+    } else if durable && !passing_refusal(&executed) {
         let reply_ref = match &executed {
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
@@ -3877,6 +3933,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitPull { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
+        | Command::GitPreparePullRequestThread { .. }
         | Command::GitInit { .. }
         | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
@@ -3938,6 +3995,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteScheduledTask { .. }
         | Command::RunScheduledTask { .. } => 12,
         Command::SshHostPrepare { .. }
+        | Command::SshHostsList { .. }
+        | Command::SshConnect { .. }
+        | Command::SshForget { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -4403,6 +4463,50 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
             let result = updater.opencodex_sync(hosts).await;
             Ok(CommandValue {
                 opencodex_sync: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshHostsList { .. } => {
+            let connector = host.ssh_connector();
+            let list = tokio::task::spawn_blocking(move || connector.list())
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("ssh hosts: {e}")))?;
+            Ok(CommandValue {
+                ssh_hosts: Some(Box::new(list)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshConnect {
+            target,
+            user,
+            port,
+            trust_token,
+            ..
+        } => {
+            let connector = host.ssh_connector();
+            let join = crate::ssh_connect::HostFleetJoin { host };
+            let result = connector
+                .connect(
+                    &join,
+                    &target,
+                    user.as_deref(),
+                    port,
+                    trust_token.as_deref(),
+                )
+                .await;
+            Ok(CommandValue {
+                ssh_connect: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::SshForget { alias, .. } => {
+            let connector = host.ssh_connector();
+            let forgotten = tokio::task::spawn_blocking(move || connector.forget(&alias))
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("ssh forget: {e}")))?
+                .map_err(|m| command_error(Reason::InvalidRequest, m))?;
+            Ok(CommandValue {
+                ssh_forget: Some(Box::new(forgotten)),
                 ..CommandValue::default()
             })
         }
@@ -7219,6 +7323,78 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 }
             }
         }
+        Command::GitPreparePullRequestThread {
+            cwd,
+            reference,
+            mode,
+            thread_id,
+            ..
+        } => {
+            let cwd = std::path::PathBuf::from(cwd.as_str());
+            crate::forge::ws::validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref())
+                .await
+                .map_err(Refused::from)?;
+            if let Some(thread_id) = thread_id.as_ref() {
+                let ws = crate::ws::remote_panel::validate_peer_thread_cwd(
+                    host,
+                    thread_id,
+                    cwd.to_str(),
+                    crate::ws::remote_panel::WorkspaceAccess::Write,
+                )
+                .await
+                .map_err(Refused::from)?
+                .ok_or_else(|| {
+                    Refused::from(command_error(
+                        Reason::NotAvailable,
+                        "Thread has no workspace folder.",
+                    ))
+                })?;
+                crate::ws::remote_panel::validate_peer_git_repo_boundary(&ws)
+                    .await
+                    .map_err(Refused::from)?;
+            }
+            let store = host.inner.store.clone();
+            let own_thread = thread_id.clone();
+            let available = Arc::new(move |target: &std::path::Path| {
+                store
+                    .cards()
+                    .iter()
+                    .filter(|card| {
+                        card.archived_at.is_none() && own_thread.as_ref() != Some(&card.id)
+                    })
+                    .all(|card| {
+                        let other = card
+                            .workspace
+                            .as_ref()
+                            .and_then(|workspace| workspace.worktree_path.as_deref())
+                            .filter(|path| !path.is_empty())
+                            .unwrap_or_else(|| card.resolved_cwd());
+                        if other.is_empty() {
+                            return true;
+                        }
+                        let other = std::fs::canonicalize(other)
+                            .unwrap_or_else(|_| std::path::PathBuf::from(other));
+                        let target =
+                            std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+                        !other.starts_with(&target)
+                    })
+            });
+            match host
+                .inner
+                .forge
+                .git_prepare_pull_request_thread(cwd, reference, mode, available)
+                .await
+            {
+                Ok(result) => Ok(CommandValue {
+                    git_prepare_pull_request_thread: Some(Box::new(result)),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    Err(wire.into())
+                }
+            }
+        }
         Command::GitCheckoutBranch {
             cwd,
             branch,
@@ -8886,6 +9062,9 @@ impl WsHost for Host {
     fn serves_remote_thread_context(&self) -> bool {
         true
     }
+    fn serves_ssh_connect(&self) -> bool {
+        true
+    }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }
@@ -9203,6 +9382,7 @@ impl WsHost for Host {
             },
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
+            provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
         })
     }

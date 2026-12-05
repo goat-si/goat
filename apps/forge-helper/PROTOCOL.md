@@ -86,9 +86,13 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
 | `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
 | `pr.diff_file_contents` | `{cwd, host, repository, number, commit?, changeType, oldPath, newPath, credential?, pauses?}` | v1 `PullRequestDiffFileContentsResult` |
+| `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
 
+`pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
+PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or
+an unavailable driver.
 PR writes use the request's admitted credential, are dispatched independently, and are never
 retried by the helper. `result_unknown` means a mutation may have been applied: it is returned
 when an in-flight write is cancelled, loses transport, or cannot return a trustworthy result.

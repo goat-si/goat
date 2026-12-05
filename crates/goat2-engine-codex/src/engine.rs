@@ -144,6 +144,9 @@ pub struct CodexEngineFactory {
     pub options: CodexEngineOptions,
     /// Sign-in flows by provider instance (src/auth.rs).
     auth: std::sync::Arc<crate::auth::AuthFlows>,
+    /// The model endpoint each instance's last probe read when it leaves OpenAI
+    /// ([goat2_engine_api::EngineFactory::model_route]).
+    routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl CodexEngineFactory {
@@ -151,6 +154,7 @@ impl CodexEngineFactory {
         Self {
             options,
             auth: Default::default(),
+            routes: Default::default(),
         }
     }
 }
@@ -271,7 +275,15 @@ impl EngineFactory for CodexEngineFactory {
         target: &goat2_engine_api::ProviderTarget,
         _options: &goat2_engine_api::ProbeOptions,
     ) -> Result<goat2_engine_api::ProbeOutcome, EngineError> {
-        let mut outcome = crate::probe::probe_instance_full(&self.options, target).await;
+        let (mut outcome, route) =
+            crate::probe::probe_instance_full_route(&self.options, target).await;
+        {
+            let mut routes = self.routes.lock().unwrap_or_else(|p| p.into_inner());
+            match route {
+                Some(route) => routes.insert(target.instance_id.as_str().to_owned(), route),
+                None => routes.remove(target.instance_id.as_str()),
+            };
+        }
         if self.auth.rejected.contains(target.instance_id.as_str()) {
             crate::probe::mark_rejected(&mut outcome.probe);
             if outcome.probe.auth.status
@@ -281,6 +293,14 @@ impl EngineFactory for CodexEngineFactory {
             }
         }
         Ok(outcome)
+    }
+
+    fn model_route(&self, target: &goat2_engine_api::ProviderTarget) -> Option<String> {
+        self.routes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(target.instance_id.as_str())
+            .cloned()
     }
 
     /// GOAT signs in to Codex through Codex's own login (src/auth.rs); install comes later.

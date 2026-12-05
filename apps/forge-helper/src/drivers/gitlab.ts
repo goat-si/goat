@@ -399,6 +399,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
   return {
     kind: "gitlab",
     ...(reads ? {
+      getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
       getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
       getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
