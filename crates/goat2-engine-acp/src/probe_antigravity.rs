@@ -895,10 +895,11 @@ mod tests {
             Err(NOT_INSTALLED)
         );
         // Only an executable file counts (v1 AntigravityInstallationLookup.ts:60-70): on Windows
-        // one with a PATHEXT extension (an extensionless `agy` is not a program there).
+        // one with a PATHEXT extension (an extensionless `agy` is not a program there). The
+        // lookup names the file with PATHEXT's spelling (`.CMD`), as v1's `which` does.
         let agy = dir
             .path()
-            .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+            .join(if cfg!(windows) { "agy.CMD" } else { "agy" });
         std::fs::write(&agy, b"").unwrap();
         #[cfg(unix)]
         {
