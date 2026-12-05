@@ -16,6 +16,17 @@
 #   Builds the same squashes on origin/goat2 and runs only the fast stage of the gate (cargo fmt --check, cargo check,
 #   the cheap combined checks of step 2 below); red: bisects with that stage only. Exits before the lock: it never
 #   takes the merge lock and never pushes (0 green, 1 red or conflict).
+# speculative pre-gate on another desk's in-flight train (owner 2026-12-05; landing-speed.md section 4):
+#   Desk A: scripts/lane-merge.sh --batch --publish-candidate deskA <train>
+#     Every round publishes the tip it gates as refs/goat2-candidates/deskA on origin (never goat2) and withdraws it
+#     when the round ends: after the push, on a red gate (before the bisect), on exit. A re-gate round republishes.
+#   Desk B: scripts/lane-merge.sh --batch --on-candidate deskA <train>   (or --on-candidate <sha>)
+#     Builds and gates its train on top of that candidate instead of origin/goat2. Gate green: it waits (no lock,
+#     GOAT2_MERGE_CANDIDATE_WAIT seconds, default 5400, polling every GOAT2_MERGE_CANDIDATE_POLL, default 30) while
+#     the candidate is still in flight (the ref still names it and goat2 is behind it), then lands only if origin/goat2
+#     now equals the candidate exactly: it pushes the gated train as a plain fast-forward without re-gating. Anything
+#     else (goat2 moved elsewhere, the candidate was withdrawn or replaced, the wait ran out, the ref is missing) prints
+#     DISCARDED, pushes nothing and exits 5: rerun the train as a normal --batch train on the new goat2.
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
@@ -71,15 +82,32 @@ fi
 FULL=${GOAT2_MERGE_FULL:-}
 BATCH=""
 PRECHECK=""
+ON_CAND=""; ON_CAND_SET=""; PUBLISH=""; PUBLISH_SET=""
 ARGS=()
-for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; --batch) BATCH=1 ;; --precheck) PRECHECK=1 ;; *) ARGS+=("$a") ;; esac; done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --full-tests) FULL=1 ;;
+    --batch) BATCH=1 ;;
+    --precheck) PRECHECK=1 ;;
+    --on-candidate) ON_CAND_SET=1; ON_CAND=${2:-}; [ $# -gt 1 ] && shift ;;
+    --publish-candidate) PUBLISH_SET=1; PUBLISH=${2:-}; [ $# -gt 1 ] && shift ;;
+    *) ARGS+=("$1") ;;
+  esac
+  shift
+done
 [ -z "$PRECHECK" ] || [ -n "$BATCH" ] || { echo "usage: --precheck goes with --batch (scripts/train-precheck.sh wraps it)"; exit 2; }
+[ -z "$ON_CAND_SET$PUBLISH_SET" ] || [ -n "$BATCH" ] || { echo "usage: --on-candidate and --publish-candidate go with --batch"; exit 2; }
+[ -z "$PRECHECK" ] || [ -z "$PUBLISH_SET" ] || { echo "usage: --precheck never publishes a candidate (drop --publish-candidate)"; exit 2; }
+[ -z "$ON_CAND_SET" ] || [[ "$ON_CAND" =~ ^[A-Za-z0-9._-]+$ ]] ||
+  { echo "usage: --on-candidate <name of refs/goat2-candidates/<name>, e.g. deskA | commit sha>"; exit 2; }
+[ -z "$PUBLISH_SET" ] || [[ "$PUBLISH" =~ ^[A-Za-z0-9._-]+$ ]] ||
+  { echo "usage: --publish-candidate <name> (letters, digits, . _ -), e.g. deskA"; exit 2; }
 # The train: SRCS[i] is what squash i merges, SQBR[i] its branch, SPECS[i] its "<branch>@<sha>" (batch only).
 SRCS=(); SQBR=(); SPECS=(); WHATS=()
 if [ -n "$BATCH" ]; then
   BR=""; WHAT=""
   [ "${#ARGS[@]}" -ge 2 ] && [ $(( ${#ARGS[@]} % 2 )) -eq 0 ] ||
-    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch [--precheck] goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
+    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch [--precheck] [--publish-candidate <name>] [--on-candidate <name|sha>] goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
   for ((i = 0; i < ${#ARGS[@]}; i += 2)); do
     [[ "${ARGS[$i]}" =~ ^([A-Za-z0-9._/-]+)@([0-9a-f]{7,40})$ ]] && [ -n "${ARGS[$((i + 1))]}" ] ||
       { echo "bad train entry '${ARGS[$i]}' \"${ARGS[$((i + 1))]}\": want <branch>@<sha, 7-40 hex> \"<what>\""; exit 2; }
@@ -163,15 +191,17 @@ v1_lift_gate() {
 # goat2-contracts generates the wire fixtures and TS bindings; its tests (generated drift, roundtrip, fixture
 # inventory) fail when two squashes that are each fine meet (train 29: a fixture inventory missing identity_read).
 # Needed when goat2-contracts, its generated package, a root manifest or any workspace crate that depends on it
-# (directly or through another crate) changed. $1 = changed paths.
+# (directly or through another crate) changed. $1 = changed paths. If cargo metadata or the scan fails, the answer is
+# "needed": the contracts test then runs (and reports a broken cargo itself) instead of being skipped silently.
 contracts_affected() {
   [ -f crates/goat2-contracts/Cargo.toml ] || return 1
   grep -Eq '^(crates/goat2-contracts/|packages/contracts-rs/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/)' <<<"$1" && return 0
-  cargo metadata --format-version 1 --no-deps | CHANGED="$1" python3 -c '
+  local verdict
+  verdict=$(cargo metadata --format-version 1 --no-deps | CHANGED="$1" python3 -c '
 import json, os, sys
 meta = json.load(sys.stdin); root = meta["workspace_root"]
 pk = {p["name"]: p for p in meta["packages"]}
-if "goat2-contracts" not in pk: sys.exit(1)
+if "goat2-contracts" not in pk: print("no"); sys.exit(0)
 users = {"goat2-contracts"}; grew = True
 while grew:
     grew = False
@@ -180,8 +210,11 @@ while grew:
             users.add(n); grew = True
 dirs = [os.path.relpath(os.path.dirname(pk[n]["manifest_path"]), root) for n in users]
 changed = [c for c in os.environ["CHANGED"].split("\n") if c]
-sys.exit(0 if any(c == d or c.startswith(d + "/") for c in changed for d in dirs) else 1)
-'
+print("yes" if any(c == d or c.startswith(d + "/") for c in changed for d in dirs) else "no")
+')
+  [ "$verdict" = no ] && return 1
+  [ "$verdict" = yes ] || echo "contracts scan failed (cargo metadata or python): running the contracts test anyway"
+  return 0
 }
 # The cheap combined checks (owner 2026-12-05): seconds to a few minutes, run right after the compile and before
 # clippy and the long cargo test, so a failure that only shows when branches combine is found in minutes, not after
@@ -323,7 +356,50 @@ release() {
   RLV=""
   if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi
 }
-trap 'release; back' EXIT
+# Desk A (--publish-candidate <name>): the tip this round gates, as refs/goat2-candidates/<name> on origin, so Desk B
+# can gate its next train on top of it. Replaced by the next round, withdrawn when a round ends; never goat2.
+PUB_REF=""; PUBLISHED=""
+if [ -n "$PUBLISH" ]; then PUB_REF="refs/goat2-candidates/$PUBLISH"; [ -n "$DRY" ] && PUB_REF="$PUB_REF-dry"; fi
+publish_cand() {
+  [ -n "$PUB_REF" ] || return 0
+  if git push -q --force origin "$CAND:$PUB_REF" 2>/dev/null; then
+    PUBLISHED=$CAND; echo "candidate published: $PUB_REF = ${CAND:0:11}"
+  else echo "note: could not publish $PUB_REF; Desk B cannot pre-gate on this round"; fi
+}
+unpublish_cand() {
+  [ -n "$PUBLISHED" ] || return 0
+  git push -q --force-with-lease="$PUB_REF:$PUBLISHED" origin ":$PUB_REF" 2>/dev/null && echo "candidate withdrawn: $PUB_REF"
+  PUBLISHED=""
+}
+# Desk B (--on-candidate): the gated result counts only if goat2 becomes exactly the candidate it was gated on.
+discard() {
+  echo "DISCARDED: $1. The train gated on candidate ${CAND_TIP:0:11} is dropped; nothing was pushed. Rerun it as a normal --batch train on the current goat2."
+  exit 5
+}
+# Wait while the candidate is still in flight; return when origin/goat2 equals it, discard (exit 5) otherwise. The
+# ref is read before goat2: Desk A pushes goat2 before it withdraws the ref, so a withdrawn ref plus an old goat2
+# means Desk A's round ended without landing this candidate.
+cand_wait() {
+  local waited=0 now ref_now limit=${GOAT2_MERGE_CANDIDATE_WAIT:-5400} poll=${GOAT2_MERGE_CANDIDATE_POLL:-30}
+  [[ "$limit" =~ ^[0-9]+$ && "$poll" =~ ^[1-9][0-9]*$ ]] ||
+    discard "GOAT2_MERGE_CANDIDATE_WAIT / GOAT2_MERGE_CANDIDATE_POLL must be whole seconds"
+  while :; do
+    ref_now=""; [ -n "$CAND_REF" ] && ref_now=$(git ls-remote origin "$CAND_REF" | cut -f1)
+    git fetch -q origin goat2 || discard "could not fetch goat2"
+    now=$(git rev-parse origin/goat2)
+    [ "$now" = "$CAND_TIP" ] && return 0
+    git merge-base --is-ancestor "$now" "$CAND_TIP" ||
+      discard "goat2 moved to ${now:0:11}, which is not the candidate (Desk A landed something else or another push came first)"
+    if [ -n "$CAND_REF" ] && [ "$ref_now" != "$CAND_TIP" ]; then
+      if [ -n "$ref_now" ]; then discard "$CAND_REF now names ${ref_now:0:11}: Desk A replaced the candidate (a new round) and goat2 is still ${now:0:11}"
+      else discard "$CAND_REF was withdrawn and goat2 is still ${now:0:11}: Desk A's round ended without landing the candidate"; fi
+    fi
+    [ "$waited" -ge "$limit" ] && discard "waited ${waited}s and goat2 is still ${now:0:11}, behind the candidate"
+    [ "$waited" = 0 ] && echo "gate green on the candidate; waiting for Desk A to land ${CAND_TIP:0:11} (goat2 is ${now:0:11}; up to ${limit}s, no lock held)"
+    sleep "$poll"; waited=$((waited + poll))
+  done
+}
+trap 'release; unpublish_cand; back' EXIT
 push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
 
 WAIVER=""
@@ -347,6 +423,24 @@ else
     SRCS+=("$full"); MSGS+=("$b: ${WHATS[$i]} (squash of $b@${full:0:11})$WAIVER")
   done
 fi
+# --on-candidate: resolve Desk A's in-flight tip (a published ref name, or a commit sha) and check it is still ahead
+# of goat2; otherwise there is nothing to pre-gate on (exit 5, like a discard: run a normal train).
+CAND_REF=""; CAND_TIP=""
+if [ -n "$ON_CAND_SET" ]; then
+  if [[ "$ON_CAND" =~ ^[0-9a-f]{7,40}$ ]]; then
+    CAND_TIP=$(git rev-parse -q --verify "$ON_CAND^{commit}" 2>/dev/null) ||
+      { git fetch -q origin "$ON_CAND" 2>/dev/null && CAND_TIP=$(git rev-parse -q --verify "$ON_CAND^{commit}" 2>/dev/null); } ||
+      discard "candidate $ON_CAND is not a commit here or on origin"
+  else
+    CAND_REF="refs/goat2-candidates/$ON_CAND"; [ -n "$DRY" ] && CAND_REF="$CAND_REF-dry"
+    git fetch -q origin "$CAND_REF" 2>/dev/null && CAND_TIP=$(git rev-parse FETCH_HEAD) ||
+      discard "origin has no $CAND_REF: no round in flight to pre-gate on"
+  fi
+  git fetch -q origin goat2 || exit 1
+  git merge-base --is-ancestor origin/goat2 "$CAND_TIP" ||
+    discard "candidate ${CAND_TIP:0:11} is not ahead of goat2 $(git rev-parse --short=11 origin/goat2) (stale: Desk A's round already ended)"
+  echo "pre-gating on candidate ${CAND_TIP:0:11}${CAND_REF:+ ($CAND_REF)}, goat2 is $(git rev-parse --short=11 origin/goat2)"
+fi
 
 # Gates went red on the train tip: binary search over prefixes of the train (squashes 1..k) for a k whose prefix is
 # red while 1..k-1 gated green. That is the first red squash when a breakage stays broken; if a later squash repairs
@@ -367,6 +461,7 @@ for round in 1 2 3 4 5 6 7 8; do
   git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
   # GOAT2_MERGE_TEST_BASE (fixture test only) pins the first round's base; later rounds take the current goat2.
   ROUND_BASE=origin/goat2; [ "$round" = 1 ] && ROUND_BASE=${GOAT2_MERGE_TEST_BASE:-origin/goat2}
+  [ -n "$CAND_TIP" ] && ROUND_BASE=$CAND_TIP   # Desk B: the train goes on top of Desk A's candidate (one round only)
   git checkout -q --detach "$ROUND_BASE" || exit 1
   BASE=$(git rev-parse HEAD)
   SQUASHES=(); SQSPEC=()
@@ -392,11 +487,14 @@ for round in 1 2 3 4 5 6 7 8; do
     NO_CARGO=""; CARGO_BASE=""; echo "goat2 ${BASE:0:11} changed Rust inputs since the cargo pass: full gate"
   fi
   if [ -n "$PRECHECK" ]; then echo "precheck: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE with the compile and cheap stages only (no lock, no push)"
+  elif [ -n "$CAND_TIP" ]; then echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on candidate $BASE (no lock held)"
   elif [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
   else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
+  publish_cand
   gates; rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "GATE FAILED on $CAND"
+    unpublish_cand   # this round is over: Desk B must not wait for a red tip while the bisect runs
     # A compile failure (exit 3) is bisected with cargo fmt + cargo check only: minutes, not a test run per step.
     # A cheap-stage failure (exit 4) is bisected with the compile and the cheap combined checks only.
     # The cargo pass behind a no-cargo round covered the whole tip only, so prefixes are gated with cargo again.
@@ -414,12 +512,21 @@ for round in 1 2 3 4 5 6 7 8; do
     exit 0
   fi
   [ -z "$NO_CARGO" ] && CARGO_BASE=$BASE   # cargo ran and passed on this base (or the train has no Rust)
+  if [ -n "$CAND_TIP" ]; then
+    # goat2 must become exactly the candidate; then the gated train is a plain fast-forward on it, not re-gated.
+    cand_wait
+    lock
+    NEW=$(git rev-parse origin/goat2)
+    [ "$NEW" = "$BASE" ] || { release; discard "goat2 moved to ${NEW:0:11} while taking the lock"; }
+    push_goat2 || { release; discard "the push was rejected (someone pushed without the lock?)"; }
+    PUSHED=$CAND; FAST=""; release; break
+  fi
 
   lock
   NEW=$(git rev-parse origin/goat2)
   if [ "$NEW" = "$BASE" ]; then
     push_goat2 || { release; echo "push rejected (someone pushed without the lock?), retrying"; continue; }
-    PUSHED=$CAND; FAST=""; release; break
+    PUSHED=$CAND; FAST=""; release; unpublish_cand; break
   fi
   THEIRS=$(git diff --name-only "$BASE" "$NEW" | sort -u)
   MINE=$(git diff --name-only "$BASE" "$CAND" | sort -u)
@@ -431,7 +538,7 @@ for round in 1 2 3 4 5 6 7 8; do
   grep -Eq '^crates/goat2-contracts/' <<<"$THEIRS" && grep -Eq '^crates/goat2-contracts/' <<<"$MINE" && RISK="both touch goat2-contracts"
   # BASE..CAND is the whole train (one commit for a single branch); each squash keeps its own commit.
   if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$BASE..$CAND" >/dev/null && markers; then
-    if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; break; fi
+    if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; unpublish_cand; break; fi
   fi
   git cherry-pick --abort 2>/dev/null; git reset -q --hard
   release
@@ -457,7 +564,7 @@ if grep -Eq '^crates/goat2-host(-[^/]+)?/' <<<"$(git diff --name-only "HEAD~${#S
   else echo "REMINDER: this merge touched goat2-host or a goat2-host-* crate from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p \"goat2-host*\"' on lidge at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
 fi
 if [ -z "$BATCH" ]; then echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
-else echo "MERGED train of ${#SQUASHES[@]} squashes (${SQSPEC[*]}) -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"; fi
+else echo "MERGED train of ${#SQUASHES[@]} squashes (${SQSPEC[*]}) -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${CAND_TIP:+ (gated on candidate ${CAND_TIP:0:11}, which goat2 became: fast-forward, not re-gated)}${DRY:+ [DRY RUN]}"; fi
 
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   echo "post-push compile check on ${PUSHED:0:11}"

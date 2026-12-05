@@ -353,6 +353,96 @@ run "$D" "$NEW_SCRIPT" "$D/desk" --precheck goat2_ca "ca"
 expect "precheck: --precheck without --batch is a usage error" 2 "^usage: --precheck goes with --batch"
 unset CARGO_LOG
 
+# ---- speculative pre-gate: Desk A publishes its candidate, Desk B gates on it (owner 2026-12-05) -----------------
+# Real gate path with a fake cargo (no crates) and a fake pnpm whose "install" (the first gate step) runs
+# $FAKE_ON_INSTALL: that is how a test makes Desk A land, withdraw or replace its candidate while Desk B gates.
+FAKE2="$WORK/fakebin2"; mkdir -p "$FAKE2"
+cat > "$FAKE2/cargo" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = metadata ] && printf '{"workspace_root":"%s","packages":[]}\n' "$PWD"
+exit 0
+EOF
+cat > "$FAKE2/pnpm" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = install ] && [ -n "${FAKE_ON_INSTALL:-}" ]; then bash -c "$FAKE_ON_INSTALL" >/dev/null 2>&1; fi
+exit 0
+EOF
+chmod +x "$FAKE2/cargo" "$FAKE2/pnpm"
+# cand_case <name>: fresh fixture in $D; Desk A's in-flight candidate CT = goat2_a's tip (two commits on goat2),
+# published as refs/goat2-candidates/deskA; G0 = goat2.
+cand_case() {
+  D=$WORK/cand_$1; mkdir -p "$D"; fixture "$D"
+  git -C "$D/seed" push -q origin goat2_other   # a goat2 Desk A did not gate (the "moved elsewhere" case)
+  G0=$(sha "$D" goat2); CT=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b); C=$(sha "$D" goat2_c); OTHER=$(sha "$D" goat2_other)
+  git -C "$D/origin.git" update-ref refs/goat2-candidates/deskA "$CT"
+}
+deskb() { PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --on-candidate "$@"; }
+land_cand() { echo "git -C '$D/origin.git' update-ref refs/heads/goat2 $CT && git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA"; }
+
+cand_case land
+FAKE_ON_INSTALL=$(land_cand) deskb deskA "goat2_b@$B" "b"
+expect "candidate: goat2 became the candidate -> Desk B lands without re-gating" 0 "^MERGED train of 1 squashes \(goat2_b@$B\) -> goat2 .*gated on candidate ${CT:0:11}, which goat2 became: fast-forward, not re-gated"
+expect "candidate: gated on top of the candidate" 0 "^round 1: gating 1 squashes \(tip [0-9a-f]+\) on candidate $CT "
+[ "$(sha "$D" goat2~1)" = "$CT" ] && git -C "$D/origin.git" cat-file -e goat2:b.txt && git -C "$D/origin.git" cat-file -e goat2:a.txt &&
+  ok "candidate: Desk B's squash sits on the candidate" || fail "candidate: landed tree"
+grep -Eq "re-gating on the new goat2|^round 2" <<<"$OUT" && fail "candidate: re-gated" || ok "candidate: no re-gate round"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] && ok "candidate: lock released" || fail "candidate: lock left"
+
+cand_case moved
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref refs/heads/goat2 $OTHER && git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA" \
+  deskb deskA "goat2_b@$B" "b"
+expect "candidate: goat2 moved elsewhere -> DISCARDED, exit 5" 5 "^DISCARDED: goat2 moved to ${OTHER:0:11}, which is not the candidate"
+[ "$(sha "$D" goat2)" = "$OTHER" ] && [ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] &&
+  ok "candidate: discard pushes nothing and leaves no lock" || fail "candidate: discard pushed or left a lock"
+[ "$(git -C "$D/desk" symbolic-ref -q --short HEAD)" = goat2 ] && [ -z "$(git -C "$D/desk" status --porcelain)" ] &&
+  ok "candidate: worktree back on its branch after a discard" || fail "candidate: worktree left dirty or detached"
+
+cand_case withdrawn
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA" deskb deskA "goat2_b@$B" "b"
+expect "candidate: withdrawn while goat2 stayed -> DISCARDED" 5 "^DISCARDED: refs/goat2-candidates/deskA was withdrawn and goat2 is still ${G0:0:11}"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "candidate: goat2 untouched after a withdrawn candidate" || fail "candidate: goat2 moved"
+
+cand_case replaced
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref refs/goat2-candidates/deskA $C" deskb deskA "goat2_b@$B" "b"
+expect "candidate: replaced by a new round -> DISCARDED" 5 "^DISCARDED: refs/goat2-candidates/deskA now names ${C:0:11}: Desk A replaced the candidate"
+
+cand_case wait
+FAKE_ON_INSTALL="( sleep 2; $(land_cand) ) &" GOAT2_MERGE_CANDIDATE_POLL=1 GOAT2_MERGE_CANDIDATE_WAIT=60 deskb deskA "goat2_b@$B" "b"
+expect "candidate: waits while Desk A is in flight" 0 "^gate green on the candidate; waiting for Desk A to land ${CT:0:11}"
+expect "candidate: lands after Desk A lands" 0 "^MERGED train of 1 squashes \(goat2_b@$B\)"
+
+cand_case timeout
+GOAT2_MERGE_CANDIDATE_WAIT=0 deskb deskA "goat2_b@$B" "b"
+expect "candidate: wait runs out -> DISCARDED" 5 "^DISCARDED: waited 0s and goat2 is still ${G0:0:11}, behind the candidate"
+
+cand_case sha
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref refs/heads/goat2 $CT" deskb "$CT" "goat2_b@$B" "b"
+expect "candidate: a raw sha works when goat2 becomes it" 0 "^MERGED train of 1 squashes .*gated on candidate"
+
+cand_case missing
+git -C "$D/origin.git" update-ref -d refs/goat2-candidates/deskA
+deskb deskA "goat2_b@$B" "b"
+expect "candidate: no published ref -> exit 5 before any gate" 5 "^DISCARDED: origin has no refs/goat2-candidates/deskA: no round in flight"
+grep -q '^round 1' <<<"$OUT" && fail "candidate: gated without a candidate" || ok "candidate: nothing gated without a candidate"
+run "$D" "$NEW_SCRIPT" "$D/desk" --on-candidate deskA goat2_b "b"
+expect "candidate: --on-candidate without --batch is a usage error" 2 "^usage: --on-candidate and --publish-candidate go with --batch"
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch --precheck --publish-candidate deskA "goat2_b@$B" "b"
+expect "candidate: --precheck never publishes" 2 "^usage: --precheck never publishes a candidate"
+
+# Desk A: the candidate is published while the round gates and withdrawn when the round ends (pushed or red).
+cand_case publish
+git -C "$D/origin.git" update-ref -d refs/goat2-candidates/deskA
+FAKE_ON_INSTALL="git -C '$D/origin.git' rev-parse refs/goat2-candidates/deskA > '$D/seen'" \
+  PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_c@$C" "c"
+expect "publish: green train merges" 0 "^MERGED train of 1 squashes \(goat2_c@$C\)"
+expect "publish: the round's tip is published" 0 "^candidate published: refs/goat2-candidates/deskA = "
+[ "$(cat "$D/seen" 2>/dev/null)" = "$(sha "$D" goat2)" ] && ok "publish: the ref named the gated tip during the gate (= the pushed goat2)" ||
+  fail "publish: ref during the gate was '$(cat "$D/seen" 2>/dev/null)', goat2 is $(sha "$D" goat2)"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: withdrawn after the push" || fail "publish: candidate ref left behind"
+BAD=$(sha "$D" goat2_bad)
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_a@$CT" "a" "goat2_bad@$BAD" "bad"
+expect "publish: red train withdraws before the bisect" 1 "^candidate withdrawn: refs/goat2-candidates/deskA"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after a red train" || fail "publish: candidate ref left after red"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
