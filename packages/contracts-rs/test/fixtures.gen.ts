@@ -1162,6 +1162,16 @@ export const client_frame__git_init = {
   "type": "git_init"
 } satisfies ClientFrame;
 
+export const client_frame__git_prepare_pull_request_thread = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "mode": "worktree",
+  "reference": "7",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_prepare_pull_request_thread"
+} satisfies ClientFrame;
+
 export const client_frame__git_pull = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

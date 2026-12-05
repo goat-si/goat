@@ -108,6 +108,7 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
     matches!(
         frame,
         ClientFrame::GitRunAction { .. }
+            | ClientFrame::GitPreparePullRequestThread { .. }
             | ClientFrame::GitPull { .. }
             | ClientFrame::PublishRepository { .. }
             | ClientFrame::PullRequestRunAction { .. }
@@ -129,6 +130,17 @@ mod forge_write_tests {
     #[test]
     fn git_pull_is_an_ambiguous_remote_write() {
         let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
+}
+
+#[cfg(test)]
+mod pr_checkout_peer_tests {
+    use super::*;
+    #[test]
+    fn pr_checkout_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_prepare_pull_request_thread","reqId":"r","clientRequestId":"c","cwd":"/repo","reference":"7","mode":"local","threadId":"t"})).unwrap();
         assert!(is_mutating_panel_frame(&frame));
         assert!(is_forge_write_panel_frame(&frame));
     }

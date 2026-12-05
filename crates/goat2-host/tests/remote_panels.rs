@@ -2686,6 +2686,7 @@ async fn lost_remote_git_action_and_publish_are_nonretryable_unknown() {
     for value in [
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"action":"commit"}),
         json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine()}),
+        json!({"type":"git_prepare_pull_request_thread","reqId":"r","clientRequestId":"c","cwd":"/repo","reference":"7","mode":"local","threadId":"t","machine":remote_machine()}),
         json!({"type":"publish_repository","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"provider":"github","repository":"owner/repo","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"ssh"}),
     ] {
         let frame: ClientFrame = serde_json::from_value(value).unwrap();

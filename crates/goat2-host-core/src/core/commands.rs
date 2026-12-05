@@ -1918,7 +1918,9 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    let pull_receipt = matches!(&frame, Command::GitPull { .. });
     let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
+    let git_receipt = checkout_receipt || pull_receipt;
     let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
@@ -1928,7 +1930,7 @@ async fn handle_merge_back_inner(
         Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
         _ => None,
     };
-    let checkout_running = checkout_receipt
+    let checkout_running = git_receipt
         && host
             .inner
             .in_flight
@@ -2367,19 +2369,22 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // Reserve uncertain outcomes durably before any Git or forge mutation.
-    if checkout_receipt || pr_write {
+    if git_receipt || pr_write {
         let key_host = host.clone();
         let keys = tokio::task::spawn_blocking(move || key_host.keys())
             .await
             .map_err(|_| {
                 command_error(Reason::NotAvailable, "command receipt store unavailable")
             })?;
-        if checkout_receipt {
-            match super::command_receipts::reserve_checkout(&keys, &key, &args)
-                .await
-                .map_err(|_| {
-                    command_error(Reason::NotAvailable, "command receipt store unavailable")
-                })? {
+        if git_receipt {
+            let reserved = if pull_receipt {
+                super::command_receipts::reserve_git_pull(&keys, &key, &args).await
+            } else {
+                super::command_receipts::reserve_checkout(&keys, &key, &args).await
+            };
+            match reserved.map_err(|_| {
+                command_error(Reason::NotAvailable, "command receipt store unavailable")
+            })? {
                 super::command_receipts::CheckoutReservation::Fresh => {}
                 super::command_receipts::CheckoutReservation::Conflict => {
                     return Err(command_error(
@@ -2565,7 +2570,7 @@ async fn handle_merge_back_inner(
         Some(guard) => guard,
         None => host.inner.command_lock.lock(command_label).await,
     };
-    let executed = if checkout_receipt {
+    let executed = if git_receipt {
         let reply_ref = match &executed {
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
@@ -2574,12 +2579,16 @@ async fn handle_merge_back_inner(
         let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
         let stored = match keys {
             Ok(keys) => {
-                super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
+                if pull_receipt {
+                    super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref).await
+                } else {
+                    super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
+                }
             }
             Err(_) => Err(()),
         };
         if stored.is_err() {
-            Err(command_error(Reason::UnknownOutcome, "PR checkout may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
+            Err(command_error(Reason::UnknownOutcome, "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
         } else {
             executed.map_err(Refused::cached)
         }

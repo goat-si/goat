@@ -5331,6 +5331,33 @@
         }
       ]
     },
+    "GitPreparePullRequestThreadResult": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "isOnPullRequestHead": {
+          "type": "boolean"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/GitResolvedPullRequest"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pullRequest",
+        "branch",
+        "worktreePath",
+        "isOnPullRequestHead"
+      ],
+      "type": "object"
+    },
     "GitPullResult": {
       "additionalProperties": false,
       "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",

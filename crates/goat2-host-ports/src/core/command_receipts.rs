@@ -29,6 +29,7 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
         command,
         Command::ForkThread { .. }
             | Command::GitPreparePullRequestThread { .. }
+            | Command::GitPull { .. }
             | Command::CreateProject { .. }
             | Command::StopThread { .. }
             | Command::PromoteToSteer { .. }
@@ -134,15 +135,39 @@ fn checkout_unknown_json() -> Result<String, serde_json::Error> {
     serde_json::to_string(&Err::<(), _>(error))
 }
 
+fn pull_unknown_json() -> Result<String, serde_json::Error> {
+    let error = crate::api::command_error(
+        crate::api::Reason::UnknownOutcome,
+        "Git pull may have changed the repository before the host stopped. Check the repository before using a new request.",
+    );
+    serde_json::to_string(&Err::<(), _>(error))
+}
+
 pub async fn reserve_checkout(
     keys: &KeysHandle,
     key: &str,
     args: &Value,
 ) -> Result<CheckoutReservation, ()> {
+    reserve_git_mutation(keys, key, args, checkout_unknown_json().map_err(|_| ())?).await
+}
+
+pub async fn reserve_git_pull(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+) -> Result<CheckoutReservation, ()> {
+    reserve_git_mutation(keys, key, args, pull_unknown_json().map_err(|_| ())?).await
+}
+
+async fn reserve_git_mutation(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    unknown: String,
+) -> Result<CheckoutReservation, ()> {
     let store = store(keys)?.ok_or(())?;
     let key = request_hash(key);
     let digest = store.digest(args);
-    let unknown = checkout_unknown_json().map_err(|_| ())?;
     tokio::task::spawn_blocking(move || store.with_db(|db| {
         let changed = db.execute("INSERT INTO command_receipts (request_hash, args_digest, reply, expires_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(request_hash) DO UPDATE SET args_digest=excluded.args_digest, reply=excluded.reply, expires_at=excluded.expires_at WHERE command_receipts.expires_at <= ?5", params![key, digest, unknown, i64::MAX, now_ms()])?;
         if changed == 1 { return Ok(CheckoutReservation::Fresh); }
@@ -158,10 +183,35 @@ pub async fn finish_checkout(
     args: &Value,
     reply: Result<&crate::api::CommandValue, &crate::api::CommandError>,
 ) -> Result<(), ()> {
+    finish_git_mutation(
+        keys,
+        key,
+        args,
+        reply,
+        checkout_unknown_json().map_err(|_| ())?,
+    )
+    .await
+}
+
+pub async fn finish_git_pull(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    reply: Result<&crate::api::CommandValue, &crate::api::CommandError>,
+) -> Result<(), ()> {
+    finish_git_mutation(keys, key, args, reply, pull_unknown_json().map_err(|_| ())?).await
+}
+
+async fn finish_git_mutation(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    reply: Result<&crate::api::CommandValue, &crate::api::CommandError>,
+    unknown: String,
+) -> Result<(), ()> {
     let store = store(keys)?.ok_or(())?;
     let key = request_hash(key);
     let digest = store.digest(args);
-    let unknown = checkout_unknown_json().map_err(|_| ())?;
     let reply = serde_json::to_string(&reply).map_err(|_| ())?;
     tokio::task::spawn_blocking(move || store.with_db(|db| {
         let changed = db.execute("UPDATE command_receipts SET reply = ?1 WHERE request_hash = ?2 AND args_digest = ?3 AND reply = ?4", params![reply, key, digest, unknown])?;
@@ -342,6 +392,112 @@ mod tests {
     use crate::mcp::keys::KeyStore;
     use serde_json::json;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn git_pull_reservation_survives_restart_after_real_git_mutation() {
+        use goat2_host_testkit as _;
+        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/pr_host_methods/pull_receipts");
+        if root.exists() {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        let source = root.join("source");
+        let repo = root.join("repo");
+        let remote = root.join("remote.git");
+        let data = root.join("data");
+        for path in [&source, &repo, &remote, &data] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&remote, &["init", "--bare", "-q"]);
+        git(&source, &["init", "-q"]);
+        std::fs::write(source.join("file"), "before").unwrap();
+        git(&source, &["add", "file"]);
+        git(&source, &["commit", "-qm", "before"]);
+        git(
+            &source,
+            &[
+                "push",
+                "-q",
+                remote.to_str().unwrap(),
+                "HEAD:refs/heads/main",
+            ],
+        );
+        git(&repo, &["init", "-q"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(&repo, &["fetch", "-q", "origin"]);
+        git(
+            &repo,
+            &["switch", "-q", "-c", "main", "--track", "origin/main"],
+        );
+        std::fs::write(source.join("file"), "after").unwrap();
+        git(&source, &["commit", "-qam", "after"]);
+        git(
+            &source,
+            &[
+                "push",
+                "-q",
+                remote.to_str().unwrap(),
+                "HEAD:refs/heads/main",
+            ],
+        );
+        let args = json!({"type":"git_pull", "cwd":repo, "threadId":"t"});
+        let changed = json!({"type":"git_pull", "cwd":repo, "threadId":"other"});
+        let keys = KeysHandle(Keys::Durable(Arc::new(
+            KeyStore::open(&data, now_ms()).unwrap(),
+        )));
+        assert!(matches!(
+            reserve_git_pull(&keys, "pull-request", &args)
+                .await
+                .unwrap(),
+            CheckoutReservation::Fresh
+        ));
+        git(&repo, &["pull", "--ff-only", "-q"]);
+        assert_eq!(std::fs::read_to_string(repo.join("file")).unwrap(), "after");
+        drop(keys);
+        let keys = KeysHandle(Keys::Durable(Arc::new(
+            KeyStore::open(&data, now_ms()).unwrap(),
+        )));
+        assert!(matches!(
+            reserve_git_pull(&keys, "pull-request", &changed)
+                .await
+                .unwrap(),
+            CheckoutReservation::Conflict
+        ));
+        let CheckoutReservation::Replay(reply) = reserve_git_pull(&keys, "pull-request", &args)
+            .await
+            .unwrap()
+        else {
+            panic!("expected unknown pull outcome")
+        };
+        let error = reply.unwrap_err();
+        assert_eq!(error.reason, "unknown_outcome");
+        assert!(!error.retryable);
+        assert!(error.message.contains("Git pull"));
+        keys.durable().unwrap().prune(i64::MAX - 1).unwrap();
+        assert!(
+            matches!(reserve_git_pull(&keys, "pull-request", &args).await.unwrap(), CheckoutReservation::Replay(found) if found.is_err())
+        );
+    }
 
     #[tokio::test]
     async fn checkout_reservation_survives_restart_and_crash_after_git_mutation() {
@@ -589,5 +745,15 @@ mod tests {
                 .unwrap(),
             Some(RawFound::Replay(v)) if v["enabled"] == false && v["code_mode"] == "off"
         ));
+    }
+}
+
+#[cfg(test)]
+mod git_pull_receipt_classification_tests {
+    use super::*;
+    #[test]
+    fn git_pull_requires_durable_reservation() {
+        let frame: Command = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        assert!(is_durable_receipt_command(&frame));
     }
 }

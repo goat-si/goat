@@ -21,6 +21,7 @@ import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
 import type { GitCreateBranchResult } from "./GitCreateBranchResult.ts";
 import type { GitDeleteBranchResult } from "./GitDeleteBranchResult.ts";
 import type { GitInitResult } from "./GitInitResult.ts";
+import type { GitPreparePullRequestThreadResult } from "./GitPreparePullRequestThreadResult.ts";
 import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
