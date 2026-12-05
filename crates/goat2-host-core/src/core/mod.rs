@@ -254,9 +254,8 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
-    /// The host switch for bot tool limits (`GOAT2_BOT_TOOLS=1`; lane goat2_p7_host_events): off by
-    /// default until the owner turns it on ([crate::bot::tools::switch_enabled]). Off:
-    /// `host_status.botTools` is false and `update_bot.tools` is refused.
+    /// Bot tool limits are enabled by default; `GOAT2_BOT_TOOLS=0` disables them.
+    /// Off: `host_status.botTools` is false and `update_bot.tools` is refused.
     pub bot_tools_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,

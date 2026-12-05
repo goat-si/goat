@@ -27,11 +27,9 @@ pub const MAX_NAME_CHARS: usize = 256;
 /// The switch that turns bot tool limits on ([crate::core::HostOptions::bot_tools_enabled]).
 pub const SWITCH_ENV: &str = "GOAT2_BOT_TOOLS";
 
-/// Bot tool limits are off unless the host turns them on (`GOAT2_BOT_TOOLS=1`). S1c closes the
-/// remote launch races; turning them on by default is the owner's decision (coordinator
-/// 2026-12-05), made in its own one-line change.
+/// Bot tools are enabled unless the host explicitly disables them.
 pub fn switch_enabled(value: Option<&str>) -> bool {
-    value == Some("1")
+    value != Some("0")
 }
 
 /// v1 `task.cancelled` reason (`channelBotToolRevocation.ts:31`).
