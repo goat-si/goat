@@ -21,10 +21,11 @@ use goat2_host::store::LaneAStore;
 
 /// A machine whose readings the test sets.
 #[derive(Debug, Default)]
-struct Scripted(Mutex<Sample>);
+struct Scripted(Mutex<Sample>, std::sync::atomic::AtomicUsize);
 
 impl Sampler for Scripted {
     fn sample(&self) -> Sample {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.0.lock().unwrap().clone()
     }
 }
@@ -32,6 +33,11 @@ impl Sampler for Scripted {
 impl Scripted {
     fn set(&self, sample: Sample) {
         *self.0.lock().unwrap() = sample;
+    }
+
+    /// Readings taken so far.
+    fn reads(&self) -> usize {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -349,12 +355,18 @@ async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds(
         memory_free_ratio: Some(0.01),
         kernel_memory_pressure: Some(KernelPressure::Normal),
         swap_bytes_per_sec: Some(0.0),
+        macos: true,
         ..Sample::default()
     });
     eventually("the caching reading is read", || {
         t.host.pressure().load_per_core == Some(0.21)
     })
     .await;
+    // Readings are taken and fed one after another, 20 ms apart: once three more were taken, at
+    // least two more were fed, well past the 1 ms sustain, so a level this reading could raise
+    // has risen by now.
+    let seen = t.machine.reads();
+    eventually("three more readings", || t.machine.reads() >= seen + 3).await;
     let caching = start_thread(&t, "caching").await;
     eventually("it runs", || running(&t, &caching)).await;
     assert_eq!(t.host.pressure().level, Level::Ok);
@@ -365,6 +377,7 @@ async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds(
         memory_free_ratio: Some(0.1),
         kernel_memory_pressure: Some(KernelPressure::Critical),
         swap_bytes_per_sec: Some(0.0),
+        macos: true,
         ..Sample::default()
     });
     eventually("critical", || t.host.pressure().level == Level::Critical).await;

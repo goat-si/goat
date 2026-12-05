@@ -144,8 +144,10 @@ pub struct Sample {
     pub disk_total_bytes: Option<u64>,
     /// The longest host runtime stall since the previous sample.
     pub event_loop_delay_ms: Option<u64>,
-    /// macOS: the kernel's memory pressure level. When present it, with the swap traffic, judges
-    /// memory, and the free ratio does not.
+    /// The reading came from a Mac (its VM counters were read): memory is judged by the kernel's
+    /// level and swap traffic only, even when the level itself could not be read.
+    pub macos: bool,
+    /// macOS: the kernel's memory pressure level.
     pub kernel_memory_pressure: Option<KernelPressure>,
     /// macOS: bytes per second written to and read back from swap since the previous sample.
     pub swap_bytes_per_sec: Option<f64>,
@@ -166,6 +168,7 @@ impl Sample {
             disk_available_bytes: reading.disk_available_bytes,
             disk_total_bytes: reading.disk_total_bytes,
             event_loop_delay_ms: None,
+            macos: reading.mac_vm.is_some(),
             kernel_memory_pressure: reading.kernel_memory_pressure,
             swap_bytes_per_sec,
             memory_psi: reading.memory_psi,
@@ -264,21 +267,21 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
             reasons.push(reason(Signal::Cpu, Level::Elevated, message));
         }
     }
-    if let Some(kernel) = sample.kernel_memory_pressure {
+    if sample.macos || sample.kernel_memory_pressure.is_some() {
         // macOS: the kernel's own level (Activity Monitor's yellow and red) and swap traffic. Free
         // pages are no sign of trouble there: file cache and compressed memory fill them on purpose.
-        match kernel {
-            KernelPressure::Critical => reasons.push(reason(
+        match sample.kernel_memory_pressure {
+            Some(KernelPressure::Critical) => reasons.push(reason(
                 Signal::Memory,
                 Level::Critical,
                 "macOS memory pressure critical".to_owned(),
             )),
-            KernelPressure::Warn => reasons.push(reason(
+            Some(KernelPressure::Warn) => reasons.push(reason(
                 Signal::Memory,
                 Level::Elevated,
                 "macOS memory pressure warn".to_owned(),
             )),
-            KernelPressure::Normal => {}
+            Some(KernelPressure::Normal) | None => {}
         }
         if let Some(rate) = sample.swap_bytes_per_sec.filter(|r| r.is_finite()) {
             let v = rate / MIB;
@@ -1059,6 +1062,33 @@ mod tests {
         };
         assert_eq!(classify(&swapping(500.0), &off, 1.0).0, Level::Ok);
         assert_eq!(classify(&swapping(0.0), &off, 1.0).0, Level::Ok);
+    }
+
+    #[test]
+    fn a_mac_whose_kernel_level_cannot_be_read_is_still_judged_by_swap_not_free_memory() {
+        let s = Settings::default();
+        // The VM counters were read, the sysctl was not (review r1 P2).
+        let mut reading = goat2_fleet::Reading {
+            memory_available_bytes: Some(1 << 30),
+            memory_total_bytes: Some(32 << 30),
+            mac_vm: Some(goat2_fleet::memory::MacVm::default()),
+            ..goat2_fleet::Reading::default()
+        };
+        let quiet = Sample::from_reading(&reading, Some(0.0));
+        assert!(quiet.macos);
+        assert_eq!(
+            classify(&quiet, &s, 1.0).0,
+            Level::Ok,
+            "3% available is no signal on a Mac"
+        );
+        let thrashing = Sample::from_reading(&reading, Some(200.0 * MIB));
+        assert_eq!(classify(&thrashing, &s, 1.0).0, Level::Critical);
+        // Without the counters the reading is not known to be a Mac: v1's thresholds apply.
+        reading.mac_vm = None;
+        assert_eq!(
+            classify(&Sample::from_reading(&reading, None), &s, 1.0).0,
+            Level::Critical
+        );
     }
 
     #[test]
