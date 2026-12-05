@@ -655,6 +655,17 @@
         "sessionThreadId": {
           "$ref": "#/$defs/ThreadId",
           "description": "The bot's own `bot` thread (v1 `sessionThreadId`)."
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotTools"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
         }
       },
       "required": [
@@ -676,12 +687,151 @@
       ],
       "type": "string"
     },
+    "BotToolAllowlist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotToolsAll"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+    },
+    "BotTools": {
+      "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
+      "properties": {
+        "mcpServers": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        },
+        "skills": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        }
+      },
+      "required": [
+        "mcpServers",
+        "skills"
+      ],
+      "type": "object"
+    },
+    "BotToolsAll": {
+      "description": "The `\"all\"` of a [BotToolAllowlist].",
+      "enum": [
+        "all"
+      ],
+      "type": "string"
+    },
+    "BotWorkDeliverables": {
+      "description": "[BotWorkRow::deliverables]: how many of the work's deliverables are done.",
+      "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
     "BotWorkKind": {
       "anyOf": [
         {
           "enum": [
             "coding",
             "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotWorkRow": {
+      "description": "One piece of a bot's delegated work, from the host's work ledger (`bot_work_changed`,\n`list_bot_work`): the rows of the bot's Work list.",
+      "properties": {
+        "deliverables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotWorkDeliverables"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Deliverables done of total, when the work names them (not produced yet)."
+        },
+        "machine": {
+          "description": "The machine the work runs on (its name), when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumeAt": {
+          "description": "`waiting_reset`: when the provider's limit resets and the work resumes, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "RFC 3339: when the row entered `state` (for `no_progress`, the last activity).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/BotWorkState"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The worker thread; absent while the work is queued or its worker is being made."
+        },
+        "title": {
+          "type": "string"
+        },
+        "workKey": {
+          "description": "The ledger's key for the work (normalized title).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workKey",
+        "title",
+        "state",
+        "since"
+      ],
+      "type": "object"
+    },
+    "BotWorkState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "working",
+            "waiting_for_you",
+            "waiting_reset",
+            "no_progress",
+            "done"
           ],
           "type": "string"
         },
@@ -719,6 +869,16 @@
           "type": "string"
         }
       ]
+    },
+    "CardCheckout": {
+      "description": "Checkout placement read in memory by the owning host, never stored.",
+      "properties": {
+        "mainRoot": {
+          "description": "Main checkout root, absent when the folder is outside a git work tree.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "CardCursor": {
       "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
@@ -1832,6 +1992,16 @@
             }
           ]
         },
+        "botWork": {
+          "description": "Result of `list_bot_work`.",
+          "items": {
+            "$ref": "#/$defs/BotWorkRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
@@ -2457,6 +2627,9 @@
         },
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
+        },
+        "storageMeasurement": {
+          "$ref": "#/$defs/StorageMeasurement"
         },
         "subagentActivity": {
           "$ref": "#/$defs/SubagentActivity",
@@ -4087,6 +4260,7 @@
             "staged",
             "unstaged",
             "branch",
+            "commit",
             "tool-call",
             "pr"
           ],
@@ -7744,6 +7918,7 @@
             "failed",
             "interrupted",
             "stopped_by_person",
+            "tools_changed",
             "unknown"
           ],
           "type": "string"
@@ -7909,6 +8084,55 @@
         "chore"
       ],
       "type": "string"
+    },
+    "LocalGitCommit": {
+      "description": "A local commit issued for a thread or turn.",
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "committedAt": {
+          "type": "string"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sha": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "subject",
+        "author",
+        "committedAt",
+        "parents"
+      ],
+      "type": "object"
+    },
+    "LocalGitCommitList": {
+      "properties": {
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/LocalGitCommit"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "commits",
+        "truncated"
+      ],
+      "type": "object"
     },
     "LogLine": {
       "description": "One event line.",
@@ -8370,6 +8594,10 @@
               "type": "null"
             }
           ]
+        },
+        "enabled": {
+          "description": "Present when the host supports switching this machine on or off.",
+          "type": "boolean"
         },
         "lastSeenAt": {
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
@@ -19280,7 +19508,8 @@
           "enum": [
             "person",
             "host",
-            "engine"
+            "engine",
+            "tools_changed"
           ],
           "type": "string"
         },
@@ -19572,6 +19801,66 @@
           "type": "string"
         }
       ]
+    },
+    "StorageMeasurement": {
+      "additionalProperties": false,
+      "properties": {
+        "categories": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "recoverableBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StorageMeasurementStatus"
+        },
+        "threads": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "categories",
+        "threads",
+        "totalBytes",
+        "recoverableBytes"
+      ],
+      "type": "object"
+    },
+    "StorageMeasurementStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "unsupported"
+      ],
+      "type": "string"
     },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",
@@ -20006,6 +20295,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "checkout": {
+          "$ref": "#/$defs/CardCheckout",
+          "description": "Checkout read by the owning host and served in memory; never stored.\nAn empty object means the folder exists outside a git work tree."
+        },
         "children": {
           "$ref": "#/$defs/ChildCounts"
         },
@@ -20129,6 +20422,13 @@
             }
           ],
           "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestRunReason": {
+          "description": "The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]\ncharacters; absent when it had none (or on cards folded before this field).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "latestUserMessageAt": {
           "$ref": "#/$defs/IsoDateTime",
@@ -24902,6 +25202,14 @@
           "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
           "type": "boolean"
         },
+        "botTools": {
+          "description": "True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's\nwork when they narrow). The bot Tools editor shows only then: an older host drops the\nfield and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,\n`GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.",
+          "type": "boolean"
+        },
+        "botWorkLedger": {
+          "description": "True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows\n(`list_bot_work`, `bot_work_changed`). Omitted when false.",
+          "type": "boolean"
+        },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
@@ -25078,6 +25386,10 @@
         },
         "sshConnect": {
           "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "storageMeasure": {
+          "description": "This host accepts `measure_storage`. Omitted on older hosts.",
           "type": "boolean"
         },
         "subId": {
@@ -26027,6 +26339,34 @@
       "type": "object"
     },
     {
+      "description": "Answer to [ClientFrame::VcsCommits].",
+      "properties": {
+        "list": {
+          "$ref": "#/$defs/LocalGitCommitList"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_commits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "list"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Answer to [ClientFrame::VcsDiff] (lane P3-D).",
       "properties": {
         "diff": {
@@ -26276,6 +26616,34 @@
         "type",
         "subId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BotWorkRow"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_work_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "botId",
+        "rows"
       ],
       "type": "object"
     },

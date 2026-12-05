@@ -5,6 +5,7 @@ import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
+import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
@@ -126,7 +127,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -157,7 +158,7 @@ machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "typ
  * its frames (host status `remotePreview`), latest-only, with that machine's Pause,
  * Private and Stop applied before any queued picture. A host before it refuses the field.
  */
-machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */
@@ -337,11 +338,17 @@ instructions?: string,
  */
 excludeSharedMemory?: boolean,
 /**
+ * `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+ * Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+ * "tools_changed"`) and replaces its session.
+ */
+tools?: BotTools,
+/**
  * Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
  * Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
  * `invalid_request` names the entry that fails.
  */
-approvedFallbacks?: Array<ApprovedFallback>, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
+approvedFallbacks?: Array<ApprovedFallback>, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_work", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
 /**
  * The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
  * answers `not_found` instead of quieting a newer stall.
@@ -443,7 +450,11 @@ acceptBatches?: boolean, includeInherited?: boolean, } | { "type": "unsubscribe"
 /**
  * Destination machine; omitted for this host.
  */
-machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_commits", reqId: string, threadId: ThreadId, runId?: RunId, machine?: MachineRef, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope,
+/**
+ * Full raw object ID for the commit scope; the host also checks issued membership.
+ */
+commitSha?: string, runId?: RunId, ignoreWhitespace?: boolean,
 /**
  * `branch` scope: the base to compare with (a branch name such as `main` or
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:

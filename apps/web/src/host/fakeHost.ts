@@ -1344,6 +1344,10 @@ export class FakeHost implements Transport {
       this.openTerminal(frame);
       return;
     }
+    if (frame.type === "measure_storage") {
+      this.emit({ ...this.fail("not_available", "Storage measurement is not available in the demo host."), reqId: frame.reqId });
+      return;
+    }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
     if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
       || frame.type === "list_refs") {
@@ -1620,7 +1624,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
       return this.fail("not_allowed", "Plan mode is not enabled");
@@ -2080,6 +2084,8 @@ export class FakeHost implements Transport {
         return frame.machine.nodeId === "demo-local"
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
+      case "set_machine_enabled":
+        return this.fail("not_available", "This machine setting is not available in the demo.");
       case "terminal_open_tui":
         return this.openTui(frame);
       case "terminal_list":
@@ -2907,6 +2913,7 @@ export class FakeHost implements Transport {
       case "list_bot_notes":
       case "write_bot_notes":
       case "work_stall_wait":
+      case "list_bot_work":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "stop_computer_use": {

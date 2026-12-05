@@ -2876,6 +2876,7 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
         );
     let (guard, answered) = if alongside {
@@ -2965,6 +2966,7 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             | Command::BrowseDirectory { .. }
             | Command::ListBotNotes { .. }
+            | Command::ListBotWork { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
             // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
@@ -4300,6 +4302,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }
         | Command::BrowseDirectory { .. }
@@ -4357,6 +4360,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WorkStallWait { .. }
+        | Command::ListBotWork { .. }
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
         | Command::PrepareAcpRegistryAgent { .. }
@@ -4409,6 +4413,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::KeybindingsGet { .. }
+        | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -4428,6 +4433,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
         | Command::ResyncItem { .. }
+        | Command::VcsCommits { .. }
         | Command::VcsDiff { .. }
         | Command::VcsPatch { .. }
         | Command::VcsDiffFileContents { .. }
@@ -5454,6 +5460,38 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::SetMachineEnabled {
+            machine, enabled, ..
+        } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be switched off here",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_enabled(&machine.node_id, enabled) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineEnableError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineEnableError::Persist(_)) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the machine setting could not be saved",
+                )),
+            }
+        }
         Command::OpenMachine { machine, .. } => {
             if crate::api::WsHost::this_machine(host)
                 .is_some_and(|local| local.node_id == machine.node_id)
@@ -7198,6 +7236,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            tools,
             approved_fallbacks,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
@@ -7209,6 +7248,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                tools,
                 approved_fallbacks,
             },
             exclude_shared_memory,
@@ -7227,6 +7267,24 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ListBotWork { bot_id, .. } => {
+            if host.bot(&bot_id).is_none() {
+                return Err(Refused::from(command_error(
+                    Reason::BotNotFound,
+                    "bot not found",
+                )));
+            }
+            let rows = if crate::bot::watchdog::serves_rows(host) {
+                crate::bot::watchdog::work_rows(host, &bot_id)
+            } else {
+                Vec::new()
+            };
+            Ok(CommandValue {
+                bot_id: Some(bot_id.clone()),
+                bot_work: Some(rows),
+                ..Default::default()
+            })
+        }
         Command::WorkStallWait {
             thread_id,
             run_id,
@@ -9864,6 +9922,8 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
         .iter()
         .enumerate()
         .filter(|(i, c)| *i < 50 || c.status != ThreadStatus::Idle)
+        // Sequence one is thread.created. It holds no input.accepted to restore.
+        .filter(|(_, c)| c.applied_seq > 1)
         .map(|(_, c)| c.id.clone())
         .collect();
     let found = tokio::task::spawn_blocking(move || {
@@ -9926,8 +9986,25 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     }
 }
 
+impl Host {
+    fn project_card_mode(&self, card: ThreadCard) -> ThreadCard {
+        let mut card = self.with_fence(card);
+        if card.machine.is_none() {
+            card.interaction_mode = Some(if self.supplied_card_in_plan_mode(&card) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            });
+        }
+        card
+    }
+}
+
 #[async_trait]
 impl WsHost for Host {
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update
@@ -9989,8 +10066,20 @@ impl WsHost for Host {
     fn serves_bot_stall_alerts(&self) -> bool {
         crate::bot::watchdog::enabled()
     }
+    fn serves_bot_work_ledger(&self) -> bool {
+        crate::bot::watchdog::serves_rows(self)
+    }
+    fn bot_work_rows(&self, bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        if !crate::bot::watchdog::serves_rows(self) {
+            return Vec::new();
+        }
+        crate::bot::watchdog::work_rows(self, bot_id)
+    }
     fn serves_ssh_connect(&self) -> bool {
         true
+    }
+    fn serves_bot_tools(&self) -> bool {
+        self.inner.opts.bot_tools_enabled
     }
     fn serves_machine_identity(&self) -> bool {
         true
@@ -10142,15 +10231,17 @@ impl WsHost for Host {
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
-        let mut card = self.with_fence(card);
-        if card.machine.is_none() {
-            card.interaction_mode = Some(if self.is_thread_in_plan_mode(&card.id) {
-                goat2_contracts::ProviderInteractionMode::Plan
-            } else {
-                goat2_contracts::ProviderInteractionMode::Default
-            });
-        }
+        let card = self.project_card_mode(card);
         crate::bot::attention::serve(self, card)
+    }
+
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        let card = self.project_card_mode(card);
+        crate::bot::attention::serve_snapshot(self, card)
+    }
+
+    fn refresh_snapshot_cards(&self, threads: Vec<ThreadId>) {
+        crate::bot::attention::refresh_snapshots(self, threads);
     }
 
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
@@ -12118,6 +12209,12 @@ mod dedupe_tests {
         let card = host.store().card(&id).unwrap();
         assert!(super::super::is_plan_mode_card(&card));
         assert!(host.is_thread_in_plan_mode(&id));
+        let mut supplied = card.clone();
+        supplied.engine.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Default);
+        assert_eq!(
+            host.serve_card(supplied).interaction_mode.unwrap().as_str(),
+            "default"
+        );
         assert_eq!(
             host.serve_card(card).interaction_mode.unwrap().as_str(),
             "plan"

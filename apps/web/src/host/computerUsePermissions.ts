@@ -58,6 +58,7 @@ export type HostCapabilityField =
   | "tailnetPeers"
   | "codeJoin"
   | "keybindings"
+  | "storageMeasure"
   | "botModelPolicy"
   | "hostStatus";
 
@@ -81,6 +82,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   tailnetPeers: null,
   codeJoin: null,
   keybindings: null,
+  storageMeasure: null,
   botModelPolicy: null,
   hostStatus: null,
 };
@@ -189,6 +191,7 @@ export class HostCapabilityFeed {
       tailnetPeers: value === null ? null : value.tailnetPeers === true,
       codeJoin: value === null ? null : value.codeJoin === true,
       keybindings: value === null ? (errored ? false : null) : value.keybindings === true,
+      storageMeasure: value === null ? (errored ? false : null) : value.storageMeasure === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       hostStatus: value === null ? null : true,

@@ -941,11 +941,15 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
     expect(video).not.toBeNull();
     expect(video?.getAttribute("src")).toContain("/api/assets/vid-att-1");
 
-    // Video error transitions to unavailable fallback and Retry re-mints & recovers
+    // Video error triggers automatic URL refresh; when the same URL fails again, MediaVideoPlayer
+    // shows the unavailable alert and manual Retry re-mints & recovers <video>.
     act(() => {
       video!.dispatchEvent(new Event("error"));
     });
-    expect(host.querySelector('[data-video-state="unavailable"]')).not.toBeNull();
+    await flushMicrotasks();
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Video unavailable");
     const retryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
       b.textContent?.includes("Retry"),
     );
