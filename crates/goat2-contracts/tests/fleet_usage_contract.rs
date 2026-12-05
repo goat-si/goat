@@ -121,6 +121,16 @@ fn the_label_masks_the_email_and_the_key_holds_none_of_it() {
     let id = usage_account_identity("codex", Some(&long), None).unwrap();
     assert_eq!(id.label.chars().count(), 96);
     assert!(id.label.ends_with('\u{2026}'));
+    assert!(goat2_contracts::is_usage_account_label(&id.label));
+    for raw in [
+        "dev@example.com",
+        "d\u{2022}\u{2022}\u{2022}example.com",
+        "@\u{2022}\u{2022}\u{2022}@x",
+        "d\u{2022}\u{2022}\u{2022}@",
+        "d\u{2022}\u{2022}\u{2022}@ex ample.com",
+    ] {
+        assert!(!goat2_contracts::is_usage_account_label(raw), "{raw}");
+    }
 }
 
 #[test]
@@ -148,6 +158,13 @@ fn wire_usage_carries_key_and_label_and_reads_bad_ones_as_absent() {
         ),
         (json!("acct1_c1d23de6"), json!("   ")),
         (json!(null), json!(null)),
+        (json!(42), json!(7)),
+        (
+            json!({"key": "acct1_209ea5a025a585fb35f58fc2277231cf"}),
+            json!(["d\u{2022}\u{2022}\u{2022}@example.com"]),
+        ),
+        (json!(true), json!("dev@example.com")),
+        (json!(false), json!("d\u{2022}\u{2022}@example.com")),
     ] {
         let mut value = serde_json::to_value(wire(None, None)).unwrap();
         value["accountKey"] = key;

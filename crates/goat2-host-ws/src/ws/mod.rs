@@ -13169,8 +13169,14 @@ mod tests {
             "100 machines in {whole_bytes} bytes"
         );
 
-        // Unchanged readings: wakes send nothing (the next delta is seq 2).
+        // Unchanged readings: wakes send nothing (the next delta is seq 2), also when every
+        // machine was just read again (lastSeenAt moves on each 15 s status read; review r1 P1).
         host.host_status_tick.send_modify(|n| *n += 1);
+        let mut seen_again = fleet(None, None);
+        for machine in &mut seen_again {
+            machine.last_seen_at = Some("2026-12-05T10:00:15Z".into());
+        }
+        *host.fleet_usage.lock().unwrap() = Some(Ok(seen_again));
         host.host_status_tick.send_modify(|n| *n += 1);
         tokio::time::sleep(Duration::from_millis(50)).await;
 

@@ -46,16 +46,25 @@ pub fn by_node(machines: Vec<FleetMachineUsage>) -> BTreeMap<String, FleetMachin
         .collect()
 }
 
-/// What a `fleet_usage_delta` carries from `prev` to `next`: the machines that are new or differ
-/// (whole), and the node ids that left, both sorted by node id. None when nothing changed, so an
-/// unchanged fleet sends no frame however often host status wakes.
+/// What a `fleet_usage_delta` carries from `prev` to `next`: the machines that are new or whose
+/// readings, name or state differ (whole, with their latest `lastSeenAt`), and the node ids that
+/// left, both sorted by node id. None when nothing changed. `lastSeenAt` alone moves on every
+/// 15 s status read and is no change, so an idle fleet sends no frame however often it is read.
+fn same_readings(a: &FleetMachineUsage, b: &FleetMachineUsage) -> bool {
+    a.machine == b.machine && a.state == b.state && a.providers == b.providers
+}
+
 pub fn diff(
     prev: &BTreeMap<String, FleetMachineUsage>,
     next: &BTreeMap<String, FleetMachineUsage>,
 ) -> Option<(Vec<FleetMachineUsage>, Vec<String>)> {
     let updated: Vec<FleetMachineUsage> = next
         .iter()
-        .filter(|(node, machine)| prev.get(*node) != Some(*machine))
+        .filter(|(node, machine)| {
+            !prev
+                .get(*node)
+                .is_some_and(|before| same_readings(before, machine))
+        })
         .map(|(_, machine)| machine.clone())
         .collect();
     let removed: Vec<String> = prev

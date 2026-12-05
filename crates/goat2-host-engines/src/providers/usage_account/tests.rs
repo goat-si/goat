@@ -13,12 +13,29 @@ fn signed_in(email: &str) -> ProviderProbeResult {
     probe(json!({"status": "authenticated", "email": email}))
 }
 
+fn with_org(email: &str, org: &str) -> ProviderProbeResult {
+    probe(json!({"status": "authenticated", "email": email, "workspaceId": org}))
+}
+
+/// Keys a probe the way the providers list does: through the epoch's recorded scope.
+fn claude_key(scopes: &mut HashMap<String, Scope>, probe: &ProviderProbeResult) -> Option<String> {
+    note_scope(scopes, "claude", probe);
+    identity(
+        [],
+        "claudeAgent",
+        probe,
+        workspace(scopes.get("claude"), probe),
+    )
+    .map(|id| id.key)
+}
+
 #[test]
 fn codex_is_keyed_by_email_and_its_chatgpt_account() {
     let id = identity(
         [(1, Some("acct-1"))],
         "codex",
         &signed_in("Dev@Example.com"),
+        None,
     )
     .unwrap();
     let expected =
@@ -30,36 +47,92 @@ fn codex_is_keyed_by_email_and_its_chatgpt_account() {
 
 #[test]
 fn codex_without_an_account_id_has_no_key_yet() {
+    let probe = signed_in("dev@example.com");
+    assert_eq!(identity([(1, None)], "codex", &probe, None), None);
+    assert_eq!(identity([], "codex", &probe, None), None);
+    // A blank or whitespace id is no account id (never an email-only key).
+    assert_eq!(identity([(1, Some(""))], "codex", &probe, None), None);
+    assert_eq!(identity([(1, Some("   "))], "codex", &probe, None), None);
+    // ...and never hides a real one recorded before it.
+    let real = identity([(1, Some("acct-1"))], "codex", &probe, None).unwrap();
     assert_eq!(
-        identity([(1, None)], "codex", &signed_in("dev@example.com")),
-        None
+        identity([(1, Some("acct-1")), (2, Some(" "))], "codex", &probe, None),
+        Some(real)
     );
-    assert_eq!(identity([], "codex", &signed_in("dev@example.com")), None);
 }
 
 /// A newer reading without an id (an unavailable read) keeps the key the instance already had.
 #[test]
 fn the_newest_reported_account_id_stays_while_readings_lack_one() {
     let probe = signed_in("dev@example.com");
-    let before = identity([(1, Some("acct-1"))], "codex", &probe).unwrap();
-    let after = identity([(1, Some("acct-1")), (2, None)], "codex", &probe).unwrap();
+    let before = identity([(1, Some("acct-1"))], "codex", &probe, None).unwrap();
+    let after = identity([(1, Some("acct-1")), (2, None)], "codex", &probe, None).unwrap();
     assert_eq!(before, after);
-    let moved = identity([(1, Some("acct-1")), (3, Some("acct-2"))], "codex", &probe).unwrap();
+    let moved = identity(
+        [(1, Some("acct-1")), (3, Some("acct-2"))],
+        "codex",
+        &probe,
+        None,
+    )
+    .unwrap();
     assert_ne!(moved, before);
 }
 
 #[test]
 fn claude_is_keyed_by_email_and_organization_when_reported() {
-    let plain = identity([], "claudeAgent", &signed_in("dev@example.com")).unwrap();
+    let plain = identity([], "claudeAgent", &signed_in("dev@example.com"), None).unwrap();
     let org = identity(
         [],
         "claudeAgent",
-        &probe(
-            json!({"status": "authenticated", "email": "dev@example.com", "workspaceId": "org-1"}),
-        ),
+        &with_org("dev@example.com", "org-1"),
+        Some("org-1"),
     )
     .unwrap();
     assert_ne!(plain.key, org.key);
+}
+
+/// Review r1 P1: a probe that omits (or adds) the organization never re-keys the row within one
+/// usage epoch; only a new epoch (the account may have changed) or another email starts over.
+#[test]
+fn the_first_probe_fixes_the_workspace_for_the_epoch() {
+    let mut scopes = HashMap::new();
+    let with = claude_key(&mut scopes, &with_org("dev@example.com", "org-1")).unwrap();
+    assert_eq!(
+        claude_key(&mut scopes, &signed_in("dev@example.com")),
+        Some(with.clone())
+    );
+    assert_eq!(
+        claude_key(&mut scopes, &with_org("Dev@Example.com", "org-2")),
+        Some(with.clone())
+    );
+
+    // Epoch boundary (forget_usage removes the entry): a first probe without one keys email-only,
+    // and a later probe adding the organization keeps that.
+    scopes.remove("claude");
+    let without = claude_key(&mut scopes, &signed_in("dev@example.com")).unwrap();
+    assert_ne!(without, with);
+    assert_eq!(
+        claude_key(&mut scopes, &with_org("dev@example.com", "org-1")),
+        Some(without)
+    );
+
+    // Another email starts over with its own first probe.
+    let other = claude_key(&mut scopes, &with_org("ops@example.com", "org-1")).unwrap();
+    assert_eq!(
+        claude_key(&mut scopes, &signed_in("ops@example.com")),
+        Some(other)
+    );
+
+    // A signed-out probe records nothing.
+    scopes.clear();
+    note_scope(
+        &mut scopes,
+        "claude",
+        &probe(
+            json!({"status": "unauthenticated", "email": "dev@example.com", "workspaceId": "org-1"}),
+        ),
+    );
+    assert!(scopes.is_empty());
 }
 
 #[test]
@@ -71,7 +144,12 @@ fn no_key_when_the_login_is_unknown_or_routed_elsewhere() {
         json!({"status": "authenticated", "email": "dev@example.com", "endpoint": "https://proxy.example"}),
     ] {
         assert_eq!(
-            identity([(1, Some("acct-1"))], "claudeAgent", &probe(auth.clone())),
+            identity(
+                [(1, Some("acct-1"))],
+                "claudeAgent",
+                &probe(auth.clone()),
+                None
+            ),
             None,
             "{auth}"
         );

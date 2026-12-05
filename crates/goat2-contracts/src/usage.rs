@@ -338,8 +338,8 @@ pub struct ProviderWireUsage {
     /// only. Readings from several machines are one account exactly when their keys are equal; a
     /// UI or another host never derives, guesses or rewrites one. Absent when the account is not
     /// known (no signed-in email, a custom endpoint, a driver that reports no account): such a
-    /// reading is never merged with another. A key this build cannot read (wrong shape) reads as
-    /// absent. Older hosts omit it.
+    /// reading is never merged with another. A key this build cannot read (wrong shape, not a
+    /// string) reads as absent, never dropping the reading. Older hosts omit it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -353,7 +353,8 @@ pub struct ProviderWireUsage {
     pub account_key: Option<String>,
     /// The account as people may see it on every machine: the masked email
     /// (`b•••@example.com`), never the address. Present only with [Self::account_key]; a label
-    /// that is empty, too long or holds control characters reads as absent.
+    /// not of that masked shape ([is_usage_account_label]: a raw email, empty, too long, control
+    /// or space characters) or not a string reads as absent.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -478,20 +479,43 @@ pub fn is_usage_account_key(key: &str) -> bool {
         && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_usage_account_label(label: &str) -> bool {
-    !label.trim().is_empty()
+/// True for a label of the masked shape [usage_account_identity] makes (`b•••@domain`, maybe cut
+/// with a trailing ellipsis): a raw email or any other text from a peer is not one.
+pub fn is_usage_account_label(label: &str) -> bool {
+    let mut chars = label.chars();
+    let first = chars.next();
+    first.is_some_and(|c| !c.is_whitespace() && c != '@')
+        && chars.by_ref().take(3).all(|c| c == '\u{2022}')
+        && chars.next() == Some('@')
+        && label.chars().count() > 5
         && label.chars().count() <= MAX_USAGE_ACCOUNT_LABEL_CHARS
         && !label
             .chars()
-            .any(|c| c.is_control() || is_hidden_format_char(c))
+            .any(|c| c.is_control() || c.is_whitespace() || is_hidden_format_char(c))
+}
+
+/// A string when the value is one; anything else (null, a number, an object) reads as absent so a
+/// malformed optional field never drops the reading it is on.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientString {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+fn read_lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match LenientString::deserialize(d)? {
+        LenientString::Text(text) => Some(text),
+        LenientString::Other(_) => None,
+    })
 }
 
 fn read_account_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.filter(|key| is_usage_account_key(key)))
+    Ok(read_lenient(d)?.filter(|key| is_usage_account_key(key)))
 }
 
 fn read_account_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.filter(|label| is_usage_account_label(label)))
+    Ok(read_lenient(d)?.filter(|label| is_usage_account_label(label)))
 }
 
 mod non_neg_f64 {

@@ -69,11 +69,17 @@ Root causes, in one line each:
    nothing else. A UI or another host never derives, guesses or rewrites a key, and merges only on byte-equal keys.
    No key depends on which other machines are visible, so a machine joining or leaving never re-keys another row.
 2. **Material.** `driver`, the signed-in email (trimmed, lowercased) and an account scope: the account id the driver
-   reported with the limits (`ProviderUsageSnapshot.account_id`, Codex ChatGPT account) or else
-   `probe.auth.workspace_id`. The scope is sticky per instance within one usage epoch (the host already forgets an
-   instance's usage when its account may change), so a reading without an account id does not re-key the row.
+   reported with the limits (`ProviderUsageSnapshot.account_id`, Codex ChatGPT account; blank ids ignored) or else
+   `probe.auth.workspace_id` (Claude `orgId`). Both are sticky per instance within one usage epoch (the host already
+   forgets an instance's usage when its account may change): the newest non-blank account id stays while readings
+   lack one, and the workspace of the first probe that named the email holds until the epoch ends or another email
+   signs in, so a probe that omits or adds the organization never re-keys the row (review r1 P1).
 3. **Key.** `acct1_` + the first 32 hex digits of SHA-256 over `goat2.usage-account.v1\0<driver>\0<email>\0<scope>`.
    Never the email, account id or a token. A future rule change uses `acct2_`; keys of different versions never merge.
+   Privacy: the hash is unsalted, so someone who holds a key and guesses the email and scope can confirm the guess.
+   The key travels only to the owner's own machines and phones (providers frame, mesh status, fleet_usage); a salt
+   would have to be one secret every machine of the owner shares, or keys would split. The owner brief asked for a
+   hashed login email; a shared owner salt is a possible `acct2_`.
 4. **No key when identity is unknown**: no email, not authenticated, or a custom endpoint (the limits are not the
    login's own). The UI then shows that reading as its own row, "Account unknown", under the machine's name, and never
    merges it with anything (GOAT 1 also fell back to a per-environment row).
@@ -86,6 +92,9 @@ Root causes, in one line each:
 Per driver today: Codex (email + ChatGPT account id) and Claude (email; org id when the CLI reports `orgId`) get keys.
 Grok, Antigravity and others stay "Account unknown" per machine until their drivers report an email; that is the
 safe direction (a missed merge, never a wrong one).
+
+**Feed churn.** A machine is resent only when its readings, name or state change; `lastSeenAt` alone moves on
+every 15 s status read and sends nothing (review r1 P1).
 
 **Merge.** Rows group by provider driver, then by `accountKey`. Per window id the freshest reading wins
 (`observedAt`, else `checkedAt`), and the row shows its age and the machine it came from. A reading older than

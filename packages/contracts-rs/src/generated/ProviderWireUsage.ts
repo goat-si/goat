@@ -24,13 +24,14 @@ statusDetail?: string,
  * only. Readings from several machines are one account exactly when their keys are equal; a
  * UI or another host never derives, guesses or rewrites one. Absent when the account is not
  * known (no signed-in email, a custom endpoint, a driver that reports no account): such a
- * reading is never merged with another. A key this build cannot read (wrong shape) reads as
- * absent. Older hosts omit it.
+ * reading is never merged with another. A key this build cannot read (wrong shape, not a
+ * string) reads as absent, never dropping the reading. Older hosts omit it.
  */
 accountKey?: string,
 /**
  * The account as people may see it on every machine: the masked email
  * (`b•••@example.com`), never the address. Present only with [Self::account_key]; a label
- * that is empty, too long or holds control characters reads as absent.
+ * not of that masked shape ([is_usage_account_label]: a raw email, empty, too long, control
+ * or space characters) or not a string reads as absent.
  */
 accountLabel?: string, };

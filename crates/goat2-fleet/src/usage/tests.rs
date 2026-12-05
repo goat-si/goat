@@ -99,6 +99,20 @@ fn a_hundred_machines_diff_to_the_machines_that_changed() {
     assert_eq!(updated[0].machine.node_id, "node-042");
     assert!(removed.is_empty());
 
+    // Review r1 P1: every machine read again (lastSeenAt moved, readings the same): no frame.
+    let mut seen_again = fleet(None, None);
+    for machine in seen_again.values_mut() {
+        machine.last_seen_at = Some("2026-12-05T10:00:15Z".into());
+    }
+    assert_eq!(diff(&base, &seen_again), None);
+    // A machine going offline is a change.
+    let mut offline = fleet(None, None);
+    offline.get_mut("node-003").unwrap().state = MachineState::Offline;
+    assert_eq!(
+        diff(&base, &offline).unwrap().0[0].machine.node_id,
+        "node-003"
+    );
+
     let (updated, removed) = diff(&base, &fleet(None, Some(7))).unwrap();
     assert!(updated.is_empty());
     assert_eq!(removed, ["node-007"]);

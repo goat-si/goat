@@ -290,6 +290,11 @@ pub struct State {
     /// (launch arguments, say), so the row shows no limits until a session started after it
     /// reports.
     usage_epochs: HashMap<String, u64>,
+    /// Per instance, the account scope its limits are keyed with for the current usage epoch
+    /// (lane goat2_p6_fleet_usage): the signed-in email and the workspace id of the first probe
+    /// that named that email, kept until the account may change ([forget_usage]) or a probe names
+    /// another email, so a later probe that omits or adds the workspace never re-keys the row.
+    usage_scopes: HashMap<String, usage_account::Scope>,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     #[doc(hidden)]
@@ -423,6 +428,7 @@ impl Providers {
                 usage: HashMap::new(),
                 usage_seq: 0,
                 usage_epochs: HashMap::new(),
+                usage_scopes: HashMap::new(),
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -1006,7 +1012,9 @@ impl Providers {
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
                     if applied {
-                        state.probes.insert(id.clone(), sanitize_probe(probe));
+                        let probe = sanitize_probe(probe);
+                        usage_account::note_scope(&mut state.usage_scopes, &id, &probe);
+                        state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -2644,6 +2652,7 @@ fn forget_usage(state: &mut State, instance_id: &str) {
     state
         .usage
         .retain(|(instance, _), _| instance != instance_id);
+    state.usage_scopes.remove(instance_id);
     *state
         .usage_epochs
         .entry(instance_id.to_owned())
@@ -2688,7 +2697,8 @@ fn wire_usage_in(
         .iter()
         .filter(|((instance, _), _)| instance == instance_id)
         .map(|((_, account), (seq, _, _))| (*seq, account.as_deref()));
-    if let Some(id) = usage_account::identity(reported, driver, probe) {
+    let workspace = usage_account::workspace(state.usage_scopes.get(instance_id), probe);
+    if let Some(id) = usage_account::identity(reported, driver, probe, workspace) {
         wire.account_key = Some(id.key);
         wire.account_label = Some(id.label);
     }
