@@ -38,6 +38,8 @@ export type * from "./BotId.ts";
 export type * from "./BotNoteSearchHit.ts";
 export type * from "./BotNoteSearchResult.ts";
 export type * from "./BotProfile.ts";
+export type * from "./BotProposal.ts";
+export type * from "./BotProposalStatus.ts";
 export type * from "./BotRole.ts";
 export type * from "./BotToolAllowlist.ts";
 export type * from "./BotTools.ts";

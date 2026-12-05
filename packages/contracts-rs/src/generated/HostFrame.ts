@@ -3,6 +3,7 @@ import type { AgentCursorSnapshot } from "./AgentCursorSnapshot.ts";
 import type { AttentionGap } from "./AttentionGap.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BotProposal } from "./BotProposal.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { BrowserTabOwner } from "./BrowserTabOwner.ts";
 import type { CardCursor } from "./CardCursor.ts";
@@ -302,6 +303,10 @@ botWorkLedger?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * This host supports listing and resolving bot proposals.
+ */
+botProposals?: boolean,
+/**
  * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
  * work when they narrow). The bot Tools editor shows only then: an older host drops the
  * field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
@@ -485,7 +490,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileConte
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_proposal_changed", subId: string, proposal: BotProposal, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
 /**
  * Forwarded origin; absent for this host.
  */

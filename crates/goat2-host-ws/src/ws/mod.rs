@@ -7287,7 +7287,6 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
-            approved_fallbacks: Vec::new(),
             tools: None,
         };
         let idle = BotProfile {
