@@ -18,7 +18,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -582,6 +582,8 @@ export class HostClient {
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
+  /** This machine's custom keybindings pushed by the host after every saved change (`keybindings_updated`). */
+  private keybindingsWatchers = new Set<(rules: ReadonlyArray<KeybindingEntry>) => void>();
   /** Live appearance updates pushed by the host (`appearance_updated` frame). */
   private appearanceWatchers = new Set<(appearance: ClientAppearanceSettings) => void>();
   private lastAppearance: ClientAppearanceSettings | null = null;
@@ -1298,6 +1300,10 @@ export class HostClient {
       this.lastSettings = frame.settings;
       this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
       this.notifySettingsWatchers(frame.settings);
+      return;
+    }
+    if (frame.type === "keybindings_updated") {
+      for (const cb of [...this.keybindingsWatchers]) cb(frame.rules);
       return;
     }
     if (frame.type === "appearance_updated") {
@@ -3158,6 +3164,22 @@ export class HostClient {
   hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
+  /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
+  watchKeybindingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keybindings"); }
+  /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
+  getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });
+  }
+  /** Replaces this machine's custom keybindings (`keybindings_save`); every local window then hears `keybindings_updated`.
+   * `ifAbsent`: only when the host has no keybindings file yet; otherwise it answers the rules it keeps. */
+  saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "keybindings_save", rules: rules.map((rule) => ({ ...rule })), ...(options?.ifAbsent === true ? { ifAbsent: true } : {}) }, clientRequestId);
+  }
+  /** Subscribes to `keybindings_updated` pushes (a save from any window on this machine). */
+  watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void {
+    this.keybindingsWatchers.add(cb);
+    return () => { this.keybindingsWatchers.delete(cb); };
+  }
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */
