@@ -99,19 +99,35 @@ const rowNames = (container: HTMLElement) =>
   [...container.querySelectorAll<HTMLElement>("[data-fleet-machine-row]")].map((row) => row.dataset.fleetMachineRow);
 
 describe("Fleet machine connection path", () => {
-  it("shows Direct or Relay for each connected remote, and a dash for this machine and a machine that is away", () => {
+  it("says Connected for a remote whose path the host only assumed, Relay for a relayed one, and a dash for this machine and a machine that is away", () => {
     const container = mount(fleet);
     expect(headers(container)).toContain("Connection");
     expect(headers(container)).not.toContain("Relay");
     expect(cell(container, "a-local")).toBe("—");
-    expect(cell(container, "b-node")).toBe("Direct");
+    // goat2-host sends path "direct" for every connected remote it has no measurement for (pen_links.rs fleet machines),
+    // so "direct" without a route is not shown as Direct (lane goat2_ts_p10_onboarding_flows slice 2).
+    expect(cell(container, "b-node")).toBe("Connected");
+    expect(cell(container, "b-node")).not.toContain("Direct");
     expect(cell(container, "c-node")).toBe("Relay");
     expect(cell(container, "d-node")).toBe("—");
 
     act(() => setWebLocaleForTest("ko"));
     expect(headers(container)).toContain("연결");
-    expect(cell(container, "b-node")).toBe("직접");
+    expect(cell(container, "b-node")).toBe("연결됨");
     expect(cell(container, "c-node")).toBe("릴레이");
+  });
+
+  it("names a direct link with its route once the host reports one", () => {
+    const routed: FleetSnapshot = {
+      machines: [
+        fleet.machines[0]!,
+        { status: { machine: { nodeId: "e-node", name: "Office Mac" }, state: "online", path: "direct", directRoute: "tailscale", version: "1" }, sample, work: idle },
+        { status: { machine: { nodeId: "f-node", name: "Den Mac" }, state: "online", path: "direct", directRoute: "lan", version: "1" }, sample, work: idle },
+      ],
+    };
+    const container = mount(routed);
+    expect(cell(container, "e-node")).toBe("Direct · Tailscale");
+    expect(cell(container, "f-node")).toBe("Direct · LAN");
   });
 
   it("adds the relay bytes the host reports beside the path", () => {
@@ -122,7 +138,7 @@ describe("Fleet machine connection path", () => {
     } as unknown as FleetSnapshot;
     const container = mount(withBytes);
     expect(cell(container, "c-node")).toBe("Relay · 2 MB");
-    expect(cell(container, "b-node")).toBe("Direct");
+    expect(cell(container, "b-node")).toBe("Connected");
   });
 
   it("names the relay under a relayed machine in the graph, as GOAT 1 names its Pen machines (via …)", () => {

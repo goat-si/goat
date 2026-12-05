@@ -364,7 +364,9 @@ export function MachineDetailsDisclosure({
         ? webT("settings.machines.detailsRouteLan")
         : machine.status.directRoute === "tailscale"
           ? webT("settings.machines.detailsRouteDirectMesh")
-          : webT("settings.machines.directRoute");
+          : machine.status.path != null
+            ? webT("settings.machines.detailsRouteConnected")
+            : "—";
 
   const handleCopy = (field: string, value: string) => {
     copyText(value, () => {
