@@ -130,11 +130,17 @@ pub async fn resolve_thread_cwd(card: &ThreadCard) -> Result<String, WorktreeCwd
     }
 }
 
+/// What [resolve_existing_thread_cwd] answers from the card alone (no disk access): the card's own
+/// refusal, or the folder it would check on disk.
+pub fn thread_cwd_on_card(card: &ThreadCard) -> Result<String, WorktreeCwdError> {
+    match plan(card) {
+        Plan::Answer(answer) => answer,
+        Plan::Probe(wt) => Ok(wt),
+    }
+}
+
 /// The folder [resolve_existing_thread_cwd] would answer if the disk agreed, worked out from the
 /// card alone (no disk access); `None` when the card alone already refuses.
 pub fn thread_cwd_candidate(card: &ThreadCard) -> Option<String> {
-    match plan(card) {
-        Plan::Answer(answer) => answer.ok(),
-        Plan::Probe(wt) => Some(wt),
-    }
+    thread_cwd_on_card(card).ok()
 }

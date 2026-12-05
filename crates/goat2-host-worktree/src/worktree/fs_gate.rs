@@ -59,6 +59,9 @@ struct Folder {
     permits: Arc<Semaphore>,
     /// Probes of this folder running now, by op id, with when they started.
     running: HashMap<u64, (Instant, SystemTime)>,
+    /// Admitted probes still waiting for a permit: the folder (and its semaphore) stays while any
+    /// wait, so a pruned and re-created entry can never let more than [PROBES_PER_FOLDER] run.
+    waiting: usize,
     until: Option<Instant>,
     since: Option<SystemTime>,
 }
@@ -68,6 +71,7 @@ impl Folder {
         Self {
             permits: Arc::new(Semaphore::new(PROBES_PER_FOLDER)),
             running: HashMap::new(),
+            waiting: 0,
             until: None,
             since: None,
         }
@@ -87,6 +91,7 @@ impl Folder {
 
     fn idle(&self, now: Instant) -> bool {
         self.running.is_empty()
+            && self.waiting == 0
             && !self.not_responding(now)
             && self.permits.available_permits() == PROBES_PER_FOLDER
     }
@@ -116,6 +121,14 @@ struct Folders {
     prune_at: usize,
 }
 
+impl Folders {
+    /// Drop idle folders (none running, waiting, held or marked).
+    fn prune(&mut self, now: Instant) {
+        self.map.retain(|_, folder| !folder.idle(now));
+        self.prune_at = (self.map.len() * 2).max(256);
+    }
+}
+
 struct Gate {
     folders: Mutex<Folders>,
     in_flight: Arc<Semaphore>,
@@ -142,12 +155,11 @@ impl Gate {
     }
 
     /// The folder's permits, or "not responding" at once while it is known not to answer.
-    fn admit(&self, key: &Path) -> Result<Arc<Semaphore>, FsGateError> {
+    fn admit(&self, key: &Path) -> Result<Admission, FsGateError> {
         let now = Instant::now();
         let mut folders = self.lock();
         if folders.map.len() >= folders.prune_at {
-            folders.map.retain(|_, folder| !folder.idle(now));
-            folders.prune_at = (folders.map.len() * 2).max(256);
+            folders.prune(now);
         }
         let folder = folders
             .map
@@ -156,7 +168,17 @@ impl Gate {
         if folder.not_responding(now) {
             return Err(FsGateError::NotResponding { path: display(key) });
         }
-        Ok(folder.permits.clone())
+        folder.waiting += 1;
+        Ok(Admission {
+            key: key.to_path_buf(),
+            permits: folder.permits.clone(),
+        })
+    }
+
+    fn admitted(&self, key: &Path) {
+        if let Some(folder) = self.lock().map.get_mut(key) {
+            folder.waiting = folder.waiting.saturating_sub(1);
+        }
     }
 
     /// The answer when the deadline passed before the probe could start.
@@ -220,6 +242,34 @@ impl Gate {
     }
 }
 
+/// An admitted probe waiting for its folder's permit; dropped once it holds one (or gave up).
+struct Admission {
+    key: PathBuf,
+    permits: Arc<Semaphore>,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        gate().admitted(&self.key);
+    }
+}
+
+/// Aborts the queued blocking task when the caller stops waiting before it started (a timeout
+/// while the blocking pool is saturated, or a cancelled request), so it never runs later holding
+/// permits for nobody.
+struct AbortUnstarted {
+    handle: tokio::task::AbortHandle,
+    op: Arc<Op>,
+}
+
+impl Drop for AbortUnstarted {
+    fn drop(&mut self) {
+        if !self.op.started.load(Ordering::SeqCst) {
+            self.handle.abort();
+        }
+    }
+}
+
 /// Runs the probe's bookkeeping when the blocking closure ends, also when it panics.
 struct Finish {
     key: PathBuf,
@@ -245,11 +295,13 @@ where
     let gate = gate();
     let key = path.as_ref().to_path_buf();
     let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
-    let permits = gate.admit(&key)?;
-    let folder_permit = match tokio::time::timeout_at(deadline, permits.acquire_owned()).await {
-        Ok(Ok(permit)) => permit,
-        _ => return Err(gate.late(&key)),
-    };
+    let admission = gate.admit(&key)?;
+    let folder_permit =
+        match tokio::time::timeout_at(deadline, admission.permits.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            _ => return Err(gate.late(&key)),
+        };
+    drop(admission);
     let slot = match tokio::time::timeout_at(deadline, gate.in_flight.clone().acquire_owned()).await
     {
         Ok(Ok(slot)) => slot,
@@ -261,6 +313,10 @@ where
         op: op.clone(),
     };
     let mut task = tokio::task::spawn_blocking(move || run(finish, (folder_permit, slot), f));
+    let _abort_unstarted = AbortUnstarted {
+        handle: task.abort_handle(),
+        op: op.clone(),
+    };
     let joined = match tokio::time::timeout_at(deadline, &mut task).await {
         Ok(joined) => joined,
         Err(_) => match gate.timed_out(&key, &op) {
@@ -287,7 +343,7 @@ where
     let gate = gate();
     let key = path.as_ref().to_path_buf();
     let deadline = Instant::now() + PROBE_TIMEOUT;
-    let permits = gate.admit(&key)?;
+    let admission = gate.admit(&key)?;
     let acquire = |semaphore: &Arc<Semaphore>| -> Option<OwnedSemaphorePermit> {
         let mut pause = Duration::from_millis(1);
         loop {
@@ -305,9 +361,10 @@ where
             }
         }
     };
-    let Some(folder_permit) = acquire(&permits) else {
+    let Some(folder_permit) = acquire(&admission.permits) else {
         return Err(gate.late(&key));
     };
+    drop(admission);
     let Some(slot) = acquire(&gate.in_flight) else {
         return Err(gate.late(&key));
     };
@@ -320,22 +377,26 @@ where
     let job = move || {
         let _ = tx.send(run(finish, (folder_permit, slot), f));
     };
-    // Inside a runtime the probe takes a pooled blocking thread; elsewhere a thread of its own.
-    let spawned = match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            drop(handle.spawn_blocking(job));
-            true
+    // Inside a runtime the probe takes a pooled blocking thread (aborted when this call stops
+    // waiting before it started); elsewhere a thread of its own.
+    let _abort_unstarted = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => Some(AbortUnstarted {
+            handle: handle.spawn_blocking(job).abort_handle(),
+            op: op.clone(),
+        }),
+        Err(_) => {
+            if std::thread::Builder::new()
+                .name("goat2-fs-probe".into())
+                .spawn(job)
+                .is_err()
+            {
+                return Err(FsGateError::Busy {
+                    path: display(&key),
+                });
+            }
+            None
         }
-        Err(_) => std::thread::Builder::new()
-            .name("goat2-fs-probe".into())
-            .spawn(job)
-            .is_ok(),
     };
-    if !spawned {
-        return Err(FsGateError::Busy {
-            path: display(&key),
-        });
-    }
     let wait = deadline.saturating_duration_since(Instant::now());
     match rx.recv_timeout(wait) {
         Ok(value) => Ok(value),
@@ -712,6 +773,73 @@ mod tests {
         );
         assert!(again.elapsed() < Duration::from_secs(1));
         drop(folder);
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// An admitted probe keeps its folder through a prune: a re-admission shares the same permits,
+    /// so no prune can let more than PROBES_PER_FOLDER probes of one folder run.
+    #[test]
+    fn a_prune_keeps_folders_with_admitted_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admitted");
+        let admission = gate().admit(&path).unwrap();
+        gate().lock().prune(Instant::now());
+        let again = gate().admit(&path).unwrap();
+        assert!(Arc::ptr_eq(&admission.permits, &again.permits));
+        drop((admission, again));
+        gate().lock().prune(Instant::now());
+        assert!(
+            !gate().lock().map.contains_key(&path),
+            "idle once nobody waits"
+        );
+    }
+
+    /// With the blocking pool full, a probe that never started answers Busy, is aborted (it never
+    /// runs later), gives its permits back, and the folder is not marked.
+    #[test]
+    fn a_probe_that_never_started_is_aborted_and_releases_its_folder() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        // Occupy the only blocking thread until released, and wait until it holds it.
+        let (hold_tx, hold_rx) = mpsc::channel::<()>();
+        let (busy_tx, busy_rx) = mpsc::channel::<()>();
+        rt.spawn_blocking(move || {
+            let _ = busy_tx.send(());
+            let _ = hold_rx.recv();
+        });
+        busy_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_probe = ran.clone();
+        let answer = rt.block_on(probe(&path, move || {
+            ran_probe.store(true, Ordering::SeqCst)
+        }));
+        assert!(
+            matches!(answer, Err(FsGateError::Busy { .. })),
+            "{answer:?}"
+        );
+        assert!(
+            !is_not_responding(&path),
+            "a probe that never ran marks nothing"
+        );
+        let _ = hold_tx.send(());
+        // The freed thread must not run the abandoned probe; a new probe of the folder runs.
+        assert_eq!(rt.block_on(probe(&path, is_dir(&path))), Ok(true));
+        assert!(!ran.load(Ordering::SeqCst), "the abandoned probe ran later");
+        let permits = gate()
+            .lock()
+            .map
+            .get(&path)
+            .map(|f| f.permits.available_permits());
+        assert!(
+            permits.is_none_or(|p| p == PROBES_PER_FOLDER),
+            "{permits:?}"
+        );
         rt.shutdown_timeout(Duration::from_secs(5));
     }
 

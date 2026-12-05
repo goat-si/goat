@@ -18,6 +18,7 @@ use crate::core::HostOptions;
 // Moved to goat2-host-worktree (PART_HOT Wave 2 W2-ports): ws, mcp and core read it without the host.
 pub use goat2_host_worktree::thread_cwd::{
     WorktreeCwdError, resolve_existing_thread_cwd, resolve_thread_cwd, thread_cwd_candidate,
+    thread_cwd_on_card,
 };
 
 /// The engine config a session starts with: its folder is the worktree when the thread has one
