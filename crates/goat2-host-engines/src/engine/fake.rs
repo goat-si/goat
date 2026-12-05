@@ -138,6 +138,18 @@ struct Shared {
     all_turn_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// start_turn calls waiting on that hold now.
     turn_starts_held_by_all: usize,
+    /// While set and not yet opened, an ungated start_turn waits before its gate
+    /// ([FakeEngine::hold_ungated_turns]).
+    ungated_turn_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Ungated start_turn calls waiting on that hold now.
+    ungated_turns_held: usize,
+    /// An ungated start_turn goes through the gate its session was started with, as ACP does
+    /// for a first prompt that carries the session's preamble
+    /// ([FakeEngine::ungated_turns_use_the_session_gate]).
+    ungated_turns_use_session_gate: bool,
+    /// The next gated start_turn calls answer as if their gate refused them (the turn's own
+    /// memory was withdrawn; [FakeEngine::refuse_next_gated_turn]).
+    refuse_gated_turns: usize,
     /// Starts and turns a [SendGate] refused (nothing recorded for them).
     refused_sends: usize,
     calls: Vec<FakeCall>,
@@ -222,6 +234,19 @@ struct Shared {
     start_targets: Vec<Option<crate::engine::ProviderTarget>>,
     /// The instructions each session start was handed, in order.
     start_instructions: Vec<Option<crate::engine::Instructions>>,
+    /// P0-01.8: every EngineSession::withdraw_memory call, in order, with its replacement.
+    withdrawals: Vec<(ThreadId, Option<crate::engine::Instructions>)>,
+    /// P0-01.8: for each withdraw_memory call (same order as `withdrawals`), the length of
+    /// `calls` when it arrived and, once it answered, when it answered (None while waiting or
+    /// when its caller gave up): orders it against [FakeCall::Shutdown].
+    withdrawal_marks: Vec<WithdrawalMark>,
+    /// Threads whose withdraw_memory waits until its hold is released or dropped
+    /// ([FakeEngine::hold_withdrawals]).
+    withdraw_holds: HashMap<ThreadId, tokio::sync::watch::Receiver<bool>>,
+    /// withdraw_memory calls waiting in such a hold now, per thread.
+    withdrawals_waiting: HashMap<ThreadId, usize>,
+    /// Threads whose withdraw_memory answers an error ([FakeEngine::fail_withdrawals]).
+    failing_withdrawals: std::collections::HashSet<ThreadId>,
     /// The session skills each session start was handed, in order.
     start_skills: Vec<crate::engine::SessionSkills>,
     start_external_mcp_servers: Vec<Vec<crate::engine::ResolvedExternalMcpServer>>,
@@ -313,6 +338,34 @@ impl FakeEngine {
 
     pub fn turn_starts_held_by_all(&self) -> usize {
         self.shared.lock().expect("fake").turn_starts_held_by_all
+    }
+
+    /// From now on an ungated start_turn waits, before its gate, until the returned hold is
+    /// released (or dropped).
+    pub fn hold_ungated_turns(&self) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").ungated_turn_hold = Some(rx);
+        ProbeHold(tx)
+    }
+
+    /// Ungated start_turn calls waiting on [FakeEngine::hold_ungated_turns] now.
+    pub fn ungated_turns_held(&self) -> usize {
+        self.shared.lock().expect("fake").ungated_turns_held
+    }
+
+    /// From now on an ungated start_turn goes through the gate its session was started with
+    /// (ACP passes a first prompt that carries the session's preamble through it).
+    pub fn ungated_turns_use_the_session_gate(&self) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .ungated_turns_use_session_gate = true;
+    }
+
+    /// The next gated start_turn answers `Declined(SEND_REFUSED_MEMORY_WITHDRAWN)` as if its
+    /// gate refused it, without asking the gate (the turn's own memory was withdrawn).
+    pub fn refuse_next_gated_turn(&self) {
+        self.shared.lock().expect("fake").refuse_gated_turns += 1;
     }
 
     pub fn new(script: FakeScript) -> Self {
@@ -688,6 +741,51 @@ impl FakeEngine {
         self.shared.lock().expect("fake").start_instructions.clone()
     }
 
+    /// P0-01.8: every withdraw_memory call so far (thread, replacement), in order; recorded when
+    /// the call arrives, before any hold.
+    pub fn withdrawals(&self) -> Vec<(ThreadId, Option<crate::engine::Instructions>)> {
+        self.shared.lock().expect("fake").withdrawals.clone()
+    }
+
+    /// P0-01.8: where each withdraw_memory call sits among [FakeEngine::calls] (see
+    /// [WithdrawalMark]), in call order.
+    pub fn withdrawal_marks(&self) -> Vec<WithdrawalMark> {
+        self.shared.lock().expect("fake").withdrawal_marks.clone()
+    }
+
+    /// From now on withdraw_memory of `thread_id` waits until the returned hold is released (or
+    /// dropped): an engine that has not answered yet.
+    pub fn hold_withdrawals(&self, thread_id: &ThreadId) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared
+            .lock()
+            .expect("fake")
+            .withdraw_holds
+            .insert(thread_id.clone(), rx);
+        ProbeHold(tx)
+    }
+
+    /// withdraw_memory calls of `thread_id` waiting in [FakeEngine::hold_withdrawals] now.
+    pub fn withdrawals_waiting(&self, thread_id: &ThreadId) -> usize {
+        self.shared
+            .lock()
+            .expect("fake")
+            .withdrawals_waiting
+            .get(thread_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// withdraw_memory of `thread_id` answers an error (after any hold) while `fail` is set.
+    pub fn fail_withdrawals(&self, thread_id: &ThreadId, fail: bool) {
+        let mut shared = self.shared.lock().expect("fake");
+        if fail {
+            shared.failing_withdrawals.insert(thread_id.clone());
+        } else {
+            shared.failing_withdrawals.remove(thread_id);
+        }
+    }
+
     /// The session skills each session start was handed, in order.
     pub fn start_skills(&self) -> Vec<crate::engine::SessionSkills> {
         self.shared.lock().expect("fake").start_skills.clone()
@@ -931,6 +1029,8 @@ struct FakeSession {
     thread_id: ThreadId,
     engine: FakeEngine,
     tx: mpsc::UnboundedSender<EngineEvent>,
+    /// The gate the session was started with ([FakeEngine::ungated_turns_use_the_session_gate]).
+    session_gate: Option<Arc<dyn SendGate>>,
 }
 
 impl FakeSession {
@@ -1241,6 +1341,7 @@ impl EngineFactory for FakeEngine {
         if let Some(reason) = script.fail_start {
             return Err(EngineError::StartFailed(reason));
         }
+        let session_gate = gate.clone();
         let _permit = match gate {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
@@ -1288,6 +1389,7 @@ impl EngineFactory for FakeEngine {
                 thread_id: spec.thread_id,
                 engine: self.clone(),
                 tx,
+                session_gate,
             }),
             events: rx,
             engine_ref: EngineRef {
@@ -1367,6 +1469,39 @@ impl EngineSession for FakeSession {
             let _held = HeldTurnStart(self.engine.shared.clone());
             wait_for_release(hold).await;
         }
+        let gate = match gate {
+            Some(gate) => {
+                let mut shared = self.engine.shared.lock().expect("fake");
+                if shared.refuse_gated_turns > 0 {
+                    shared.refuse_gated_turns -= 1;
+                    shared.refused_sends += 1;
+                    return TurnStartResult::Declined {
+                        reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                    };
+                }
+                Some(gate)
+            }
+            None => {
+                let (hold, use_session_gate) = {
+                    let mut shared = self.engine.shared.lock().expect("fake");
+                    let hold = shared
+                        .ungated_turn_hold
+                        .clone()
+                        .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+                    if hold.is_some() {
+                        shared.ungated_turns_held += 1;
+                    }
+                    (hold, shared.ungated_turns_use_session_gate)
+                };
+                if hold.is_some() {
+                    let _held = HeldUngatedTurn(self.engine.shared.clone());
+                    wait_for_release(hold).await;
+                }
+                use_session_gate
+                    .then(|| self.session_gate.clone())
+                    .flatten()
+            }
+        };
         let _permit = match gate {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
@@ -1758,6 +1893,50 @@ impl EngineSession for FakeSession {
             .contains(&self.thread_id)
     }
 
+    /// P0-01.8: recorded at once; then waits in [FakeEngine::hold_withdrawals] when set and answers
+    /// an error for a thread in [FakeEngine::fail_withdrawals].
+    async fn withdraw_memory(
+        &self,
+        replacement: Option<crate::engine::Instructions>,
+    ) -> Result<(), EngineError> {
+        let (hold, mark) = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            shared
+                .withdrawals
+                .push((self.thread_id.clone(), replacement));
+            let arrived = shared.calls.len();
+            shared.withdrawal_marks.push(WithdrawalMark {
+                thread_id: self.thread_id.clone(),
+                arrived,
+                answered: None,
+            });
+            let mark = shared.withdrawal_marks.len() - 1;
+            let hold = shared
+                .withdraw_holds
+                .get(&self.thread_id)
+                .cloned()
+                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+            if hold.is_some() {
+                *shared
+                    .withdrawals_waiting
+                    .entry(self.thread_id.clone())
+                    .or_default() += 1;
+            }
+            (hold, mark)
+        };
+        if hold.is_some() {
+            // Counted down when the wait ends, also when the caller gives up (its bound).
+            let _waiting = HeldWithdrawal(self.engine.shared.clone(), self.thread_id.clone());
+            wait_for_release(hold).await;
+        }
+        let mut shared = self.engine.shared.lock().expect("fake");
+        shared.withdrawal_marks[mark].answered = Some(shared.calls.len());
+        if shared.failing_withdrawals.contains(&self.thread_id) {
+            return Err(EngineError::Transport("fake withdrawal failure".into()));
+        }
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         let (hangs, child) = {
             let mut shared = self.engine.shared.lock().expect("fake");
@@ -1791,6 +1970,42 @@ impl Drop for HeldTurnStart {
     fn drop(&mut self) {
         if let Ok(mut shared) = self.0.lock() {
             shared.turn_starts_held_by_all -= 1;
+        }
+    }
+}
+
+/// One withdraw_memory waiting on [FakeEngine::hold_withdrawals]; counts it down when it ends.
+struct HeldWithdrawal(Arc<Mutex<Shared>>, ThreadId);
+
+/// P0-01.8: where one withdraw_memory call sits among [FakeEngine::calls]: `arrived` and
+/// `answered` are the number of calls recorded before it arrived and before it answered (None:
+/// still waiting, or its caller gave up). A [FakeCall::Shutdown] at index `i` came after the
+/// answer when `answered <= i`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawalMark {
+    pub thread_id: ThreadId,
+    pub arrived: usize,
+    pub answered: Option<usize>,
+}
+
+impl Drop for HeldWithdrawal {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock()
+            && let Some(waiting) = shared.withdrawals_waiting.get_mut(&self.1)
+        {
+            *waiting -= 1;
+        }
+    }
+}
+
+/// One ungated start_turn waiting on [FakeEngine::hold_ungated_turns]; counts it down when it
+/// ends.
+struct HeldUngatedTurn(Arc<Mutex<Shared>>);
+
+impl Drop for HeldUngatedTurn {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock() {
+            shared.ungated_turns_held -= 1;
         }
     }
 }

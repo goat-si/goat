@@ -6789,7 +6789,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // memory policy generation moved, so none gathered before it is written after it.
             // A write admitted before that does not finish in time refuses the change: going on
             // unfenced could let it deliver memory after memory was reported off.
-            let _memory_fence = if memory_enabled == Some(false) {
+            let memory_fence = if memory_enabled == Some(false) {
                 match host.inner.memory.send_fence_pause().await {
                     Some(fence) => {
                         // Every frozen session block built so far is revoked durably before the
@@ -6950,6 +6950,13 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             }
             if let Some(ms) = automatic_git_fetch_interval {
                 host.inner.forge.set_automatic_git_fetch_interval(ms);
+            }
+            // P0-01.8: the policy moved; outside the fence, each live session that carries the
+            // withdrawn memory drops the engine's own copy of it (its actor's task, bounded). The
+            // command answers now and never waits for an engine.
+            drop(memory_fence);
+            if memory_enabled == Some(false) {
+                host.withdraw_live_memory(None);
             }
             Ok(CommandValue::default())
         }
@@ -9530,6 +9537,7 @@ impl WsHost for Host {
             .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
             .await;
         snapshot.folders_not_responding = folders_not_responding;
+        snapshot.memory_withdrawals = Some(self.memory_withdrawals());
         snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
         Some(snapshot)
     }

@@ -25,6 +25,9 @@ mod mcp_telemetry_tests;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub mod memory_withdraw;
+#[cfg(test)]
+mod memory_withdraw_tests;
 pub(crate) mod pr_watch;
 pub mod production;
 pub mod provider_wait;
@@ -921,6 +924,8 @@ pub struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    /// P0-01.8: live sessions whose memory withdrawal is pending or failed ([memory_withdraw]).
+    pub memory_withdrawals: memory_withdraw::MemoryWithdrawals,
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub shutting_down: std::sync::atomic::AtomicBool,
@@ -1601,6 +1606,7 @@ impl Host {
                 child_registrations: Mutex::new(()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
+                memory_withdrawals: Default::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
