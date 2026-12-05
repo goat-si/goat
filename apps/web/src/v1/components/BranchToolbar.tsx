@@ -83,9 +83,6 @@ export interface BranchToolbarHandle {
 
 const EMPTY_SSH_OPTIONS: ReadonlyArray<SavedSshWorktreeOption> = [];
 const EMPTY_MACHINES: readonly MachineWithoutProject[] = [];
-const EMPTY_ADD_TARGETS: readonly AddProjectTarget[] = [];
-const NO_ENV_MODE_CHANGE = (_mode: EnvMode) => {};
-const NO_ADD_TO_MACHINE = (_environmentId: EnvironmentId) => {};
 
 interface BranchToolbarProps {
   sshDestination?: DraftSshDestination | null | undefined;
@@ -643,43 +640,6 @@ function useLabelsOverflow(): readonly [
   };
 
   return [attach, overflows] as const;
-}
-
-/**
- * GOAT 2: the details card's run-context row for a started thread on another machine, whose project lives on that
- * machine. It is v1's locked panel row (RunContextSelector) with that machine as the thread's environment, so it reads
- * "Worktree · <machine>" as v1 shows a non-primary environment's thread (resolveWorkspaceChipLabel).
- */
-export function LockedRunContextRow(props: {
-  readonly environment: EnvironmentOption;
-  readonly envMode: EnvMode;
-  readonly worktreePath: string | null;
-  readonly workspaceRoot: string;
-}) {
-  return (
-    <div className="flex w-full flex-col" data-thread-panel-run-context>
-      <RunContextSelector
-        displayMode="panel"
-        workspaceRoot={props.workspaceRoot}
-        forceNewWorktree={false}
-        offersWorkspaceModes={props.envMode === "worktree" || props.worktreePath !== null}
-        envLocked
-        envModeLocked
-        environmentId={props.environment.environmentId}
-        availableEnvironments={[props.environment]}
-        environmentsWithoutProject={EMPTY_MACHINES}
-        onArriveOnMachine={undefined}
-        showEnvironmentPicker={false}
-        showEnvironmentIndicator
-        onEnvironmentChange={undefined}
-        effectiveEnvMode={props.envMode}
-        activeWorktreePath={props.worktreePath}
-        onEnvModeChange={NO_ENV_MODE_CHANGE}
-        addTargets={EMPTY_ADD_TARGETS}
-        onAddToMachine={NO_ADD_TO_MACHINE}
-      />
-    </div>
-  );
 }
 
 export const BranchToolbar = memo(function BranchToolbar({
