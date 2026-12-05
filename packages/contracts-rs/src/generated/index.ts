@@ -41,6 +41,7 @@ export type * from "./BotWorkKind.ts";
 export type * from "./BotWorkKindKnown.ts";
 export type * from "./BrowserEngine.ts";
 export type * from "./BuiltInSkillName.ts";
+export type * from "./CardCheckout.ts";
 export type * from "./CardCursor.ts";
 export type * from "./CardFile.ts";
 export type * from "./CardKey.ts";
