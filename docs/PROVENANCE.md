@@ -4559,3 +4559,9 @@ Written new: GOAT 1 has no MCP resources and no server-pushed reply notification
 |---|---|---|
 | `apps/mobile/src/lib/markdownDocument.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: shares parsed read-only `mdast` `Root` AST and normalized markdown across unchanged transform passes via a bounded 4-entry LRU cache (`parse`, `normalizedMarkdown`). |
 | `apps/mobile/src/lib/markdownDocument.ts` | `stablyai/orca` `main` (`mobile/src/components/markdown/parsing/mobile-markdown-growing-tree.ts`, MIT) | adapted: incremental settled-prefix streaming cache (`findSafeSettledPrefixEnd` + 4-entry ring cache) for `markdownForNativeRendering`, `markdownForNativeRenderingWithFileEmbeds`, and `markdownDocumentImageSources`, falling back cleanly on `\r`, reference definitions (`]:`), multiline HTML blocks / `<details>`, unclosed top-level fences, and continuation lines. |
+## goat2_mcp_reply_delivery S3 reply inbox (2026-12-05)
+
+Written new: GOAT 1 has no per-client reply inbox (checked at `916b5ccc1b2`). `crates/goat2-host-api/src/api/reply_inbox.rs`,
+the watch and `thread.replies_inbox` in `crates/goat2-host-core/src/core/mcp_ops.rs`, `ThreadReplyDelivery` /
+`ThreadRepliesInbox` in `crates/goat2-contracts/src/thread_reply.rs` and the registry entry reuse S1's reply wait; the
+caller key follows GOAT 2's `attachment.pending_list` (the caller identity from the token).

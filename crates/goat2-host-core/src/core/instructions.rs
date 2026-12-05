@@ -449,6 +449,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.search",
             "thread.send",
             "thread.wait",
+            "thread.replies_inbox",
             "thread.unwatch",
             "thread.interrupt",
             "thread.stop",

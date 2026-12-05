@@ -81,6 +81,58 @@ pub struct ThreadReplyWait {
     pub host: Option<String>,
 }
 
+/// One reply filed in an outside MCP client's inbox (`thread.replies_inbox`, S3): the run that took
+/// a message the client sent ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadReplyDelivery {
+    /// Increases per caller; pass the last one read as `afterDeliveryId`.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub delivery_id: u64,
+    pub thread_id: ThreadId,
+    pub in_reply_to_input_id: InputId,
+    /// `replied` or `failed`.
+    pub outcome: ThreadReplyOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<RunId>,
+    /// Log sequence of the run's final assistant message; read it whole with `thread.read`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub reply_seq: Option<u64>,
+    /// The start of the final answer (at most [THREAD_REPLY_SUMMARY_MAX_CHARS] characters), or why
+    /// the message did not get one.
+    pub summary: String,
+}
+
+/// Longest [ThreadReplyDelivery::summary], in characters.
+pub const THREAD_REPLY_SUMMARY_MAX_CHARS: usize = 500;
+
+/// `thread.replies_inbox`: the caller's deliveries after its cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadRepliesInbox {
+    pub deliveries: Vec<ThreadReplyDelivery>,
+    /// Pass as `afterDeliveryId` next time (unchanged when nothing new arrived).
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub next_after_delivery_id: u64,
+    /// Sent messages still waiting for their reply.
+    pub pending: u32,
+    /// A delivery after the cursor was dropped by the inbox bound before it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missed: Option<bool>,
+}
+
 /// The URI template of a thread's replies resource (docs/lanes/goat2_mcp_reply_delivery.md S2).
 pub const THREAD_REPLIES_URI_TEMPLATE: &str = "goat://threads/{threadId}/replies";
 

@@ -246,7 +246,7 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 - `task.create`: Delegates scoped work to a child task owned by the calling thread.
 - `task.read` / `task.cancel`: Inspect status or cancel an active delegated child task.
 - `thread.wait` / `thread.unwatch`: Wait for completion or stop completion notifications. To get the reply to a message you sent, pass `thread.send`'s `baselineSeq` as `afterSeq` with its `inputId` and `returnReply: true` (also with `host`), or send with `waitForReply: true`.
-- MCP clients can also read `goat://threads/<threadId>/replies` (`resources/read`: the latest run end with its answer, whether a run is going, an open request) and subscribe to it with `subscriptions/listen` (MCP 2026-07-28) to get `notifications/resources/updated` when a run starts or ends or a request opens or is answered (and once when the listen starts), for threads on this machine.
+- MCP clients can also read `goat://threads/<threadId>/replies` (`resources/read`: the latest run end with its answer, whether a run is going, an open request) and subscribe to it with `subscriptions/listen` (MCP 2026-07-28) to get `notifications/resources/updated` when a run starts or ends or a request opens or is answered (and once when the listen starts), for threads on this machine. An outside MCP client that sends with `thread.send` and goes away reads the replies it missed later with `thread.replies_inbox` (by cursor, kept for an hour).
 - `thread.report_result` / `origin.report`: Report structured completion or progress back to the caller.
 
 ## Reading and Messaging Other Threads

@@ -143,7 +143,30 @@ P2 fixed red-first (`outside_client_listens_to_a_threads_replies_resource` now e
 updates; `listens_have_their_own_bound_close_on_cancel_and_do_not_hold_eof`); the whole-log read is left for later
 (P2, fix forward: an incremental snapshot needs the fold to keep the latest reply).
 
-## S3: per-caller reply inbox (only if S1 and S2 land cleanly)
+## S3: per-caller reply inbox
 
-Keyed by the MCP client identity GOAT already has (token / client id), short TTL, bounded:
-`{deliveryId, threadId, inReplyToInputId, replySeq, summary}` for a reconnecting session.
+Who: outside MCP clients (client tokens). Every local `thread.send` from one registers its input (the send result says
+`inbox: "watching"`, `"full"` past the bound, or `"unavailable"` without a `baselineSeq`). A watch is S1's reply
+wait in a settle-only mode (`wait_reply_until`: it waits through open requests and an idle thread and ends only on the
+run that consumes the input, a dropped input, the thread's deletion or the time to live). On a run end it files
+`ThreadReplyDelivery {deliveryId, threadId, inReplyToInputId, outcome replied|failed, runId?, replySeq?, summary}`
+(summary: the start of the final answer, 500 characters, or the reason) in that client's inbox.
+
+Identity: the caller identity the host derives from the token, `client:<tokenId>` (`Caller.thread_id` of an outside
+client, as `attachment.pending_list` uses), never a string the caller chooses; one client never reads another's.
+
+Reading: `thread.replies_inbox {afterDeliveryId?, limit?}` (effect `read`, scope `orchestration:read`) returns
+`ThreadRepliesInbox {deliveries, nextAfterDeliveryId, pending, missed?}`. Reading changes nothing: the client passes its
+last `nextAfterDeliveryId`, so a response lost on the way can be read again; `missed: true` says an entry after the
+cursor was evicted by the bound. Threads are refused (`not_allowed`): they get their children's results as wakes and use
+`thread.wait`.
+
+Bounds (`goat2-host-api/src/api/reply_inbox.rs`, pure, unit-tested): time to live 1 h for watches and deliveries; 64
+pending watches and 200 deliveries per client (the oldest is evicted); 1024 clients; at most 100 per read. In memory:
+a host restart drops pending watches and deliveries.
+
+Not in S3: sends with `host` (remote threads), and agent threads.
+
+Tests: `reply_inbox` unit tests (own caller only, cursor reads change nothing, every bound, expiry);
+`mcp_client_tokens` `outside_client_fetches_missed_replies_from_its_inbox` (real HTTP: send, run end, a later read
+finds the delivery, cursor, other clients see nothing, a thread grant is refused).

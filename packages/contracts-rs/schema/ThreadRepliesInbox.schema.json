@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "ThreadReplyDelivery": {
+      "additionalProperties": false,
+      "description": "One reply filed in an outside MCP client's inbox (`thread.replies_inbox`, S3): the run that took\na message the client sent ended.",
+      "properties": {
+        "deliveryId": {
+          "description": "Increases per caller; pass the last one read as `afterDeliveryId`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inReplyToInputId": {
+          "$ref": "#/$defs/InputId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ThreadReplyOutcome",
+          "description": "`replied` or `failed`."
+        },
+        "replySeq": {
+          "description": "Log sequence of the run's final assistant message; read it whole with `thread.read`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "description": "The start of the final answer (at most [THREAD_REPLY_SUMMARY_MAX_CHARS] characters), or why\nthe message did not get one.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "deliveryId",
+        "threadId",
+        "inReplyToInputId",
+        "outcome",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "ThreadReplyOutcome": {
+      "description": "How a reply wait ended.",
+      "oneOf": [
+        {
+          "const": "replied",
+          "description": "The awaited run finished `completed`.",
+          "type": "string"
+        },
+        {
+          "const": "still_running",
+          "description": "The timeout passed while the run goes on; nothing was stopped.",
+          "type": "string"
+        },
+        {
+          "const": "needs_human",
+          "description": "A request is open on the awaited run (or on the run a still-queued input waits behind).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The awaited run finished otherwise, or the input was cancelled or refused before it ran.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Nothing runs or waits on the thread, and no run ended after `afterSeq`.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread.replies_inbox`: the caller's deliveries after its cursor.",
+  "properties": {
+    "deliveries": {
+      "items": {
+        "$ref": "#/$defs/ThreadReplyDelivery"
+      },
+      "type": "array"
+    },
+    "missed": {
+      "description": "A delivery after the cursor was dropped by the inbox bound before it was read.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "nextAfterDeliveryId": {
+      "description": "Pass as `afterDeliveryId` next time (unchanged when nothing new arrived).",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pending": {
+      "description": "Sent messages still waiting for their reply.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "deliveries",
+    "nextAfterDeliveryId",
+    "pending"
+  ],
+  "title": "ThreadRepliesInbox",
+  "type": "object"
+}

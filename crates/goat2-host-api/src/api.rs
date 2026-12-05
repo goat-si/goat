@@ -7,6 +7,7 @@ pub mod commands;
 pub mod envelope;
 mod mcp_args;
 mod mcp_model_target;
+mod reply_inbox;
 mod run_watch;
 
 use std::sync::Arc;
@@ -28,6 +29,10 @@ pub use mcp_args::*;
 pub use mcp_model_target::{
     LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,
     with_model_shape_hint,
+};
+pub use reply_inbox::{
+    InboxFull, REPLY_INBOX_MAX_CALLERS, REPLY_INBOX_MAX_DELIVERIES, REPLY_INBOX_MAX_PENDING,
+    REPLY_INBOX_MAX_READ, REPLY_INBOX_TTL_MS, ReplyInbox,
 };
 pub use run_watch::{
     ReplyEnd, ReplyItem, ReplyWaitState, ReplyWatch, RunWatch, replies_snapshot, run_watch_reply,

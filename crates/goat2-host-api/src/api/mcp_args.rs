@@ -394,6 +394,18 @@ pub struct ThreadWaitArgs {
     pub return_reply: Option<bool>,
 }
 
+/// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): an outside MCP client's replies after its cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadRepliesInboxArgs {
+    /// Return deliveries after this one (the last `nextAfterDeliveryId`); 0 or absent from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_delivery_id: Option<u64>,
+    /// At most this many (1 to 100, default 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
 impl ThreadWaitArgs {
     /// Whether the caller asked for the reply shape ([goat2_contracts::ThreadReplyWait]).
     pub fn reply_mode(&self) -> bool {
