@@ -62,7 +62,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
             <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
               <div aria-hidden style={{ backgroundColor: SECURITY_RED, borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
               <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px" }}>
-                {`Could not open ${selectedRemoteMachine.name}: ${openErrorMessage}`}
+                {webT("fleet.openError", { name: selectedRemoteMachine.name, error: openErrorMessage })}
               </span>
             </div>
             <button
@@ -90,7 +90,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
                 paddingInline: 10,
               }}
             >
-              Retry
+              {webT("status.action.retry")}
             </button>
           </div>
         ) : null}
@@ -103,7 +103,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
         ) : null}
       </div>
     );
-  }, [alerts, actions, client, openState, selectedRemoteMachine, setUi]);
+  }, [alerts, actions, client, openState, selectedRemoteMachine, setUi, webT]);
   // Settings configures, the rail operates (Paper rule board): a row's "Settings…" opens that machine's page.
   const openSettings = (machineId?: string) => {
     onDismissOverlay?.();

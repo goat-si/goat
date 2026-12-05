@@ -118,7 +118,7 @@ export function MemoryEditor({
 
   return (
     <section
-      aria-label={`Editing ${path}`}
+      aria-label={webT("settings.memory.editor.editing", { path })}
       data-memory-editor=""
       style={{
         display: "flex",

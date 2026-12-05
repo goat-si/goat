@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 import { useState } from "react";
 import type {
   TimestampFormat,
@@ -57,13 +58,7 @@ const DEFAULT_VISIBLE_THREADS = 5;
 const EMPTY_HOURS: readonly string[] = [];
 const EMPTY_HOURLY: readonly HourlyTotals[] = [];
 
-const RANGE_OPTIONS: ReadonlyArray<{ readonly value: UsageLedgerRange; readonly label: string }> = [
-  { value: "today", label: "Today" },
-  { value: "7d", label: "7d" },
-  { value: "30d", label: "30d" },
-  { value: "90d", label: "90d" },
-  { value: "all", label: "All" },
-];
+const RANGE_OPTIONS: ReadonlyArray<UsageLedgerRange> = ["today", "7d", "30d", "90d", "all"];
 
 function isUsageLedgerRange(value: string | undefined): value is UsageLedgerRange {
   return (
@@ -161,6 +156,7 @@ function TopThreadRow({
   readonly row: TopThreadUsageRow | LedgerSessionRow;
   readonly onOpen: (threadId: string) => void;
 }) {
+  const t = useWebT();
   const externalCli = isExternalCliSession(row);
   const content = (
     <>
@@ -176,11 +172,11 @@ function TopThreadRow({
           <span className="truncate text-sm font-medium text-foreground">{row.title}</span>
           {externalCli ? (
             <Badge variant="outline" size="sm">
-              CLI session
+              {t("usage.tokens.cliSession")}
             </Badge>
           ) : row.archived ? (
             <Badge variant="outline" size="sm">
-              Archived
+              {t("settings.projects.archived")}
             </Badge>
           ) : null}
         </div>
@@ -191,7 +187,7 @@ function TopThreadRow({
           {row.contextPercent !== null ? (
             <>
               <span aria-hidden>·</span>
-              <span className="tabular-nums">{Math.round(row.contextPercent)}% context</span>
+              <span className="tabular-nums">{t("usage.tokens.context", { percent: Math.round(row.contextPercent) })}</span>
             </>
           ) : null}
         </div>
@@ -260,6 +256,7 @@ export function TokensCostView({
   onResetOverrides,
   onOpenThread,
 }: TokensCostViewProps) {
+  const t = useWebT();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [prefillModel, setPrefillModel] = useState<string | null>(null);
   const [showAllThreads, setShowAllThreads] = useState(false);
@@ -284,15 +281,17 @@ export function TokensCostView({
     return left.label.localeCompare(right.label);
   });
 
-  const tokenSegments = tokenTypeSegments({
+  const segmentLabels = { Input: t("usage.tokens.input"), "Cache read": t("usage.tokens.cacheRead"), "Cache write": t("usage.tokens.cacheWrite"), Output: t("usage.tokens.output"), Other: t("settings.memory.tree.group.other") } as Record<string, string>;
+  const localizeSegments = (segments: ReturnType<typeof costTypeSegments>) => segments.map((segment) => ({ ...segment, label: segmentLabels[segment.label] ?? segment.label }));
+  const tokenSegments = localizeSegments(tokenTypeSegments({
     uncachedInputTokens: breakdown.totalUncachedInputTokens,
     cachedInputTokens: breakdown.totalCachedInputTokens,
     cacheCreationTokens: cacheWriteTokens,
     outputTokens: breakdown.totalOutputTokens,
-  });
+  }));
   const hasTokenSegments = tokenSegments.some((segment) => segment.value > 0);
 
-  const costSegments = costTypeSegments(breakdown.categoryCostUsd);
+  const costSegments = localizeSegments(costTypeSegments(breakdown.categoryCostUsd));
   const hasCostSegments =
     breakdown.totalCostUsd !== null &&
     breakdown.totalCostUsd > 0 &&
@@ -301,7 +300,7 @@ export function TokensCostView({
   const cacheHitAside =
     breakdown.cacheHitRate !== null ? (
       <span className="text-xs text-muted-foreground tabular-nums">
-        {formatPercent(breakdown.cacheHitRate)} cache hit
+        {t("usage.tokens.cacheHitPercent", { percent: formatPercent(breakdown.cacheHitRate) })}
       </span>
     ) : null;
 
@@ -321,23 +320,14 @@ export function TokensCostView({
         ? `${breakdown.hasEstimatedCost ? "~" : ""}${formatUsd(breakdown.totalCostUsd)}`
         : "—";
 
-  const unitWord = ledger
-    ? breakdown.threadCount === 1
-      ? "session"
-      : "sessions"
-    : breakdown.threadCount === 1
-      ? "thread"
-      : "threads";
-  const heroSubtitle =
-    metric === "tokens"
-      ? `tokens across ${formatCount(breakdown.threadCount)} ${unitWord}`
-      : breakdown.totalCostUsd === null
-        ? "Set model prices to estimate"
-        : `${breakdown.hasEstimatedCost ? "est." : "reported"} across ${formatCount(breakdown.threadCount)} ${unitWord}${
-            breakdown.unpricedShare > 0
-              ? ` · ${formatPercent(breakdown.unpricedShare, 0)} unpriced`
-              : ""
-          }`;
+  const one = breakdown.threadCount === 1;
+  const count = formatCount(breakdown.threadCount);
+  const costKey = ledger
+    ? breakdown.hasEstimatedCost ? (one ? "usage.tokens.estSessionOne" : "usage.tokens.estSessionOther") : (one ? "usage.tokens.reportSessionOne" : "usage.tokens.reportSessionOther")
+    : breakdown.hasEstimatedCost ? (one ? "usage.tokens.estThreadOne" : "usage.tokens.estThreadOther") : (one ? "usage.tokens.reportThreadOne" : "usage.tokens.reportThreadOther");
+  const heroSubtitle = metric === "tokens"
+    ? t(ledger ? (one ? "usage.header.sessionOne" : "usage.header.sessionOther") : (one ? "usage.header.threadOne" : "usage.header.threadOther"), { tokens: formatTokens(breakdown.totalTokens), count })
+    : breakdown.totalCostUsd === null ? t("usage.tokens.setPrices") : t(costKey, { count });
 
   const hasChart =
     chartSeries !== null && chartSeries.days.length > 0 && chartSeries.providers.length > 0;
@@ -352,7 +342,7 @@ export function TokensCostView({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <ToggleGroup
-            aria-label="Tokens or cost metric"
+            aria-label={t("usage.tokens.metricAria")}
             variant="segmented"
             value={[metric]}
             onValueChange={(next) => {
@@ -362,13 +352,13 @@ export function TokensCostView({
               }
             }}
           >
-            <Toggle value="tokens">Tokens</Toggle>
-            <Toggle value="cost">Cost</Toggle>
+            <Toggle value="tokens">{t("usage.tokens.tokens")}</Toggle>
+            <Toggle value="cost">{t("context.cost")}</Toggle>
           </ToggleGroup>
 
           {ledger && onRangeChange ? (
             <ToggleGroup
-              aria-label="Usage time range"
+              aria-label={t("usage.tokens.rangeAria")}
               data-usage-range-selector=""
               variant="segmented"
               value={[range]}
@@ -380,8 +370,8 @@ export function TokensCostView({
               }}
             >
               {RANGE_OPTIONS.map((option) => (
-                <Toggle key={option.value} value={option.value}>
-                  {option.label}
+                <Toggle key={option} value={option}>
+                  {t(({ today: "settings.general.snooze.when.today", "7d": "usage.tokens.range7", "30d": "usage.tokens.range30", "90d": "usage.tokens.range90", all: "fleet.filter.all" } as const)[option])}
                 </Toggle>
               ))}
             </ToggleGroup>
@@ -394,7 +384,7 @@ export function TokensCostView({
           data-usage-model-prices-trigger=""
           onClick={() => openModelPrices(null)}
         >
-          {overrideCount > 0 ? `Model prices (${formatCount(overrideCount)})` : "Model prices"}
+          {overrideCount > 0 ? t(overrideCount === 1 ? "usage.tokens.modelPricesOne" : "usage.tokens.modelPricesOther", { count: formatCount(overrideCount) }) : t("usage.prices.title")}
         </Button>
       </div>
 
@@ -405,19 +395,19 @@ export function TokensCostView({
         >
           <span>
             {ledger
-              ? "No CLI usage recorded in this time range."
-              : "No threads have reported token usage yet. Run a turn in any thread to populate live token breakdowns."}
+              ? t("usage.tokens.emptyCli")
+              : t("usage.tokens.emptyThreads")}
           </span>
           {hiddenProviders.size > 0 ? (
             <Button size="xs" variant="outline" onClick={onClearProviderFilters}>
-              Reset filters
+              {t("pulls.resetFilters")}
             </Button>
           ) : null}
         </div>
       ) : (
         <>
           <section
-            aria-label="Usage overview"
+            aria-label={t("usage.tokens.overview")}
             className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start"
           >
             <div className="flex min-w-0 flex-col gap-4">
@@ -425,11 +415,11 @@ export function TokensCostView({
                 <span className="text-3xl font-semibold tracking-tight text-foreground tabular-nums">
                   {heroValue}
                 </span>
-                <span className="text-xs text-muted-foreground tabular-nums">{heroSubtitle}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">{heroSubtitle}{metric === "cost" && breakdown.totalCostUsd !== null && breakdown.unpricedShare > 0 ? ` · ${t("usage.tokens.unpricedShare", { percent: formatPercent(breakdown.unpricedShare, 0) })}` : null}</span>
               </div>
 
               {sortedProviders.length > 0 ? (
-                <ul aria-label="Usage by provider" className="flex flex-col gap-1.5">
+                <ul aria-label={t("usage.tokens.byProvider")} className="flex flex-col gap-1.5">
                   {sortedProviders.map((provider) => (
                     <ProviderShareRow
                       key={provider.providerKind ?? provider.driver}
@@ -447,22 +437,22 @@ export function TokensCostView({
               {metric === "tokens" ? (
                 hasTokenSegments ? (
                   <UsageShareBar
-                    label="By type"
+                    label={t("usage.tokens.byType")}
                     segments={tokenSegments}
                     format={formatTokens}
                     aside={cacheHitAside}
                   />
                 ) : (
                   <div className="flex flex-col gap-1">
-                    <h3 className="text-sm font-medium text-foreground">By type</h3>
+                    <h3 className="text-sm font-medium text-foreground">{t("usage.tokens.byType")}</h3>
                     <p className="text-xs text-muted-foreground">
-                      No input/output token split reported yet.
+                      {t("usage.tokens.noSplit")}
                     </p>
                   </div>
                 )
               ) : hasCostSegments ? (
                 <UsageShareBar
-                  label="By type"
+                  label={t("usage.tokens.byType")}
                   segments={costSegments}
                   format={formatUsd}
                   aside={cacheHitAside}
@@ -470,11 +460,11 @@ export function TokensCostView({
               ) : (
                 <div className="flex flex-col gap-1">
                   <div className="flex items-baseline justify-between gap-3">
-                    <h3 className="text-sm font-medium text-foreground">By type</h3>
+                    <h3 className="text-sm font-medium text-foreground">{t("usage.tokens.byType")}</h3>
                     {cacheHitAside}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Add model prices to see cost breakdown by type.
+                    {t("usage.tokens.noPrices")}
                   </p>
                 </div>
               )}
@@ -483,12 +473,12 @@ export function TokensCostView({
 
           {hasChart ? (
             <section
-              aria-label="Daily usage chart"
+              aria-label={t("usage.tokens.dailyChart")}
               data-usage-daily-chart=""
               className="flex flex-col gap-2"
             >
               <h2 className="text-sm font-medium text-foreground">
-                {metric === "cost" ? "Daily cost" : "Daily tokens"}
+                {metric === "cost" ? t("usage.tokens.dailyCost") : t("usage.tokens.dailyTokens")}
               </h2>
               <UsageProviderChart
                 providers={chartSeries.providers}
@@ -506,32 +496,32 @@ export function TokensCostView({
           ) : null}
 
           <section
-            aria-label="Token and cost totals"
+            aria-label={t("usage.tokens.totals")}
             className="grid grid-cols-2 gap-4 border-y border-border/60 py-4 sm:grid-cols-5"
           >
             <TotalMetricCell
-              label="Processed"
+              label={t("usage.tokens.processed")}
               value={formatTokens(breakdown.totalTokens)}
               sublabel={
                 breakdown.totalReasoningTokens > 0
-                  ? `${formatTokens(breakdown.totalReasoningTokens)} reasoning`
+                  ? t("usage.tokens.reasoning", { count: formatTokens(breakdown.totalReasoningTokens) })
                   : undefined
               }
             />
             <TotalMetricCell
-              label="Cached input"
+              label={t("usage.tokens.cachedInput")}
               value={formatTokens(breakdown.totalCachedInputTokens)}
               sublabel={
-                cacheWriteTokens > 0 ? `+ ${formatTokens(cacheWriteTokens)} cache write` : undefined
+                cacheWriteTokens > 0 ? t("usage.tokens.cacheWriteCount", { count: formatTokens(cacheWriteTokens) }) : undefined
               }
             />
             <TotalMetricCell
-              label="Uncached input"
+              label={t("usage.tokens.uncachedInput")}
               value={formatTokens(breakdown.totalUncachedInputTokens)}
             />
-            <TotalMetricCell label="Output" value={formatTokens(breakdown.totalOutputTokens)} />
+            <TotalMetricCell label={t("usage.tokens.output")} value={formatTokens(breakdown.totalOutputTokens)} />
             <TotalMetricCell
-              label={breakdown.hasEstimatedCost ? "Est. cost" : "Reported cost"}
+              label={breakdown.hasEstimatedCost ? t("usage.tokens.estimatedCost") : t("usage.tokens.reportedCost")}
               value={
                 breakdown.totalCostUsd !== null
                   ? `${breakdown.hasEstimatedCost ? "~" : ""}${formatUsd(breakdown.totalCostUsd)}`
@@ -539,27 +529,27 @@ export function TokensCostView({
               }
               sublabel={
                 breakdown.totalCacheSavingsUsd >= 0.005
-                  ? `Saved ${formatUsd(breakdown.totalCacheSavingsUsd)} cached`
+                  ? t("usage.tokens.saved", { amount: formatUsd(breakdown.totalCacheSavingsUsd) })
                   : undefined
               }
             />
           </section>
 
           {breakdown.models.length > 0 ? (
-            <section aria-label="Usage by model" className="flex flex-col gap-2.5">
-              <h2 className="text-sm font-medium text-foreground">By model</h2>
+            <section aria-label={t("usage.tokens.modelAria")} className="flex flex-col gap-2.5">
+              <h2 className="text-sm font-medium text-foreground">{t("usage.tokens.byModel")}</h2>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-border/60 text-left text-muted-foreground">
-                      <th scope="col" className="py-2 pr-3 font-medium">Model</th>
-                      <th scope="col" className="px-3 py-2 font-medium">Provider</th>
+                      <th scope="col" className="py-2 pr-3 font-medium">{t("settings.projects.modelLabel")}</th>
+                      <th scope="col" className="px-3 py-2 font-medium">{t("settings.secrets.scopes.provider")}</th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {ledger ? "Sessions" : "Threads"}
+                        {ledger ? t("usage.tokens.sessions") : t("nav.threads")}
                       </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">Tokens</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">Cache hit</th>
-                      <th scope="col" className="py-2 pl-3 text-right font-medium">Cost</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.tokens.tokens")}</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.tokens.cacheHit")}</th>
+                      <th scope="col" className="py-2 pl-3 text-right font-medium">{t("context.cost")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/50">
@@ -618,7 +608,7 @@ export function TokensCostView({
                                 data-usage-unpriced-model={row.model}
                                 onClick={() => openModelPrices(row.model)}
                               >
-                                Unpriced
+                                {t("usage.tokens.unpriced")}
                               </InlineButton>
                             )}
                           </td>
@@ -633,12 +623,12 @@ export function TokensCostView({
 
           {breakdown.topThreads.length > 0 ? (
             <section
-              aria-label={ledger ? "Top sessions" : "Top threads"}
+              aria-label={ledger ? t("usage.tokens.topSessions") : t("usage.tokens.topThreads")}
               className="flex flex-col gap-2"
             >
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="text-sm font-medium text-foreground">
-                  {ledger ? "Top sessions" : "Top threads"}
+                  {ledger ? t("usage.tokens.topSessions") : t("usage.tokens.topThreads")}
                 </h2>
                 {breakdown.topThreads.length > DEFAULT_VISIBLE_THREADS ? (
                   <Button
@@ -647,13 +637,13 @@ export function TokensCostView({
                     onClick={() => setShowAllThreads((prev) => !prev)}
                   >
                     {showAllThreads
-                      ? "Show fewer"
-                      : `Show all ${formatCount(breakdown.topThreads.length)}`}
+                      ? t("usage.tokens.showFewer")
+                      : t("usage.tokens.showAll", { count: formatCount(breakdown.topThreads.length) })}
                   </Button>
                 ) : null}
               </div>
               <ul
-                aria-label={ledger ? "Top sessions by tokens" : "Top threads by tokens"}
+                aria-label={ledger ? t("usage.tokens.topSessionsAria") : t("usage.tokens.topThreadsAria")}
                 className="-mx-2.5 flex flex-col gap-0.5"
               >
                 {visibleThreads.map((row) => (
@@ -667,8 +657,8 @@ export function TokensCostView({
 
       <p data-usage-history-notice="" className="pt-2 text-xs text-muted-foreground/80">
         {ledger
-          ? `Local CLI usage ledger (Codex & Claude logs)${scannedLabel ? ` · last scanned ${scannedLabel}` : ""}`
-          : "Live figures reflect active host thread snapshots; 24h / 7d / 30d / 90d historical spend and transcript charts arrive with the Rust UsageService."}
+          ? scannedLabel ? t("usage.tokens.ledgerScanned", { time: scannedLabel }) : t("usage.tokens.ledgerNotice")
+          : t("usage.tokens.liveNotice")}
       </p>
 
       <ModelPricesDialog

@@ -268,7 +268,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
       {host.isRemoteScope ? (
         <SettingsRow
           title={t("settings.skillsMcp.mcpTitle")}
-          description={`External MCP servers and their secrets are configured directly on ${host.targetLabel}.`}
+          description={t("settings.skillsMcp.remoteServers", { host: host.targetLabel })}
           data-mcp-remote-only=""
         />
       ) : (
@@ -727,7 +727,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
       {host.isRemoteScope ? (
         <SettingsRow
           title={t("settings.skillsMcp.globalSkillsTitle")}
-          description={`Global skills folder management runs directly on ${host.targetLabel}.`}
+          description={t("settings.skillsMcp.remoteSkills", { host: host.targetLabel })}
           data-global-skills-remote-only=""
         />
       ) : !isLive ? (

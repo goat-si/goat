@@ -3,6 +3,7 @@
 // the bot model policy (host_status.botModelPolicy, S5c-C1b) the person may pre-approve up to four backups, tried in order;
 // one on another provider needs an explicit agreement first, recorded as consent {fromProvider, selection, consentedAt,
 // scope: "bot_fallback"}. A host without the policy gets no approvedFallbacks on update_bot, and the card says why.
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { useId, useState, type ReactNode } from "react";
 import {
   APPROVED_FALLBACKS_LIMIT,
@@ -27,16 +28,20 @@ const providerLabel = (entries: ReadonlyArray<ServerProviderEntry> | null, id: s
 const modelLabel = (entries: ReadonlyArray<ServerProviderEntry> | null, s: ModelSelection) =>
   entries?.find((e) => e.instanceId === s.instanceId)?.probe.models.find((m) => m.slug === s.model)?.name?.trim() || s.model;
 
-const PROBLEM_TEXT: Record<NonNullable<ReturnType<typeof approvedFallbacksProblem>>, string> = {
-  too_many: "Up to " + APPROVED_FALLBACKS_LIMIT + " backup models.",
-  duplicate: "Each backup model can be listed once.",
-  same_as_bot: "A backup can't be the bot's own model.",
-  consent_missing: "A backup on another provider needs your agreement first.",
-};
+const PROBLEM_KEYS = {
+  too_many: "settings.bot.backups.tooManyOther",
+  duplicate: "settings.bot.backups.duplicate",
+  same_as_bot: "settings.bot.backups.same",
+  consent_missing: "settings.bot.backups.consentMissing",
+} as const satisfies Record<NonNullable<ReturnType<typeof approvedFallbacksProblem>>, string>;
+
+const limitKey = (count: number) => count === 1 ? "settings.bot.backups.tooManyOne" : "settings.bot.backups.tooManyOther";
 
 const keyOf = (s: ModelSelection) => s.instanceId + "::" + s.model;
 
 export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile; selection: ModelSelection; editable: boolean }): ReactNode {
+  const t = useWebT();
+  const locale = useWebLocale();
   const ids = useId();
   const client = useClient();
   const supported = useBotModelPolicySupported(client);
@@ -73,25 +78,25 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
 
   if (supported !== true) {
     return (
-      <BotCard title="Backup models" data="backup-models" description="What happens when this bot's model can't run.">
+      <BotCard title={t("settings.bot.backups.title")} data="backup-models" description={t("settings.bot.backups.subtitle")}>
         <Posture name={bot.name} />
         <Note>{supported === false
-          ? "This host can't keep backup models. Update GOAT on it to choose models " + bot.name + " may use instead."
-          : "Connect to the host to choose backup models."}</Note>
+          ? t("settings.bot.backups.unsupported", { name: bot.name })
+          : t("settings.bot.backups.connect")}</Note>
       </BotCard>
     );
   }
 
   return (
-    <BotCard title="Backup models" data="backup-models" busy={cmd.busy}
-      description={"Models " + bot.name + " may use, in this order, when its own model can't run. Each reply says which model answered."}
+    <BotCard title={t("settings.bot.backups.title")} data="backup-models" busy={cmd.busy}
+      description={t("settings.bot.backups.description", { name: bot.name })}
       footer={<>
-        {problem ? <InlineError>{PROBLEM_TEXT[problem]}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft(null); setAsking(null); cmd.setError(null); }} disabled={!dirty || cmd.busy}>Discard</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? "Saving…" : "Save"}</Button>
+        {problem ? <InlineError>{t(problem === "too_many" ? limitKey(APPROVED_FALLBACKS_LIMIT) : PROBLEM_KEYS[problem], { count: APPROVED_FALLBACKS_LIMIT })}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
+        <Button onClick={() => { setDraft(null); setAsking(null); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{t("settings.bot.discard")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? t("settings.memory.editor.saving") : t("settings.memory.editor.save")}</Button>
       </>}>
       {list.length === 0 ? <Posture name={bot.name} /> : (
-        <ol aria-label="Backup models, in the order tried" data-backup-list="" style={{ display: "flex", flexDirection: "column", gap: 6, listStyle: "none", margin: 0, padding: 0 }}>
+        <ol aria-label={t("settings.bot.backups.listAria")} data-backup-list="" style={{ display: "flex", flexDirection: "column", gap: 6, listStyle: "none", margin: 0, padding: 0 }}>
           {list.map((e, i) => {
             const other = e.selection.instanceId !== selection.instanceId;
             return (
@@ -100,11 +105,14 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
                 <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                   <span style={text(13, INK, 500)}>{i + 1}. {modelLabel(entries, e.selection)}</span>
                   <span style={text(12, MUTED)}>
-                    {providerLabel(entries, e.selection.instanceId)}
-                    {other ? " · another provider" + (e.consent ? ", agreed " + new Date(e.consent.consentedAt).toLocaleDateString() : "") : ""}
+                    {other
+                      ? e.consent
+                        ? t("settings.bot.backups.otherAgreed", { provider: providerLabel(entries, e.selection.instanceId), date: new Date(e.consent.consentedAt).toLocaleDateString(locale) })
+                        : t("settings.bot.backups.otherProvider", { provider: providerLabel(entries, e.selection.instanceId) })
+                      : providerLabel(entries, e.selection.instanceId)}
                   </span>
                 </div>
-                <Button onClick={() => remove(i)} disabled={!editable || cmd.busy} label={"Remove " + modelLabel(entries, e.selection)}>Remove</Button>
+                <Button onClick={() => remove(i)} disabled={!editable || cmd.busy} label={t("settings.bot.backups.remove", { model: modelLabel(entries, e.selection) })}>{t("settings.memory.file.remove")}</Button>
               </li>
             );
           })}
@@ -114,49 +122,50 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
         <div role="group" aria-labelledby={ids + "consent"} data-backup-consent=""
           style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 10, display: "flex", flexDirection: "column", gap: 8, padding: "12px 14px" }}>
           <div id={ids + "consent"} style={text(13, INK, 600)}>
-            Let {bot.name} use {modelLabel(entries, asking)} on {providerLabel(entries, asking.instanceId)}?
+            {t("settings.bot.backups.ask", { name: bot.name, model: modelLabel(entries, asking), provider: providerLabel(entries, asking.instanceId) })}
           </div>
           <div style={text(12, MUTED)}>
-            When {bot.name}'s model can't run, this conversation would go to {providerLabel(entries, asking.instanceId)} instead of {providerLabel(entries, selection.instanceId)}, and {providerLabel(entries, asking.instanceId)}'s data terms would apply to it.
+            {t("settings.bot.backups.consent", { name: bot.name, target: providerLabel(entries, asking.instanceId), source: providerLabel(entries, selection.instanceId) })}
           </div>
           <div data-backup-consent-note="" style={text(12, MUTED)}>
-            This host doesn't run a reply on another provider yet, so until it does GOAT asks you instead of switching.
+            {t("settings.bot.backups.consentNote")}
           </div>
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <Button onClick={() => setAsking(null)}>Cancel</Button>
+            <Button onClick={() => setAsking(null)}>{t("settings.memory.editor.cancel")}</Button>
             <Button primary onClick={() => add({ selection: asking, consent: providerConsent(selection.instanceId, asking, "bot_fallback", new Date()) })}>
-              Allow {providerLabel(entries, asking.instanceId)}
+              {t("settings.bot.backups.allow", { provider: providerLabel(entries, asking.instanceId) })}
             </Button>
           </div>
         </div>
       ) : null}
       <div style={{ alignItems: "flex-end", display: "flex", gap: 8 }}>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
-          <FieldLabel htmlFor={ids + "pick"}>Add a backup model</FieldLabel>
-          <select id={ids + "pick"} aria-label="Add a backup model" value={choice} disabled={!editable || full || asking !== null || cmd.busy}
+          <FieldLabel htmlFor={ids + "pick"}>{t("settings.bot.backups.addModel")}</FieldLabel>
+          <select id={ids + "pick"} aria-label={t("settings.bot.backups.addModel")} value={choice} disabled={!editable || full || asking !== null || cmd.busy}
             onChange={(e) => setChoice(e.target.value)} style={fieldStyle(!editable || full)}>
-            <option value="">{full ? "Up to " + APPROVED_FALLBACKS_LIMIT + " backup models" : "Choose a model"}</option>
+            <option value="">{full ? t(limitKey(APPROVED_FALLBACKS_LIMIT), { count: APPROVED_FALLBACKS_LIMIT }) : t("providers.modelChip.choose")}</option>
             {(entries ?? []).filter((e) => e.enabled).map((e) => {
               const rows = options.filter((o) => o.entry === e);
               return rows.length === 0 ? null : (
-                <optgroup key={e.instanceId} label={providerLabel(entries, e.instanceId) + (e.instanceId === selection.instanceId ? "" : " (another provider)")}>
+                <optgroup key={e.instanceId} label={e.instanceId === selection.instanceId ? providerLabel(entries, e.instanceId) : t("settings.bot.backups.otherGroup", { provider: providerLabel(entries, e.instanceId) })}>
                   {rows.map((o) => <option key={keyOf(o.selection)} value={keyOf(o.selection)}>{modelLabel(entries, o.selection)}</option>)}
                 </optgroup>
               );
             })}
           </select>
         </div>
-        <Button onClick={onAdd} disabled={!editable || full || !picked || asking !== null || cmd.busy}>Add</Button>
+        <Button onClick={onAdd} disabled={!editable || full || !picked || asking !== null || cmd.busy}>{t("providers.action.add")}</Button>
       </div>
     </BotCard>
   );
 }
 
 function Posture({ name }: { name: string }) {
+  const t = useWebT();
   return (
     <div data-backup-posture="ask" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <span style={text(13, INK, 500)}>Ask before switching</span>
-      <span style={text(12, MUTED)}>{name} never changes its model on its own. If its model can't run, you choose what to do.</span>
+      <span style={text(13, INK, 500)}>{t("settings.bot.backups.postureTitle")}</span>
+      <span style={text(12, MUTED)}>{t("settings.bot.backups.posture", { name })}</span>
     </div>
   );
 }

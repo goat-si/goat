@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 import { Fragment } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import type { TimestampFormat } from "@goat/contracts";
@@ -33,6 +34,7 @@ function QuotaProviderSection({
   readonly now: number;
   readonly timestampFormat: TimestampFormat;
 }) {
+  const t = useWebT();
   const checkedLabel = section.checkedAt
     ? formatShortTimestamp(section.checkedAt, timestampFormat)
     : null;
@@ -56,11 +58,11 @@ function QuotaProviderSection({
               <h2 className="truncate text-sm font-medium text-foreground">{section.title}</h2>
               {section.status === "exhausted" ? (
                 <Badge variant="error" size="sm">
-                  Limit reached
+                  {t("usage.remaining.limitReached")}
                 </Badge>
               ) : section.status === "stale" ? (
                 <Badge variant="warning" size="sm">
-                  Stale
+                  {t("providers.usage.stale")}
                 </Badge>
               ) : null}
             </div>
@@ -70,9 +72,9 @@ function QuotaProviderSection({
                 {section.accountEmail ? (
                   <RedactedSensitiveText
                     value={section.accountEmail}
-                    ariaLabel="Toggle account email visibility"
-                    revealTooltip="Click to reveal email"
-                    hideTooltip="Click to hide email"
+                    ariaLabel={t("usage.remaining.emailAria")}
+                    revealTooltip={t("usage.remaining.emailReveal")}
+                    hideTooltip={t("usage.remaining.emailHide")}
                   />
                 ) : null}
               </div>
@@ -82,7 +84,7 @@ function QuotaProviderSection({
 
         {checkedLabel ? (
           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-            Updated {checkedLabel}
+            {t("settings.memory.file.updated", { time: checkedLabel })}
           </span>
         ) : null}
       </div>
@@ -121,10 +123,30 @@ function QuietProviderItem({
   readonly item: QuietProvider;
   readonly onOpenProviderSettings?: ((instanceId?: string) => void) | undefined;
 }) {
+  const t = useWebT();
+  const translated = (value: string | null): string | null => {
+    if (value === null) return null;
+    switch (value) {
+      case "Usage limits unavailable from this provider.": return t("usage.remaining.unavailableDetail");
+      case "Sign in to view live rate limits.": return t("usage.remaining.signInDetail");
+      case "CLI not installed": return t("usage.remaining.cliMissing");
+      case "Provider CLI is not installed.": return t("usage.remaining.cliMissingMessage");
+      case "sign-in not confirmed": return t("usage.remaining.notConfirmed");
+      case "Sign in or check provider status to see limits.": return t("usage.remaining.checkStatus");
+      case "No rate-limit reading reported yet.": return t("usage.remaining.noReadingMessage");
+      default: {
+        const custom = /^custom endpoint (.+)$/.exec(value);
+        if (custom?.[1]) return t("usage.remaining.customEndpoint", { endpoint: custom[1] });
+        const skipped = /^Native quota skipped for custom endpoint \((.+)\)\.$/.exec(value);
+        if (skipped?.[1]) return t("usage.remaining.skippedEndpoint", { endpoint: skipped[1] });
+        return value;
+      }
+    }
+  };
   return (
     <span
       data-usage-quiet-item={item.instanceId}
-      title={item.message ?? undefined}
+      title={translated(item.message) ?? undefined}
       className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1"
     >
       {onOpenProviderSettings ? (
@@ -138,7 +160,7 @@ function QuietProviderItem({
         <>
           {" "}
           <span className="min-w-0 max-w-full break-words text-muted-foreground/80">
-            ({item.detail})
+            ({translated(item.detail)})
           </span>
         </>
       ) : null}
@@ -158,6 +180,7 @@ export function RemainingView({
   onClearProviderFilters,
   onOpenProviderSettings,
 }: RemainingViewProps) {
+  const t = useWebT();
   if (providersRefused) {
     return (
       <div role="status" className="py-6 text-sm text-muted-foreground">
@@ -169,7 +192,7 @@ export function RemainingView({
   if (entries === null) {
     return (
       <div role="status" className="py-6 text-sm text-muted-foreground">
-        Loading live provider rate limits…
+        {t("usage.remaining.loading")}
       </div>
     );
   }
@@ -182,16 +205,16 @@ export function RemainingView({
       >
         <span>
           {hasActiveFilter
-            ? "All providers are currently filtered out."
-            : "No rate-limit reporting providers enabled yet. Connect a provider in Settings to track live quota headroom."}
+            ? t("usage.remaining.filtered")
+            : t("usage.remaining.empty")}
         </span>
         {hasActiveFilter ? (
           <Button size="xs" variant="outline" onClick={onClearProviderFilters}>
-            Reset filters
+            {t("pulls.resetFilters")}
           </Button>
         ) : onOpenProviderSettings ? (
           <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
-            Open Providers
+            {t("providers.modelChip.openProviders")}
           </Button>
         ) : null}
       </div>
@@ -227,7 +250,7 @@ export function RemainingView({
         >
           {noReading.length > 0 ? (
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-              <span>No reading yet:</span>
+              <span>{t("usage.remaining.noReading")}</span>
               {noReading.map((item, index) => (
                 <Fragment key={item.instanceId}>
                   {index > 0 ? <span aria-hidden>·</span> : null}
@@ -236,14 +259,14 @@ export function RemainingView({
               ))}
               <span aria-hidden>—</span>
               <InlineButton tone="muted" disabled={refreshing} onClick={onRefresh}>
-                Refresh
+                {t("settings.deviceSettings.refresh")}
               </InlineButton>
             </p>
           ) : null}
 
           {signIn.length > 0 ? (
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-              <span>Sign in to see limits:</span>
+              <span>{t("usage.remaining.signIn")}</span>
               {signIn.map((item, index) => (
                 <Fragment key={item.instanceId}>
                   {index > 0 ? <span aria-hidden>·</span> : null}
@@ -259,7 +282,7 @@ export function RemainingView({
           {unavailable.length > 0 ? (
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
               <Badge variant="outline" size="sm">
-                Unavailable
+                {t("providers.state.unavailable")}
               </Badge>
               {unavailable.map((item, index) => (
                 <Fragment key={item.instanceId}>
