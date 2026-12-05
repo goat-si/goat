@@ -795,6 +795,7 @@ mod tests {
             crate::peer::MESH_CAPABILITIES
                 .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND)
         );
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD));
     }
 
     #[test]

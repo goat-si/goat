@@ -8128,6 +8128,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         git_text_generation: bool,
+        /// This host supports routed project browsing and cloning.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_project_add: bool,
         pressure: crate::HostPressure,
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,

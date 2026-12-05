@@ -334,6 +334,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         screen_relay: false,
         screen_relay_ready: false,
         git_text_generation: false,
+        remote_project_add: false,
         forge: false,
         vcs_live_status: false,
         thread_pr_tracking: true,

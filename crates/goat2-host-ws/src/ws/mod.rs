@@ -2986,6 +2986,7 @@ async fn host_status(
                         // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
+                        remote_project_add: true,
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
@@ -14198,6 +14199,7 @@ mod tests {
                 direct_route: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),
                 version: Some("0.9.0".into()),
+                remote_project_add: None,
             },
             sample: Some(goat2_contracts::HostSample {
                 cpu_percent,

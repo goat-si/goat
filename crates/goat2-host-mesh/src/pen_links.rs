@@ -3313,6 +3313,15 @@ impl PenLinks {
                     direct_route,
                     last_seen_at: m.last_seen_at.clone(),
                     version,
+                    remote_project_add: if connected && m.info.online {
+                        m.last_hello.as_ref().map(|h| {
+                            h.hello.capabilities.iter().any(|c| {
+                                c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD
+                            })
+                        })
+                    } else {
+                        None
+                    },
                 },
                 sample,
                 cached,

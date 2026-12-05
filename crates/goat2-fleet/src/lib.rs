@@ -134,6 +134,7 @@ pub fn this_device(
                 direct_route: None,
                 last_seen_at: None,
                 version: clean_name(version),
+                remote_project_add: Some(true),
             },
             sample,
             cached: None,

@@ -471,6 +471,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         screen_relay: false,
         screen_relay_ready: false,
         git_text_generation: false,
+        remote_project_add: false,
         forge: false,
         vcs_live_status: false,
         thread_pr_tracking: false,

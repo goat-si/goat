@@ -2128,6 +2128,7 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             &req.body,
                             crate::mcp::remote_dispatch::PeerRpcBody::UiSettings { .. }
                                 | crate::mcp::remote_dispatch::PeerRpcBody::UiPatchProviderInstance { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::UiProjectAdd { .. }
                         );
                         let is_ui_control = matches!(
                             &req.body,
@@ -2149,6 +2150,7 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
                             }
                             crate::mcp::remote_dispatch::PeerRpcBody::UiPatchProviderInstance { .. } => true,
+                            crate::mcp::remote_dispatch::PeerRpcBody::UiProjectAdd { .. } => true,
                             // A chunk hands bytes to an upload in progress: it finishes (bounded by
                             // its own timeouts) so the transfer it belongs to ends with its PUT, never
                             // left waiting for its idle timeout by a stream that closed under it.

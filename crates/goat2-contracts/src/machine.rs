@@ -374,6 +374,10 @@ pub struct MachineStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub version: Option<String>,
+    /// Capability from the authenticated current connection; absent until a hello is received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub remote_project_add: Option<bool>,
 }
 impl<'de> Deserialize<'de> for MachineStatus {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -394,6 +398,8 @@ impl<'de> Deserialize<'de> for MachineStatus {
             last_seen_at: Option<String>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             version: Option<String>,
+            #[serde(default)]
+            remote_project_add: Option<bool>,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid MachineStatus"))?;
@@ -404,6 +410,7 @@ impl<'de> Deserialize<'de> for MachineStatus {
             direct_route: r.direct_route,
             last_seen_at: r.last_seen_at,
             version: r.version,
+            remote_project_add: r.remote_project_add,
         })
     }
 }
