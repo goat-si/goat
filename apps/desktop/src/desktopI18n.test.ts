@@ -143,3 +143,27 @@ test("desktop menu headings use standard words for each selected locale", () => 
     assert.deepEqual([catalog["desktop.edit"], catalog["desktop.view"], catalog["desktop.windowMenu"]], expected, locale);
   }
 });
+
+test("rejects oversized renderer dictionaries before reading unknown values", async () => {
+  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  const oversized: Record<string, unknown> = {};
+  for (let i = 0; i <= Object.keys(DESKTOP_TEXT_EN).length; i++) {
+    Object.defineProperty(oversized, `unknown${i}`, { enumerable: true, get() { throw new Error("must not read unknown values"); } });
+  }
+  assert.equal(setDesktopUiStrings({ locale: "en", strings: oversized }), false);
+  const large: Record<string, string> = {};
+  for (const [id, value] of Object.entries(DESKTOP_TEXT_EN).slice(0, 80)) large[id] = value + "x".repeat(4096 - value.length);
+  assert.equal(setDesktopUiStrings({ locale: "en", strings: large }), false);
+});
+
+test("count messages use the active locale's plural rules", async () => {
+  const { setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  assert.equal(setDesktopUiStrings({ locale: "ru", strings: {
+    quitCountOne: "один {count}", quitCountOther: "несколько {count}",
+    residencyQuitOne: "один", residencyQuitOther: "несколько {count}",
+  } }), true);
+  try {
+    assert.equal(quitDialogText({ kind: "count", busyThreads: 21 }).message, "один 21");
+    assert.equal(quitDialogText({ kind: "count", busyThreads: 2 }).message, "несколько 2");
+  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
