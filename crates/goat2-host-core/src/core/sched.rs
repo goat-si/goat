@@ -551,9 +551,11 @@ impl Scheduler {
             .iter()
             .filter(|w| !w.resume && w.thread.is_some() && !w.tx.is_closed())
             .filter(|_| {
-                state.held == 0
-                    && self.max_runs.is_none_or(|max| state.running < max)
-                    && (state.hard_hold || (state.level == Level::Critical && state.starting > 0))
+                state.hard_hold
+                    || (state.held == 0
+                        && self.max_runs.is_none_or(|max| state.running < max)
+                        && state.level == Level::Critical
+                        && state.starting > 0)
             })
             .collect();
         held.sort_by_key(|w| w.since);
@@ -718,7 +720,10 @@ mod tests {
         assert!(sched.admission().held_by_pressure.is_empty());
         assert!(sched.set_pressure(Level::Ok, true));
         assert!(!sched.set_pressure(Level::Ok, true));
-        assert!(sched.admission().held_by_pressure.is_empty());
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("first")]
+        );
         drop(hold);
         assert_eq!(
             sched.admission().held_by_pressure,
@@ -727,6 +732,25 @@ mod tests {
         assert!(first.try_recv().is_err());
         assert!(sched.set_pressure(Level::Ok, false));
         assert!(first.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn hard_pressure_names_waiters_even_at_capacity() {
+        let sched = Scheduler::new(Some(1), 1);
+        let running = sched.acquire(Priority::Human).await.unwrap();
+        running.turn_accepted();
+        let mut waiting = sched.acquire_for(Priority::Human, ThreadId::from("waiting"));
+        assert!(sched.admission().held_by_pressure.is_empty());
+        assert!(sched.set_pressure(Level::Critical, true));
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("waiting")]
+        );
+        assert!(waiting.try_recv().is_err());
+        assert!(sched.set_pressure(Level::Ok, false));
+        assert!(sched.admission().held_by_pressure.is_empty());
+        drop(running);
+        assert!(waiting.try_recv().is_ok());
     }
 
     #[tokio::test]

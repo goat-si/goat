@@ -323,6 +323,11 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
         t.host.admission().waiting == 1
     })
     .await;
+    assert_eq!(
+        t.host.host_status().unwrap().admission.waiting_thread_ids,
+        vec![id.clone()],
+        "the held run is named even when disk overflow holds admission"
+    );
     let held_reads = gate.0.lock().unwrap().0;
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
