@@ -2012,13 +2012,13 @@ mod tests {
         assert_eq!(
             messages(&snap),
             [
-                "macOS memory pressure critical",
-                "swapping 223.6 MiB/s (threshold 128 MiB/s)"
+                "macOS memory pressure critical; runs resume after triggering resources are observed healthy for 90 seconds",
+                "swapping 223.6 MiB/s (threshold 128 MiB/s); runs resume after triggering resources are observed healthy for 90 seconds"
             ]
         );
         assert_eq!(
             snap.busy_message(),
-            "This Mac is busy: macOS memory pressure critical; swapping 223.6 MiB/s (threshold 128 MiB/s)"
+            "This Mac is busy: macOS memory pressure critical; runs resume after triggering resources are observed healthy for 90 seconds; swapping 223.6 MiB/s (threshold 128 MiB/s); runs resume after triggering resources are observed healthy for 90 seconds"
         );
     }
 
@@ -2159,7 +2159,12 @@ mod tests {
         };
         let snap = held(&low);
         assert_eq!(snap.level, Level::Critical);
-        assert_eq!(messages(&snap), ["Windows reports low memory"]);
+        assert_eq!(
+            messages(&snap),
+            [
+                "Windows reports low memory; runs resume after triggering resources are observed healthy for 90 seconds"
+            ]
+        );
         let s = enabled_settings();
         let commit = |r: f64| Sample {
             commit_ratio: Some(r),
