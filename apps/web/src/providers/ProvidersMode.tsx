@@ -16,7 +16,7 @@ import { Catalog } from "./Catalog.tsx";
 import { FirstRun } from "./FirstRun.tsx";
 import { addedProviders, ago, catalog, iconOf, matches, providerState, rowLine, title } from "./view.ts";
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
-import { fleetRowFor, localFleetNodeId, useFleetUsage } from "../usage/useFleetUsage.ts";
+import { fleetRowFor, localFleetNodeId, useFleetUsage, useReadingAgeTick } from "../usage/useFleetUsage.ts";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -73,6 +73,7 @@ export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
 function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const entries = useProviderEntries();
   const fleetUsage = useFleetUsage();
+  useReadingAgeTick();
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
   const hidden = ui.providersHidden ?? [];

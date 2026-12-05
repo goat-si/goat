@@ -151,10 +151,11 @@ function mountProvidersMode(options?: {
   entries?: ServerProviderEntry[];
   initialUi?: Partial<UiState>;
   customCall?: (method: string, payload: unknown) => Promise<unknown>;
+  now?: () => Date;
 }) {
   const entries = options?.entries ?? demoProviderEntries(AT);
   const handle = makeReactivePort(entries, options?.customCall);
-  const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
+  const hostValue = { client: { setDocumentHidden: () => {} }, now: options?.now ?? (() => new Date(NOW)) } as unknown as HostContextValue;
   let currentUi: UiState = { ...DEFAULT_UI, mode: "settings", ...options?.initialUi };
 
   function Harness() {
@@ -184,6 +185,30 @@ function mountProvidersMode(options?: {
     getUi: () => currentUi,
   };
 }
+
+describe("Settings > Providers usage ages while open (lane goat2_p6_fleet_usage)", () => {
+  it("greys a fresh reading five minutes later without a new providers frame", () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      vi.setSystemTime(NOW);
+      const entries = demoProviderEntries(AT).map((e) =>
+        e.instanceId === "codex"
+          ? { ...e, usage: { providerInstanceId: "codex", checkedAt: new Date(NOW).toISOString(), windows: [{ id: "weekly", kind: "weekly" as const, label: "Weekly", usedPercent: 30 }] } }
+          : e,
+      );
+      const { container } = mountProvidersMode({ entries, initialUi: { settingsSearch: { instanceId: "codex" } }, now: () => new Date(Date.now()) });
+      const usage = () => container.querySelector('[data-usage-window="weekly"]')?.textContent ?? "";
+      expect(usage()).toContain("70% left");
+      expect(usage()).not.toContain("Stale");
+      act(() => {
+        vi.advanceTimersByTime(6 * 60_000);
+      });
+      expect(usage()).toContain("Stale");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("ProvidersMode UX requirements", () => {
   describe("Requirement 1: + Add a provider directly in-flow underneath the last provider row", () => {

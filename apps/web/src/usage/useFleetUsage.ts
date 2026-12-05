@@ -20,6 +20,19 @@ export function useFleetUsage(): FleetUsageFeed {
   return feed;
 }
 
+/** How often a view that shows reading ages re-renders while open (the five-minute grey must happen without a frame). */
+export const READING_AGE_TICK_MS = 30_000;
+
+/** Re-render every READING_AGE_TICK_MS so ages and the stale grey move while nothing else changes. */
+export function useReadingAgeTick(): void {
+  const [, setTick] = useState(0);
+  // ratchet-allow react-effect-hooks -- a bounded clock so reading ages and the five-minute grey move while open
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((n) => n + 1), READING_AGE_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+}
+
 /** This machine in the feed: the host sends no lastSeenAt for itself (FleetMachineUsage contract). */
 export function localFleetNodeId(feed: FleetUsageFeed): string | null {
   return feed.machines?.find((m) => m.lastSeenAt === undefined)?.machine.nodeId ?? null;
