@@ -5051,6 +5051,7 @@ mod site_note_delivery_tests {
 
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         let request = CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",

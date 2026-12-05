@@ -1551,3 +1551,146 @@ async fn a_thread_takes_a_fenced_write_only_before_its_deadline() {
     assert!(stop().await.is_ok());
     host.shutdown().await;
 }
+
+/// Starts a run of the main bot (kept open) and returns its thread and run.
+async fn running_main_bot(host: &Host) -> (ThreadId, goat2_contracts::RunId) {
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r".into(),
+        client_request_id: format!("run-{}", thread),
+        thread_id: thread.clone(),
+        text: "hello".into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(run) = host.runtime_of(&thread).and_then(|rt| rt.active_run) {
+            return (thread, run);
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// C4 Desk A light check P1/P2: a fenced stop, interrupt or task cancel of the Pool's main bot
+/// that waits on the thread's fence until after its brain deadline does nothing and answers
+/// fenced (the run keeps running, its screen cell is not cancelled), and leaves nothing behind:
+/// a later stop cascade and a later stop outside a gated call still stop the run.
+#[tokio::test]
+async fn a_fenced_stop_that_waits_past_its_deadline_on_the_thread_fence_does_nothing() {
+    use crate::core::actor::Msg;
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_with(
+        dir.path(),
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (thread, run) = running_main_bot(&host).await;
+    for op in ["stop", "interrupt", "cancel"] {
+        // The thread fence is held (a write committing) until after the deadline.
+        let guard = host.fence_lock(&thread).lock_owned().await;
+        let soon = BrainDeadline {
+            until: Instant::now() + Duration::from_millis(300),
+            until_wall_ms: now_ms() + 60_000,
+        };
+        let (h, t) = (host.clone(), thread.clone());
+        let sent = tokio::spawn(CALL_BRAIN_DEADLINE.scope(soon, async move {
+            match op {
+                "stop" => crate::core::commands::ask(&h, &t, |tx| Msg::Stop {
+                    hold: false,
+                    reply: Some(tx),
+                })
+                .await
+                .map(|_| ()),
+                "interrupt" => crate::core::commands::ask(&h, &t, |tx| Msg::Interrupt {
+                    run_id: None,
+                    hold: false,
+                    reason: None,
+                    stopped_by: None,
+                    cascade: false,
+                    reply: tx,
+                })
+                .await
+                .map(|_| ()),
+                _ => crate::core::commands::ask(&h, &t, |tx| Msg::CancelTask {
+                    reason: None,
+                    stopped_by: None,
+                    reply: tx,
+                })
+                .await
+                .map(|_| ()),
+            }
+        }));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        drop(guard);
+        let answer = sent.await.unwrap();
+        assert!(
+            matches!(&answer, Err(r) if r.code == crate::api::Reason::BrainFenced),
+            "{op}: {answer:?}"
+        );
+        let rt = host.runtime_of(&thread).unwrap();
+        assert_eq!(
+            rt.active_run.as_ref(),
+            Some(&run),
+            "{op}: the run keeps running"
+        );
+        assert!(!rt.stopping, "{op}: nothing marked it stopping");
+    }
+    // Nothing left behind: a later cascade (no reply) and stop (outside a gated call) stop it.
+    assert!(host.send(&thread, Msg::StopCascade { hold: false }));
+    eventually("the cascade stopped the run", async || {
+        host.runtime_of(&thread)
+            .is_some_and(|rt| rt.stopping || rt.active_run.as_ref() != Some(&run))
+    })
+    .await;
+    host.shutdown().await;
+}
+
+/// C4 Desk A light check P2: a cleanup's session stop sent inside a gated call past its brain
+/// deadline is refused (the actor drops it, the caller hears not stopped); outside one it stops.
+#[tokio::test]
+async fn a_cleanup_session_stop_past_its_brain_deadline_is_refused() {
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    assert!(host.actor(&thread).is_some(), "the thread's actor runs");
+    let passed = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: now_ms() - 1,
+    };
+    let refused = CALL_BRAIN_DEADLINE
+        .scope(
+            passed,
+            host.stop_idle_session_for_workspace_generation(&thread, None),
+        )
+        .await;
+    assert_eq!(refused, Err(()));
+    assert_eq!(
+        host.stop_idle_session_for_workspace_generation(&thread, None)
+            .await,
+        Ok(())
+    );
+    host.shutdown().await;
+}
