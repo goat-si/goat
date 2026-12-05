@@ -500,18 +500,31 @@ impl MachineCards {
         let seq = self.next();
         card.card_seq = seq;
         card.machine = Some(self.machine.clone());
+        let mut ranked_down = false;
         if let Some(old) = self.held.remove(&id) {
             self.by_activity
                 .remove(&(old.activity, Reverse(id.clone())));
-            // a held card that went back in time may now be older than a card left out
-            if act < old.activity && !self.omitted.is_empty() {
-                self.refill = true;
-            }
+            ranked_down = act < old.activity;
         }
         self.unlink(&id);
         self.by_seq.insert(seq, (id.clone(), true));
         self.seq_of.insert(id.clone(), seq);
         self.by_activity.insert((act, Reverse(id.clone())));
+        // A held card that ranked down (went back in time, or finished: fleet scale H5) may now rank below a card left
+        // out, but only when it became the lowest held card that is not pinned (pins are never trimmed): every card
+        // left out ranked below that card when it was left out, and a finished card that still outranks another such
+        // card outranks them all. So a run finishing on a machine over the cap does not replay the whole machine unless
+        // it has to.
+        if ranked_down
+            && !self.omitted.is_empty()
+            && self
+                .by_activity
+                .iter()
+                .find(|rank| !self.pins.contains(&rank.1.0))
+                .is_some_and(|lowest| lowest.1.0 == id)
+        {
+            self.refill = true;
+        }
         let card = Arc::new(card);
         self.held.insert(
             id,
