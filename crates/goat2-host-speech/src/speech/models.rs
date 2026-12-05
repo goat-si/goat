@@ -68,7 +68,21 @@ pub struct SpeechModelEntry {
 impl SpeechModelEntry {
     /// Validates identifier, filename (no path traversal), SHA-256 format, URL scheme, and size.
     pub fn validate(&self) -> Result<(), ModelDownloadError> {
-        validate_safe_token(&self.id, "id", 128)?;
+        // Hugging Face model IDs have an optional namespace, but never become file paths.
+        if self.id.len() > 128 {
+            return Err(ModelDownloadError::InvalidManifest(
+                "id is too long".to_owned(),
+            ));
+        }
+        let parts: Vec<_> = self.id.split('/').collect();
+        if parts.len() > 2 {
+            return Err(ModelDownloadError::InvalidManifest(
+                "invalid model id".to_owned(),
+            ));
+        }
+        for part in parts {
+            validate_safe_token(part, "id", 128)?;
+        }
         validate_safe_filename(&self.filename)?;
         validate_sha256_hex(&self.sha256)?;
         validate_download_url(&self.url)?;

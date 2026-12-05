@@ -1,5 +1,6 @@
 //! Voice PCM16 WebSocket relay, resumable model download verification, and GPU-to-CPU fallback.
 
+pub mod catalog;
 pub mod fallback;
 pub mod models;
 pub mod relay;
