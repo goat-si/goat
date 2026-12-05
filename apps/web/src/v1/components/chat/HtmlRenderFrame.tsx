@@ -13,7 +13,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "~/components/solar";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -29,7 +29,7 @@ import { HtmlRenderDialog } from "./HtmlRenderDialog";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
 
-export function HtmlRenderFrame(props: {
+export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
@@ -246,4 +246,4 @@ export function HtmlRenderFrame(props: {
       ) : null}
     </div>
   );
-}
+});

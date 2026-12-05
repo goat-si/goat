@@ -6175,5 +6175,12 @@
   "pullRequestPanel.revertChanges": "Отменить изменения",
   "pullRequestPanel.confirmClose": "Подтвердить закрытие?",
   "pullRequestPanel.confirmRevert": "Подтвердить отмену?",
-  "pullRequestPanel.methodRebaseShort": "Перебазирование"
+  "pullRequestPanel.methodRebaseShort": "Перебазирование",
+  "chat.visualCdnEnabled": "CDN",
+  "chat.visualCdnHost": "CDN · {hosts}",
+  "chat.visualCdnBlocked": "CDN заблокирован",
+  "chat.visualCdnEnabledHint": "Разрешены проверенные CDN-библиотеки (fetch/XHR по-прежнему заблокированы). Нажмите, чтобы открыть настройки.",
+  "chat.visualCdnBlockedHint": "Внешние CDN отключены в настройках; выполнено офлайн-отображение. Нажмите, чтобы открыть настройки.",
+  "settings.general.visualsAllowCdn.title": "Разрешить проверенные CDN-библиотеки в живых визуализациях",
+  "settings.general.visualsAllowCdn.description": "Разрешает блокам live-html cdn загружать скрипты и шрифты с проверенных CDN (cdnjs, jsDelivr npm, esm.sh, Google Fonts), сохраняя блокировку fetch, XHR, WebSocket и отправки форм."
 }

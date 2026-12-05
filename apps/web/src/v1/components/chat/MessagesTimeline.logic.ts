@@ -476,6 +476,7 @@ type MessagesTimelineRowContent =
       suppressEmptyResponse?: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
+      assistantCopyText?: string | undefined;
       assistantTurnDiffSummary?: TurnDiffSummary | undefined;
       revertTurnCount?: number | undefined;
     }
@@ -494,6 +495,7 @@ type MessagesTimelineRowContent =
       message: ChatMessage;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
+      assistantCopyText?: string | undefined;
     }
   | {
       kind: "event";
@@ -1076,6 +1078,7 @@ function attachTrailingToolGroupsToAssistant(
       message: row.message,
       showAssistantCopyButton: row.showAssistantCopyButton,
       assistantCopyStreaming: row.assistantCopyStreaming,
+      ...(row.assistantCopyText === undefined ? {} : { assistantCopyText: row.assistantCopyText }),
     });
   }
 
@@ -1988,6 +1991,31 @@ export function deriveMessagesTimelineRows(input: {
     }
   }
 
+  const visibleAssistantTextsByRunId = new Map<RunId, string[]>();
+  for (const row of nextRows) {
+    if (row.kind !== "message" || row.message.role !== "assistant" || !row.message.runId) {
+      continue;
+    }
+    const text = row.message.text?.trim();
+    if (!text) continue;
+    const bucket = visibleAssistantTextsByRunId.get(row.message.runId);
+    if (bucket) {
+      bucket.push(text);
+    } else {
+      visibleAssistantTextsByRunId.set(row.message.runId, [text]);
+    }
+  }
+  for (let i = 0; i < nextRows.length; i++) {
+    const row = nextRows[i];
+    if (!row || row.kind !== "message" || !row.showAssistantCopyButton || !row.message.runId) {
+      continue;
+    }
+    const segments = visibleAssistantTextsByRunId.get(row.message.runId);
+    if (segments && segments.length > 1) {
+      nextRows[i] = { ...row, assistantCopyText: segments.join("\n\n") };
+    }
+  }
+
   const result = placeCloudRunCard(
     attachTrailingToolGroupsToAssistant(
       attachTurnThreadCards(nextRows, timelineEntries, collapsedFoldMemberIds),
@@ -2189,7 +2217,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.projectedItem === bm.projectedItem &&
         a.message === bm.message &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
-        a.assistantCopyStreaming === bm.assistantCopyStreaming
+        a.assistantCopyStreaming === bm.assistantCopyStreaming &&
+        a.assistantCopyText === bm.assistantCopyText
       );
     }
 
@@ -2312,6 +2341,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
+        a.assistantCopyText === bm.assistantCopyText &&
         a.assistantTurnDiffSummary === bm.assistantTurnDiffSummary &&
         a.revertTurnCount === bm.revertTurnCount
       );

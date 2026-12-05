@@ -1487,7 +1487,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       );
     }
     if (language === "live-html" && !inline) {
-      const { mode, title } = parseLiveHtmlFenceMeta(fenceMeta);
+      const { mode, title, cdn, compact } = parseLiveHtmlFenceMeta(fenceMeta);
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
       const offset = node?.position?.start.offset ?? 0;
       const visualId = `live-html:${streamingId ?? threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
@@ -1501,6 +1501,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
             html={codeBlock.code}
             isFinal={isFinal}
             mode={mode}
+            cdn={cdn}
+            compact={compact}
             title={title ?? fenceTitle ?? undefined}
             threadRef={threadRef}
             onFixVisual={onFixVisual}

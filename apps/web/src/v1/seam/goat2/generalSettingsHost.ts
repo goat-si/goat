@@ -31,6 +31,7 @@ export type HostGeneralSettingsField =
   | "keepAwakeWhileAgentsWork"
   | "automaticRuntimeUpdates"
   | "automaticServerUpdates"
+  | "visuals"
   | "textGenerationModelSelection"
   | "sourceControlWritingStyle"
   | "sourceControlCustomInstructions"
@@ -220,6 +221,13 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
             : {}),
           ...(body.automaticServerUpdates !== undefined
             ? { automaticServerUpdates: body.automaticServerUpdates }
+            : {}),
+          ...(body.visuals !== undefined
+            ? {
+                visuals: {
+                  allowCdn: body.visuals.allowCdn ?? base.visuals?.allowCdn ?? false,
+                },
+              }
             : {}),
           ...(body.newWorktreesStartFromOrigin !== undefined
             ? { newWorktreesStartFromOrigin: body.newWorktreesStartFromOrigin }

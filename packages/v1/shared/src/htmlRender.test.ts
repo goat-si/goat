@@ -113,8 +113,18 @@ describe("streaming helpers", () => {
   });
 
   it("parses live-html fence meta", () => {
-    expect(parseLiveHtmlFenceMeta("wide title=\"Chart\"")).toEqual({ mode: "wide", title: "Chart" });
-    expect(parseLiveHtmlFenceMeta("inline")).toEqual({ mode: "inline", title: null });
+    expect(parseLiveHtmlFenceMeta("wide title=\"Chart\"")).toEqual({
+      mode: "wide",
+      title: "Chart",
+      cdn: false,
+      compact: false,
+    });
+    expect(parseLiveHtmlFenceMeta("inline")).toEqual({
+      mode: "inline",
+      title: null,
+      cdn: false,
+      compact: false,
+    });
   });
 });
 

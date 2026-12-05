@@ -6175,5 +6175,12 @@
   "pullRequestPanel.revertChanges": "还原更改",
   "pullRequestPanel.confirmClose": "确认关闭？",
   "pullRequestPanel.confirmRevert": "确认还原？",
-  "pullRequestPanel.methodRebaseShort": "变基"
+  "pullRequestPanel.methodRebaseShort": "变基",
+  "chat.visualCdnEnabled": "CDN",
+  "chat.visualCdnHost": "CDN · {hosts}",
+  "chat.visualCdnBlocked": "CDN 已阻止",
+  "chat.visualCdnEnabledHint": "仅允许受信任的 CDN 库（仍阻止 fetch/XHR 网络请求）。点击前往设置管理。",
+  "chat.visualCdnBlockedHint": "设置中已关闭外部 CDN，当前已降级为离线渲染。点击前往设置管理。",
+  "settings.general.visualsAllowCdn.title": "允许实时可视化加载受信任的 CDN 库",
+  "settings.general.visualsAllowCdn.description": "允许显式声明的 live-html cdn 组件从受信任 CDN（cdnjs、jsDelivr npm、esm.sh、Google Fonts）加载脚本与字体，同时保持 fetch、XHR、WebSocket 和表单提交处于阻止状态。"
 }

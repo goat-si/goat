@@ -6175,5 +6175,12 @@
   "pullRequestPanel.revertChanges": "Reverter alterações",
   "pullRequestPanel.confirmClose": "Confirmar fechamento?",
   "pullRequestPanel.confirmRevert": "Confirmar reversão?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "chat.visualCdnEnabled": "CDN",
+  "chat.visualCdnHost": "CDN · {hosts}",
+  "chat.visualCdnBlocked": "CDN bloqueado",
+  "chat.visualCdnEnabledHint": "Bibliotecas de CDNs aprovadas permitidas (fetch/XHR continuam bloqueados). Clique para gerenciar nas Configurações.",
+  "chat.visualCdnBlockedHint": "CDNs externas estão desativadas nas Configurações; renderizado offline. Clique para gerenciar.",
+  "settings.general.visualsAllowCdn.title": "Permitir bibliotecas de CDNs aprovadas em visuais ao vivo",
+  "settings.general.visualsAllowCdn.description": "Permite que widgets live-html cdn carreguem scripts e fontes de CDNs verificadas (cdnjs, jsDelivr npm, esm.sh, Google Fonts), mantendo fetch, XHR, WebSockets e formulários bloqueados."
 }

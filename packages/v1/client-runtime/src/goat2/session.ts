@@ -656,6 +656,7 @@ interface Goat2ServerSettingsInput {
   readonly enableCua: boolean;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly disabledGlobalSkills: ReadonlyArray<string>;
+  readonly visualsAllowCdn: boolean;
 }
 
 function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
@@ -663,6 +664,7 @@ function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSetting
     enableCua: hostSettings.computerUseEnabled ?? true,
     disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
     disabledGlobalSkills: [...hostSettings.disabledGlobalSkills],
+    visualsAllowCdn: hostSettings.visuals?.allowCdn ?? false,
   };
 }
 
@@ -881,6 +883,7 @@ export const makeGoat2RpcSession = (
       providerHandoff: false,
       settingsInput: {
         enableCua: true,
+        visualsAllowCdn: false,
         disabledBuiltInSkills: [],
         disabledGlobalSkills: [],
       },
