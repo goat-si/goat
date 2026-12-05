@@ -25,7 +25,7 @@ import { useClientSettings } from "../../hooks/useSettings.ts";
 import { targetNewThread } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
-import { sortSettledSidebarThreads } from "./sidebarProjects.ts";
+import { remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
 
@@ -267,10 +267,16 @@ export function ThreadSidebarProjectsView({
       }
       continue;
     }
-    const matchedGroupKey =
-      card?.projectId != null ? groupKeyByMemberRef.get(`${thread.environmentId}:${card.projectId}`) : undefined;
-    if (matchedGroupKey !== undefined) {
-      bucketsByKey.get(matchedGroupKey)?.threads.push(thread);
+    // A thread on another machine shows under the project here it works in (remoteCardGroupOf), as GOAT 1 shows a
+    // machine's thread under the project group its repository joins.
+    const matchedGroupKey = card?.machine
+      ? remoteCardGroupOf(card, projectGroups)?.projectKey
+      : card?.projectId != null
+        ? groupKeyByMemberRef.get(`${thread.environmentId}:${card.projectId}`)
+        : undefined;
+    const matchedBucket = matchedGroupKey === undefined ? undefined : bucketsByKey.get(matchedGroupKey);
+    if (matchedBucket !== undefined) {
+      matchedBucket.threads.push(thread);
       continue;
     }
     const folder = card ? projectFolderOf(card) : "";

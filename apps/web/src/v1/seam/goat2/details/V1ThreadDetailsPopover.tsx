@@ -5,12 +5,13 @@ import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsTogg
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
 import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ProjectId, ProviderInstanceId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { providerUsageToV1Limits } from "@goat2/usage-model";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { BranchToolbar } from "../../../components/BranchToolbar";
+import { BranchToolbar, LockedRunContextRow } from "../../../components/BranchToolbar";
+import type { EnvironmentOption } from "../../../components/BranchToolbar.logic";
 import GitActionsControl from "../../../components/GitActionsControl";
 import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
 import type { ProjectScriptActionResult } from "../../../components/projectScriptEditor";
@@ -76,6 +77,11 @@ function openChangesFromThreadPanel(threadId: string) {
   useChangesScopeStore.getState().setThreadScope(scopedThreadKey(ref), false);
   useDiffPanelStore.getState().selectGitScope(ref, "branch");
   useRightPanelStore.getState().open(ref, "diff");
+}
+
+/** The run-context environment of a thread on another machine: that machine, never this host's primary one. */
+function remoteEnvironment(machine: { readonly nodeId: string; readonly name: string }): EnvironmentOption {
+  return { environmentId: EnvironmentId.make(machine.nodeId), projectId: null, label: machine.name.trim() || machine.nodeId, isPrimary: false, machine: "server" };
 }
 
 function closeStartedThreadPopover(threadId: string) {
@@ -171,7 +177,10 @@ function Details({ card, threadId, agents, density, stamp }: {
   const workspacePath = effectiveThreadCwd(card);
   const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
   const showBranch = !card.machine && project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
-  const branchName = gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
+  const statusBranch = gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
+  // A thread on another machine names its branch from its card while its Git status is read there (v1 reads the
+  // thread shell's branch, BranchToolbarBranchSelector), so a slow or failed read never hides it.
+  const branchName = statusBranch ?? (card.machine ? (card.workspace?.branch ?? null) : null);
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
@@ -183,8 +192,13 @@ function Details({ card, threadId, agents, density, stamp }: {
   };
   return <>
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
-      {density === "full" ? (project && !card.machine ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
-        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div>{card.machine ? <div className="mx-2 my-2 text-xs text-muted-foreground">Remote workspace on {card.machine.name.trim() || card.machine.nodeId}</div> : <div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div>}</div>) : null}
+      {density === "full" ? (card.machine ? (
+        // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
+        // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover.
+        <LockedRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
+          workspaceRoot={card.workspace?.root || workspacePath || ""} />
+      ) : project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
+        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (

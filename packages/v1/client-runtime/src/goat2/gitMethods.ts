@@ -36,6 +36,7 @@ import type {
   PullRequestSummary,
 } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -48,6 +49,7 @@ import {
   Goat2WireError,
   type makeGoat2Wire,
 } from "./wire.ts";
+import { decodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 type GitStatusListener = (status: GitStatusResult) => void;
@@ -321,7 +323,7 @@ function readGitStatus(
   includePr: boolean,
   threadId?: string,
 ): Effect.Effect<GitStatusResult, GitManagerError> {
-  return wire
+  const read = wire
     .command({ type: "git_status", cwd, includePr, ...(threadId ? { threadId } : {}) })
     .pipe(
       Effect.flatMap((value) =>
@@ -346,7 +348,30 @@ function readGitStatus(
             }),
       ),
     );
+  const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
+  if (remote === null) return read;
+  // A thread on another machine is read there through the host: its read is bounded here, so the phone shows an error
+  // with Retry instead of loading forever when that request is never answered (web: client.ts gitStatus).
+  const seconds = Math.ceil(remoteGitStatusBound.ms / 1000);
+  return read.pipe(
+    Effect.timeoutOption(Duration.millis(remoteGitStatusBound.ms)),
+    Effect.flatMap((answer) =>
+      Option.isSome(answer)
+        ? Effect.succeed(answer.value)
+        : Effect.fail(
+            new GitManagerError({
+              operation: "git_status",
+              cwd,
+              detail: `The machine running this thread did not answer in ${seconds} s.`,
+            }),
+          ),
+    ),
+  );
 }
+
+/** How long a git_status of a thread on another machine may take (above the host's 30 s bound on a peer request,
+ * DEFAULT_PEER_RPC_TIMEOUT in goat2-host-core remote_dispatch.rs:68). Tests shorten it. */
+export const remoteGitStatusBound = { ms: 40_000 };
 
 export function refreshGoat2VcsStatus(
   wire: Wire,

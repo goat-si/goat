@@ -745,6 +745,10 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "sidebar fallback project id when projectId is null",
   },
+  "apps/web/src/v1/seam/goat2/remoteProject.ts": {
+    maxMatches: 1,
+    reason: "a remote thread's repository folder name: its project root (engine cwd) when the card has no workspace root",
+  },
   "apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx": {
     maxMatches: 1,
     reason: "project lookup by workspaceRoot when card.projectId is null",

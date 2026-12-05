@@ -515,6 +515,10 @@ export class HostClient {
   private static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;
+  /** A thread on another machine: how long its git_status may take before the panel shows an error with Retry. Above the
+   * host's own bound on a peer request (DEFAULT_PEER_RPC_TIMEOUT, 30 s, goat2-host-core remote_dispatch.rs:68), so
+   * the host's own answer (an offline machine) normally arrives first; this one covers a host that never answers. */
+  remoteGitStatusTimeoutMs = 40000;
   private pendingReadOnly = new Set<string>();
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
@@ -3490,14 +3494,35 @@ export class HostClient {
 
   /** Inspect git branch, ahead/behind, working tree, and optional PR status (P3-G / S12).
    * Retains the pending waiter while connected (like fork_thread, c443bf9c673) so a slow cold-start
-   * git status on a large repository is never discarded or duplicated while the host is still working. */
+   * git status on a large repository is never discarded or duplicated while the host is still working.
+   * A thread on another machine is read there through this host, which bounds the peer request: its read is bounded
+   * here too (remoteGitStatusTimeoutMs), and no answer in time is a final error naming the machine, so the panel shows
+   * it with Retry instead of loading forever. */
   gitStatus(
     input: Omit<CommandBody<"git_status">, "type">,
     clientRequestId = newId(),
     options?: Pick<CommandOptions, "timeoutMs" | "retainWhileConnected">,
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.command({ type: "git_status", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, {
+    const scope = this.panelThreadFields(threadId, machine);
+    if (scope.machine) {
+      const remote = scope.machine;
+      const timeoutMs = options?.timeoutMs ?? this.remoteGitStatusTimeoutMs;
+      return this.command({ type: "git_status", ...rest, ...scope }, clientRequestId, {
+        readOnly: true,
+        retainWhileConnected: options?.retainWhileConnected ?? false,
+        timeoutMs,
+      }).then((result) => result.ok || result.error?.reason !== "no_answer" ? result : {
+        ...result,
+        error: {
+          code: "unavailable",
+          reason: "remote_unreachable",
+          message: `${remote.name.trim() || remote.nodeId} did not answer in ${Math.ceil(timeoutMs / 1000)} s.`,
+          retryable: false,
+        },
+      });
+    }
+    return this.command({ type: "git_status", ...rest, ...scope }, clientRequestId, {
       readOnly: true,
       retainWhileConnected: options?.retainWhileConnected ?? true,
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

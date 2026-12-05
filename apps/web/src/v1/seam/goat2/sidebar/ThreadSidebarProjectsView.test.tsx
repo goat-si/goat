@@ -374,3 +374,65 @@ describe("ThreadSidebarProjectsView", () => {
     expect(onAddProject).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote_workspace_identity)", () => {
+  // A lane launched on cc-13 into the goat2 project's managed worktree: the card carries the machine and its workspace,
+  // no projectId (projects are per host), as thread.read shows for the fleet's remote lanes.
+  const remote = (id: string, root: string, machine = { nodeId: "node-cc13", name: "cc-13" }) =>
+    makeCard(id, {
+      title: `Remote ${id}`,
+      projectId: null,
+      machine,
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: root },
+      workspace: { mode: "worktree", root, worktreePath: `/home/ubuntu/.goat2/worktrees/alpha/${id}-1f60`, branch: `goat2_${id}`, baseRef: "goat2", managed: true, preparation: "ready" },
+    });
+  const render = (cards: Goat2SidebarCard[], groups: SidebarProjectSnapshot[]) => {
+    mocks.previewCount = 10;
+    const { shells, cardByKey } = buildShells(cards);
+    return mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells,
+        pinnedRows: [],
+        projectGroups: groups,
+        scopedKeys: null,
+        cardByKey,
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+        keyOf,
+        sectionOf: () => "settled",
+        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+      }),
+    ).host;
+  };
+  const rowsOf = (host: HTMLElement, groupKey: string) =>
+    [...host.querySelectorAll<HTMLElement>(`[data-project-group="${groupKey}"] [data-row-id]`)].map((el) => el.dataset.rowId);
+
+  it("lists a remote lane under the project here whose folder its repository has, beside the local threads", () => {
+    const host = render(
+      [
+        makeCard("local-1"),
+        remote("lane-a", "/home/ubuntu/Developer/alpha"),
+        remote("lane-b", "/home/lidge/alpha/", { nodeId: "node-lidge", name: "lidge" }),
+        // A lane started inside another lane's managed worktree: its root is that worktree.
+        remote("lane-c", "/home/ubuntu/.goat2/worktrees/alpha/goat2_parent_lane-c130a847"),
+      ],
+      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"), makeProjectGroup("proj-beta", "Beta", "/work/beta")],
+    );
+    expect(rowsOf(host, "repo:proj-alpha").sort()).toEqual(["lane-a", "lane-b", "lane-c", "local-1"]);
+    // No separate folder bucket for the remote repository.
+    expect(host.querySelector('[data-project-group="folder:alpha"]')).toBeNull();
+  });
+
+  it("keeps a remote lane in its own folder when no project here, or more than one, has that folder", () => {
+    const host = render(
+      [remote("lane-a", "/home/ubuntu/Developer/gamma"), remote("lane-b", "/home/ubuntu/Developer/alpha")],
+      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"), makeProjectGroup("proj-alpha-2", "Alpha fork", "/forks/alpha")],
+    );
+    expect(rowsOf(host, "repo:proj-alpha")).toEqual([]);
+    expect(rowsOf(host, "repo:proj-alpha-2")).toEqual([]);
+    expect(rowsOf(host, "folder:gamma")).toEqual(["lane-a"]);
+    expect(rowsOf(host, "folder:alpha")).toEqual(["lane-b"]);
+  });
+});
+

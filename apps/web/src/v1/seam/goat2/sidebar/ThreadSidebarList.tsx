@@ -31,7 +31,7 @@ import { selectProjectGroupingSettings } from "../../../logicalProject.ts";
 import { useThreadSearch } from "../../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
-import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -281,14 +281,18 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     cards,
   });
   const projectLookup = sidebarProjectLookupOf(hostProjects, projectGroups);
-  const chosenKeys = scopedProjectKeysOf(projectGroups, search.scopeKeys);
+  // Threads on other machines join the scope of the project they show under (remoteCardGroupOf).
+  const chosenKeys = remoteScopedProjectKeysOf(scopedProjectKeysOf(projectGroups, search.scopeKeys), projectGroups, shellsData.shells, cardByKey, keyOf);
   // A row names its project as v1 does (Sidebar.tsx:2829-2836): the host's project and its group's display name. A card
   // whose project the host does not know keeps the folder name (GOAT 2: most cards carry no projectId yet; v1 shows none).
-  const rowProject = (thread: EnvironmentThreadShell, card: Goat2SidebarCard) =>
-    rowProjectOf(projectLookup, thread.environmentId, card.projectId ?? null, {
+  // A thread on another machine names the project here it shows under.
+  const rowProject = (thread: EnvironmentThreadShell, card: Goat2SidebarCard) => {
+    const remoteRef = card.machine ? remoteCardGroupOf(card, projectGroups)?.memberProjectRefs[0] : undefined;
+    return rowProjectOf(projectLookup, remoteRef?.environmentId ?? thread.environmentId, remoteRef ? remoteRef.projectId : card.machine ? null : card.projectId ?? null, {
       project: projectOf(card),
       projectDisplayName: projectFolderOf(card) || null,
     });
+  };
   // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open
   // thread is listed (v1 Sidebar.tsx:936-955 resolveSidebarRouteReveal), and the widening is written back.
   const { widensScope } = resolveSidebarRouteReveal({

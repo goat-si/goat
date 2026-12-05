@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
-import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { environmentProjectsOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import type { Goat2SidebarCard } from "./cardShell.ts";
 
 const at = "2026-11-29T00:00:00Z";
 const project = (id: string, patch: Record<string, unknown> = {}) =>
@@ -57,3 +58,23 @@ describe("sidebar projects (host projects -> v1 project snapshots)", () => {
     expect(rowProjectOf(lookup, env, "unknown", fallback)).toEqual(fallback);
   });
 });
+
+describe("threads on other machines in the project scope (lane goat2_remote_workspace_identity)", () => {
+  const remoteCard = (id: string, root: string) => ({
+    id, kind: "user", title: id, projectId: null, parent: null, machine: { nodeId: "node-cc13", name: "cc-13" },
+    engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: root },
+    workspace: { mode: "worktree", root, worktreePath: root + "-wt", branch: "b", baseRef: "goat2", managed: true, preparation: "ready" },
+    status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: at,
+  }) as unknown as Goat2SidebarCard;
+  it("keeps a remote thread in the scope of the project it shows under, and only that one", () => {
+    const groups = sidebarProjectGroupsOf(environmentProjectsOf([project("api-server"), project("web")]));
+    const web = groups.find((g) => g.displayName === "web")!;
+    const scoped = scopedProjectKeysOf(groups, [web.projectKey]);
+    const cards = new Map([["k-web", remoteCard("r-web", "/home/ubuntu/Developer/web")], ["k-api", remoteCard("r-api", "/home/ubuntu/api-server")]]);
+    const shells = [{ key: "k-web", environmentId: "node-cc13", projectId: "web" }, { key: "k-api", environmentId: "node-cc13", projectId: "api-server" }];
+    const keys = remoteScopedProjectKeysOf(scoped, groups, shells, cards, (s) => s.key);
+    expect([...keys!].sort()).toEqual([...scoped!, "node-cc13:web"].sort());
+    expect(remoteScopedProjectKeysOf(null, groups, shells, cards, (s) => s.key)).toBeNull();
+  });
+});
+
