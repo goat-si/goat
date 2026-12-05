@@ -136,3 +136,17 @@ For a remote removal, GOAT 2 also requires ManageThreads on the owner and checks
 **Open item (remote branch deletion).** Remote removal can remove a verified GOAT-managed checkout while keeping its branch. Requests setting `deleteBranch` or `deleteUnsavedBranch` to true are refused before mutation with `remote_branch_delete_unsupported`. A later change needs a way to protect a branch against both an advancing ref and a concurrent checkout in another Git process. Local branch removal retains its existing behavior.
 
 GOAT 1’s thread relationships control sends the source, target, and eligible run in the thread’s environment (`apps/web/src/components/chat/ThreadRelationshipsControl.tsx:542–559` at `916b5ccc1b2`). The owner refuses a target other than the fork’s parent (`apps/server/src/orchestration-v2/Orchestrator.ts:3991–4042`). Turn memory receipts are authorized, then read by thread, run, and memory space (`apps/server/src/memory/TurnMemoryReceipts.ts:68–81`).
+
+## Night handoff
+
+Desk B has S2 carrying S1, followed by S3. The verified implementation heads are `goat2_remote_actions_parity_w2_s1@46f33f044275`, `goat2_remote_actions_parity_w2_s2@28f432ab69c4` and `goat2_remote_actions_parity_w2_s3@7b297ec06acf`. Squash SHAs were pending at handoff. The separate Slack phone-seam correction landed at `f28b4e846cd`.
+
+### Open after S3
+
+- **S4 — side-chat receipt recovery.** Reopen the owning host on the same scratch data directory after releasing its streams, store and router. Retry the same peer request and verify the same side chat and card count. Changed arguments must conflict; another peer must retain its own key namespace.
+- **S4 — partial pinned reorder.** A multi-row drag can apply an earlier assignment before another owner goes offline. The baseline component test reproduced the partial write and absence of a recovery action. Preserve the intended order and uncertain assignments through reconnect, recheck current owner state before retrying, and leave concurrent edits intact. GOAT 1 checks permissions before the drag and stops sequential writes on failure (`apps/web/src/components/Sidebar.tsx:678–688,1834–1842,1921–1936` at `916b5ccc1b2`).
+- **Projected fork-history fixture.** Exercise the real history projection with machine-qualified source rows and colliding local IDs while displaying the owner’s memory receipt. S3’s screen tests use constructed projected rows.
+- **Paired-phone memory receipts.** The client-runtime understands the new owner capability, but the current phone socket still denies `MemoryTurnReceipt`. Enabling it needs an explicit phone-scope decision and a phone admission test.
+- **S2 verification follow-ups.** Exercise cancellation during the pending-receipt write and enter removal through the containing thread details screen. The current browser test drives the removal control directly. Non-Unix owners still need a supported managed-record identity before they can advertise removal.
+
+The coordinator deferred S4 at wind-down. S4 has baseline evidence only. The S1 recovery follow-ups and deferred branch deletion, screen takeover, MCP app backend and terminal attachment remain as recorded above.
