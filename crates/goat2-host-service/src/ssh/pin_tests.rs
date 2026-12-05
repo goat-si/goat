@@ -606,3 +606,144 @@ async fn goats_ssh_runner_resolves_the_pin_options_with_real_openssh() {
     let effective = super::super::config_hosts::parse_ssh_g(&out.stdout);
     assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
 }
+
+/// Windows (the 2026-12-05 real-PC failure): GOAT's folders and files are owner-only even when the folder above lets
+/// other accounts write (an inheritable Modify for Everyone, set here so the test does not depend on %TEMP%'s own
+/// ACL), and OpenSSH for Windows accepts the Include'd conf. An existing ~/.ssh/config keeps its own DACL, and an
+/// older loose goat2-hosts folder and pin are made owner-only.
+#[cfg(windows)]
+#[test]
+fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
+    use goat2_host_kit::owner_acl::is_owner_only;
+    let icacls = |path: &Path, args: &[&str]| {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?} failed");
+    };
+    let whoami = std::process::Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    let me = String::from_utf8_lossy(&whoami.stdout)
+        .trim()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned();
+    let dacl = |path: &Path| -> String {
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!("(Get-Acl -LiteralPath '{}').Sddl", path.display()))
+            .output()
+            .unwrap();
+        let sddl = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        sddl.split_once("D:")
+            .map(|(_, d)| d.to_owned())
+            .unwrap_or(sddl)
+    };
+    let root = tempfile::tempdir().unwrap();
+    let loose = |name: &str| {
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        icacls(
+            &dir,
+            &[
+                "/inheritance:r",
+                "/grant:r",
+                &format!("*{me}:(OI)(CI)F"),
+                "/grant",
+                "*S-1-1-0:(OI)(CI)M",
+            ],
+        );
+        // Control: a file made there without GOAT is writable by Everyone.
+        std::fs::write(dir.join("control"), "x").unwrap();
+        assert!(!is_owner_only(&dir.join("control")).unwrap());
+        dir
+    };
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+
+    // A fresh home: GOAT creates ~/.ssh, goat2-hosts, the pin, the conf and ~/.ssh/config.
+    let home = loose("fresh");
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    let hosts = hosts_dir(&home);
+    for path in [
+        home.join(".ssh"),
+        hosts.clone(),
+        pin_path(&home, alias),
+        conf_path(&home, alias),
+        home.join(".ssh").join("config"),
+    ] {
+        assert!(
+            is_owner_only(&path).unwrap(),
+            "{} is not owner-only: {}",
+            path.display(),
+            dacl(&path)
+        );
+    }
+    let probe_config = home.join("probe_config");
+    std::fs::write(
+        &probe_config,
+        format!("Include {}/*.conf\n", hosts.display()),
+    )
+    .unwrap();
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
+        .arg("-F")
+        .arg(&probe_config)
+        .args(["-G", "--", alias])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ssh -G failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(check_effective(&home, alias, &effective), Ok(()));
+
+    // The person's own ~/.ssh and config, and a loose goat2-hosts and pin left by an older GOAT.
+    let home = loose("existing");
+    let hosts = hosts_dir(&home);
+    std::fs::create_dir_all(&hosts).unwrap();
+    std::fs::write(
+        pin_path(&home, alias),
+        format!("{alias} {} {}\n", key().algorithm, key().key_base64),
+    )
+    .unwrap();
+    let config = home.join(".ssh").join("config");
+    std::fs::write(&config, "Host other\n  HostName o\n").unwrap();
+    icacls(&config, &["/grant", "*S-1-5-32-545:(R)"]);
+    let config_dacl = dacl(&config);
+    assert!(!is_owner_only(&hosts).unwrap());
+    assert!(!is_owner_only(&pin_path(&home, alias)).unwrap());
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    for path in [
+        hosts.clone(),
+        pin_path(&home, alias),
+        conf_path(&home, alias),
+    ] {
+        assert!(
+            is_owner_only(&path).unwrap(),
+            "{} is not owner-only: {}",
+            path.display(),
+            dacl(&path)
+        );
+    }
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        text.starts_with("# Added by GOAT") && text.ends_with("Host other\n  HostName o\n"),
+        "{text}"
+    );
+    assert_eq!(
+        dacl(&config),
+        config_dacl,
+        "the person's config keeps its DACL"
+    );
+    assert!(
+        !is_owner_only(&home.join(".ssh")).unwrap(),
+        "the person's ~/.ssh is left as it was"
+    );
+}

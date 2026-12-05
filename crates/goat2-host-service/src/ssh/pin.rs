@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::config_hosts::{GOAT_ALIAS_PREFIX, GOAT_HOSTS_DIR, ResolvedSsh, split_config_line};
 use super::destination::SshDestination;
-use super::host_key::{CollectedKey, write_private};
+use super::host_key::{CollectedKey, write_private, write_user_file};
 
 /// The Include line GOAT puts first in `~/.ssh/config`.
 pub const INCLUDE_LINE: &str = "Include ~/.ssh/goat2-hosts/*.conf";
@@ -109,18 +109,8 @@ impl PinLock {
     }
 
     fn open(home: &Path) -> Result<std::fs::File, PinError> {
-        let ssh = home.join(".ssh");
         let dir = hosts_dir(home);
-        refuse_symlink(&ssh)?;
-        refuse_symlink(&dir)?;
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| PinError::Io(format!("could not create ~/.ssh/goat2-hosts: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700));
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
+        make_hosts_dir(home)?;
         let path = dir.join(".lock");
         refuse_symlink(&path)?;
         let mut options = std::fs::OpenOptions::new();
@@ -139,6 +129,68 @@ impl PinLock {
 /// `~/.ssh/goat2-hosts`.
 pub fn hosts_dir(home: &Path) -> PathBuf {
     home.join(".ssh").join(GOAT_HOSTS_DIR)
+}
+
+/// Creates `~/.ssh` and `~/.ssh/goat2-hosts` private to this user. On Unix both get mode 0700 (as GOAT 1 does). On
+/// Windows a folder GOAT creates gets an owner-only protected DACL (goat2_host_kit::owner_acl), and an existing
+/// goat2-hosts (GOAT's own folder) is made owner-only on its handle when it is not, so no other account can add,
+/// rename or delete a pin in it. An existing `~/.ssh` is the person's and keeps its permissions on Windows.
+fn make_hosts_dir(home: &Path) -> Result<(), PinError> {
+    let ssh = home.join(".ssh");
+    let dir = hosts_dir(home);
+    refuse_symlink(&ssh)?;
+    refuse_symlink(&dir)?;
+    let create_err = |e: std::io::Error, path: &Path| {
+        PinError::Io(format!("could not create {}: {e}", path.display()))
+    };
+    #[cfg(windows)]
+    {
+        use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+        std::fs::create_dir_all(home).map_err(|e| create_err(e, home))?;
+        for (path, ours) in [(&ssh, false), (&dir, true)] {
+            match Pinned::create(path, Kind::Dir) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(create_err(e, path)),
+            }
+            if ours {
+                let pinned = Pinned::open(path, Kind::Dir).map_err(|e| {
+                    PinError::Conflict(format!(
+                        "GOAT cannot use {} as its folder: {e}",
+                        path.display()
+                    ))
+                })?;
+                if pinned.verdict().map_err(|e| create_err(e, path))? != Verdict::Exact {
+                    pinned.make_exact().map_err(|e| {
+                        PinError::Io(format!(
+                            "could not make {} private to this Windows account: {e}",
+                            path.display()
+                        ))
+                    })?;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| create_err(e, &dir))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
+}
+
+/// Writes one file of a [PinTxn]: `~/.ssh/config` is the person's file ([write_user_file]), the rest are GOAT's.
+fn write_txn_file(home: &Path, path: &Path, text: &str) -> Result<(), String> {
+    if path == home.join(".ssh").join("config") {
+        write_user_file(path, text)
+    } else {
+        write_private(path, text)
+    }
 }
 
 /// `~/.ssh/goat2-hosts/<alias>.known_hosts`.
@@ -279,6 +331,7 @@ fn has_include(text: &str) -> bool {
 /// What one [write_pin] changed, so [rollback] undoes exactly that and nothing a later writer made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinTxn {
+    home: PathBuf,
     alias: String,
     /// (path, content before or None when absent, content GOAT wrote).
     writes: Vec<(PathBuf, Option<String>, String)>,
@@ -335,15 +388,14 @@ pub fn write_pin(
             "Your ~/.ssh/config already defines {alias}; GOAT does not change it."
         )));
     }
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| PinError::Io(format!("could not create ~/.ssh/goat2-hosts: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700));
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    make_hosts_dir(home)?;
+    // A pin kept as it is (same key) was written by GOAT: on Windows it is made owner-only like a new one.
+    #[cfg(windows)]
+    if pin_before.is_some() {
+        make_owner_only(&pin_path(home, alias))?;
     }
     let mut txn = PinTxn {
+        home: home.to_owned(),
         alias: alias.to_owned(),
         writes: Vec::new(),
     };
@@ -369,7 +421,7 @@ pub fn write_pin(
         plan.push((config, config_before, text));
     }
     for (path, before, text) in plan {
-        if let Err(e) = write_private(&path, &text) {
+        if let Err(e) = write_txn_file(home, &path, &text) {
             rollback(&txn);
             return Err(PinError::Io(e));
         }
@@ -378,14 +430,32 @@ pub fn write_pin(
     Ok(txn)
 }
 
+/// Makes one of GOAT's own files owner-only on its handle (Windows), when it is not already.
+#[cfg(windows)]
+fn make_owner_only(path: &Path) -> Result<(), PinError> {
+    use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+    let fail = |e: std::io::Error| {
+        PinError::Io(format!(
+            "could not make {} private to this Windows account: {e}",
+            path.display()
+        ))
+    };
+    let pinned = Pinned::open(path, Kind::File).map_err(fail)?;
+    if pinned.verdict().map_err(fail)? != Verdict::Exact {
+        pinned.make_exact().map_err(fail)?;
+    }
+    Ok(())
+}
+
 /// Undoes one [write_pin]: each file goes back to what it held, but only while it still holds what GOAT wrote.
 pub fn rollback(txn: &PinTxn) {
+    let home = txn.home.as_path();
     for (path, before, written) in txn.writes.iter().rev() {
         if read_plain(path).ok().flatten().as_deref() != Some(written.as_str()) {
             continue;
         }
         let _ = match before {
-            Some(text) => write_private(path, text).map_err(|_| ()),
+            Some(text) => write_txn_file(home, path, text).map_err(|_| ()),
             None => std::fs::remove_file(path).map_err(|_| ()),
         };
     }
