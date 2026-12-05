@@ -168,6 +168,7 @@ fn verify(
 mod tests {
     use super::*;
     use goat2_contracts::{RequestKind, RequestOrigin};
+    use goat2_host_diagnostics::storage_approval::PlanTarget;
 
     #[test]
     fn exact_request_and_one_time_accept_required() {
@@ -178,6 +179,7 @@ mod tests {
             path: "/fixture".into(),
             bytes: 7,
             mtime_hash: "v".into(),
+            target: PlanTarget::Worktree,
         }];
         let opened = request::build("host", &thread, &id, &items, 1234).unwrap();
         let resolution = |outcome| RequestResolved {
@@ -237,6 +239,93 @@ mod tests {
         );
     }
 
+    #[test]
+    fn snapshot_authority_binds_displayed_repository_ref_sha_and_bytes() {
+        let thread = ThreadId::new("fixture-thread");
+        let id = RequestId::new("storage_snapshot_fixture");
+        let item = PlanItem {
+            item_id: "snapshot".into(),
+            path: "/fixture/repo".into(),
+            bytes: 7,
+            mtime_hash: "v".into(),
+            target: PlanTarget::Snapshot {
+                repository_path: "/fixture/repo".into(),
+                ref_name: "refs/goat/snapshots/fixture".into(),
+                sha: "a".repeat(40),
+                owner_thread: "owner".into(),
+            },
+        };
+        let opened =
+            request::build("host", &thread, &id, std::slice::from_ref(&item), 1234).unwrap();
+        let resolution = RequestResolved {
+            request_id: id.clone(),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        };
+        let check = |item: &PlanItem, card: &RequestOpened| {
+            verify(
+                "host",
+                &thread,
+                &id,
+                std::slice::from_ref(item),
+                Some(card.clone()),
+                Some(resolution.clone()),
+            )
+            .err()
+        };
+        assert_eq!(check(&item, &opened), None);
+        let context = opened.context.as_deref().unwrap();
+        for part in [
+            "snapshot",
+            "/fixture/repo",
+            "refs/goat/snapshots/fixture",
+            &"a".repeat(40),
+            "7",
+        ] {
+            assert!(context.contains(part), "snapshot approval omits {part}");
+        }
+        let mut changed = item.clone();
+        if let PlanTarget::Snapshot { ref mut sha, .. } = changed.target {
+            *sha = "b".repeat(40);
+        }
+        assert_eq!(check(&changed, &opened), Some(LookupError::Invalid));
+        let mut changed = item.clone();
+        changed.bytes += 1;
+        assert_eq!(check(&changed, &opened), Some(LookupError::Invalid));
+        let mut changed = item.clone();
+        changed.path = "/fixture/other".into();
+        if let PlanTarget::Snapshot {
+            ref mut repository_path,
+            ..
+        } = changed.target
+        {
+            *repository_path = changed.path.clone();
+        }
+        assert_eq!(check(&changed, &opened), Some(LookupError::Invalid));
+        let mut changed = item.clone();
+        if let PlanTarget::Snapshot {
+            ref mut ref_name, ..
+        } = changed.target
+        {
+            ref_name.push_str("-other");
+        }
+        assert_eq!(check(&changed, &opened), Some(LookupError::Invalid));
+        let mut redacted = opened.clone();
+        redacted.context = Some("[REDACTED]".into());
+        assert_eq!(check(&item, &redacted), Some(LookupError::Invalid));
+        let mut redacted_item = opened.clone();
+        if let goat2_contracts::TurnItemBody::ApprovalRequest { reason, .. } =
+            &mut redacted_item.item.as_mut().unwrap().body
+        {
+            *reason = Some("[REDACTED]".into());
+        } else {
+            panic!("missing approval item");
+        }
+        assert_eq!(check(&item, &redacted_item), Some(LookupError::Invalid));
+    }
+
     #[tokio::test]
     async fn durable_pending_then_declined_cannot_be_approved() {
         use crate::store::{LaneAStore, ThreadStore};
@@ -294,6 +383,7 @@ mod tests {
             path: "/fixture".into(),
             bytes: 7,
             mtime_hash: "v".into(),
+            target: PlanTarget::Worktree,
         }];
         let issued =
             crate::diagnostics::storage_request::open(&host, &thread, "fixture-key", &items)
