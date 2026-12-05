@@ -179,6 +179,10 @@
         );
         let owner = owner.unwrap();
         assert_eq!(owner["owner"], "agent");
+        assert_eq!(owner["threadId"], h.thread_id.as_str());
+        assert_eq!(owner["tabId"], "phone-test-tab");
+        assert_eq!(owner["generation"], 1);
+        let initial_sequence = owner["sequence"].as_u64().unwrap();
         assert!(
             owner.get("title").is_none(),
             "phone replay must not include title"
@@ -210,6 +214,8 @@
         .await
         .unwrap();
         assert_eq!(person["owner"], "person");
+        let person_sequence = person["sequence"].as_u64().unwrap();
+        assert!(person_sequence > initial_sequence);
         assert!(person.get("title").is_none());
         assert!(person.get("url").is_none());
         assert!(relay.event_with_metadata(
@@ -234,6 +240,9 @@
         .await
         .unwrap();
         assert_eq!(agent["owner"], "agent");
+        assert!(agent["sequence"].as_u64().unwrap() > person_sequence);
+        assert_eq!(agent["tabId"], "phone-test-tab");
+        assert_eq!(agent["generation"], 1);
         assert!(
             agent.get("title").is_none(),
             "phone live frame must not include title"
