@@ -1,0 +1,331 @@
+//! Per-session supervisor for the packaged speech helper.
+use super::{
+    ActiveAccelerator, SpeechAcceleration, SpeechBackend, SpeechBackendError, SpeechService,
+    SpeechSessionConfig,
+};
+use async_trait::async_trait;
+use base64::Engine;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout},
+    sync::Mutex as AsyncMutex,
+};
+
+fn max_audio(rate: u32) -> usize {
+    rate as usize * 2 * 60 * 5
+}
+const MAX_REPLY: u64 = 1024 * 1024;
+type Slot = Arc<AsyncMutex<Option<Session>>>;
+
+pub struct HelperSpeechBackend {
+    service: Weak<SpeechService>,
+    node: PathBuf,
+    entry: PathBuf,
+    run_as_node: bool,
+    sessions: Mutex<HashMap<String, Slot>>,
+}
+
+struct Session {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+    streaming: bool,
+    audio: Vec<u8>,
+}
+
+fn failed(message: &str) -> SpeechBackendError {
+    SpeechBackendError::Failed(message.to_owned())
+}
+
+impl HelperSpeechBackend {
+    pub fn new(
+        service: &Arc<SpeechService>,
+        node: PathBuf,
+        entry: PathBuf,
+        run_as_node: bool,
+    ) -> Self {
+        Self {
+            service: Arc::downgrade(service),
+            node,
+            entry,
+            run_as_node,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn slot(&self, id: &str) -> Slot {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(id.to_owned())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
+            .clone()
+    }
+
+    async fn start(
+        &self,
+        config: &SpeechSessionConfig,
+        allow_streaming: bool,
+    ) -> Result<Session, SpeechBackendError> {
+        if !(8_000..=48_000).contains(&config.sample_rate_hz) {
+            return Err(failed("Speech sample rate must be between 8 and 48 kHz."));
+        }
+        let service = self
+            .service
+            .upgrade()
+            .ok_or_else(|| failed("Speech service stopped."))?;
+        let settings = service.settings();
+        let model = service
+            .model(&settings.model_id)
+            .ok_or_else(|| failed("No voice model is downloaded yet."))?;
+        if !service.model_installed(&model) {
+            return Err(failed("No voice model is downloaded yet."));
+        }
+        let path = std::fs::canonicalize(service.models().models_dir().join(&model.filename))
+            .map_err(|_| failed("No voice model is downloaded yet."))?;
+        let preference = if settings.acceleration == SpeechAcceleration::Cpu {
+            "cpu"
+        } else {
+            "auto"
+        };
+        let attempt = self.load(&path, preference).await;
+        let (mut session, supports_streaming) = match attempt {
+            Ok(value) => value,
+            Err(_) if preference == "auto" => self.load(&path, "cpu").await?,
+            Err(error) => return Err(error),
+        };
+        session.streaming = allow_streaming && model.supports_streaming && supports_streaming;
+        if session.streaming {
+            let mut request = json!({"kind":"begin"});
+            if let Some(language) = language(config) {
+                request["language"] = json!(language);
+            }
+            session.request(request, Duration::from_secs(120)).await?;
+        }
+        Ok(session)
+    }
+
+    async fn load(
+        &self,
+        path: &std::path::Path,
+        acceleration: &str,
+    ) -> Result<(Session, bool), SpeechBackendError> {
+        let mut command = std::process::Command::new(&self.node);
+        command
+            .arg(&self.entry)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        if self.run_as_node {
+            command.env("ELECTRON_RUN_AS_NODE", "1");
+        }
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map_err(|_| failed("Could not start speech engine."))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| failed("Speech engine input unavailable."))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| failed("Speech engine output unavailable."))?;
+        let mut session = Session {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+            streaming: false,
+            audio: Vec::new(),
+        };
+        let reply = session
+            .request(
+                json!({"kind":"load", "path":path, "acceleration":acceleration}),
+                Duration::from_secs(15),
+            )
+            .await?;
+        let streaming = reply
+            .get("supportsStreaming")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| failed("Invalid speech engine response."))?;
+        Ok((session, streaming))
+    }
+}
+
+fn language(config: &SpeechSessionConfig) -> Option<&str> {
+    config
+        .locale
+        .as_deref()
+        .and_then(|s| s.split('-').next())
+        .filter(|s| !s.is_empty())
+}
+
+impl Session {
+    async fn request(
+        &mut self,
+        mut request: Value,
+        timeout: Duration,
+    ) -> Result<Value, SpeechBackendError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        request["id"] = json!(id);
+        let mut bytes =
+            serde_json::to_vec(&request).map_err(|_| failed("Could not encode speech request."))?;
+        bytes.push(b'\n');
+        tokio::time::timeout(timeout, async {
+            self.stdin
+                .write_all(&bytes)
+                .await
+                .map_err(|_| failed("Speech engine input failed."))?;
+            self.stdin
+                .flush()
+                .await
+                .map_err(|_| failed("Speech engine input failed."))?;
+            let mut line = Vec::new();
+            let n = (&mut self.stdout)
+                .take(MAX_REPLY + 1)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|_| failed("Speech engine output failed."))?;
+            if n == 0 || n as u64 > MAX_REPLY || line.last() != Some(&b'\n') {
+                return Err(failed("Invalid speech engine response."));
+            }
+            let reply: Value = serde_json::from_slice(&line)
+                .map_err(|_| failed("Invalid speech engine response."))?;
+            if reply.get("id").and_then(Value::as_u64) != Some(id)
+                || reply.get("ok").and_then(Value::as_bool) != Some(true)
+            {
+                return Err(failed("Speech engine request failed."));
+            }
+            Ok(reply)
+        })
+        .await
+        .map_err(|_| failed("Speech engine timed out."))?
+    }
+}
+
+#[async_trait]
+impl SpeechBackend for HelperSpeechBackend {
+    fn requires_installed_model(&self) -> bool {
+        true
+    }
+
+    fn supports_direct_oneshot(&self) -> bool {
+        true
+    }
+
+    async fn transcribe_oneshot(
+        &self,
+        config: &SpeechSessionConfig,
+        pcm16: &[u8],
+    ) -> Result<String, SpeechBackendError> {
+        if pcm16.len() > max_audio(config.sample_rate_hz) {
+            return Err(failed("Speech audio exceeds five minutes."));
+        }
+        let mut session = self.start(config, false).await?;
+        let mut request = json!({"kind":"transcribe", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)});
+        if let Some(language) = language(config) {
+            request["language"] = json!(language);
+        }
+        let reply = session.request(request, Duration::from_secs(120)).await?;
+        reply
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| failed("Invalid speech engine response."))
+    }
+    async fn transcribe_chunk(
+        &self,
+        id: &str,
+        config: &SpeechSessionConfig,
+        pcm16: &[u8],
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<Option<String>, SpeechBackendError> {
+        let slot = self.slot(id);
+        let mut guard = slot.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.start(config, true).await?);
+        }
+        let session = guard.as_mut().expect("session initialized");
+        if !session.streaming {
+            if session.audio.len().saturating_add(pcm16.len()) > max_audio(config.sample_rate_hz) {
+                return Err(failed("Speech audio exceeds five minutes."));
+            }
+            session.audio.extend_from_slice(pcm16);
+            return Ok(None);
+        }
+        let reply = session.request(json!({"kind":"feed", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}), Duration::from_secs(120)).await?;
+        match reply.get("preview") {
+            Some(Value::Null) => Ok(None),
+            Some(preview) => {
+                let committed = preview
+                    .get("committed")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| failed("Invalid speech engine preview."))?;
+                let tentative = preview
+                    .get("tentative")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| failed("Invalid speech engine preview."))?;
+                Ok(Some(format!("{committed}{tentative}").trim().to_owned()))
+            }
+            None => Err(failed("Invalid speech engine preview.")),
+        }
+    }
+
+    async fn finish_session(
+        &self,
+        id: &str,
+        config: &SpeechSessionConfig,
+        _total_bytes: u64,
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<String, SpeechBackendError> {
+        let slot = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id)
+            .unwrap_or_else(|| Arc::new(AsyncMutex::new(None)));
+        let mut guard = slot.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.start(config, true).await?);
+        }
+        let session = guard.as_mut().expect("session initialized");
+        let request = if session.streaming {
+            json!({"kind":"finish"})
+        } else {
+            let mut request = json!({"kind":"transcribe", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(&session.audio)});
+            if let Some(language) = language(config) {
+                request["language"] = json!(language);
+            }
+            request
+        };
+        let reply = session.request(request, Duration::from_secs(120)).await?;
+        reply
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| failed("Invalid speech engine response."))
+    }
+
+    async fn cancel_session(&self, id: &str) {
+        let slot = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
+        if let Some(slot) = slot {
+            *slot.lock().await = None;
+        }
+    }
+}

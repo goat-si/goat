@@ -1,5 +1,5 @@
 //! The desktop app engine behind screen.app (the AppEngine port, screen/app_port.rs) over
-//! goat-cu's cua-driver (cua-driver-rs-v0.69.0-goat.1): one driver per host, started with a
+//! goat-cu's cua-driver (cua-driver-rs-v0.73.1-goat.1): one driver per host, started with a
 //! capability manifest that admits exactly the apps a person allowed, the approval / pause /
 //! lease gates before any app call, and the desktop automation engine (cua::desktop) for each
 //! method.

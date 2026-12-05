@@ -3,6 +3,47 @@ use crate::device::test_exec::output_when_runnable;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn quick_start_covers_hands_free_and_android_accessibility() {
+    for (platform, physical) in [
+        (DevicePlatform::Ios, false),
+        (DevicePlatform::Ios, true),
+        (DevicePlatform::Android, false),
+        (DevicePlatform::Android, true),
+    ] {
+        let device = DeviceSummary {
+            host_id: "local".into(),
+            id: "device1".into(),
+            platform,
+            name: "Device".into(),
+            version: "1".into(),
+            booted: true,
+            physical,
+        };
+        let text =
+            agent_device_quick_start(&device, &["--session".into(), "s".into()], "agent-device");
+        for expected in ["Tier 1", "Tier 2", "Tier 3", "decision.request", "CAPTCHA"] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        if platform == DevicePlatform::Android {
+            for expected in [
+                "Korean",
+                "Unicode",
+                "clipboard",
+                "snapshot -i",
+                "uiautomator",
+                "dumpsys window",
+                "--config",
+                "--session",
+                "adb kill-server",
+                "adb reboot",
+            ] {
+                assert!(text.contains(expected), "missing {expected}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn deterministic_session_and_config_hashing() {
     let s1 = agent_device_session("thread-1", "local", "UDID-123");
     let s2 = agent_device_session("thread-1", "local", "UDID-123");

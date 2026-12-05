@@ -31,11 +31,54 @@ export function formatWaitTime(iso: string): string {
     : at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/**
+ * What the phone sees of the thread, to check a silence notice against: the host ends silence
+ * with any event, so a running item or a thread change after `since` means the notice it holds
+ * is stale (owner report 2026-12-05: "No response from the model" while the agent was working).
+ * Same rule as desktop (apps/web/src/v1/seam/goat2/composer/providerWait.ts).
+ */
+export interface ThreadActivity {
+  /** A tool or other item of the run is running (provider retry rows do not count). */
+  readonly itemRunning?: boolean;
+  /**
+   * The thread's latest work the phone holds, ms or ISO: the newest message that reached it
+   * (`latestUserMessageAt`: a person's, a child's report, the system's). Never `updatedAt`,
+   * which a pin or rename also moves.
+   */
+  readonly lastActivityAt?: string | number | null;
+}
+
+/**
+ * The host stamps `since` when it sees an event, a few milliseconds before that event's line is
+ * written: only a change later than this after it is new activity.
+ */
+export const SILENCE_ACTIVITY_MARGIN_MS = 5_000;
+
+function epochMs(at: string | number | null | undefined): number | null {
+  if (at === null || at === undefined) return null;
+  const ms = typeof at === "number" ? at : Date.parse(at);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** A silence notice the phone's own view of the thread contradicts. */
+export function silenceContradicted(
+  wait: Goat2ProviderWait | null | undefined,
+  activity: ThreadActivity | undefined,
+): boolean {
+  if (wait?.state !== "silent" || !activity) return false;
+  if (activity.itemRunning) return true;
+  const since = epochMs(wait.since);
+  const last = epochMs(activity.lastActivityAt);
+  return since !== null && last !== null && last > since + SILENCE_ACTIVITY_MARGIN_MS;
+}
+
 export function presentProviderWait(
   wait: Goat2ProviderWait | null | undefined,
   formatTime: (iso: string) => string = formatWaitTime,
+  activity?: ThreadActivity,
 ): ProviderWaitPresentation | null {
   if (!wait) return null;
+  if (silenceContradicted(wait, activity)) return null;
   const cause = wait.failure?.class ?? "";
   const message = wait.failure?.message.trim() ?? "";
   switch (wait.state) {

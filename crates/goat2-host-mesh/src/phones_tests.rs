@@ -108,10 +108,26 @@ async fn node_answering(
     tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
     Arc<AtomicBool>,
 ) {
+    let (reg, lines, refuse, _vouches) = node_vouching(direct, false).await;
+    (reg, lines, refuse)
+}
+
+/// The stand-in node with its service.clients.vouch lines (Pen v1.8) on a channel of their own, so the list lines stay
+/// in order on the other; `older` answers the vouch as a node older than 1.8 does (an unknown op).
+async fn node_vouching(
+    direct: Option<Vec<String>>,
+    older: bool,
+) -> (
+    Arc<Registration>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    Arc<AtomicBool>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
     let refuse = Arc::new(AtomicBool::new(false));
     let refusing = refuse.clone();
     let (a, b) = tokio::io::duplex(1 << 16);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (vouch_tx, vouch_rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut r = BufReader::new(b);
         let mut line = String::new();
@@ -126,6 +142,19 @@ async fn node_answering(
                 return;
             }
             let v: serde_json::Value = serde_json::from_str(&op).unwrap();
+            if v["op"] == "service.clients.vouch" {
+                let answer = if older {
+                    serde_json::json!({"t": "refused", "op": "", "reason": "unknown op"})
+                } else {
+                    serde_json::json!({"t": "vouched", "gen": v["gen"]})
+                };
+                let _ = vouch_tx.send(v);
+                r.get_mut()
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+                continue;
+            }
             let answer = if v["op"] == "service.invite" {
                 match &direct {
                     Some(d) => serde_json::json!({"t": "invite", "id": v["id"], "direct": d}),
@@ -148,7 +177,7 @@ async fn node_answering(
     let reg = register_on(a, "goat2", 1, &ServiceKey::random())
         .await
         .unwrap();
-    (Arc::new(reg), rx, refuse)
+    (Arc::new(reg), rx, refuse, vouch_rx)
 }
 
 fn ids(line: &serde_json::Value) -> Vec<String> {
@@ -1096,7 +1125,7 @@ async fn a_machine_without_a_relay_pairs_over_its_addresses_or_makes_no_qr() {
 }
 
 /// A stand-in node whose answers to successive service.invite ops are scripted ("{id}" is the op's id; None sends no
-/// answer); service.clients ops are taken.
+/// answer); service.clients ops are taken, and their vouches (Pen v1.8) too, kept out of the lines.
 async fn node_scripted(
     invites: Vec<Option<&'static str>>,
 ) -> (
@@ -1120,6 +1149,14 @@ async fn node_scripted(
                 return;
             }
             let v: serde_json::Value = serde_json::from_str(&op).unwrap();
+            if v["op"] == "service.clients.vouch" {
+                let answer = serde_json::json!({"t": "vouched", "gen": v["gen"]});
+                r.get_mut()
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+                continue;
+            }
             let answer = if v["op"] == "service.invite" {
                 invites
                     .next()
@@ -1225,6 +1262,103 @@ async fn an_invite_op_without_an_answer_ends_the_live_invite_and_registers_again
 
 fn second_is_none(case: &str) -> bool {
     case.starts_with("no answer")
+}
+
+/// GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 tells a phone that a vouched list does not name that it is
+/// no longer listed, a definite answer the phone acts on (it hides what it kept from this machine). The host vouches
+/// (service.clients.vouch) only for a list that is its own: read from phones.json, or saved by it since.
+#[tokio::test]
+async fn a_list_read_from_phones_json_is_sent_and_then_vouched_for() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines, _, mut vouches) = node_vouching(None, false).await;
+    // attach returns once the node answered every op it was sent, so they are all in the channels by now
+    phones.attach(reg).await;
+    let list = lines.try_recv().expect("the list is sent");
+    assert_eq!(ids(&list), [A]);
+    let vouch = vouches.try_recv().expect("and vouched for");
+    assert_eq!(
+        vouch,
+        serde_json::json!({"op": "service.clients.vouch", "gen": list["gen"]})
+    );
+    // removing the last phone: the empty list is this machine's too
+    phones.remove(&[A.into()]).await.unwrap();
+    let empty = lines.try_recv().unwrap();
+    assert!(ids(&empty).is_empty());
+    assert_eq!(vouches.try_recv().unwrap()["gen"], empty["gen"]);
+}
+
+/// A host that cannot read phones.json sends the node the empty list it holds, as before, and never vouches for it:
+/// the node keeps refusing every phone with the plain 4401 the phones recheck (GOAT 1 #3584).
+#[tokio::test]
+async fn an_unreadable_phone_list_is_never_vouched_for() {
+    let dir = tempfile::tempdir().unwrap();
+    // phones.json is a folder: it cannot be read and is not missing, so the store is broken
+    std::fs::create_dir_all(dir.path().join("mesh/phones.json")).unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(matches!(phones.store, Store::Broken));
+    let (reg, mut lines, _, mut vouches) = node_vouching(None, false).await;
+    phones.attach(reg).await;
+    assert!(ids(&lines.try_recv().expect("the list is sent as before")).is_empty());
+    assert!(
+        vouches.try_recv().is_err(),
+        "an unreadable list is not vouched for"
+    );
+}
+
+/// A phones.json that does not parse is moved aside and the host starts with no phones; that empty list is not the
+/// machine's list of phones, so it is not vouched for, also after restarts while phones.json is still missing. The
+/// first list this host saves itself (a pairing, a removal) is its own again.
+#[tokio::test]
+async fn a_moved_aside_list_is_not_vouched_for_until_the_host_saves_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    std::fs::write(dir.path().join("mesh/phones.json"), b"{not json").unwrap();
+    for launch in [
+        "the launch that moved it aside",
+        "a restart",
+        "another restart",
+    ] {
+        let phones = Arc::new(Phones::load(dir.path()));
+        let (reg, mut lines, _, mut vouches) = node_vouching(None, false).await;
+        phones.attach(reg).await;
+        assert!(ids(&lines.try_recv().unwrap()).is_empty(), "{launch}");
+        assert!(
+            vouches.try_recv().is_err(),
+            "{launch}: vouched for a moved-aside list"
+        );
+    }
+    let phones = Arc::new(Phones::load(dir.path()));
+    phones.save().unwrap();
+    let (reg, mut lines, _, mut vouches) = node_vouching(None, false).await;
+    phones.attach(reg).await;
+    lines.try_recv().unwrap();
+    assert!(
+        vouches.try_recv().is_ok(),
+        "a list this host saved is its own"
+    );
+    // and so after a restart
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, _lines, _, mut vouches) = node_vouching(None, false).await;
+    phones.attach(reg).await;
+    assert!(vouches.try_recv().is_ok());
+}
+
+/// A node older than Pen 1.8 refuses the vouch as an unknown op: the list was taken, nothing is resent, and the
+/// registration keeps working for the next list.
+#[tokio::test]
+async fn an_older_node_refusing_the_vouch_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines, _, mut vouches) = node_vouching(None, true).await;
+    phones.attach(reg).await;
+    assert_eq!(ids(&lines.try_recv().unwrap()), [A, B]);
+    vouches.try_recv().expect("vouched");
+    phones.remove(&[A.into()]).await.unwrap();
+    assert_eq!(ids(&lines.try_recv().unwrap()), [B]);
+    assert!(!phones.resending.load(Ordering::SeqCst));
 }
 
 /// The default since TestFlight 29938981 (a phone that dials QR addresses) shipped: with GOAT2_PHONE_QR_DIRECT unset,

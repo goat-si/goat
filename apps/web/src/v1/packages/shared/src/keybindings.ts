@@ -166,8 +166,8 @@ type WhenToken =
   | { type: "rparen" };
 
 // GOAT 2 adaptation (P6-K): GOAT 1's default set less the rules GOAT 2 has no handler for (Notes, the theme
-// editor, the F6 workspace cycle, reopen closed view, thread panel and preview toggles, queued-message edit,
-// send-and-new, next GOAT bot ask, branch picker, copy PR number, thread undo). Each dropped rule and its GOAT 1
+// editor, the F6 workspace cycle, the thread panel toggle, queued-message edit, send-and-new, next GOAT bot ask,
+// branch picker, copy PR number, thread undo). Each dropped rule and its GOAT 1
 // line is listed in docs/lanes/goat2_p6_keyboard.md; a person can still bind those commands in keybindings.json.
 export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+b", command: "sidebar.toggle" },
@@ -183,7 +183,9 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+n", command: "terminal.new", when: "terminalFocus" },
   { key: "mod+w", command: "terminal.close", when: "terminalFocus" },
   { key: "mod+w", command: "rightPanel.close", when: "!terminalFocus" },
+  { key: "mod+shift+t", command: "view.reopenClosed" },
   { key: "mod+d", command: "diff.toggle", when: "!terminalFocus" },
+  { key: "mod+shift+j", command: "preview.toggle" },
   { key: "mod+r", command: "preview.refresh", when: "previewFocus" },
   { key: "mod+l", command: "preview.focusUrl", when: "previewFocus" },
   { key: "mod+f", command: "preview.find", when: "isDesktop && previewFocus" },

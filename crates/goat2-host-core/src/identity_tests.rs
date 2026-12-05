@@ -1,10 +1,19 @@
 //! identity_read / identity_set against a scripted Pen control socket and fixed probes.
+//!
+//! The scripted Pen listens on a tokio UnixListener, so the tests that use it run on Unix only. Production on
+//! Windows reaches Pen through the same pen_call and goat2_mesh::pen::connect, whose AF_UNIX bridge and owner-only
+//! check are tested on Windows in goat2-mesh (control_windows_tests.rs); the no-Pen test below runs everywhere.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 
+#[cfg(unix)]
 use goat2_contracts::{IdentityAccountMode, SharedNameReason, TailscaleState};
 use goat2_fleet::naming::TailscaleRead;
+#[cfg(unix)]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::*;
@@ -30,6 +39,7 @@ fn probes(tailscale: TailscaleRead, label: &'static str) -> Arc<dyn IdentityProb
     Arc::new(Fixed { tailscale, label })
 }
 
+#[cfg(unix)]
 fn tailnet(user: &str, peers: &[&str]) -> TailscaleRead {
     TailscaleRead {
         state: TailscaleState::Running,
@@ -39,12 +49,14 @@ fn tailnet(user: &str, peers: &[&str]) -> TailscaleRead {
 }
 
 /// A Pen node with a name, an optional owner and other members; it records every op and applies "name" / "owner".
+#[cfg(unix)]
 struct FakePen {
     _dir: tempfile::TempDir,
     data: std::path::PathBuf,
     ops: Arc<Mutex<Vec<Value>>>,
 }
 
+#[cfg(unix)]
 fn fake_pen(name: &str, owner: Option<&str>, others: &[&str], old: bool) -> FakePen {
     // A Unix socket path is short (SUN_LEN): this socket's folder is under /tmp (the AGENTS.md exception for sockets).
     let dir = tempfile::Builder::new()
@@ -120,6 +132,7 @@ fn fake_pen(name: &str, owner: Option<&str>, others: &[&str], old: bool) -> Fake
     }
 }
 
+#[cfg(unix)]
 fn ops_named(pen: &FakePen, name: &str) -> Vec<Value> {
     pen.ops
         .lock()
@@ -130,6 +143,7 @@ fn ops_named(pen: &FakePen, name: &str) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_fresh_machine_needs_confirmation_and_suggests_the_tailscale_name() {
     let pen = fake_pen("juns-macbook-pro", None, &["mac-studio"], false);
@@ -149,6 +163,7 @@ async fn a_fresh_machine_needs_confirmation_and_suggests_the_tailscale_name() {
     assert!(id.needs_confirmation);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn an_image_hostname_is_flagged_and_never_confirmed_silently() {
     // Cursor Cloud VMs: hostname and label are both "cursor", and another tailnet device is "cursor" too.
@@ -173,6 +188,7 @@ async fn an_image_hostname_is_flagged_and_never_confirmed_silently() {
     assert_eq!(id.tailscale, TailscaleState::Missing);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn set_signs_the_owner_renames_the_machine_and_confirms_once() {
     let pen = fake_pen("cursor", None, &["mac-studio"], false);
@@ -207,6 +223,7 @@ async fn set_signs_the_owner_renames_the_machine_and_confirms_once() {
     assert_eq!(ops_named(&pen, "name").len(), 1);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn set_refuses_a_name_another_machine_has_before_writing_anything() {
     let pen = fake_pen("cursor", None, &["Mac-Studio"], false);
@@ -226,6 +243,7 @@ async fn set_refuses_a_name_another_machine_has_before_writing_anything() {
     assert!(!pen.data.join(CONFIRMED_FILE).exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn set_refuses_bad_names_and_a_missing_owner() {
     let pen = fake_pen("home", None, &[], false);
@@ -248,8 +266,9 @@ async fn set_refuses_bad_names_and_a_missing_owner() {
     assert!(ops_named(&pen, "owner").is_empty() && ops_named(&pen, "name").is_empty());
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn an_old_pen_says_it_is_too_old_and_no_pen_blocks_nothing() {
+async fn an_old_pen_says_it_is_too_old() {
     let pen = fake_pen("home", None, &[], true);
     let err = set(
         &pen.data,
@@ -263,7 +282,10 @@ async fn an_old_pen_says_it_is_too_old_and_no_pen_blocks_nothing() {
         matches!(&err, IdentityError::Unavailable(m) if m.contains("too old")),
         "{err:?}"
     );
+}
 
+#[tokio::test]
+async fn no_pen_blocks_nothing() {
     let empty = tempfile::tempdir().unwrap();
     let id = read(empty.path(), probes(TailscaleRead::missing(), "home")).await;
     assert_eq!(id.machine_name, None);
@@ -284,6 +306,7 @@ async fn an_old_pen_says_it_is_too_old_and_no_pen_blocks_nothing() {
 }
 
 /// Review P2: the owner name is signed first; a rename refused after it says which half took, and nothing is confirmed.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_rename_refused_after_the_owner_was_signed_says_so() {
     let pen = fake_pen("cursor", None, &[], false);

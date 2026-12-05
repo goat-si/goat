@@ -123,8 +123,8 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => 
 const rankCache = new WeakMap<object, ThreadPriorityRank | null>();
 const markableCache = new WeakMap<object, boolean>();
 const clearableCache = new WeakMap<object, { readonly attention: ReturnType<typeof liftedChildAttention>; readonly yes: boolean }>();
-const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null => {
-  if (rankCache.has(thread) && resolveCardWokeAt(thread, new Date().toISOString()) === null) return rankCache.get(thread)!;
+const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null => { // no snooze: never woke (resolveCardWokeAt), no clock read
+  if (rankCache.has(thread) && ((thread.snoozedUntil == null && !(thread as { readonly lastSnoozeWakeAt?: string | null }).lastSnoozeWakeAt) || resolveCardWokeAt(thread, new Date().toISOString()) === null)) return rankCache.get(thread)!;
   const rank = resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   rankCache.set(thread, rank);
   return rank;

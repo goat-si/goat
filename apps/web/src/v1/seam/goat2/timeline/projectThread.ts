@@ -24,6 +24,7 @@ import { askAnswer } from "../../../../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
+import { createBotNotifyDeduper } from "../../../../host/botNotifyDedup.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -53,6 +54,8 @@ export interface Goat2ThreadInput {
   readonly running?: Readonly<Record<string, TurnItem>>;
   /** Direct child card metadata for enriching `child.started` / `child.reported` rows and delegated-task wake notices. */
   readonly childCards?: ChildCardsById | undefined;
+  /** When true (or auto-detected from bot thread metadata), projects `user.notified` lines as deduped assistant bubbles. */
+  readonly isBotThread?: boolean | undefined;
 }
 
 export interface Goat2RunSummary {
@@ -229,7 +232,7 @@ export interface ProjectedLines extends ProjectedThread {
 
 /** A whole thread: its lines, then the items still streaming. */
 export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards), input);
+  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread), input);
 }
 
 export interface HistoryAddress {
@@ -297,6 +300,7 @@ export function projectGoat2Lines(
   lines: ReadonlyArray<LogLine>,
   childCards?: ChildCardsById,
   decodeCache?: DecodeCache,
+  isBotThread?: boolean,
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
@@ -335,6 +339,8 @@ export function projectGoat2Lines(
   const itemRunsBeforeCheckpoint = new Set<string>();
   let ordinal = 0;
   const owners = new ItemIdOwners();
+  let botThread = isBotThread ?? false;
+  const notifyDeduper = createBotNotifyDeduper();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
   const cuaHistory = createComputerUseHistoryTracker();
@@ -474,7 +480,11 @@ export function projectGoat2Lines(
 
   for (const line of input.lines) {
     switch (line.type) {
+      case "thread.created":
+        if (isBotThread === undefined && line.kind === "bot") botThread = true;
+        break;
       case "checkpoint":
+        if (isBotThread === undefined && line.card.kind === "bot") botThread = true;
         replayCheckpointAt = line.at;
         for (const runId of itemRunsBeforeCheckpoint) {
           if (runId !== line.fold.activeRunId && !runs.has(runId)) {
@@ -595,7 +605,24 @@ export function projectGoat2Lines(
           place(enc);
           break;
         }
+        if (isKnownTurnItem(item) && item.type === "assistant_message" && !item.streaming && botThread) {
+          if (!notifyDeduper.acceptAssistantMessage(line.runId, item.text)) break;
+        }
         place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
+        break;
+      }
+      case "user.notified": {
+        if (!botThread || !notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
+        const id = `notify:${line.seq}`;
+        place({
+          ...base(threadId, id, line.runId, line.at, "completed", ordinal++),
+          type: "assistant_message",
+          messageId: id,
+          text: line.text,
+          streaming: false,
+          // Person-facing `user.notified` bubbles are explicit replies, never folded into v1's turn-fold.
+          phase: "final_answer",
+        } as Encoded);
         break;
       }
       case "child.started": {
