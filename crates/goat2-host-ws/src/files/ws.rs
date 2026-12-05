@@ -261,6 +261,22 @@ pub(crate) fn handle(
                 let internal = host.files_internal_dir();
                 let minted = tokio::task::spawn_blocking(move || {
                     check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), cwd.as_str())?;
+                    if crate::assets::is_absolute_media_path(&relative_path) {
+                        let tid = thread_id.ok_or_else(|| {
+                            Box::new(
+                                super::file_io::FileFailure::WorkspacePathOutsideRoot
+                                    .to_command_error(),
+                            )
+                        })?;
+                        return assets
+                            .mint_thread_media_file(&tid, &relative_path)
+                            .map_err(|_| {
+                                Box::new(
+                                    super::file_io::FileFailure::WorkspacePathOutsideRoot
+                                        .to_command_error(),
+                                )
+                            });
+                    }
                     // Resolved here for the v1 reason a refusal carries; mint resolves again with the
                     // same rules but keeps only "outside", so both checks stay.
                     super::file_io::resolve_asset_file(
