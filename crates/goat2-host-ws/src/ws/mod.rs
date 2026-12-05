@@ -7190,6 +7190,7 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         };
         let idle = BotProfile {
             bot_id: "c".into(),
