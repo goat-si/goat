@@ -6,8 +6,8 @@ use goat2_contracts::{LocalGitCommit, LocalGitCommitList, RunId, ThreadId};
 
 use super::CheckpointService;
 use super::authored::list_authored_commits;
-use super::branch_base;
 use super::git::{Git, GitError, Overflow};
+use super::{branch_base, capture, checkpoint_ref};
 
 const MAX_COMMITS: usize = 200;
 const MAX_BYTES: usize = 1_000_000;
@@ -147,20 +147,22 @@ impl CheckpointService {
             let Some(end) = entry.commit.as_deref() else {
                 return Ok(empty());
             };
-            let Some(start) = entry
-                .start
-                .and_then(|n| {
-                    index
-                        .turns
-                        .iter()
-                        .find(|t| t.turn == n && t.commit.is_some())
-                })
-                .and_then(|t| t.commit.as_deref())
-            else {
+            let Some(start_turn) = entry.start else {
+                return Ok(empty());
+            };
+            // The index follows the thread across workspace changes. Only refs in the
+            // current worktree's repository can authorize a cached turn list.
+            let start_ref = checkpoint_ref(thread.as_str(), start_turn);
+            let end_ref = checkpoint_ref(thread.as_str(), entry.turn);
+            let (start, current_end) = tokio::try_join!(
+                capture::resolve_commit(cwd, &start_ref),
+                capture::resolve_commit(cwd, &end_ref),
+            )?;
+            let Some(start) = start.filter(|_| current_end.as_deref() == Some(end)) else {
                 return Ok(empty());
             };
             return self
-                .cached_turn_commits(thread, cwd, entry, start, end)
+                .cached_turn_commits(thread, cwd, entry, &start, end)
                 .await;
         }
         // Validate HEAD even when no branch base can be resolved.

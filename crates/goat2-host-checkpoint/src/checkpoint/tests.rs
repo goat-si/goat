@@ -3537,3 +3537,58 @@ async fn local_commits_lists_turn_commit_and_issues_its_patch() {
         .unwrap();
     assert!(patch.patch.contains("+committed change"));
 }
+
+#[tokio::test]
+async fn local_commit_cache_rebuilds_old_indexes_and_follows_workspace_refs() {
+    let f = Fixture::new();
+    let run = RunId::new("cached-run");
+    f.run_turn(run.as_str(), |repo| {
+        git(repo, &["commit", "--allow-empty", "-qm", "recorded"]);
+    })
+    .await;
+    let index_path = f.svc.index_path(&f.thread);
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+    let turn = legacy["turns"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["runId"] == run.as_str())
+        .unwrap();
+    let snapshot = turn
+        .as_object_mut()
+        .unwrap()
+        .remove("localCommits")
+        .expect("cached at seal");
+    let sha = git(&f.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert_eq!(snapshot["headSha"], sha);
+    std::fs::write(&index_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let result = f
+        .svc
+        .local_commits(&f.thread, f.cwd(), Some(&run))
+        .await
+        .unwrap();
+    assert_eq!(result.commits[0].sha, sha);
+    let rebuilt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+    assert!(
+        rebuilt["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["localCommits"] == snapshot)
+    );
+
+    // A thread can acquire a different workspace. Its old index still exists on disk.
+    let other = tempfile::tempdir().unwrap();
+    git(other.path(), &["init", "-q"]);
+    let result = f
+        .svc
+        .local_commits(&f.thread, other.path().to_str().unwrap(), Some(&run))
+        .await
+        .unwrap();
+    assert!(
+        result.commits.is_empty(),
+        "old workspace commits appeared after a workspace switch"
+    );
+}

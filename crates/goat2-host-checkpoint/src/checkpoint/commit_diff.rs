@@ -20,15 +20,18 @@ impl CheckpointService {
             code: 1,
             detail: "Commit is not in the thread's local commit list.".into(),
         };
-        if !is_oid(commit_sha) {
+        if !matches!(commit_sha.len(), 40 | 64)
+            || !commit_sha.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err(invalid());
         }
         let commits = self.local_commits(thread, cwd, run_id).await?;
         let commit = commits
             .commits
             .iter()
-            .find(|c| c.sha == commit_sha)
+            .find(|c| c.sha.eq_ignore_ascii_case(commit_sha))
             .ok_or_else(invalid)?;
+        let commit_sha = commit.sha.as_str();
         let root = commit.parents.is_empty();
         let from = if let Some(parent) = commit.parents.first() {
             if !is_oid(parent) {
@@ -175,7 +178,7 @@ mod tests {
                 .is_err()
         );
         let list = svc
-            .commit_diff(&thread, cwd_str, None, &sha, false)
+            .commit_diff(&thread, cwd_str, None, &sha.to_ascii_uppercase(), false)
             .await
             .unwrap();
         assert_eq!(list.files[0].previous_path.as_deref(), Some("old.txt"));
