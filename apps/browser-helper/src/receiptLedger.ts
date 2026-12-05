@@ -31,6 +31,7 @@ export class ThreadReceiptLedger {
   private readonly maxTrackedThreads: number;
   private readonly maxTotalEntries: number;
   private readonly payloadEntries = new Map<string, { threadKey: string; requestId: string }>();
+  private readonly retiredThreads = new Set<string>();
 
   constructor(options?: {
     readonly maxEntriesPerThread?: number;
@@ -49,9 +50,14 @@ export class ThreadReceiptLedger {
     return state !== undefined && state.expiredIds.has(requestId);
   }
 
-  rememberExpired(threadKey: string, requestId: string): void {
+  markThreadActive(threadKey: string): void {
     const state = this.getOrCreate(threadKey);
     state.retired = false;
+    this.retiredThreads.delete(threadKey);
+  }
+
+  rememberExpired(threadKey: string, requestId: string): void {
+    const state = this.getOrCreate(threadKey);
     state.expiredIds.add(requestId);
     if (state.expiredIds.size > this.maxExpiredPerThread) {
       const oldest = state.expiredIds.values().next().value;
@@ -74,7 +80,6 @@ export class ThreadReceiptLedger {
 
   markInFlight(threadKey: string, requestId: string, fingerprint: string): void {
     const state = this.getOrCreate(threadKey);
-    state.retired = false;
     state.inFlight.set(requestId, fingerprint);
   }
 
@@ -84,7 +89,6 @@ export class ThreadReceiptLedger {
 
   record(threadKey: string, requestId: string, fingerprint: string, outcome: ScreenTabOutcome): void {
     const state = this.getOrCreate(threadKey);
-    state.retired = false;
     state.ledger.set(requestId, { fingerprint, outcome });
     if (state.ledger.size > this.maxEntriesPerThread) {
       const oldest = state.ledger.keys().next().value;
@@ -103,8 +107,16 @@ export class ThreadReceiptLedger {
 
   private compactPayloads(threadKey: string): void {
     while (this.payloadEntries.size > this.maxTotalEntries) {
-      const own = [...this.payloadEntries].filter(([, entry]) => entry.threadKey === threadKey);
-      const oldest = own.length > 1 ? own[0] : this.payloadEntries.entries().next().value;
+      let ownFirst: [string, { threadKey: string; requestId: string }] | undefined;
+      let ownCount = 0;
+      for (const pair of this.payloadEntries) {
+        if (pair[1].threadKey === threadKey) {
+          if (ownFirst === undefined) ownFirst = pair;
+          ownCount += 1;
+          if (ownCount > 1) break;
+        }
+      }
+      const oldest = ownCount > 1 && ownFirst !== undefined ? ownFirst : this.payloadEntries.entries().next().value;
       if (oldest === undefined) break;
       const [key, { threadKey: owner, requestId }] = oldest;
       this.payloadEntries.delete(key);
@@ -118,9 +130,18 @@ export class ThreadReceiptLedger {
     const state = this.threads.get(threadKey);
     if (!state) return;
     state.retired = true;
+    this.retiredThreads.delete(threadKey);
+    this.retiredThreads.add(threadKey);
     for (const [requestId, entry] of state.ledger) {
       state.ledger.set(requestId, { fingerprint: entry.fingerprint, outcome: EXPIRED_OUTCOME });
       this.payloadEntries.delete(JSON.stringify([threadKey, requestId]));
+    }
+    this.evictExcessRetired(threadKey);
+  }
+
+  retireAllContexts(): void {
+    for (const [threadKey, state] of this.threads) {
+      if (!state.retired) this.retireContext(threadKey);
     }
   }
 
@@ -130,7 +151,10 @@ export class ThreadReceiptLedger {
     for (const requestId of state.ledger.keys()) this.payloadEntries.delete(JSON.stringify([threadKey, requestId]));
     state.ledger.clear();
     state.expiredIds.clear();
-    if (state.inFlight.size === 0) this.threads.delete(threadKey);
+    if (state.inFlight.size === 0) {
+      this.threads.delete(threadKey);
+      this.retiredThreads.delete(threadKey);
+    }
   }
 
   lookupReceipt(threadKey: string, requestId: string): ScreenTabOutcome {
@@ -153,6 +177,26 @@ export class ThreadReceiptLedger {
   private touchThread(threadKey: string, state: ThreadLedgerState): void {
     this.threads.delete(threadKey);
     this.threads.set(threadKey, state);
+    if (state.retired) {
+      this.retiredThreads.delete(threadKey);
+      this.retiredThreads.add(threadKey);
+    }
+  }
+
+  private evictExcessRetired(protectedThreadKey: string): void {
+    if (this.threads.size <= this.maxTrackedThreads) return;
+    for (const candidateKey of this.retiredThreads) {
+      if (this.threads.size <= this.maxTrackedThreads) break;
+      if (candidateKey === protectedThreadKey) continue;
+      const candidateState = this.threads.get(candidateKey);
+      if (!candidateState) {
+        this.retiredThreads.delete(candidateKey);
+        continue;
+      }
+      if (candidateState.inFlight.size === 0) {
+        this.evictThread(candidateKey);
+      }
+    }
   }
 
   private getOrCreate(threadKey: string): ThreadLedgerState {
@@ -165,17 +209,11 @@ export class ThreadReceiptLedger {
       ledger: new Map<string, LedgerEntry>(),
       inFlight: new Map<string, string>(),
       expiredIds: new Set<string>(),
-      retired: false,
+      retired: true,
     };
     this.threads.set(threadKey, created);
-    if (this.threads.size > this.maxTrackedThreads) {
-      for (const [candidateKey, candidateState] of this.threads) {
-        if (candidateKey !== threadKey && candidateState.retired && candidateState.inFlight.size === 0) {
-          this.evictThread(candidateKey);
-          break;
-        }
-      }
-    }
+    this.retiredThreads.add(threadKey);
+    this.evictExcessRetired(threadKey);
     return created;
   }
 }

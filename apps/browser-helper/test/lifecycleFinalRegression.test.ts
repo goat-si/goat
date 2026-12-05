@@ -138,10 +138,13 @@ describe("browser lifecycle final regressions", () => {
   it("reclaims retired threads before active threads and removes their payloads", () => {
     const ledger = new ThreadReceiptLedger({ maxTrackedThreads: 2, maxTotalEntries: 2 });
     const outcome = { kind: "unknown", reason: "lost_channel" } as const;
+    ledger.markThreadActive("active");
     ledger.record("active", "one", "1", outcome);
+    ledger.markThreadActive("retired");
     ledger.record("retired", "two", "2", outcome);
     ledger.retireContext("retired");
     expect(ledger.getRecorded("retired", "two")?.outcome).toEqual({ kind: "refused", reason: "expired" });
+    ledger.markThreadActive("new");
     ledger.record("new", "three", "3", outcome);
     expect(ledger.getRecorded("active", "one")?.outcome).toEqual(outcome);
     expect(ledger.getRecorded("retired", "two")).toBeUndefined();
@@ -153,6 +156,7 @@ describe("browser lifecycle final regressions", () => {
   it("never evicts an active non-retired thread's receipts or expired ids when other threads exceed maxTrackedThreads", () => {
     const ledger = new ThreadReceiptLedger({ maxTrackedThreads: 2, maxTotalEntries: 10 });
     const outcome = { kind: "unknown", reason: "lost_channel" } as const;
+    ledger.markThreadActive("victim");
     ledger.record("victim", "req-v", "fp-v", outcome);
     ledger.rememberExpired("victim", "exp-v");
     for (let i = 0; i < 5; i += 1) {
@@ -160,5 +164,26 @@ describe("browser lifecycle final regressions", () => {
     }
     expect(ledger.getRecorded("victim", "req-v")).toEqual({ fingerprint: "fp-v", outcome });
     expect(ledger.hasExpired("victim", "exp-v")).toBe(true);
+  });
+
+  it("bounds tracked threads in O(1) across explicit close churn and contextless expired requests", async () => {
+    const { manager } = createManager();
+    const ledger = new ThreadReceiptLedger({ maxTrackedThreads: 2, maxTotalEntries: 16 });
+    (manager as unknown as { receiptLedger: ThreadReceiptLedger }).receiptLedger = ledger;
+    for (let i = 0; i < 20; i += 1) {
+      const threadKey = `churn-${i}`;
+      const opened = await manager.handleTabRequest({ id: `open-${i}`, threadKey, request: { op: "open", url: "https://example.test/" } });
+      if (opened.outcome.kind !== "ok" || !opened.outcome.tabRef) throw new Error("open failed");
+      const closed = await manager.handleTabRequest({ id: `close-${i}`, threadKey, request: { op: "close", tabRef: opened.outcome.tabRef } });
+      expect(closed.outcome.kind).toBe("ok");
+    }
+    for (let i = 0; i < 20; i += 1) {
+      const res = await manager.handleTabRequest({ id: `exp-${i}`, threadKey: `expired-${i}`, budgetMs: 0, request: { op: "open", url: "https://example.test/" } });
+      expect(res.outcome).toEqual({ kind: "refused", reason: "expired" });
+    }
+    const internal = ledger as unknown as { threads: Map<string, unknown>; retiredThreads: Set<string> };
+    expect(internal.threads.size).toBeLessThanOrEqual(2);
+    expect(internal.retiredThreads.size).toBeLessThanOrEqual(2);
+    await manager.shutdown();
   });
 });

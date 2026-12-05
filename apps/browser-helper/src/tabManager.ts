@@ -595,6 +595,7 @@ export class TabManager {
     this.tabs.clear();
     this.contexts.clear();
     this.pendingContexts.clear();
+    this.receiptLedger.retireAllContexts();
     cleanupAllUploadStaging();
   }
   private async ensureContext(browser: BrowserLike, threadKey: string): Promise<BrowserContextLike> {
@@ -610,6 +611,7 @@ export class TabManager {
           throw new Error("browser_disconnected");
         }
         this.contexts.set(threadKey, created);
+        this.receiptLedger.markThreadActive(threadKey);
         return created;
       })
       .finally(() => {
@@ -833,6 +835,7 @@ export class TabManager {
     this.egressProxy = null;
     this.contexts.clear();
     this.pendingContexts.clear();
+    this.receiptLedger.retireAllContexts();
     cleanupAllUploadStaging();
     if (active) {
       await active.close().catch(() => undefined);
