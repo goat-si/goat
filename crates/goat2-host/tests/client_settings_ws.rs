@@ -151,3 +151,14 @@ async fn client_settings_refuse_corrupt_file_at_host_boundary() {
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(std::fs::read_to_string(file).unwrap(), "broken");
 }
+
+#[test]
+fn client_settings_commands_are_local_only() {
+    for frame in [
+        json!({"type":"client_settings_get","reqId":"g","clientRequestId":"g"}),
+        json!({"type":"client_settings_update","reqId":"u","clientRequestId":"u","patch":{}}),
+    ] {
+        let frame = serde_json::from_value(frame).unwrap();
+        assert!(!goat2_host::ws::phone::phone_frame_allowed(&frame));
+    }
+}

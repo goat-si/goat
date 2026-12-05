@@ -276,7 +276,7 @@
         "defaultModelSelection": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ModelSelection"
+              "$ref": "#/$defs/ClosedModelSelection"
             },
             {
               "type": "null"
