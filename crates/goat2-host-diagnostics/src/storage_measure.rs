@@ -45,6 +45,42 @@ pub struct ScanLimits {
     pub max_depth: usize,
     pub deadline: Instant,
 }
+
+/// Identity from an ownership-verified directory, when available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryIdentity {
+    pub device: u64,
+    pub inode: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CandidateMeasurement {
+    pub logical_bytes: u64,
+    pub stamp: [u8; 32],
+    pub identity: DirectoryIdentity,
+}
+
+/// Measure one candidate below `worktrees`, using only single relative components.
+/// An error means the result must not be used for authorization.
+pub fn measure_candidate(
+    root: &File,
+    components: &[&std::ffi::OsStr],
+    expected: Option<DirectoryIdentity>,
+    limits: ScanLimits,
+) -> std::io::Result<CandidateMeasurement> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unix::measure_candidate(root, components, expected, limits)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, components, expected, limits);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "confined scan unsupported",
+        ))
+    }
+}
 #[derive(Debug)]
 pub struct Measurement {
     pub status: ScanStatus,
@@ -86,6 +122,7 @@ pub fn scan(root: &File, limits: ScanLimits) -> Measurement {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::{
         ffi::{CStr, OsStr},
         io,
@@ -94,6 +131,236 @@ mod unix {
             unix::ffi::OsStrExt,
         },
     };
+
+    fn invalid() -> io::Error {
+        io::Error::other("candidate scan incomplete or changed")
+    }
+    fn identity(s: &libc::stat) -> DirectoryIdentity {
+        DirectoryIdentity {
+            device: s.st_dev as u64,
+            inode: s.st_ino as u64,
+        }
+    }
+    fn metadata(s: &libc::stat) -> Vec<u8> {
+        let mut v = Vec::new();
+        for n in [
+            s.st_dev as u64,
+            s.st_ino as u64,
+            s.st_mode as u64,
+            s.st_size as u64,
+            s.st_mtime as u64,
+            s.st_mtime_nsec as u64,
+            s.st_ctime as u64,
+            s.st_ctime_nsec as u64,
+        ] {
+            v.extend_from_slice(&n.to_be_bytes());
+        }
+        v
+    }
+    fn stat_at(fd: libc::c_int, name: &CStr) -> io::Result<libc::stat> {
+        let mut s = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(fd, name.as_ptr(), &mut s, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(s)
+    }
+    fn field(hash: &mut Sha256, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    }
+    pub(super) fn measure_candidate(
+        root: &File,
+        components: &[&OsStr],
+        expected: Option<DirectoryIdentity>,
+        limits: ScanLimits,
+    ) -> io::Result<CandidateMeasurement> {
+        use std::ffi::CString;
+        if components.is_empty() || components.len() > 32 {
+            return Err(invalid());
+        }
+        let root_stat = stat(root.as_raw_fd())?;
+        if root_stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(invalid());
+        }
+        #[cfg(target_os = "macos")]
+        let mount = mount_identity(root.as_raw_fd())?;
+        let boundary = Boundary {
+            device: root_stat.st_dev,
+            #[cfg(target_os = "macos")]
+            mount,
+        };
+        let mut parent = open_confined(root.as_raw_fd(), c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        let mut ancestors = Vec::new();
+        for name in std::iter::once(OsStr::new("worktrees")).chain(components.iter().copied()) {
+            let bytes = name.as_bytes();
+            if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+                return Err(invalid());
+            }
+            if Instant::now() >= limits.deadline {
+                return Err(invalid());
+            }
+            let name = CString::new(bytes).map_err(|_| invalid())?;
+            let before = stat_at(parent.as_raw_fd(), &name)?;
+            let child = open_confined(
+                parent.as_raw_fd(),
+                &name,
+                libc::O_RDONLY | libc::O_DIRECTORY,
+            )?;
+            let opened = stat(child.as_raw_fd())?;
+            if metadata(&before) != metadata(&opened)
+                || !within(&opened, child.as_raw_fd(), &boundary)
+            {
+                return Err(invalid());
+            }
+            ancestors.push((parent, name, metadata(&opened)));
+            parent = child;
+        }
+        let selected = stat(parent.as_raw_fd())?;
+        let id = identity(&selected);
+        if expected.is_some_and(|v| v != id) {
+            return Err(invalid());
+        }
+        let mut hash = Sha256::new();
+        field(&mut hash, b"goat2-candidate-metadata-v1");
+        field(&mut hash, &root_stat.st_dev.to_be_bytes());
+        field(&mut hash, &root_stat.st_ino.to_be_bytes());
+        let mut count = 0;
+        let mut total = 0u64;
+        candidate_walk(
+            parent, 0, &boundary, &limits, &mut count, &mut total, &mut hash,
+        )?;
+        for (parent, name, before) in ancestors.iter().rev() {
+            if metadata(&stat_at(parent.as_raw_fd(), name)?) != *before {
+                return Err(invalid());
+            }
+        }
+        if Instant::now() >= limits.deadline {
+            return Err(invalid());
+        }
+        Ok(CandidateMeasurement {
+            logical_bytes: total,
+            stamp: hash.finalize().into(),
+            identity: id,
+        })
+    }
+    fn within(s: &libc::stat, fd: libc::c_int, boundary: &Boundary) -> bool {
+        s.st_dev == boundary.device && {
+            #[cfg(target_os = "macos")]
+            {
+                mount_identity(fd).ok().as_ref() == Some(&boundary.mount)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = fd;
+                true
+            }
+        }
+    }
+    fn candidate_walk(
+        dir: OwnedFd,
+        depth: usize,
+        boundary: &Boundary,
+        limits: &ScanLimits,
+        count: &mut usize,
+        total: &mut u64,
+        hash: &mut Sha256,
+    ) -> io::Result<()> {
+        use std::{ffi::CString, os::fd::IntoRawFd};
+        if Instant::now() >= limits.deadline {
+            return Err(invalid());
+        }
+        let before = stat(dir.as_raw_fd())?;
+        field(hash, &metadata(&before));
+        let raw = dir.into_raw_fd();
+        let ptr = unsafe { libc::fdopendir(raw) };
+        if ptr.is_null() {
+            unsafe {
+                libc::close(raw);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        let stream = Stream(ptr);
+        let fd = unsafe { libc::dirfd(stream.0) };
+        let mut names = Vec::new();
+        loop {
+            if Instant::now() >= limits.deadline {
+                return Err(invalid());
+            }
+            errno_clear();
+            let ent = unsafe { libc::readdir(stream.0) };
+            if ent.is_null() {
+                if io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                continue;
+            }
+            if *count >= limits.max_entries {
+                return Err(invalid());
+            }
+            *count += 1;
+            names.push(CString::new(name.to_bytes()).map_err(|_| invalid())?);
+        }
+        names.sort_by(|a, b| a.to_bytes().cmp(b.to_bytes()));
+        for name in names {
+            if Instant::now() >= limits.deadline {
+                return Err(invalid());
+            }
+            let s = stat_at(fd, &name)?;
+            if s.st_dev != boundary.device || s.st_size < 0 {
+                return Err(invalid());
+            }
+            field(hash, b"entry");
+            field(hash, name.to_bytes());
+            field(hash, &metadata(&s));
+            match s.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => {
+                    if depth >= limits.max_depth.min(32) {
+                        return Err(invalid());
+                    }
+                    let child = open_confined(fd, &name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+                    let opened = stat(child.as_raw_fd())?;
+                    if metadata(&s) != metadata(&opened)
+                        || !within(&opened, child.as_raw_fd(), boundary)
+                    {
+                        return Err(invalid());
+                    }
+                    candidate_walk(child, depth + 1, boundary, limits, count, total, hash)?;
+                }
+                libc::S_IFREG => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let child = open_confined(fd, &name, libc::O_PATH)?;
+                        if metadata(&stat(child.as_raw_fd())?) != metadata(&s) {
+                            return Err(invalid());
+                        }
+                    }
+                    *total = total.checked_add(s.st_size as u64).ok_or_else(invalid)?;
+                }
+                libc::S_IFLNK => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let child = open_confined(fd, &name, libc::O_PATH)?;
+                        if metadata(&stat(child.as_raw_fd())?) != metadata(&s) {
+                            return Err(invalid());
+                        }
+                    }
+                }
+                _ => return Err(invalid()),
+            }
+            if metadata(&stat_at(fd, &name)?) != metadata(&s) {
+                return Err(invalid());
+            }
+        }
+        if metadata(&stat(fd)?) != metadata(&before) {
+            return Err(invalid());
+        }
+        field(hash, b"end-directory");
+        Ok(())
+    }
 
     struct Stream(*mut libc::DIR);
     impl Drop for Stream {
@@ -488,6 +755,82 @@ mod unix {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, time::Duration};
+
+    #[test]
+    fn candidate_measurement_is_stable_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "worktrees/project/one/nested/file", 3);
+        put(dir.path(), "worktrees/project/two/file", 100);
+        let root = fs::File::open(fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let parts = [std::ffi::OsStr::new("project"), std::ffi::OsStr::new("one")];
+        let first = measure_candidate(&root, &parts, None, limits(100)).unwrap();
+        assert_eq!(first.logical_bytes, 3);
+        assert_eq!(
+            first,
+            measure_candidate(&root, &parts, None, limits(100)).unwrap()
+        );
+        fs::rename(
+            dir.path().join("worktrees/project/one/nested/file"),
+            dir.path().join("worktrees/project/one/nested/other"),
+        )
+        .unwrap();
+        let changed = measure_candidate(&root, &parts, None, limits(100)).unwrap();
+        assert_eq!(changed.logical_bytes, first.logical_bytes);
+        assert_ne!(changed.stamp, first.stamp);
+        assert!(measure_candidate(&root, &parts, None, limits(1)).is_err());
+        assert!(
+            measure_candidate(&root, &[std::ffi::OsStr::new("..")], None, limits(100)).is_err()
+        );
+        symlink("one", dir.path().join("worktrees/project/link")).unwrap();
+        assert!(
+            measure_candidate(
+                &root,
+                &[
+                    std::ffi::OsStr::new("project"),
+                    std::ffi::OsStr::new("link")
+                ],
+                None,
+                limits(100)
+            )
+            .is_err()
+        );
+        symlink("/", dir.path().join("worktrees/project/one/outside")).unwrap();
+        let with_link = measure_candidate(&root, &parts, None, limits(100)).unwrap();
+        assert_eq!(with_link.logical_bytes, 3);
+        assert_ne!(with_link.stamp, changed.stamp);
+        assert!(
+            measure_candidate(
+                &root,
+                &parts,
+                Some(DirectoryIdentity {
+                    device: 0,
+                    inode: 0
+                }),
+                limits(100)
+            )
+            .is_err()
+        );
+        let mut expired = limits(100);
+        expired.deadline = Instant::now();
+        assert!(measure_candidate(&root, &parts, None, expired).is_err());
+        let mut shallow = limits(100);
+        shallow.max_depth = 0;
+        assert!(measure_candidate(&root, &parts, None, shallow).is_err());
+        fs::create_dir(dir.path().join("worktrees/project/empty")).unwrap();
+        let empty = [
+            std::ffi::OsStr::new("project"),
+            std::ffi::OsStr::new("empty"),
+        ];
+        assert_eq!(
+            measure_candidate(&root, &empty, None, limits(100))
+                .unwrap()
+                .logical_bytes,
+            0
+        );
+        unix::deny(&[b"nested"], libc::EXDEV);
+        assert!(measure_candidate(&root, &parts, None, limits(100)).is_err());
+        unix::deny(&[], libc::EXDEV);
+    }
 
     #[test]
     fn mount_identity_requires_both_fields() {
