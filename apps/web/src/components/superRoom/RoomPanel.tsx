@@ -1,5 +1,4 @@
 import { RoomOutbox } from "./RoomOutbox";
-import { RoomAudiencePicker } from "./RoomAudiencePicker";
 import { RoomMemberModels } from "./RoomMemberModels";
 import type { RoomProvider } from "@goat/contracts";
 import { roomErrorText } from "./roomText";
@@ -30,7 +29,6 @@ import { ArrowUpIcon, LoaderCircleIcon, SquareIcon } from "../solar";
 import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerInstanceInitials } from "@goat/client-runtime/state/provider-instance-display";
-import { OptionSelect } from "../ui/OptionSelect";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -240,7 +238,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const editingNote = queuedMode === "note" && !reference;
   const encoded = editingNote || reference ? text.trim() : addresses.encode(text.trim());
   const mentions = editingNote || reference ? [] : roomMentionTokens(encoded);
-  const mode = reference || mentions.length ? "auto" : (queuedMode ?? "auto");
+  const mode = reference || mentions.length ? "auto" : (queuedMode ?? "all");
   const audience = reference
     ? [reference.handle]
     : roomAudienceTokens(mentions, routing ? mode : undefined, members, data?.defaultHandle);
@@ -388,22 +386,6 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                   <span>{gt("Group members ({count})", { count: data.members.length })}</span>
                 </PopoverTrigger>
                 <PopoverPopup width="md" align="start">
-                  {routing && data.members.length > 0 && (
-                    <div className="mt-2 flex items-center gap-2">
-                      <span className="shrink-0">{gt("Default responder")}</span>
-                      <OptionSelect
-                        label={gt("Default responder")}
-                        value={data.defaultHandle ?? ""}
-                        options={data.members.map((member) => ({
-                          value: member.handle,
-                          label: addresses.name(member.handle),
-                          disabled: !availableMembers.some((p) => p.handle === member.handle),
-                        }))}
-                        disabled={disabled}
-                        onChange={(handle) => void submit({ kind: "defaultMember", handle })}
-                      />
-                    </div>
-                  )}
                   <ul className="mt-2 space-y-1">
                     {Array.from(
                       new Set([
@@ -801,7 +783,9 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                 placeholder={
                   reference
                     ? gt("Reply to {member}", { member: addresses.name(reference.handle) })
-                    : undefined
+                    : routing
+                      ? gt("Message everyone, or @mention a member to message them directly.")
+                      : undefined
                 }
                 disabled={disabled || (!data.enabled && !editingNote)}
                 providers={availableMembers}
@@ -814,16 +798,6 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
               />
               <div className="flex items-end justify-between gap-2">
                 <div className="min-w-0">
-                  {routing && !reference && (
-                    <RoomAudiencePicker
-                      value={queuedMode ?? "auto"}
-                      disabled={disabled}
-                      onChange={(value) => {
-                        setQueuedMode(value);
-                        request.current = null;
-                      }}
-                    />
-                  )}
                   {editing && (
                     <Button
                       type="button"
@@ -841,21 +815,23 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                       {gt("Cancel")}
                     </Button>
                   )}
-                  <p className="text-xs text-muted-foreground" role="status">
-                    {editingNote
-                      ? gt("Note only")
-                      : unknown
-                        ? gt("Unknown provider @{handle}", { handle: unknown })
-                        : offline.length
-                          ? gt("Unavailable: {members}", {
-                              members: offline.map(addresses.name).join(", "),
-                            })
-                          : unavailable
-                            ? gt("No providers available")
-                            : targets.length
-                              ? directedLabel
-                              : gt("No members will be woken")}
-                  </p>
+                  {encoded && (
+                    <p className="text-xs text-muted-foreground" role="status">
+                      {editingNote
+                        ? gt("Note only")
+                        : unknown
+                          ? gt("Unknown provider @{handle}", { handle: unknown })
+                          : offline.length
+                            ? gt("Unavailable: {members}", {
+                                members: offline.map(addresses.name).join(", "),
+                              })
+                            : unavailable
+                              ? gt("No providers available")
+                              : targets.length
+                                ? directedLabel
+                                : gt("No members will be woken")}
+                    </p>
+                  )}
                 </div>
                 {!encoded && active.length > 1 && operation !== "post" ? (
                   <Popover>
