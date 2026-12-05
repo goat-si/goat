@@ -776,6 +776,24 @@ async fn model_download_rejects_corrupt_sha256_and_deletes_part_file() {
 }
 
 #[tokio::test]
+async fn failed_repair_removes_same_size_invalid_final_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ModelDownloadManager::new(tmp.path());
+    let entry = sample_model_entry(b"valid");
+    std::fs::create_dir_all(manager.models_dir()).unwrap();
+    let final_path = manager.final_path(&entry).unwrap();
+    std::fs::write(&final_path, b"wrong").unwrap();
+    let source = MockModelSource {
+        payload: vec![1],
+        interrupt_first_at: None,
+        ignore_range: true,
+        calls: Mutex::new(Vec::new()),
+    };
+    assert!(manager.download(&entry, &source).await.is_err());
+    assert!(!final_path.exists());
+}
+
+#[tokio::test]
 async fn model_download_handles_server_ignoring_range_header() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mgr = ModelDownloadManager::new(tmp.path());
@@ -2481,7 +2499,7 @@ for line in sys.stdin:
     .unwrap();
     let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
     let config = SpeechSessionConfig {
-        sample_rate_hz: 16_000,
+        sample_rate_hz: 24_000,
         locale: Some("en-US".into()),
     };
     let preview = backend
@@ -2520,6 +2538,7 @@ for line in sys.stdin:
     assert_eq!(requests[0]["acceleration"], "auto");
     assert_eq!(requests[1]["acceleration"], "cpu");
     assert_eq!(requests[2]["language"], "en");
+    assert_eq!(requests[3]["sampleRateHz"], 24_000);
 }
 
 #[tokio::test]
@@ -2553,7 +2572,7 @@ for line in sys.stdin:
     .unwrap();
     let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
     let config = SpeechSessionConfig {
-        sample_rate_hz: 16_000,
+        sample_rate_hz: 24_000,
         locale: Some("en-GB".into()),
     };
     assert_eq!(
@@ -2584,6 +2603,7 @@ for line in sys.stdin:
         .collect();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1]["kind"], "transcribe");
+    assert_eq!(requests[1]["sampleRateHz"], 24_000);
     assert_eq!(requests[1]["pcm16"], "AQACAA==");
     assert_eq!(requests[1]["language"], "en");
     assert_eq!(
@@ -2600,6 +2620,7 @@ for line in sys.stdin:
         .collect();
     assert_eq!(requests.len(), 4);
     assert_eq!(requests[3]["kind"], "transcribe");
+    assert_eq!(requests[3]["sampleRateHz"], 24_000);
 }
 
 struct PausedModelSource {
@@ -2669,6 +2690,8 @@ async fn model_management_http_selection_removal_and_download_progress() {
         .unwrap()
         .set_len(model.size)
         .unwrap();
+    let part = service.models().part_path(&model.download_entry()).unwrap();
+    std::fs::write(&part, b"partial").unwrap();
     assert_eq!(
         client
             .post(&select)
@@ -2705,6 +2728,7 @@ async fn model_management_http_selection_removal_and_download_progress() {
             .status(),
         reqwest::StatusCode::OK
     );
+    assert!(!part.exists());
     let source = Arc::new(PausedModelSource {
         writer: tokio::sync::Mutex::new(None),
     });

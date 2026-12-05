@@ -283,14 +283,19 @@ impl ModelDownloadManager {
 
         if tokio::fs::try_exists(&final_path).await? {
             progress(entry.size_bytes, true);
-            if let Ok(actual) =
-                verify_file_sha256(&final_path, entry.size_bytes, &entry.sha256).await
-            {
-                return Ok(DownloadOutcome::AlreadyInstalled {
-                    path: final_path,
-                    sha256: actual,
-                    size_bytes: entry.size_bytes,
-                });
+            match verify_file_sha256(&final_path, entry.size_bytes, &entry.sha256).await {
+                Ok(actual) => {
+                    return Ok(DownloadOutcome::AlreadyInstalled {
+                        path: final_path,
+                        sha256: actual,
+                        size_bytes: entry.size_bytes,
+                    });
+                }
+                Err(
+                    ModelDownloadError::ChecksumMismatch { .. }
+                    | ModelDownloadError::SizeMismatch { .. },
+                ) => tokio::fs::remove_file(&final_path).await?,
+                Err(err) => return Err(err),
             }
             progress(0, false);
         }

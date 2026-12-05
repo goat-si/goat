@@ -19,7 +19,9 @@ use tokio::{
     sync::Mutex as AsyncMutex,
 };
 
-const MAX_AUDIO: usize = 16_000 * 2 * 60 * 5;
+fn max_audio(rate: u32) -> usize {
+    rate as usize * 2 * 60 * 5
+}
 const MAX_REPLY: u64 = 1024 * 1024;
 type Slot = Arc<AsyncMutex<Option<Session>>>;
 
@@ -74,8 +76,8 @@ impl HelperSpeechBackend {
         config: &SpeechSessionConfig,
         allow_streaming: bool,
     ) -> Result<Session, SpeechBackendError> {
-        if config.sample_rate_hz != 16_000 {
-            return Err(failed("Speech engine requires 16 kHz audio."));
+        if !(8_000..=48_000).contains(&config.sample_rate_hz) {
+            return Err(failed("Speech sample rate must be between 8 and 48 kHz."));
         }
         let service = self
             .service
@@ -229,11 +231,11 @@ impl SpeechBackend for HelperSpeechBackend {
         config: &SpeechSessionConfig,
         pcm16: &[u8],
     ) -> Result<String, SpeechBackendError> {
-        if pcm16.len() > MAX_AUDIO {
+        if pcm16.len() > max_audio(config.sample_rate_hz) {
             return Err(failed("Speech audio exceeds five minutes."));
         }
         let mut session = self.start(config, false).await?;
-        let mut request = json!({"kind":"transcribe", "sampleRateHz":16000, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)});
+        let mut request = json!({"kind":"transcribe", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)});
         if let Some(language) = language(config) {
             request["language"] = json!(language);
         }
@@ -258,13 +260,13 @@ impl SpeechBackend for HelperSpeechBackend {
         }
         let session = guard.as_mut().expect("session initialized");
         if !session.streaming {
-            if session.audio.len().saturating_add(pcm16.len()) > MAX_AUDIO {
+            if session.audio.len().saturating_add(pcm16.len()) > max_audio(config.sample_rate_hz) {
                 return Err(failed("Speech audio exceeds five minutes."));
             }
             session.audio.extend_from_slice(pcm16);
             return Ok(None);
         }
-        let reply = session.request(json!({"kind":"feed", "sampleRateHz":16000, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}), Duration::from_secs(120)).await?;
+        let reply = session.request(json!({"kind":"feed", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}), Duration::from_secs(120)).await?;
         match reply.get("preview") {
             Some(Value::Null) => Ok(None),
             Some(preview) => {
@@ -303,7 +305,7 @@ impl SpeechBackend for HelperSpeechBackend {
         let request = if session.streaming {
             json!({"kind":"finish"})
         } else {
-            let mut request = json!({"kind":"transcribe", "sampleRateHz":16000, "pcm16":base64::engine::general_purpose::STANDARD.encode(&session.audio)});
+            let mut request = json!({"kind":"transcribe", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(&session.audio)});
             if let Some(language) = language(config) {
                 request["language"] = json!(language);
             }

@@ -384,24 +384,23 @@ async fn model_action_http(
                 if !sessions.is_empty() || downloads.cancel.is_some() {
                     Err("speech_busy")
                 } else {
-                    let path = service
-                        .models()
-                        .final_path(&model.download_entry())
-                        .map_err(|_| "storage_error");
-                    match path.and_then(|path| {
-                        std::fs::remove_file(path)
-                            .or_else(|e| {
-                                if e.kind() == std::io::ErrorKind::NotFound {
-                                    Ok(())
-                                } else {
-                                    Err(e)
-                                }
-                            })
-                            .map_err(|_| "storage_error")
-                    }) {
-                        Ok(()) => Ok(()),
-                        Err(e) => Err(e),
-                    }
+                    let entry = model.download_entry();
+                    let paths = service.models().final_path(&entry).and_then(|final_path| {
+                        service
+                            .models()
+                            .part_path(&entry)
+                            .map(|part_path| [final_path, part_path])
+                    });
+                    paths.map_err(|_| "storage_error").and_then(|paths| {
+                        for path in paths {
+                            match std::fs::remove_file(path) {
+                                Ok(()) => (),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                                Err(_) => return Err("storage_error"),
+                            }
+                        }
+                        Ok(())
+                    })
                 }
             }
             _ => return json_error(StatusCode::NOT_FOUND, "not_found", "Unknown action"),
