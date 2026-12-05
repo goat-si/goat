@@ -30,8 +30,6 @@ pub struct ManagedRecord {
 #[serde(rename_all = "camelCase")]
 struct Records {
     version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    backfilled_at: Option<i64>,
     records: Vec<ManagedRecord>,
 }
 
@@ -96,7 +94,6 @@ fn read_unlocked(data: &Path) -> io::Result<Records> {
             )),
             Stored::Legacy(records) => Ok(Records {
                 version: 1,
-                backfilled_at: None,
                 records,
             }),
         },
@@ -154,41 +151,4 @@ pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
         write_unlocked(data, &file)?;
     }
     Ok(())
-}
-
-pub fn backfill(
-    data: &Path,
-    entries: impl IntoIterator<Item = (PathBuf, PathBuf, String)>,
-) -> io::Result<()> {
-    let _guard = LOCK.lock().unwrap();
-    let mut file = read_unlocked(data)?;
-    if file.backfilled_at.is_some() {
-        return Ok(());
-    }
-    file.records.retain(|r| owns(r, &r.worktree_path));
-    for (path, root, thread_id) in entries {
-        let Ok(id) = identity(&path) else {
-            continue;
-        };
-        let (Ok(worktree_path), Ok(main_checkout)) =
-            (std::fs::canonicalize(path), std::fs::canonicalize(root))
-        else {
-            continue;
-        };
-        if !file
-            .records
-            .iter()
-            .any(|r| r.worktree_path == worktree_path)
-        {
-            file.records.push(ManagedRecord {
-                worktree_path,
-                main_checkout,
-                thread_id,
-                created_at: super::snapshot::now_ms(),
-                identity: Some(id),
-            });
-        }
-    }
-    file.backfilled_at = Some(super::snapshot::now_ms());
-    write_unlocked(data, &file)
 }

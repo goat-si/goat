@@ -1982,35 +1982,6 @@ impl Host {
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
         let started = Instant::now();
-        let entries: Vec<_> = self
-            .inner
-            .store
-            .cards()
-            .into_iter()
-            .filter_map(|card| {
-                let workspace = card.workspace.as_ref()?;
-                if !workspace.managed {
-                    return None;
-                }
-                Some((
-                    std::path::PathBuf::from(workspace.worktree_path.as_ref()?),
-                    std::path::PathBuf::from(&workspace.root),
-                    card.id.as_str().to_owned(),
-                ))
-            })
-            .collect();
-        let data_dir = self.inner.opts.data_dir.clone();
-        match tokio::task::spawn_blocking(move || {
-            crate::worktree::managed_record::backfill(&data_dir, entries)
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "could not backfill managed worktree ownership")
-            }
-            Err(error) => tracing::warn!(%error, "could not backfill managed worktree ownership"),
-        }
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.

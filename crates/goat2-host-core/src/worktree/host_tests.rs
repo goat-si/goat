@@ -1086,39 +1086,6 @@ mod removal_tests {
         assert!(other.exists());
     }
 
-    #[tokio::test]
-    async fn worktree_second_start_does_not_revive_retired_record() {
-        let f = fixture().await;
-        let wt = worktree(&f, "retired").await;
-        let id = goat2_contracts::ThreadId::from("thr_retired");
-        let host = worktree_thread_host(&f, &wt, "retired", &id).await;
-        crate::worktree::managed_record::retire(&f.data, &wt).unwrap();
-        host.shutdown().await;
-        drop(host);
-        let (store, _) = crate::store::LaneAStore::open(&f.data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(
-                f.data.clone(),
-                2,
-                "token".into(),
-                f.root.display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(
-                crate::engine::fake::FakeScript::default(),
-            )),
-            crate::stall::StallRecorder::open(&f.data).unwrap(),
-        )
-        .unwrap();
-        host.start(&[]).await.unwrap();
-        assert!(
-            crate::worktree::managed_record::load(&f.data)
-                .unwrap()
-                .is_empty()
-        );
-        host.shutdown().await;
-    }
-
     #[test]
     fn worktree_legacy_array_record_remains_readable() {
         let dir = tempfile::tempdir().unwrap();
@@ -1231,69 +1198,6 @@ mod removal_tests {
         .await
         .unwrap();
         assert!(!wt.exists());
-    }
-
-    #[tokio::test]
-    async fn worktree_start_backfills_stored_managed_card() {
-        let f = fixture().await;
-        let wt = worktree(&f, "backfilled").await;
-        let id = goat2_contracts::ThreadId::from("thr_backfilled");
-        let host = worktree_thread_host(&f, &wt, "backfilled", &id).await;
-        let records = crate::worktree::managed_record::load(&f.data).unwrap();
-        assert!(
-            records
-                .iter()
-                .any(|r| r.worktree_path == std::fs::canonicalize(&wt).unwrap()
-                    && r.thread_id == id.as_str())
-        );
-        host.shutdown().await;
-    }
-
-    #[test]
-    fn worktree_backfill_drops_missing_and_is_idempotent() {
-        use crate::worktree::managed_record::{backfill, insert, load};
-        let dir = tempfile::tempdir().unwrap();
-        let root = repo(dir.path(), "project");
-        let path = dir.path().join("current");
-        let stale = dir.path().join("stale");
-        sh(
-            &root,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "current",
-                path.to_str().unwrap(),
-                "main",
-            ],
-        );
-        sh(
-            &root,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "stale",
-                stale.to_str().unwrap(),
-                "main",
-            ],
-        );
-        insert(dir.path(), &stale, &root, "stale").unwrap();
-        sh(&root, &["worktree", "remove", stale.to_str().unwrap()]);
-        let entries = vec![
-            (path.clone(), root.clone(), "current".into()),
-            (stale.clone(), root.clone(), "missing".into()),
-        ];
-        backfill(dir.path(), entries.clone()).unwrap();
-        assert_eq!(load(dir.path()).unwrap().len(), 1);
-        let record_path = dir.path().join("worktrees/managed.json");
-        let stamp = std::fs::metadata(&record_path).unwrap().modified().unwrap();
-        backfill(dir.path(), entries).unwrap();
-        insert(dir.path(), &path, &root, "current").unwrap();
-        assert_eq!(
-            stamp,
-            std::fs::metadata(record_path).unwrap().modified().unwrap()
-        );
     }
 
     struct Fixture {
