@@ -16,16 +16,15 @@ import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
 import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
+import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 
-export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> | null }
-
-/** What a thread without a card runs until the person picks (the GOAT 2 default since Part 1). */
-export const DEFAULT_SELECTION: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };
+// The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
+export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";
 
 /** change_thread commands still in flight per thread, in order; each resolves to whether every change so far took. */
 const inflight = new Map<string, Promise<boolean>>();
@@ -168,7 +167,7 @@ function speedOf(m: ServerProviderModel | undefined): Speed | null {
     if (choices.length > 1) return { id: tier.id, choices: choices.map((o) => ({ key: o.id, label: o.label, value: o.id, description: o.description })) };
   }
   if (ds.some((d) => d.type === "boolean" && d.id === "fastMode")) {
-    return { id: "fastMode", choices: [{ key: "standard", label: "Standard", value: false }, { key: "fast", label: "Fast", value: true }] };
+    return { id: "fastMode", choices: [{ key: "standard", label: webT("modelChip.effort.standard"), value: false }, { key: "fast", label: webT("modelChip.effort.fast"), value: true }] };
   }
   return null;
 }
@@ -374,7 +373,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
-      <button type="button" data-model-chip-trigger="" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
+      <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selection.model })} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
         onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
           {logo}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>
@@ -383,7 +382,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
       </button>
       {composer && reasoning && effortChoices.length > 1 ? (
         <>
-          <button ref={effortRef} type="button" data-model-effort="" aria-label={effortText ? `${label} reasoning effort: ${effortText}` : `${label} reasoning effort`} aria-haspopup="dialog" aria-expanded={effortOpen}
+          <button ref={effortRef} type="button" data-model-effort="" aria-label={effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
             disabled={off || applying} title={applying ? t("modelChip.effort.pending") : effortText || undefined}
             onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
             style={{ all: "unset", ...text(13, INK, 500), alignItems: "center", borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", paddingInline: 8, whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
@@ -395,7 +394,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
           </AnchoredPopup> : null}
         </>
       ) : null}
-      {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
+      {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>{t("providers.modelChip.applying")}</span> : null}
       {!applying && !error && deferredSelection && deferredShort ? (
         <span
           role="status"
@@ -460,7 +459,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
           data-handoff-ready=""
           style={{ ...text(12, FAINT), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
         >
-          Context carries on next message
+          {t("providers.modelChip.handoffReady")}
         </span>
       ) : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
@@ -538,6 +537,7 @@ const stopPosition = (index: number, count: number) => `calc(${EFFORT / 2}px + (
  * "Effort" under it. It follows the selected model and is absent when the model has no reasoning steps.
  */
 function EffortColumn({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
+  const t = useWebT();
   const reasoning = reasoningOf(model);
   if (!reasoning) return null;
   const steps = selectableProviderOptionChoices(reasoning);
@@ -559,12 +559,12 @@ function EffortColumn({ selection, model, onPick }: { selection: Selection; mode
               <span key={option.id} aria-hidden="true" style={{ backgroundColor: i < index ? "var(--goat2-effort-dot-active, #FFFFFFB3)" : "var(--goat2-effort-dot-idle, #5D5D5D80)", borderRadius: 99, bottom: stopPosition(i, steps.length), height: 4,
                 left: "50%", position: "absolute", transform: "translate(-50%, 50%)", width: 4 }} />
             ))}
-            <SliderPrimitive.Thumb getAriaLabel={() => "Effort"} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
+            <SliderPrimitive.Thumb getAriaLabel={() => t("providers.modelChip.effort")} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
               style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-effort-thumb)", height: EFFORT, width: EFFORT }} />
           </SliderPrimitive.Track>
         </SliderPrimitive.Control>
       </SliderPrimitive.Root>
-      <div style={{ ...text(12, FAINT), marginTop: 6 }}>Effort</div>
+      <div style={{ ...text(12, FAINT), marginTop: 6 }}>{t("providers.modelChip.effort")}</div>
     </div>
   );
 }
@@ -574,14 +574,15 @@ function EffortColumn({ selection, model, onPick }: { selection: Selection; mode
  * exactly the tiers the selected model offers; absent when it offers none.
  */
 function SpeedRow({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
+  const t = useWebT();
   const speed = speedOf(model);
   if (!speed) return null;
   const sel = persisted(selection, model);
   const index = speedIndex(sel, model, speed);
   return (
     <div data-speed-row="" style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, height: 42, justifyContent: "space-between", paddingLeft: 12, paddingRight: 6 }}>
-      <span style={text(12, FAINT)}>Speed</span>
-      <div role="group" aria-label="Speed" style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 6, display: "flex", gap: 2, padding: 1 }}>
+      <span style={text(12, FAINT)}>{t("providers.modelChip.speed")}</span>
+      <div role="group" aria-label={t("providers.modelChip.speed")} style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 6, display: "flex", gap: 2, padding: 1 }}>
         {speed.choices.map((c, i) => {
           const on = i === index;
           return (
@@ -674,12 +675,13 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
   locked?: ProviderLock | null;
   switchingStopsTurn?: boolean;
 }) {
+  const t = useWebT();
   const runningSelection = activeSelection ?? selection;
   const handoffHintText = switchingStopsTurn
     ? locked?.handoff === true
-      ? "Applies on next turn · Context carries on next message"
-      : "Applies on next turn"
-    : "Context carries on next message";
+      ? t("providers.modelChip.nextTurnHandoff")
+      : t("providers.modelChip.nextTurn")
+    : t("providers.modelChip.handoffReady");
   const favorites = useFavorites();
   const favoriteSet = new Set(favorites);
   // Providers ruled out by a started thread's lock sort last and stay disabled with a clear reason.
@@ -738,7 +740,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
         if (favoriteSet.has(favoriteKey(p.instanceId, m.slug))) favRows.push({ entry: p, model: m });
       }
     }
-    sections.push({ key: "favorites", title: "Favorites", entry: null, need: null, handoffHint: false, rows: favRows });
+    sections.push({ key: "favorites", title: t("providers.modelChip.favorites"), entry: null, need: null, handoffHint: false, rows: favRows });
   } else {
     // Per-provider single-tab view: render ONLY the selected provider (never concatenate other providers below it).
     const p = providers.find((x) => x.instanceId === active);
@@ -774,13 +776,13 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
   };
   const headerStyle = { ...text(11, FAINT, 500), letterSpacing: "0.04em", lineHeight: "15px", textTransform: "uppercase" } as const;
   return (
-    <div role="dialog" aria-label="Choose a model" data-model-panel="" onKeyDown={onKeyDown} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", display: "flex", height: 360, overflow: "clip", width }}>
-      <div role="group" aria-label="Providers" style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 6, width: 40 }}>
-        <RailButton label="Favorites" active={!q && active === "favorites"} onClick={() => selectTab("favorites")}><Star filled size={12} /></RailButton>
+    <div role="dialog" aria-label={t("providers.modelChip.choose")} data-model-panel="" onKeyDown={onKeyDown} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", display: "flex", height: 360, overflow: "clip", width }}>
+      <div role="group" aria-label={t("providers.sidebar.title")} style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 6, width: 40 }}>
+        <RailButton label={t("providers.modelChip.favorites")} active={!q && active === "favorites"} onClick={() => selectTab("favorites")}><Star filled size={12} /></RailButton>
         <div style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
-          <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
+          <RailButton key={p.instanceId} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name: title(p) }) : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
             active={!q && active === p.instanceId} onClick={() => selectTab(p.instanceId)}
             needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
             description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
@@ -788,7 +790,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
           </RailButton>
         ))}
         <div style={{ flex: "1 1 0%" }} />
-        {!remote && <RailButton label="Add a provider" active={false} onClick={() => { onClose(); openProviders({ view: "add" }); }}>
+        {!remote && <RailButton label={t("providers.addProvider")} active={false} onClick={() => { onClose(); openProviders({ view: "add" }); }}>
           <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
         </RailButton>}
       </div>
@@ -797,7 +799,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
           <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 0 }}>
             <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
               <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
-              <input aria-label="Search models" placeholder="Search models" value={query}
+              <input aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
                 onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
             </label>
             <div ref={scroller} data-model-list=""
@@ -812,8 +814,8 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                       </div>
                     ) : null}
                   </div>
-                  {s.need && s.entry ? remote ? <div style={{ ...text(12, MUTED), padding: 8 }}>Set up this provider on the selected machine.</div> : <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
-                  <div role="list" aria-label={`${s.title} models`} style={{ display: "flex", flexDirection: "column" }}>
+                  {s.need && s.entry ? remote ? <div style={{ ...text(12, MUTED), padding: 8 }}>{t("providers.modelChip.remoteSetup")}</div> : <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
+                  <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.title })} style={{ display: "flex", flexDirection: "column" }}>
                     {s.rows.map(({ entry, model }) => {
                       const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
                       const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
@@ -823,14 +825,14 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                       return (
                         <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
                           style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 6, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-popover-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
-                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry, locked) : blocked ? `${title(entry)} needs you first.` : rowHandoffHint ? handoffHintText : undefined}
+                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry, locked) : blocked ? t("providers.modelChip.needsYouFirst", { name: title(entry) }) : rowHandoffHint ? handoffHintText : undefined}
                             style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK) }}>
                             {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={12} /> : null}
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                               {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
                             </span>
                           </button>
-                          <button type="button" aria-label={fav ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`} aria-pressed={fav}
+                          <button type="button" aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
                             onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
                             style={{ all: "unset", alignItems: "center", cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", width: 18 }}>
                             <Star filled={fav} size={11} />
@@ -841,13 +843,13 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                     })}
                     {s.rows.length === 0 && !s.need ? (
                       <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>
-                        {s.key === "favorites" ? "Star a model to keep it here." : "This provider has not reported its models yet."}
+                        {s.key === "favorites" ? t("providers.modelChip.starHint") : t("providers.modelChip.noModelsYet")}
                       </div>
                     ) : null}
                   </div>
                 </div>
               ))}
-              {sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? "No model matches." : "Star a model to keep it here."}</div> : null}
+              {sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
             </div>
           </div>
           <EffortColumn selection={selection} model={current} onPick={onPick} />
@@ -865,15 +867,16 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
  * provider, where the flow continues (board 1Q0P-2); its models stay below, dimmed and not pickable.
  */
 function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; need: "sign-in" | "install" | "repair"; onDone: () => void }) {
+  const t = useWebT();
   const call = useProviderCall();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const name = titleParts(entry).name;
-  const heading = need === "sign-in" ? `${name} needs sign-in` : need === "install" ? `${name} isn\u2019t installed` : `${name} needs repair`;
-  const body = need === "sign-in" ? "Not signed in on this Mac. Sign in once and these models show up here."
-    : need === "install" ? "Not installed on this Mac. Install it once and these models show up here."
-    : `${entry.probe.message ?? "It can\u2019t start on this Mac."} Repair it once and these models show up here.`;
-  const action = need === "sign-in" ? "Sign in" : need === "install" ? "Install" : "Reinstall";
+  const heading = need === "sign-in" ? t("providers.modelChip.needsSignIn", { name }) : need === "install" ? t("providers.modelChip.notInstalled", { name }) : t("providers.modelChip.needsRepair", { name });
+  const body = need === "sign-in" ? t("providers.modelChip.bodySignIn")
+    : need === "install" ? t("providers.modelChip.bodyInstall")
+    : t("providers.modelChip.bodyRepair", { message: entry.probe.message ?? t("providers.modelChip.cantStart") });
+  const action = need === "sign-in" ? t("providers.auth.signIn") : need === "install" ? t("providers.action.install") : t("providers.action.reinstall");
   const can = need === "sign-in" ? entry.setup?.canAuthenticate !== false : entry.setup?.canInstall === true;
   const go = async () => {
     setBusy(true); setFailure(null);
@@ -903,7 +906,7 @@ function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; ne
           ) : null}
           <button type="button" onClick={() => { onDone(); openProviders({ instanceId: entry.instanceId }); }}
             style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
-            <span style={text(12, INK, 500)}>Open Providers</span>
+            <span style={text(12, INK, 500)}>{t("providers.modelChip.openProviders")}</span>
           </button>
         </div>
         {failure ? <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>{failure}</div> : null}
@@ -942,14 +945,6 @@ function RailButton({ children, label, active, needs, lockedOut = false, descrip
 }
 
 
-function findCatalogModel(
-  models: ReadonlyArray<ServerProviderModel> | undefined,
-  modelId: string,
-): ServerProviderModel | undefined {
-  if (!models) return undefined;
-  return models.find((m) => m.slug === modelId) ?? models.find((m) => m.aliases?.includes(modelId));
-}
-
 /**
  * The selection as it goes out (start_thread, change_thread): a model with a Fast switch states Fast, so what the host
  * stores matches what the chip shows (v1 withImplicitFastModeDefault). Unknown models pass through unchanged.
@@ -957,44 +952,4 @@ function findCatalogModel(
 export function selectionToSend(selection: Selection, entries: ReadonlyArray<ServerProviderEntry>): Selection {
   const model = findCatalogModel(entries.find((e) => e.instanceId === selection.instanceId)?.probe.models, selection.model);
   return persisted(selection, model);
-}
-
-/**
- * What a new thread or bot runs until the person picks: the first enabled ready provider's catalog default (else its
- * first model), falling back to the first enabled provider that reports models in catalog order. While the provider
- * list has not arrived (null) the built-in default stands in; once it has arrived and no enabled provider reports a
- * model, there is nothing to run: null, and callers refuse to create (noModelReason).
- */
-export function defaultSelection(entries: ReadonlyArray<ServerProviderEntry> | null | undefined): Selection | null {
-  if (entries == null) return DEFAULT_SELECTION;
-  const usable = entries.filter((e) => e.enabled && e.probe.models.length > 0);
-  const entry = usable.find((e) => e.probe.status === "ready") ?? usable[0];
-  if (!entry) return null;
-  const model = entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0];
-  if (!model) return null;
-  return { instanceId: entry.instanceId, model: model.slug };
-}
-
-/** Why a new thread or bot cannot start when defaultSelection found nothing to run. */
-export const noModelReason = "No provider has a model to run. Turn one on or add one in Settings > Providers.";
-
-/** Why a new thread or bot cannot start yet while the provider list has not arrived (connected host with a list). */
-export const modelsLoadingReason = "Models are still loading. Try again in a moment.";
-
-/**
- * Whether a new thread or bot may start on this selection, checked when it is sent (round-2 review of gap G14). A pick
- * or a project's default model must still be listed by an enabled provider (a provider may have been turned off or its
- * catalog changed since the pick); with no selection there is nothing to run (noModelReason). While the provider list
- * has not arrived the built-in default is only a placeholder, so nothing starts (modelsLoadingReason); a host that
- * refused the provider list (no providers module) has no list to check against, and the host decides.
- */
-export function startableSelection(selection: Selection | null, entries: ReadonlyArray<ServerProviderEntry> | null,
-  providersRefused: string | null): { ok: true; selection: Selection } | { ok: false; reason: string } {
-  if (entries === null) return providersRefused !== null && selection ? { ok: true, selection } : { ok: false, reason: modelsLoadingReason };
-  if (!selection) return { ok: false, reason: noModelReason };
-  const entry = entries.find((e) => e.instanceId === selection.instanceId);
-  if (!entry || !entry.enabled || !findCatalogModel(entry.probe.models, selection.model)) {
-    return { ok: false, reason: `${selection.model} is not available${entry ? ` from ${title(entry)}` : ""} any more. Pick another model.` };
-  }
-  return { ok: true, selection };
 }

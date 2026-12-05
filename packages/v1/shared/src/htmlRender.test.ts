@@ -1,11 +1,34 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  GOAT_VIZ_BOOTSTRAP_HTML,
+  GOAT_VIZ_CSP,
+  LIVE_VISUAL_HEIGHT_STEP_PX,
+  WIDGET_STATE_MAX_BYTES,
+  WIDGET_STREAM_MAX_BYTES,
+  buildLiveVisualShellHtml,
+  goatVizPatchMessage,
+  goatVizThemeMessage,
   htmlRenderFileName,
-  injectHtmlRenderBootstrap,
+  htmlRenderFrameHeight,
+  htmlRenderReferencesEqual,
+  htmlRenderTheme,
+  parseLiveHtmlFenceMeta,
+  readGoatVizError,
+  readGoatVizFollowUp,
+  readGoatVizOpenLink,
+  readGoatVizReady,
+  readGoatVizResize,
+  readGoatVizStateWrite,
   readHtmlRenderImageRequest,
+  readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
+  readHtmlRenderReference,
+  stepLiveVisualHeight,
+  trimIncompleteHtmlTail,
+  truncateWidgetHtmlToBudget,
 } from "./htmlRender.ts";
+import { GOAT_DARK_THEME_COLORS } from "./themePalettes.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
@@ -19,90 +42,156 @@ describe("htmlRenderFileName", () => {
   });
 });
 
-describe("injectHtmlRenderBootstrap", () => {
-  it("puts the theme ahead of the page's own head content", () => {
-    const html =
-      "<!doctype html><html><head><style>:root{--background:red}</style></head><body>x</body></html>";
-    const injected = injectHtmlRenderBootstrap(html);
-    const themeAt = injected.indexOf('<style id="t3-theme">');
-    expect(themeAt).toBeGreaterThan(injected.indexOf("<head>"));
-    expect(themeAt).toBeLessThan(injected.indexOf(":root{--background:red}"));
-    expect(injected).toContain('<meta charset="utf-8">');
-    expect(injected).toContain('name="viewport"');
+describe("readHtmlRenderReference & htmlRenderFrameHeight", () => {
+  it("accepts optional height and mode (inline | wide) without legacy heights matrix", () => {
+    expect(
+      readHtmlRenderReference({
+        attachmentId: "att-1",
+        title: "Latency Flamechart",
+        mode: "wide",
+      }),
+    ).toEqual({
+      attachmentId: "att-1",
+      title: "Latency Flamechart",
+      mode: "wide",
+    });
+
+    const ref = readHtmlRenderReference({ attachmentId: "att-2", title: "KPI", height: 320 });
+    expect(ref).toEqual({ attachmentId: "att-2", title: "KPI", height: 320 });
+    expect(htmlRenderFrameHeight(ref!, 728)).toBe(320);
+    expect(htmlRenderFrameHeight(ref!, 728, 415.2)).toBe(416);
+    expect(
+      htmlRenderReferencesEqual(
+        { attachmentId: "a", title: "T", height: 200, mode: "inline" },
+        { attachmentId: "a", title: "T", height: 200 },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("buildLiveVisualShellHtml & GOAT_VIZ_CSP", () => {
+  it("embeds strict zero-egress CSP, goat-viz-root, and zero t3-* legacy strings", () => {
+    const theme = htmlRenderTheme(GOAT_DARK_THEME_COLORS, "dark", undefined, {
+      highContrast: true,
+      reducedMotion: true,
+      fontScale: 1.15,
+    });
+    const shell = buildLiveVisualShellHtml(theme);
+    expect(shell).toContain("<!doctype html>");
+    expect(shell).toContain(`content="${GOAT_VIZ_CSP}"`);
+    expect(shell).toContain('data-high-contrast="true"');
+    expect(shell).toContain('data-reduced-motion="true"');
+    expect(shell).toContain('<div id="goat-viz-root"></div>');
+    expect(shell).not.toMatch(/\bt3-/);
+    expect(shell).not.toMatch(/\bt3\//);
+    expect(GOAT_VIZ_BOOTSTRAP_HTML).not.toMatch(/\bt3-/);
+  });
+});
+
+describe("streaming helpers", () => {
+  it("steps height monotonically during streaming and snaps on isFinal", () => {
+    const h1 = stepLiveVisualHeight(0, 95, false);
+    expect(h1).toBe(LIVE_VISUAL_HEIGHT_STEP_PX * 2);
+    expect(stepLiveVisualHeight(h1, 60, false)).toBe(h1);
+    expect(stepLiveVisualHeight(h1, 130, true)).toBe(130);
   });
 
-  it.each([
-    "<html><head data-condition='x > 0'>",
-    '<html><head data-condition="x > 0" data-label=\'it "works"\'>',
-    "<html data-condition='x > 0'>",
-    '<html data-condition="x > 0" data-label="it \'works\'">',
-  ])("keeps the bootstrap after the complete opening tag: %s", (opening) => {
-    const prefix = `<!doctype html>${opening}`;
-    const head = opening.startsWith("<html><head") ? "" : "<head>";
-    const content = `${head ? "" : "<title>Report</title></head>"}<body><p>Report</p></body></html>`;
-    const injected = injectHtmlRenderBootstrap(prefix + content);
-    expect(injected.startsWith(`${prefix}${head}<meta charset="utf-8">`)).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeGreaterThan(prefix.length);
-    expect(injected).toContain("<script>");
-    expect(injected.endsWith(content)).toBe(true);
-  });
-
-  it("wraps fragments without a head and keeps existing meta tags", () => {
-    const fragment =
-      '<meta charset="utf-8"><meta data-if="a<b" name="viewport" content="width=device-width"><p>hi</p>';
-    const injected = injectHtmlRenderBootstrap(fragment);
-    expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.match(/charset/g)).toHaveLength(1);
-    expect(injected.match(/name="viewport"/g)).toHaveLength(1);
-    expect(injected.endsWith("<p>hi</p>")).toBe(true);
-  });
-
-  it.each(["textarea", "iframe", "plaintext"])("keeps the bootstrap outside %s content", (tag) => {
-    const fragment = `<${tag}><head><meta name="viewport"></head></${tag}>`;
-    const injected = injectHtmlRenderBootstrap(fragment);
-    expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeLessThan(injected.indexOf(`<${tag}>`));
-    expect(injected).toContain('<meta name="viewport" content="width=device-width');
-    expect(injected.endsWith(fragment)).toBe(true);
-  });
-
-  it.each([
-    '<template><head><meta name="viewport"></head></template>',
-    '<template><template>inner</template><head><meta name="viewport"></head></template>',
-    '<template data-if="a<b"><head><meta name="viewport"></head></template>',
-  ])("keeps the bootstrap outside inert template content: %s", (fragment) => {
-    const injected = injectHtmlRenderBootstrap(fragment);
-    expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeLessThan(injected.indexOf("<template"));
-    expect(injected).toContain('<meta name="viewport" content="width=device-width');
-    expect(injected.endsWith(fragment)).toBe(true);
-  });
-
-  it.each([
-    "<template ",
-    "<template '",
-    "<meta ",
-    "<meta name ",
-    '<meta "',
-    "<head ",
-    "<head '",
-    '<html a="b" ',
-  ])("scans a run of unclosed %s tags in one pass", (tag) => {
-    const fragment = tag.repeat(2_000_000 / tag.length);
-    const injected = injectHtmlRenderBootstrap(fragment);
-    expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.endsWith(fragment)).toBe(true);
-  });
-
-  it("ignores tags written inside comments and scripts", () => {
-    const html =
-      '<!-- copy <head> and <meta name="viewport"> here --><html><head>' +
-      "<script>const tag = '<meta name=\"viewport\">';</script></head><body>x</body></html>";
-    const injected = injectHtmlRenderBootstrap(html);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeGreaterThan(
-      injected.indexOf("<html><head>"),
+  it("trims incomplete tags and unclosed style tags while streaming", () => {
+    expect(trimIncompleteHtmlTail("<div>ok</div><p cl", false)).toBe("<div>ok</div>");
+    expect(trimIncompleteHtmlTail("<div>ok</div><style>body{color:red", false)).toBe("<div>ok</div>");
+    expect(trimIncompleteHtmlTail("<div>ok</div><style>body{color:red}</style>", true)).toBe(
+      "<div>ok</div><style>body{color:red}</style>",
     );
-    expect(injected).toContain('<meta name="viewport" content="width=device-width');
+  });
+
+  it("truncates oversized fragments cleanly on UTF-8 byte boundary without splitting surrogates", () => {
+    const huge = "🚀".repeat(WIDGET_STREAM_MAX_BYTES / 4 + 10);
+    const result = truncateWidgetHtmlToBudget(huge, WIDGET_STREAM_MAX_BYTES);
+    expect(result.truncated).toBe(true);
+    expect(new TextEncoder().encode(result.html).byteLength).toBeLessThanOrEqual(WIDGET_STREAM_MAX_BYTES);
+    expect(result.html.isWellFormed()).toBe(true);
+  });
+
+  it("parses live-html fence meta", () => {
+    expect(parseLiveHtmlFenceMeta("wide title=\"Chart\"")).toEqual({ mode: "wide", title: "Chart" });
+    expect(parseLiveHtmlFenceMeta("inline")).toEqual({ mode: "inline", title: null });
+  });
+});
+
+describe("canonical goat/* protocol parsers", () => {
+  it("builds and reads patch, theme, ready, resize/size, error, open-link, follow-up, and state-write", () => {
+    expect(goatVizPatchMessage("<p>hi</p>", false, 3)).toEqual({
+      type: "goat/patch",
+      html: "<p>hi</p>",
+      isFinal: false,
+      seq: 3,
+    });
+    const theme = htmlRenderTheme(GOAT_DARK_THEME_COLORS, "dark", undefined, {
+      highContrast: true,
+      reducedMotion: false,
+      fontScale: 1.1,
+    });
+    expect(goatVizThemeMessage(theme)).toMatchObject({
+      type: "goat/theme",
+      mode: "dark",
+      highContrast: true,
+      reducedMotion: false,
+      fontScale: 1.1,
+    });
+
+    expect(readGoatVizReady({ type: "goat/ready", height: 48 })).toEqual({
+      type: "goat/ready",
+      height: 48,
+    });
+    expect(readGoatVizResize({ type: "goat/size", height: 240, isFinal: false })).toEqual({
+      type: "goat/size",
+      height: 240,
+      isFinal: false,
+    });
+    expect(readGoatVizResize({ type: "goat/resize", height: 240, isFinal: true })).toEqual({
+      type: "goat/resize",
+      height: 240,
+      isFinal: true,
+    });
+    expect(
+      readGoatVizError({ type: "goat/error", kind: "promise", message: "boom", line: 12 }),
+    ).toEqual({
+      type: "goat/error",
+      kind: "promise",
+      message: "boom",
+      line: 12,
+    });
+    expect(
+      readGoatVizOpenLink({ type: "goat/open-link", href: "https://example.com", metaKey: true }),
+    ).toEqual({
+      type: "goat/open-link",
+      href: "https://example.com",
+      metaKey: true,
+      ctrlKey: false,
+    });
+    expect(
+      readGoatVizOpenLink({ type: "goat/open-link", href: "javascript:alert(1)" }),
+    ).toBeUndefined();
+    expect(
+      readGoatVizFollowUp({ type: "goat/follow-up", prompt: "Explain spike", title: "Spike" }),
+    ).toEqual({
+      type: "goat/follow-up",
+      prompt: "Explain spike",
+      title: "Spike",
+    });
+    expect(
+      readGoatVizStateWrite({ type: "goat/state-write", modelContent: { tab: "cpu" } }),
+    ).toEqual({
+      type: "goat/state-write",
+      modelContent: { tab: "cpu" },
+      privateContent: undefined,
+    });
+    expect(
+      readGoatVizStateWrite({
+        type: "goat/state-write",
+        modelContent: "x".repeat(WIDGET_STATE_MAX_BYTES + 100),
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -125,24 +214,14 @@ describe("readHtmlRenderLinkRequest", () => {
     ).toEqual({ id: 1, url: "https://example.com/a", metaKey: true, ctrlKey: false });
     expect(readHtmlRenderLinkRequest(link("javascript:alert(1)"))).toBeUndefined();
     expect(readHtmlRenderLinkRequest(link("file:///etc/passwd"))).toBeUndefined();
-    expect(
-      readHtmlRenderLinkRequest({
-        jsonrpc: "2.0",
-        method: "ui/open-link",
-        params: { url: "https://example.com" },
-      }),
-    ).toBeUndefined();
-    expect(
-      readHtmlRenderLinkRequest({ type: "t3-html-render-link", url: "https://example.com" }),
-    ).toBeUndefined();
   });
 });
 
 describe("readHtmlRenderImageRequest", () => {
-  it("accepts http(s) and inline image URLs in an open-image notification", () => {
+  it("accepts http(s) and inline image URLs in goat/notifications/open-image only", () => {
     const image = (params: unknown) => ({
       jsonrpc: "2.0",
-      method: "t3/notifications/open-image",
+      method: "goat/notifications/open-image",
       params,
     });
     expect(
@@ -152,13 +231,14 @@ describe("readHtmlRenderImageRequest", () => {
       images: [{ src: "https://example.com/a.png", name: "Image" }],
       index: 0,
     });
+    // Legacy t3/ namespace is rejected (Clean-Slate)
     expect(
       readHtmlRenderImageRequest({
         jsonrpc: "2.0",
-        method: "goat/notifications/open-image",
+        method: "t3/notifications/open-image",
         params: { src: "https://example.com/a.png" },
       }),
-    ).toEqual({ images: [{ src: "https://example.com/a.png", name: "Image" }], index: 0 });
+    ).toBeUndefined();
     const boundaryImage = readHtmlRenderImageRequest(
       image({ src: "https://example.com/a.png", name: "a".repeat(199) + "😀" }),
     );
@@ -179,16 +259,63 @@ describe("readHtmlRenderImageRequest", () => {
     const request = (overrides: object) =>
       readHtmlRenderImageRequest({
         jsonrpc: "2.0",
-        method: "t3/notifications/open-image",
+        method: "goat/notifications/open-image",
         params: { ...params, ...overrides },
       });
     expect(request({})).toEqual({
       images: [{ src: "https://example.com/a.png", name: "A" }, b],
       index: 1,
     });
-    // An index that does not point at the clicked image falls back to that image alone.
     expect(request({ index: 0 })).toEqual({ images: [b], index: 0 });
     expect(request({ index: -1 })).toEqual({ images: [b], index: 0 });
+  });
+
+  it("accepts canonical goat/open-image and goat/keydown payloads from Rust html_bootstrap.html", () => {
+    expect(
+      readHtmlRenderImageRequest({
+        type: "goat/open-image",
+        src: "data:image/png;base64,AA",
+        name: "Sparkline",
+        images: [{ src: "data:image/png;base64,AA", name: "Sparkline" }],
+        index: 0,
+      }),
+    ).toEqual({
+      images: [{ src: "data:image/png;base64,AA", name: "Sparkline" }],
+      index: 0,
+    });
+    expect(
+      readHtmlRenderImageRequest({
+        type: "goat/open-image",
+        src: "javascript:alert(1)",
+      }),
+    ).toBeUndefined();
+    expect(
+      readHtmlRenderKeyDown({
+        type: "goat/keydown",
+        key: "k",
+        code: "KeyK",
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        repeat: false,
+      }),
+    ).toEqual({
+      key: "k",
+      code: "KeyK",
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      repeat: false,
+    });
+    expect(
+      readHtmlRenderKeyDown({
+        jsonrpc: "2.0",
+        method: "t3/notifications/key-down",
+        params: { key: "k", code: "KeyK" },
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -200,20 +327,8 @@ describe("htmlRenderFromToolItem", () => {
       ["mcp__goat__html_render", result],
       ["goat.html_render", result],
       ["goat-thread_1_html_render", result],
-      ["mcp__t3-code__html_render", [{ type: "text", text: JSON.stringify(result) }]],
-      ["t3-code.html_render", { structuredContent: result, content: [] }],
-      ["t3-code-thread_1_html_render", JSON.stringify(result)],
       ["html_render", result],
-      // OpenCode 2 Code Mode reports a script's nested html_render call as one `execute` item.
       ["execute", JSON.stringify(result)],
-      // Antigravity runs the `acp-mcp-call` terminal fallback and wraps its stdout.
-      [
-        "t3-code.html_render",
-        {
-          output: `Created At: 2026-11-19T02:54:02Z\nCompleted At: 2026-11-19T02:54:02Z\nCommand exited with code 0.\n\nCommand output:\n${JSON.stringify({ content: [], structuredContent: result, isError: false })}\r\n`,
-          exit_code: 0,
-        },
-      ],
     ] as const) {
       expect(htmlRenderFromToolItem({ toolName, output })).toEqual(reference);
     }
@@ -230,7 +345,6 @@ describe("htmlRenderFromToolItem", () => {
         }),
         path,
       ).toEqual(reference);
-    // goat_call to another tool is not a page, whatever its result holds.
     expect(
       htmlRenderFromToolItem({
         toolName: "mcp__goat__goat_call",

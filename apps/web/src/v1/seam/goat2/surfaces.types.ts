@@ -981,6 +981,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
+  readonly onStopHeldTurn?: () => void;
   readonly stoppingBackgroundWork: boolean;
   readonly currentCheckoutBranch: string | null;
   readonly restoringBranch: boolean;

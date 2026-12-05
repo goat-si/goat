@@ -31,8 +31,9 @@ test("Language switches the UI to Korean, keeps it on reload, and English brings
   await expect(page.locator("html")).toHaveAttribute("lang", "ko");
   await expect(languageRow(page)).toContainText("언어");
   await expect(languageRow(page)).not.toContainText("System default follows your browser or OS language.");
-  // The lifted v1 row (ToolCallVisibilityRow) is translated too; GOAT 2's own strings follow (language-9.spec.ts).
-  await expect(general(page).getByRole("combobox", { name: "Tool calls in chat" })).toContainText("모두 표시");
+  // The lifted v1 row (ToolCallVisibilityRow), its title included, is translated too; GOAT 2's own strings follow
+  // (language-9.spec.ts).
+  await expect(general(page).getByRole("combobox", { name: "채팅의 도구 호출" })).toContainText("모두 표시");
   await page.screenshot({ path: "e2e/.results/language-ko.png" });
 
   await page.reload();

@@ -9,32 +9,41 @@ import {
   V1SettingsSelect,
   V1SettingsSwitch,
 } from "@v1/surfaces";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
-const SCREEN_READER_ANNOUNCEMENT_OPTIONS: ReadonlyArray<{
-  readonly value: "status" | "messages" | "everything";
-  readonly label: string;
+const PANEL_ANIMATION_SPEED_PRESETS: ReadonlyArray<{
+  readonly ms: number;
+  readonly labelKey: WebTranslationKey;
 }> = [
-  { value: "status", label: "Turn status" },
-  { value: "messages", label: "Status & messages" },
-  { value: "everything", label: "Every step" },
-];
-
-const PANEL_ANIMATION_SPEED_OPTIONS: ReadonlyArray<{
-  readonly value: string;
-  readonly label: string;
-}> = [
-  { value: "0", label: "Instant (0 ms)" },
-  { value: "150", label: "Fast (150 ms)" },
-  { value: "250", label: "Standard (250 ms)" },
-  { value: "350", label: "Relaxed (350 ms)" },
+  { ms: 0, labelKey: "settings.general.reading.animationInstant" },
+  { ms: 150, labelKey: "settings.general.reading.animationFast" },
+  { ms: 250, labelKey: "settings.general.reading.animationStandard" },
+  { ms: 350, labelKey: "settings.general.reading.animationRelaxed" },
 ];
 
 export function GeneralDisplayReadingSection() {
+  const webT = useWebT();
   const settings = useGeneralClientSettings();
+
+  const screenReaderAnnouncementOptions: ReadonlyArray<{
+    readonly value: "status" | "messages" | "everything";
+    readonly label: string;
+  }> = [
+    { value: "status", label: webT("settings.general.reading.announcementsStatus") },
+    { value: "messages", label: webT("settings.general.reading.announcementsMessages") },
+    { value: "everything", label: webT("settings.general.reading.announcementsEverything") },
+  ];
+  const panelAnimationSpeedOptions: ReadonlyArray<{
+    readonly value: string;
+    readonly label: string;
+  }> = PANEL_ANIMATION_SPEED_PRESETS.map((preset) => ({
+    value: String(preset.ms),
+    label: webT(preset.labelKey, { ms: preset.ms }),
+  }));
 
   const animationDurationMs = settings.panelAnimationDurationMs;
   const animationDurationValue = String(animationDurationMs);
-  const hasPresetAnimationOption = PANEL_ANIMATION_SPEED_OPTIONS.some(
+  const hasPresetAnimationOption = panelAnimationSpeedOptions.some(
     (option) => option.value === animationDurationValue,
   );
   const panelAnimationOptions =
@@ -43,22 +52,28 @@ export function GeneralDisplayReadingSection() {
     animationDurationMs >= 0 &&
     animationDurationMs <= 400
       ? [
-          ...PANEL_ANIMATION_SPEED_OPTIONS,
-          { value: animationDurationValue, label: `Custom (${animationDurationMs} ms)` },
+          ...panelAnimationSpeedOptions,
+          {
+            value: animationDurationValue,
+            label: webT("settings.general.reading.animationCustom", { ms: animationDurationMs }),
+          },
         ]
-      : PANEL_ANIMATION_SPEED_OPTIONS;
+      : panelAnimationSpeedOptions;
 
   return (
-    <V1SettingsSection id="reading-and-accessibility" title="Reading & accessibility">
+    <V1SettingsSection
+      id="reading-and-accessibility"
+      title={webT("settings.general.reading.sectionTitle")}
+    >
       <V1SettingsRow
         id="math-rendering"
-        title="Math rendering"
-        description="Render LaTeX math ($...$ and $$...$$) in chat messages using KaTeX."
+        title={webT("settings.general.reading.mathTitle")}
+        description={webT("settings.general.reading.mathDescription")}
         resetAction={
           settings.mathRenderingEnabled !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.mathRenderingEnabled ? (
             <V1SettingResetButton
-              label="math rendering"
+              label={webT("settings.general.reading.mathResetLabel")}
               onClick={() =>
                 void updateGeneralClientSettings({
                   mathRenderingEnabled: DEFAULT_GENERAL_CLIENT_SETTINGS.mathRenderingEnabled,
@@ -70,7 +85,7 @@ export function GeneralDisplayReadingSection() {
         control={
           <V1SettingsSwitch
             checked={settings.mathRenderingEnabled}
-            ariaLabel="Math rendering"
+            ariaLabel={webT("settings.general.reading.mathTitle")}
             onCheckedChange={(checked) =>
               void updateGeneralClientSettings({ mathRenderingEnabled: checked })
             }
@@ -80,13 +95,13 @@ export function GeneralDisplayReadingSection() {
 
       <V1SettingsRow
         id="screen-reader-announcements"
-        title="Screen reader announcements"
-        description="Choose how much live thread activity is announced to assistive technologies."
+        title={webT("settings.general.reading.announcementsTitle")}
+        description={webT("settings.general.reading.announcementsDescription")}
         resetAction={
           settings.screenReaderAnnouncements !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.screenReaderAnnouncements ? (
             <V1SettingResetButton
-              label="screen reader announcements"
+              label={webT("settings.general.reading.announcementsResetLabel")}
               onClick={() =>
                 void updateGeneralClientSettings({
                   screenReaderAnnouncements:
@@ -99,8 +114,8 @@ export function GeneralDisplayReadingSection() {
         control={
           <V1SettingsSelect
             value={settings.screenReaderAnnouncements}
-            options={SCREEN_READER_ANNOUNCEMENT_OPTIONS}
-            ariaLabel="Screen reader announcements"
+            options={screenReaderAnnouncementOptions}
+            ariaLabel={webT("settings.general.reading.announcementsTitle")}
             onValueChange={(next) => {
               if (next === "status" || next === "messages" || next === "everything") {
                 void updateGeneralClientSettings({ screenReaderAnnouncements: next });
@@ -112,13 +127,13 @@ export function GeneralDisplayReadingSection() {
 
       <V1SettingsRow
         id="panel-animation-speed"
-        title="Panel animation speed"
-        description="Slide transition duration when opening or closing right panels and drawers. Respects reduced motion."
+        title={webT("settings.general.reading.animationTitle")}
+        description={webT("settings.general.reading.animationDescription")}
         resetAction={
           settings.panelAnimationDurationMs !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.panelAnimationDurationMs ? (
             <V1SettingResetButton
-              label="panel animation speed"
+              label={webT("settings.general.reading.animationResetLabel")}
               onClick={() =>
                 void updateGeneralClientSettings({
                   panelAnimationDurationMs:
@@ -132,7 +147,7 @@ export function GeneralDisplayReadingSection() {
           <V1SettingsSelect
             value={animationDurationValue}
             options={panelAnimationOptions}
-            ariaLabel="Panel animation speed"
+            ariaLabel={webT("settings.general.reading.animationTitle")}
             onValueChange={(next) => {
               const parsed = Number(next);
               if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 400) {
