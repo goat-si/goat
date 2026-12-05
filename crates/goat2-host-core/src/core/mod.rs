@@ -7202,6 +7202,7 @@ mod tool_output_seal_tests {
             .checkpoints
             .set_baseline_budget_for_test(Duration::from_millis(50));
         let (entered_rx, release_tx) = host.inner.checkpoints.arm_restore_pause();
+        let (_, card_updates) = store.subscribe_cards(None);
 
         // Start revert_checkpoint on t1 and pause it mid-restore after RestoringGuard is active.
         let revert_host = host.clone();
@@ -7251,17 +7252,32 @@ mod tool_output_seal_tests {
         assert!(revert_val.checkpoint_revert.unwrap().restored_files);
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "v1\n");
 
-        for _ in 0..100 {
-            if fake.turn_attempts().len() >= 2 {
-                break;
+        let expected = [t1.clone(), t2.clone()];
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut completed = std::collections::HashSet::new();
+            while completed.len() < expected.len() {
+                let update = card_updates
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("both waiting turns should complete after restore");
+                if let crate::store::StoreCardUpdate::Changed(card) = update
+                    && expected.contains(&card.id)
+                    && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
+                {
+                    completed.insert(card.id.clone());
+                }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
+        .expect("wait for completed turns");
         assert_eq!(
             fake.turn_attempts().len(),
             2,
             "both waiting turns should start after restore completes"
         );
+        for thread in [&t1, &t2] {
+            assert!(fake.turn_attempts().iter().any(|(id, _)| id == thread));
+        }
 
         // Even with the tiny 50 ms baseline budget, t1's new turn invalidated the stale undo ref.
         for _ in 0..100 {
