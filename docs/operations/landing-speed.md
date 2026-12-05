@@ -85,18 +85,37 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    ```
    A conflicting branch and every branch stacked on it leave the train (the lane merges `origin/goat2`, fixes,
    re-sends READY; or a desk prep agent resolves it for the next train). The other branches continue.
+   **Precheck the combination first (owner 2026-12-05).** Before the long gate, the desk runs
+   `scripts/train-precheck.sh goat2_a@<sha> goat2_b@<sha> ...` (the train, in order) on an idle Linux machine
+   (cc-12/13/14, through a GOAT `task.create` with `isolation:"worktree"`). It builds the same squashes on the
+   current `origin/goat2` and runs only the compile and cheap stages of the gate (step 4); a red combination is
+   bisected by squash, the offender dropped and the rest checked again, so one run prints every branch to drop
+   (`drop: <branch>@<sha>: breaks the combination ...` or `... does not apply ...`) and the train that is left
+   (`train: ...`; exit 0 all green, 4 offenders). It never takes the merge lock and never pushes. The desk bounces
+   the offenders (and branches stacked on them) to their lanes and gates what is left. Train 29 lost rounds of
+   50-60 min each to failures of exactly this kind (a contract fixture inventory missing `identity_read`, a byte
+   edit to a lifted v1 file); the precheck finds them in the compile time plus minutes.
 4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
-   (`BASE..HEAD`): `pnpm install --frozen-lockfile`; `cargo fmt --check`; `cargo check --workspace --all-targets
-   --locked`; for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and `goat2-parity` for
-   `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when `goat2-host` is tested and
-   `cargo build -p goat2-host --bins` when `goat2-parity` is tested; `pnpm -r typecheck` when TS or contracts
-   changed; `pnpm check:ratchets`; the Pen gate when `pen/` changed, the goat-pen Go gate when
-   `apps/mobile/modules/goat-pen/go/` changed, the mobile tests when their inputs changed; the conflict-marker
-   check. The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
+   (`BASE..HEAD`), cheapest stage first so a red train fails early (owner 2026-12-05):
+   1. `pnpm install --frozen-lockfile`; **compile**: `cargo fmt --check`, `cargo check --workspace --all-targets
+      --locked` (red: the gate returns 3);
+   2. **cheap combined checks** (seconds to minutes; red: 4): `cargo test -p goat2-contracts` (generated drift,
+      roundtrip, fixture inventory) when `goat2-contracts`, `packages/contracts-rs`, a root manifest or any crate that
+      depends on `goat2-contracts` changed; `pnpm -r typecheck` when TS or contracts changed; `pnpm check:ratchets`;
+      the v1 lift check when `apps/web/src/v1/` or the lift lists changed; the conflict-marker check;
+   3. **long stage** (red: 1): for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and
+      `goat2-parity` for `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when
+      `goat2-host` is tested and `cargo build -p goat2-host --bins` when `goat2-parity` is tested; then the Pen gate
+      when `pen/` changed, the goat-pen Go gate when `apps/mobile/modules/goat-pen/go/` changed, the mobile tests
+      when their inputs changed.
+
+   The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
    path. `scripts/lane-merge.sh --batch goat2_a@<sha> "<what a>" goat2_b@<sha> "<what b>" ...` does steps 3-5 in
    one command: the squashes in order, this gate once on the tip, then the push. It stops on a squash that does not
    apply (`CONFLICT: squash k`) and, on a red gate, bisects by squash (`BROKEN BY squash k`); either way nothing is
-   pushed, and the desk drops that branch and its stacked children and reruns. The loop above is the manual fallback.
+   pushed, and the desk drops that branch and its stacked children and reruns. The bisect gates each prefix only up
+   to the stage that went red (compile only after a compile red, compile + cheap checks after a cheap red), so a
+   red cheap check costs minutes per bisect step instead of a full test run. The loop above is the manual fallback.
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate.

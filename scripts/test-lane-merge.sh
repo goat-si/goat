@@ -273,6 +273,87 @@ PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_GB_PE
 expect "budget: a bad GOAT2_MERGE_GB_PER_JOB stops the gate with a message" 1 "^gate budget: GOAT2_MERGE_GB_PER_JOB"
 unset CARGO_LOG
 
+# ---- cheap combined stage and train precheck (owner 2026-12-05) -------------------------------------------------
+# A fake cargo and pnpm log every call. goat2 gets a goat2-contracts crate that crate k depends on. goat2_ca adds a
+# contracts method (m.txt) and goat2_cb a k fixture (f.txt): each is green alone, but cargo test -p goat2-contracts
+# goes red when both are in the tree (train 29's fixture inventory missing identity_read). The combination must be
+# caught by the cheap stage before clippy and the long cargo test, the bisect must run the cheap stage only, and the
+# precheck must name goat2_cb, drop it and pass the rest without taking the lock or pushing.
+D=$WORK/cheap; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  git checkout -q goat2; mkdir -p crates/goat2-contracts; echo '[package]' > crates/goat2-contracts/Cargo.toml
+  git add crates; git commit -q -m contracts; git push -q origin goat2
+  lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
+  lane goat2_ca sh -c 'echo m > crates/goat2-contracts/m.txt && git add crates && git commit -q -m ca'
+  lane goat2_cb sh -c 'echo f > crates/k/f.txt && git add crates && git commit -q -m cb'
+  lane goat2_cc sh -c 'echo cc > cc.txt && git add cc.txt && git commit -q -m cc'
+)
+git -C "$D/desk" fetch -q origin
+FAKE="$D/fakebin"; mkdir -p "$FAKE"
+cat > "$FAKE/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = metadata ]; then
+  printf '{"workspace_root":"%s","packages":[{"name":"goat2-contracts","manifest_path":"%s/crates/goat2-contracts/Cargo.toml","dependencies":[]},{"name":"k","manifest_path":"%s/crates/k/Cargo.toml","dependencies":[{"name":"goat2-contracts","kind":null}]}]}\n' "$PWD" "$PWD" "$PWD"; exit 0
+fi
+echo "cargo $*" >> "$CARGO_LOG"
+if [ "$1 $2 $3" = "test -p goat2-contracts" ] && [ -f crates/goat2-contracts/m.txt ] && [ -f crates/k/f.txt ]; then
+  echo "fixture inventory: m has no fixture"; exit 101
+fi
+exit 0
+EOF
+printf '#!/bin/sh\necho "pnpm $*" >> "$CARGO_LOG"\nexit 0\n' > "$FAKE/pnpm"
+chmod +x "$FAKE/cargo" "$FAKE/pnpm"
+export CARGO_LOG="$D/cargo.log"
+CA=$(sha "$D" goat2_ca); CB=$(sha "$D" goat2_cb); CC=$(sha "$D" goat2_cc); RSM=$(sha "$D" goat2_rsm); G0=$(sha "$D" goat2)
+# Green order: compile, then the cheap stage (contracts tests, typecheck, ratchets), then clippy and the long tests.
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_rsm@$RSM" "rsm"
+expect "cheap: green train with fake cargo merges (dry run)" 0 "^MERGED train of 2 squashes .*\[DRY RUN\]"
+ORDER=$(grep -E '^(cargo (fmt|check|clippy|test)|pnpm (-r typecheck|check:ratchets))' "$CARGO_LOG" | sed 's/ --.*//; s/ -p goat2-contracts -p k/ -p both/' | tr '\n' ',')
+[ "$ORDER" = "cargo fmt,cargo check,cargo test -p goat2-contracts,pnpm -r typecheck,pnpm check:ratchets,cargo clippy -p both,cargo test -p both," ] &&
+  ok "cheap: compile, then contracts tests + typecheck + ratchets, then clippy and the long tests" ||
+  { fail "cheap: gate order is '$ORDER'"; sed 's/^/    /' "$CARGO_LOG"; }
+# Red combination in a real train: found by the cheap stage, bisected with the cheap stage only.
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_cc@$CC" "cc" "goat2_cb@$CB" "cb"
+expect "cheap: combined contracts failure stops the train" 1 "^cheap check red: cargo test -p goat2-contracts$"
+expect "cheap: exit 4 makes the bisect run the cheap stage only" 1 "^cheap combined checks failed: the bisect runs the compile and the cheap checks only$"
+expect "cheap: the bisect names the later squash of the pair" 1 "^BROKEN BY squash 3 of 3: goat2_cb@$CB "
+grep -Eq '^cargo (clippy|test -p k|test -p goat2-contracts -p k)' "$CARGO_LOG" &&
+  { fail "cheap: clippy or the long tests ran on a cheap-stage red:"; sed 's/^/    /' "$CARGO_LOG"; } ||
+  ok "cheap: clippy and the long tests never ran (train or bisect)"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "cheap: red train leaves goat2 untouched" || fail "cheap: goat2 moved"
+# Precheck: names the offender, drops it, checks the rest; no lock, no push, no long stage.
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cb@$CB" "goat2_cc@$CC"
+expect "precheck: offender found, exit 4" 4 "^  drop: goat2_cb@$CB: breaks the combination with the squashes before it$"
+expect "precheck: the rest of the train is green" 4 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
+expect "precheck: summary names the goat2 it checked" 4 "^PRECHECK SUMMARY on goat2 $G0 "
+grep -Eq '^cargo (clippy|test -p k)' "$CARGO_LOG" && fail "precheck: ran clippy or the long tests" || ok "precheck: compile and cheap stage only"
+[ "$(sha "$D" goat2)" = "$G0" ] && [ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] &&
+  ok "precheck: goat2 untouched, no lock ref" || fail "precheck: pushed or left a lock"
+[ ! -e /tmp/goat2-merge.lock/owner ] || [ "$(cut -d' ' -f1 /tmp/goat2-merge.lock/owner)" != "batch(goat2_ca" ] &&
+  ok "precheck: no machine lock left behind" || fail "precheck: machine lock left behind"
+[ "$(git -C "$D/desk" symbolic-ref -q --short HEAD)" = goat2 ] && [ -z "$(git -C "$D/desk" status --porcelain)" ] &&
+  ok "precheck: worktree back on its branch and clean" || fail "precheck: worktree left dirty or detached"
+# Precheck: a conflicting squash is dropped too, and a green train exits 0.
+X=$(sha "$D" goat2_x); Y=$(sha "$D" goat2_y)
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_x@$X" "goat2_y@$Y" "goat2_cc@$CC"
+expect "precheck: conflicting squash is dropped" 4 "^  drop: goat2_y@$Y: does not apply on goat2 plus the squashes before it$"
+expect "precheck: train without the conflict" 4 "^  train: goat2_x@$X goat2_cc@$CC \(green\)$"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cc@$CC"
+expect "precheck: green train exits 0" 0 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
+run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca"
+expect "precheck: entry without @sha is refused" 2 "^bad train entry 'goat2_ca'"
+run "$D" "$NEW_SCRIPT" "$D/desk" --precheck goat2_ca "ca"
+expect "precheck: --precheck without --batch is a usage error" 2 "^usage: --precheck goes with --batch"
+unset CARGO_LOG
+
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
 echo "test-lane-merge: all passed"

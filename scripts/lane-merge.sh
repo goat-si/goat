@@ -11,6 +11,11 @@
 #   tip once and pushes once (same lock and fast path as below). Gate red: it bisects by squash (gates on prefixes of
 #   the train) and names the first squash whose prefix is red; goat2 is left untouched (exit 1). A squash that does
 #   not apply stops the train the same way. Lane branches are not replanted: each lane resets onto goat2 itself.
+# train precheck (owner 2026-12-05; scripts/train-precheck.sh wraps it):
+#   scripts/lane-merge.sh --batch --precheck goat2_<a>@<sha> "<what a>" ...
+#   Builds the same squashes on origin/goat2 and runs only the fast stage of the gate (cargo fmt --check, cargo check,
+#   the cheap combined checks of step 2 below); red: bisects with that stage only. Exits before the lock: it never
+#   takes the merge lock and never pushes (0 green, 1 red or conflict).
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
@@ -21,6 +26,10 @@
 #     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
 #       -p <crate> for the touched crates only (root manifests alone: the workspace check, no crate tests);
 #       plus the TS checks above when TS changed too.
+#     Order, cheapest first (owner 2026-12-05): compile (fmt + check; red = gates() exit 3), then the cheap combined
+#     checks (cargo test -p goat2-contracts when goat2-contracts or a crate using it changed, pnpm -r typecheck,
+#     pnpm check:ratchets, the v1 lift check, conflict markers; red = exit 4), then clippy and the long cargo test,
+#     then the Pen and mobile gates (red = exit 1). A red bisect gates prefixes only up to the stage that went red.
 #     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
 #     - origin/goat2 unchanged since the gates -> push the gated commit.
@@ -61,14 +70,16 @@ if [ -n "${GOAT2_MERGE_SELF_HOST_ENV_CHECK:-}" ]; then
 fi
 FULL=${GOAT2_MERGE_FULL:-}
 BATCH=""
+PRECHECK=""
 ARGS=()
-for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; --batch) BATCH=1 ;; *) ARGS+=("$a") ;; esac; done
+for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; --batch) BATCH=1 ;; --precheck) PRECHECK=1 ;; *) ARGS+=("$a") ;; esac; done
+[ -z "$PRECHECK" ] || [ -n "$BATCH" ] || { echo "usage: --precheck goes with --batch (scripts/train-precheck.sh wraps it)"; exit 2; }
 # The train: SRCS[i] is what squash i merges, SQBR[i] its branch, SPECS[i] its "<branch>@<sha>" (batch only).
 SRCS=(); SQBR=(); SPECS=(); WHATS=()
 if [ -n "$BATCH" ]; then
   BR=""; WHAT=""
   [ "${#ARGS[@]}" -ge 2 ] && [ $(( ${#ARGS[@]} % 2 )) -eq 0 ] ||
-    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
+    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch [--precheck] goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
   for ((i = 0; i < ${#ARGS[@]}; i += 2)); do
     [[ "${ARGS[$i]}" =~ ^([A-Za-z0-9._/-]+)@([0-9a-f]{7,40})$ ]] && [ -n "${ARGS[$((i + 1))]}" ] ||
       { echo "bad train entry '${ARGS[$i]}' \"${ARGS[$((i + 1))]}\": want <branch>@<sha, 7-40 hex> \"<what>\""; exit 2; }
@@ -100,7 +111,7 @@ SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.
 # apps/server/, run apps/*-helper and embed their own *.md, so none of those are here). A goat2 move inside these
 # keeps a cargo pass valid.
 RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|design/)'
-NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""
+NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
 # pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
@@ -148,6 +159,47 @@ v1_lift_gate() {
       { echo "v1 lift check: GOAT 1 at $ref is neither in $tried nor fetchable from origin; set GOAT_V1_LIFT_SOURCE to a GOAT 1 checkout that has it"; return 1; }
   fi
   GOAT_V1_LIFT_SOURCE="$src" python3 scripts/v1-lift.py --check
+}
+# goat2-contracts generates the wire fixtures and TS bindings; its tests (generated drift, roundtrip, fixture
+# inventory) fail when two squashes that are each fine meet (train 29: a fixture inventory missing identity_read).
+# Needed when goat2-contracts, its generated package, a root manifest or any workspace crate that depends on it
+# (directly or through another crate) changed. $1 = changed paths.
+contracts_affected() {
+  [ -f crates/goat2-contracts/Cargo.toml ] || return 1
+  grep -Eq '^(crates/goat2-contracts/|packages/contracts-rs/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/)' <<<"$1" && return 0
+  cargo metadata --format-version 1 --no-deps | CHANGED="$1" python3 -c '
+import json, os, sys
+meta = json.load(sys.stdin); root = meta["workspace_root"]
+pk = {p["name"]: p for p in meta["packages"]}
+if "goat2-contracts" not in pk: sys.exit(1)
+users = {"goat2-contracts"}; grew = True
+while grew:
+    grew = False
+    for n, p in pk.items():
+        if n not in users and any(d.get("name") in users for d in p.get("dependencies", [])):
+            users.add(n); grew = True
+dirs = [os.path.relpath(os.path.dirname(pk[n]["manifest_path"]), root) for n in users]
+changed = [c for c in os.environ["CHANGED"].split("\n") if c]
+sys.exit(0 if any(c == d or c.startswith(d + "/") for c in changed for d in dirs) else 1)
+'
+}
+# The cheap combined checks (owner 2026-12-05): seconds to a few minutes, run right after the compile and before
+# clippy and the long cargo test, so a failure that only shows when branches combine is found in minutes, not after
+# a 50-minute test run. $1 = Rust mode after the no-cargo decision, $2 = scope mode, $3 = changed paths.
+cheap_stage() {
+  echo "cheap combined checks (before clippy and the long tests)"
+  case "$1" in FULL | SHARED | SCOPED)
+    if contracts_affected "$3"; then
+      cargo test -p goat2-contracts ${SKIPARGS[@]+"${SKIPARGS[@]}"} || { echo "cheap check red: cargo test -p goat2-contracts"; return 1; }
+    fi ;;
+  esac
+  # crates/goat2-contracts generates the TS contracts, so a contracts change typechecks the TS side too.
+  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$3" || [ "$2" = FULL ]; then
+    pnpm -r typecheck || { echo "cheap check red: pnpm -r typecheck"; return 1; }
+  fi
+  pnpm check:ratchets || { echo "cheap check red: pnpm check:ratchets"; return 1; }
+  v1_lift_gate || { echo "cheap check red: v1 lift check"; return 1; }
+  markers || { echo "cheap check red: conflict markers"; return 1; }
 }
 # Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".
 #   FULL   --full-tests / GOAT2_MERGE_FULL=1: whole workspace (fmt, clippy, cargo test --workspace).
@@ -225,18 +277,20 @@ gates() {
   fi
   pnpm install --frozen-lockfile >/dev/null || return 1
   case "$mode" in FULL | SHARED | SCOPED) gate_budget || return 1 ;; esac
+  if [ "$mode" = FULL ]; then echo "gate scope: whole workspace"
+  elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
+  elif [ "$mode" != HELD ]; then echo "gate scope: no Rust crate touched (cargo skipped)"; fi
+  # Stage 1, compile: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
+  case "$mode" in FULL | SHARED | SCOPED) cargo fmt --check && cargo check --workspace --all-targets --locked || return 3 ;; esac
+  [ -n "$CHECK_ONLY" ] && return 0
+  # Stage 2, the cheap combined checks (exit 4: the bisect and the train precheck run stages 1-2 only).
+  cheap_stage "$mode" "$scope_mode" "$changed" || return 4
+  [ -n "$CHEAP_ONLY" ] && return 0
+  # Stage 3, clippy and the long tests; then the Pen and mobile gates (exit 1).
   if [ "$mode" = FULL ]; then
-    echo "gate scope: whole workspace"
-    # Compile first: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
-    cargo fmt --check && cargo check --workspace --all-targets --locked || return 3
-    [ -n "$CHECK_ONLY" ] && return 0
     cargo clippy --workspace --all-targets -- -D warnings &&
       cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
-  elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then
-    echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
-    cargo fmt --check && cargo check --workspace --all-targets --locked || return 3
-    [ -n "$CHECK_ONLY" ] && return 0
-    if [ -n "$crates" ]; then
+  elif { [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; } && [ -n "$crates" ]; then
       for c in $crates; do pkgs+=(-p "$c"); done
       # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
       # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
@@ -246,17 +300,8 @@ gates() {
       case " $crates " in *" goat2-parity "*) cargo build -q -p goat2-host --bins || return 1 ;; esac
       cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
         cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
-    fi
-  elif [ "$mode" != HELD ]; then
-    echo "gate scope: no Rust crate touched (cargo skipped)"
   fi
-  [ -n "$CHECK_ONLY" ] && return 0
-  # crates/goat2-contracts generates the TS contracts, so a contracts change typechecks the TS side too.
-  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$scope_mode" = FULL ]; then
-    pnpm -r typecheck || return 1
-  fi
-  pnpm check:ratchets || return 1
-  pen_gate && goat_pen_gate && mobile_gate && v1_lift_gate && markers
+  pen_gate && goat_pen_gate && mobile_gate
   )
 }
 lock() {
@@ -346,20 +391,27 @@ for round in 1 2 3 4 5 6 7 8; do
   if [ -n "$NO_CARGO" ] && [ -n "$(git diff --no-renames --name-only "$CARGO_BASE" "$BASE" | grep -Ev "$RUST_FREE")" ]; then
     NO_CARGO=""; CARGO_BASE=""; echo "goat2 ${BASE:0:11} changed Rust inputs since the cargo pass: full gate"
   fi
-  if [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
+  if [ -n "$PRECHECK" ]; then echo "precheck: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE with the compile and cheap stages only (no lock, no push)"
+  elif [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
   else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
   gates; rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "GATE FAILED on $CAND"
     # A compile failure (exit 3) is bisected with cargo fmt + cargo check only: minutes, not a test run per step.
+    # A cheap-stage failure (exit 4) is bisected with the compile and the cheap combined checks only.
     # The cargo pass behind a no-cargo round covered the whole tip only, so prefixes are gated with cargo again.
     NO_CARGO=""; CARGO_BASE=""
     [ "$rc" = 3 ] && { CHECK_ONLY=1; echo "compile failed: the bisect runs cargo fmt --check + cargo check only"; }
+    [ "$rc" = 4 ] && [ -z "$PRECHECK" ] && { CHEAP_ONLY=1; echo "cheap combined checks failed: the bisect runs the compile and the cheap checks only"; }
     if [ -n "$BATCH" ]; then
       if [ "${#SQUASHES[@]}" -gt 1 ]; then bisect_train
       else echo "BROKEN BY squash 1 of 1: ${SQSPEC[0]}. goat2 untouched."; fi
     fi
     git reset -q --hard "$BASE"; exit 1
+  fi
+  if [ -n "$PRECHECK" ]; then
+    echo "PRECHECK GREEN: ${#SQUASHES[@]} squashes (${SQSPEC[*]}) on goat2 ${BASE:0:11}: compile and cheap combined checks pass. No lock taken, nothing pushed."
+    exit 0
   fi
   [ -z "$NO_CARGO" ] && CARGO_BASE=$BASE   # cargo ran and passed on this base (or the train has no Rust)
 
