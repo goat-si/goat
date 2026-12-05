@@ -27,11 +27,7 @@ fn status_kb(key: &str) -> u64 {
 
 fn report(step: &str) {
     if std::env::var_os("PROBE_TRIM").is_some() {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: glibc's malloc_trim only returns free heap pages to the OS.
-        unsafe { malloc_trim(0) };
+        goat2_host_kit::heap::release_free_heap();
     }
     println!(
         "{:>8.1} MB rss {:>8.1} MB peak  {step}",
@@ -144,11 +140,7 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: glibc's malloc_trim only returns free heap pages to the OS.
-        unsafe { malloc_trim(0) };
+        goat2_host_kit::heap::release_free_heap();
         report("after malloc_trim(0)");
     }
 }

@@ -28,8 +28,7 @@ fn rss_kb() -> u64 {
 fn report(step: &str) {
     #[cfg(target_os = "linux")]
     if std::env::var_os("PROBE_TRIM").is_some() {
-        // SAFETY: malloc_trim only returns free heap pages to the OS.
-        unsafe { libc::malloc_trim(0) };
+        goat2_host_kit::heap::release_free_heap();
     }
     println!("{:>9.1} MB  {step}", rss_kb() as f64 / 1024.0);
 }
@@ -240,8 +239,7 @@ fn main() {
     report("service and runtime dropped");
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: malloc_trim only returns free heap pages to the OS.
-        unsafe { libc::malloc_trim(0) };
+        goat2_host_kit::heap::release_free_heap();
         report("after malloc_trim(0)");
     }
     if let Ok(meta) = std::fs::metadata(data.join("usage-ledger-cursor.json")) {
