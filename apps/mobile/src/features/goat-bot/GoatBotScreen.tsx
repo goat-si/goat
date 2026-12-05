@@ -23,7 +23,8 @@ import {
 } from "@goat/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
 import { Alert, Platform, Pressable, Text, View } from "react-native";
 import {
   KeyboardAvoidingView,
@@ -36,7 +37,34 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import { GoatBotAttachButton } from "./GoatBotComposerAttachments";
+import {
+  GoatBotAttachButton,
+  goatBotAttachmentPaste,
+} from "./GoatBotComposerAttachments";
+import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+
+const LazyGoatBotUserAttachments = lazy(() =>
+  import("./GoatBotUserAttachments").then((module) => ({
+    default: module.GoatBotUserAttachments,
+  })),
+);
+const LazyGoatBotMediaPreviewModal = lazy(() =>
+  import("./GoatBotUserAttachments").then((module) => ({
+    default: module.GoatBotMediaPreviewModal,
+  })),
+);
+
+function hasGoatBotMediaAttachment(
+  attachments: ReadonlyArray<{ readonly type: string; readonly name: string }>,
+): boolean {
+  return attachments.some((file) => {
+    if (file.type === "image") return true;
+    const dot = file.name.lastIndexOf(".");
+    if (dot < 0) return false;
+    const mime = mediaMimeTypeFromExtension(file.name.slice(dot));
+    return mime !== null && (mime.startsWith("image/") || mime.startsWith("video/"));
+  });
+}
 import { GoatBotComposer } from "./GoatBotComposer";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
@@ -88,14 +116,21 @@ import { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
 import { useMobileGoatBotMemberModelMenu } from "./useMobileGoatBotMemberModel";
 import {
   type GoatBotChatItem,
+  GoatBotNewBelowPill,
   GoatBotUnreadDividerRow,
   GoatBotUnreadPill,
   useGoatBotUnread,
 } from "./GoatBotUnreadMarker";
+import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows } from "./goatBotChatRows";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
-import { GOAT_BOT_LIST_PADDING, goatBotFooterInView } from "./goatBotListEnd";
+import {
+  GOAT_BOT_AT_END_FRACTION,
+  GOAT_BOT_LIST_PADDING,
+  goatBotFooterInView,
+  goatBotListAtEnd,
+} from "./goatBotListEnd";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MobileBotWork } from "./MobileBotWork";
 import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
@@ -140,6 +175,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly streaming?: boolean | undefined;
   /** S5c-C2: what this reply ran on (confirmed facts only) and the caption's locale. */
   readonly execution?: { readonly text: string; readonly locale: "en" | "ko" } | undefined;
+  readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
 }) {
   const { row } = props;
   const botName = props.botName ?? "GOAT Bot";
@@ -205,16 +241,43 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
                 {row.text}
               </Text>
             ) : null}
-            {row.attachments?.map((file) => (
-              <Text
-                key={file.id}
-                numberOfLines={1}
-                className="text-goat-person-message-foreground"
-                style={{ opacity: 0.85, ...bodyText }}
-              >
-                {(file.type === "image" ? "Photo · " : "File · ") + file.name}
-              </Text>
-            ))}
+            {row.attachments && row.attachments.length > 0 ? (
+              props.environmentId != null &&
+              props.onPressMediaPreview !== undefined &&
+              hasGoatBotMediaAttachment(row.attachments) ? (
+                <Suspense
+                  fallback={row.attachments.map((file) => (
+                    <Text
+                      key={file.id}
+                      numberOfLines={1}
+                      className="text-goat-person-message-foreground"
+                      style={{ opacity: 0.85, ...bodyText }}
+                    >
+                      {(file.type === "image" ? "Photo · " : "File · ") + file.name}
+                    </Text>
+                  ))}
+                >
+                  <LazyGoatBotUserAttachments
+                    environmentId={props.environmentId}
+                    messageId={row.id}
+                    attachments={row.attachments}
+                    bodyTextStyle={bodyText}
+                    onPressPreview={props.onPressMediaPreview}
+                  />
+                </Suspense>
+              ) : (
+                row.attachments.map((file) => (
+                  <Text
+                    key={file.id}
+                    numberOfLines={1}
+                    className="text-goat-person-message-foreground"
+                    style={{ opacity: 0.85, ...bodyText }}
+                  >
+                    {(file.type === "image" ? "Photo · " : "File · ") + file.name}
+                  </Text>
+                ))
+              )
+            ) : null}
           </View>
         </GoatBotPersonPill>
         <GoatBotPersonCaption
@@ -433,6 +496,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     footerHeight: 0,
   });
   const [footerInView, setFooterInView] = useState(false);
+  const [mediaPreview, setMediaPreview] = useState<FilePreviewSource | null>(null);
   const measureList = useCallback((next: Partial<ListMetrics>) => {
     Object.assign(listMetrics.current, next);
     setFooterInView(goatBotFooterInView(listMetrics.current));
@@ -450,6 +514,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   );
   // The "New" line and its pill belong to a bot's chat, whose visits the route records.
   const unread = useGoatBotUnread(visibleRows, taskId !== undefined ? null : props.readSnapshot);
+  // Bot messages that came in below while the person read further up: the list holds still for
+  // them (it keeps to its end only within GOAT_BOT_AT_END_FRACTION) and a pill points down.
+  const newBelow = useGoatBotNewBelow(
+    visibleRows,
+    JSON.stringify([session.historyEnvironmentId, session.threadId, taskId ?? null]),
+  );
   // The chat owns its file opener, so an image shown over it also pauses reading the steps.
   const opener = useBotFileOpener(
     session.historyEnvironmentId,
@@ -470,6 +540,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   });
   const listRef = useRef<LegendListRef>(null);
   const reducedMotion = useReduceMotionEnabled();
+  const scrollToNewest = () => {
+    newBelow.caughtUp();
+    void listRef.current?.scrollToEnd({ animated: !reducedMotion });
+  };
+  // A message the person sends shows at the end wherever they were reading, once it is in the list.
+  const showSent = () => {
+    newBelow.caughtUp();
+    requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: !reducedMotion }));
+  };
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
   const { clear: clearUnread } = unread;
   const { onAnswer: answer } = session;
@@ -533,6 +612,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             accent={accent}
             streaming={streaming.has(item.id)}
             execution={modelPolicy.captions.has(item.id) ? { text: modelPolicy.captions.get(item.id) ?? "", locale: modelPolicy.locale } : undefined}
+            onPressMediaPreview={setMediaPreview}
           />
         </GoatBotStepsAbove>
       );
@@ -613,13 +693,17 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       if (onAnswer(text.trim(), target.taskId, target.questionId)) {
         answering.stop();
         setText("");
+        showSent();
       }
       return;
     }
+    // A photo or pasted image still being read belongs to this message: wait for it.
+    if (intake > 0) return;
     if (session.onSend(text, attachments)) {
       unread.clear();
       files.sent();
       setText("");
+      showSent();
     }
   };
   const support = session.attachmentSupport;
@@ -629,7 +713,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const hasDraft = text.trim().length > 0 || attachments.length > 0;
   const canSubmit =
     session.canSend && !modelPolicy.holdsDraft &&
-    (answering.target === null ? hasDraft : text.trim().length > 0 && !answerBlockedByFiles);
+    (answering.target === null
+      ? hasDraft && intake === 0
+      : text.trim().length > 0 && !answerBlockedByFiles);
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const chatTasks = useMemo(
     () =>
@@ -822,6 +908,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             extraData={listExtraData}
             initialScrollAtEnd
             maintainScrollAtEnd
+            maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
             alignItemsAtEnd
             keyboardShouldPersistTaps="handled"
             // A manual contentInset would zero UIKit's header inset and its scroll-edge region.
@@ -836,6 +923,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 viewportHeight: layoutMeasurement.height,
                 contentHeight: contentSize.height,
               });
+              newBelow.onScroll(
+                goatBotListAtEnd({
+                  offsetY: contentOffset.y,
+                  viewportHeight: layoutMeasurement.height,
+                  contentHeight: contentSize.height,
+                }),
+              );
             }}
             onContentSizeChange={(_width, height) => measureList({ contentHeight: height })}
             onLayout={(event) => measureList({ viewportHeight: event.nativeEvent.layout.height })}
@@ -911,6 +1005,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               />
             </View>
           ) : null}
+          {newBelow.count > 0 ? (
+            <View
+              pointerEvents="box-none"
+              style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}
+            >
+              <GoatBotNewBelowPill count={newBelow.count} onPress={scrollToNewest} />
+            </View>
+          ) : null}
         </View>
         <GoatBotComposer
           title={title}
@@ -933,6 +1035,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           attachments={attachments}
           environmentId={session.historyEnvironmentId}
           onRemoveAttachment={files.remove}
+          // A pasted image joins the message like a picked photo, where the chat takes files.
+          onPasteImages={
+            support ? goatBotAttachmentPaste(files.target(support.maxUploadBytes)) : undefined
+          }
           paddingStyle={composerPaddingStyle}
           plus={
             taskId === undefined ? (
@@ -978,6 +1084,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             />
           ) : null}
         </GoatBotComposer>
+        {mediaPreview !== null ? (
+          <Suspense fallback={null}>
+            <LazyGoatBotMediaPreviewModal
+              source={mediaPreview}
+              onRequestClose={() => setMediaPreview(null)}
+            />
+          </Suspense>
+        ) : null}
       </KeyboardAvoidingView>
     </GoatBotFilesProvider>
   );

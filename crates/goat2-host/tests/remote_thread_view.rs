@@ -1958,6 +1958,101 @@ async fn a_side_chat_and_a_fork_of_a_remote_thread_are_created_on_its_machine() 
     mesh.close().await;
 }
 
+/// Questions and approvals shown on A are answered by B's engine, through the real peer endpoint.
+#[tokio::test]
+async fn remote_question_and_approval_are_viewed_and_answered_on_the_owner() {
+    use goat2_contracts::{RequestKind, RequestOutcome};
+    use goat2_host::engine::EngineEvent;
+
+    let mesh = Mesh::new().await;
+    let (id, _caller) = running_thread_with_caller(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+    for (kind, key, outcome, text) in [
+        (
+            RequestKind::Question,
+            "question-key",
+            "answered",
+            Some("left"),
+        ),
+        (RequestKind::Approval, "approval-key", "accept", None),
+    ] {
+        mesh.b.fake.emit(
+            &id,
+            EngineEvent::RequestOpened {
+                turn_id: mesh.b.fake.active_turn(&id).unwrap(),
+                key: key.into(),
+                item_id: None,
+                kind: kind.clone(),
+                summary: key.into(),
+                item: None,
+            },
+        );
+        let request_id = until("owner request opened", || {
+            mesh.b
+                .host
+                .store()
+                .fold(&id)?
+                .open_requests
+                .iter()
+                .find(|request| request.kind == kind)
+                .map(|request| request.request_id.clone())
+        })
+        .await;
+        send(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":key,"threadId":id,"machine":remote()}),
+        )
+        .await;
+        let mut seen = false;
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "thread_event" && frame.to_string().contains(request_id.as_str()) {
+                seen = true;
+            }
+            if frame["type"] == "thread_caught_up" && frame["subId"] == key {
+                break;
+            }
+            assert_ne!(frame["type"], "error", "{frame}");
+        }
+        assert!(seen, "the remote view includes {key}");
+        send(&mut ws, json!({"type":"unsubscribe","subId":key})).await;
+        send(&mut ws, json!({"type":"resolve_request","reqId":key,"clientRequestId":key,"threadId":id,"machine":remote(),"requestId":request_id,"outcome":outcome,"text":text})).await;
+        let answer = command_result(&mut ws, key).await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let expected = if kind == RequestKind::Question {
+            RequestOutcome::Answered
+        } else {
+            RequestOutcome::Accept
+        };
+        until("owner engine answered", || {
+            mesh.b
+                .fake
+                .calls()
+                .iter()
+                .any(|call| {
+                    matches!(call,
+            FakeCall::Answer { thread_id, key: answered_key, outcome, .. }
+                if thread_id == &id && answered_key == key && *outcome == expected)
+                })
+                .then_some(())
+        })
+        .await;
+        assert!(
+            mesh.b
+                .host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .open_requests
+                .iter()
+                .all(|request| request.request_id != request_id)
+        );
+        assert!(mesh.a.host.store().card(&id).is_none());
+    }
+    drop(ws);
+    mesh.close().await;
+}
+
 /// Owner report 2026-12-05 (P1, stranded a landing desk): a thread on another machine whose engine could not start
 /// waits on a resend hold ("The engine could not start. Retry or drop?"). The person's view of that thread gets the
 /// hold, and Retry/Drop (resolve_request with the machine) run on the thread's machine.
@@ -2082,6 +2177,103 @@ async fn pinned_reorder_and_held_turn_stop_of_a_remote_thread_run_on_its_machine
     assert_eq!(held["ok"], true, "{held}");
     assert_eq!(held["value"]["stopHeldTurnOutcome"], "none", "{held}");
     assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Review P2 (S4): a held Codex turn of a thread on another machine is really stopped there: a wrong native turn id
+/// answers "none" and calls nothing, the held turn's id answers "stopping" and reaches that machine's engine session.
+#[tokio::test]
+async fn a_remote_thread_s_held_codex_turn_is_stopped_on_its_machine() {
+    use goat2_contracts::{RunStartHold, RunStartHoldReason};
+    use goat2_host::engine::EngineEvent;
+    let mesh = Mesh::new().await;
+    let hold = mesh.b.fake.hold_all_turn_starts();
+    let id = mesh
+        .b
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            context_records: None,
+            interaction_mode: None,
+            machine: None,
+            req_id: "start-held".into(),
+            client_request_id: "start-held".into(),
+            kind: ThreadKind::User,
+            title: Some("Held".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("held message".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let run_id = until("active run", || {
+        mesh.b.host.store().card(&id)?.active_run_id.clone()
+    })
+    .await;
+    until("start_turn held", || {
+        (mesh.b.fake.turn_starts_held_by_all() == 1).then_some(())
+    })
+    .await;
+    assert!(mesh.b.fake.emit(
+        &id,
+        EngineEvent::StartHoldChanged {
+            run_id: run_id.clone(),
+            hold: Some(RunStartHold {
+                run_id: run_id.clone(),
+                reason: RunStartHoldReason::UnownedTurn,
+                native_turn_id: Some("native-held-1".into()),
+            }),
+        },
+    ));
+    let mut ws = mesh.connect().await;
+    // The hold reaches the owner's runtime asynchronously: ask with the held turn's id until it answers "stopping"
+    // (before that it answers "none" and calls nothing), each ask with its own key.
+    let mut attempt = 0;
+    let held = loop {
+        attempt += 1;
+        let req = format!("held-{attempt}");
+        send(&mut ws, json!({"type":"stop_held_turn","reqId":req,"clientRequestId":req,"threadId":id,"machine":remote(),"nativeTurnId":"native-held-1"})).await;
+        let held = command_result(&mut ws, &req).await;
+        assert_eq!(held["ok"], true, "{held}");
+        if held["value"]["stopHeldTurnOutcome"] == "stopping" {
+            break held;
+        }
+        assert_eq!(held["value"]["stopHeldTurnOutcome"], "none", "{held}");
+        assert!(attempt < 500, "the hold never reached the owner");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(held["value"]["stopHeldTurnOutcome"], "stopping", "{held}");
+    let stops = |calls: Vec<FakeCall>| {
+        calls
+            .into_iter()
+            .filter(|c| matches!(c, FakeCall::StopHeldTurn { .. }))
+            .count()
+    };
+    assert!(mesh.b.fake.calls().iter().any(|c| matches!(
+        c,
+        FakeCall::StopHeldTurn { thread_id, native_turn_id } if thread_id == &id && native_turn_id == "native-held-1"
+    )));
+    assert_eq!(stops(mesh.b.fake.calls()), 1);
+    // A wrong native turn id answers "none" and reaches no engine session.
+    send(&mut ws, json!({"type":"stop_held_turn","reqId":"wrong","clientRequestId":"wrong-key","threadId":id,"machine":remote(),"nativeTurnId":"native-other"})).await;
+    let wrong = command_result(&mut ws, "wrong").await;
+    assert_eq!(wrong["value"]["stopHeldTurnOutcome"], "none", "{wrong}");
+    assert_eq!(stops(mesh.b.fake.calls()), 1, "the wrong id called nothing");
+    drop(hold);
     drop(ws);
     mesh.close().await;
 }

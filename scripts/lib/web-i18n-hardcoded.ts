@@ -215,6 +215,8 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "Slack", reason: "Product name." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "xapp-...", reason: "Example Slack token prefix." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "xoxb-...", reason: "Example Slack token prefix." },
+  { file: "apps/web/src/settings/SlackSetupWizard.tsx", text: "xapp-...", reason: "Example Slack token prefix." },
+  { file: "apps/web/src/settings/SlackSetupWizard.tsx", text: "xoxb-...", reason: "Example Slack token prefix." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "bot-id", reason: "Example identifier." },
   { file: "apps/web/src/settings/SnapShotSettingsPage.tsx", text: "CommandOrControl+Shift+2", reason: "Example keyboard shortcut syntax." },
   { file: "apps/web/src/settings/general/GeneralBrowserSection.tsx", text: "https://example.com/search?q=%s", reason: "Example URL template." },

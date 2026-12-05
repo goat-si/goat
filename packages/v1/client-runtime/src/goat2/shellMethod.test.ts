@@ -112,6 +112,27 @@ describe("GOAT 2 shell stream", () => {
     expect(byId.get("goat2-remote:peer-1:plain")).toBeDefined();
     expect(byId.get("goat2-remote:peer-1:plain")).not.toHaveProperty("botWorkKind");
   });
+  it("includes remote held messages in the inbox hint", async () => {
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [
+        { type: "card_changed", card: { ...card("held"), machine, status: "needs_you", openAsks: 0, openResends: 2, needsYou: { kind: "resend", summary: "Held" } } },
+        { type: "card_changed", card: { ...card("failed"), machine, status: "needs_you", openResends: 1, latestRunOutcome: "failed", needsYou: { kind: "resend", summary: "The engine could not start. Retry or drop?" } } },
+        { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 2 } },
+      ],
+      subscribe_projects: [{ type: "projects", projects: [] }], subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const snapshot = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* subscribeGoat2Shell(wire, {}, { includeRemote: true }).pipe(Stream.filter((entry) => entry.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
+    })));
+    if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+    const [held] = snapshot.snapshot.threads.filter((t) => t.id.endsWith(":held"));
+    const [failed] = snapshot.snapshot.threads.filter((t) => t.id.endsWith(":failed"));
+    expect(held).toMatchObject({ remoteNeedsYou: true, remoteOpenAsks: 2 });
+    expect(failed).toBeDefined();
+    expect(failed?.remoteNeedsYou).toBeFalsy();
+  });
   it("preserves the request hint from a peer without openAsks", async () => {
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
     const host = makeHostDouble({ subscriptions: {

@@ -393,6 +393,12 @@ function ScreenCellThumbnailTile(props: {
   );
 }
 
+export interface ScreenCellLiveViewAction {
+  readonly active: boolean;
+  readonly kind: "browser" | "desktop";
+  readonly onOpenLiveView: () => void;
+}
+
 /**
  * Mobile timeline card for a projected GOAT 2 `screen_cell` entry.
  * Displays a sanitized title, target site/app/engine label, localized status badge,
@@ -402,6 +408,7 @@ export function ThreadScreenCellCard(props: {
   readonly environmentId: EnvironmentId;
   readonly model: ScreenCellTimelineModel;
   readonly onPressPreview?: (source: FilePreviewSource) => void;
+  readonly liveView?: ScreenCellLiveViewAction;
 }) {
   const gt = useGT();
   const [inlinePreview, setInlinePreview] = useState<{
@@ -528,6 +535,34 @@ export function ThreadScreenCellCard(props: {
               {diagnosticText}
             </Text>
           </View>
+        ) : null}
+
+        {props.liveView?.active ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={String(gt("Open live view"))}
+            onPress={props.liveView.onOpenLiveView}
+            className="min-h-[44px] flex-row items-center justify-between gap-2 rounded-lg border border-border bg-subtle px-3 py-2 active:opacity-75"
+          >
+            <View className="flex-row items-center gap-2">
+              <View className="h-2 w-2 rounded-full bg-adaptive-emerald-600-400" />
+              <SymbolView
+                name={props.liveView.kind === "browser" ? "globe" : "desktopcomputer"}
+                size={13}
+                tintColorClassName="accent-foreground"
+                type="monochrome"
+              />
+              <Text className="font-goat-medium text-xs text-foreground">
+                {gt("Open live view")}
+              </Text>
+            </View>
+            <SymbolView
+              name="chevron.right"
+              size={12}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+          </Pressable>
         ) : null}
 
         {props.model.images.length > 0 ? (

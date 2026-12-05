@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, RunId, ThreadId};
-use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMMARY_MAX_CHARS};
+use crate::limits::{
+    CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, LATEST_RUN_REASON_MAX_CHARS,
+    NEEDS_YOU_SUMMARY_MAX_CHARS,
+};
 use crate::log::Fold;
 use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
@@ -412,6 +415,9 @@ crate::open_enum! {
         Failed => "failed",
         Interrupted => "interrupted",
         StoppedByPerson => "stopped_by_person",
+        /// Stopped because the bot's tools were narrowed (`run.finished` `stoppedBy:
+        /// "tools_changed"`); [ThreadCard::latest_run_reason] says so in words.
+        ToolsChanged => "tools_changed",
         KnownUnknown => "unknown",
     }
 }
@@ -528,6 +534,21 @@ pub struct RunStopState {
 #[serde(rename_all = "camelCase")]
 pub struct HandoffPending {
     pub context_handoff_id: crate::ids::ContextHandoffId,
+}
+
+/// Checkout placement read in memory by the owning host, never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CardCheckout {
+    /// Main checkout root, absent when the folder is outside a git work tree.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub main_root: Option<String>,
 }
 
 /// One row per thread. Every text field is bounded.
@@ -661,6 +682,16 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub repository_key: Option<String>,
+    /// Checkout read by the owning host and served in memory; never stored.
+    /// An empty object means the folder exists outside a git work tree.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CardCheckout")]
+    pub checkout: Option<CardCheckout>,
     /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
     /// persisted with the card so the host finds every pending handoff at start without reading
     /// folds. Absent when none; null is invalid.
@@ -877,6 +908,11 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub latest_run_outcome: Option<LatestRunOutcome>,
+    /// The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]
+    /// characters; absent when it had none (or on cards folded before this field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_run_reason: Option<String>,
     /// Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
     /// pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer
     /// fires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.
@@ -1086,6 +1122,9 @@ impl ThreadCard {
             &self.latest_answer_excerpt,
             CARD_EXCERPT_MAX_CHARS,
         )?;
+        if let Some(reason) = &self.latest_run_reason {
+            check_chars("latestRunReason", reason, LATEST_RUN_REASON_MAX_CHARS)?;
+        }
         if let Some(needs_you) = &self.needs_you {
             check_chars(
                 "needsYou.summary",

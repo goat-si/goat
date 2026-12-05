@@ -329,6 +329,7 @@ vi.mock("../../state/environments", () => ({
   }),
 }));
 vi.mock("./MobileBotStatusCard", () => ({ MobileBotStatusCard: () => null }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 vi.mock("./goatBotHomeMode", async (original) => ({
   ...(await original<typeof import("./goatBotHomeMode")>()),
   pickMobileGoatBotHomeEnvironment: () => ({ environmentId: "env", connected: state.connected }),

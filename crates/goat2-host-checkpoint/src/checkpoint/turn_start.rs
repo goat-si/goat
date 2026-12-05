@@ -109,6 +109,19 @@ fn parse_head_mark(message: &str) -> Option<(String, usize)> {
     })
 }
 
+/// Locate the exact reflog record seen by a checkpoint, including its position among
+/// moves in the same second. A truncated marked second cannot identify a position.
+pub(super) fn checkpoint_position(moves: &[HeadMove], message: &str, head: &str) -> Option<usize> {
+    let (at, count) = parse_head_mark(message)?;
+    let oldest = moves.iter().rposition(|m| m.at == at)?;
+    if oldest + 1 == HEAD_MOVES_SCAN_LIMIT || count == 0 {
+        return None;
+    }
+    let index = (oldest + 1).checked_sub(count)?;
+    let record = &moves[index];
+    (record.at == at && record.to == head).then_some(index)
+}
+
 /// Everything `build_turn_start` needs from the capture.
 pub struct TurnStartInput<'a> {
     pub cwd: &'a Path,
@@ -164,25 +177,10 @@ async fn build_turn_start_inner(
     let captured_at = fields.next().unwrap_or("").to_owned();
     let previous_head = fields.next().unwrap_or("").to_owned();
     // v1: no mark makes `since` NaN, so no move matches and there is no turn start.
-    let Some((marked_at, marked_count)) = parse_head_mark(&text) else {
-        return Ok(None);
-    };
     let moves = input.head_moves;
-    // findLastIndex(move.at === markedAt); -1 when the scan ended inside the marked second.
-    let oldest_marked: isize = moves
-        .iter()
-        .rposition(|m| m.at == marked_at)
-        .map_or(-1, |i| i as isize);
-    let since: isize = if oldest_marked == HEAD_MOVES_SCAN_LIMIT as isize - 1 {
-        -1
-    } else {
-        oldest_marked - marked_count as isize + 1
-    };
-    let at_since = usize::try_from(since).ok().and_then(|i| moves.get(i));
-    if at_since.map(|m| m.to.as_str()) != Some(previous_head.as_str()) {
+    let Some(since) = checkpoint_position(moves, &text, &previous_head) else {
         return Ok(None);
-    }
-    let since = since as usize;
+    };
     let mut switches: Vec<(String, String)> = moves[..since]
         .iter()
         .enumerate()

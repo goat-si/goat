@@ -11,10 +11,48 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
 export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
+export interface MintedAssetDimensions {
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface MintedAssetUrl {
   readonly url: string;
   readonly expiresAt: number;
   readonly sourcePath?: string;
+  readonly imageDimensions?: MintedAssetDimensions;
+  readonly fileRevision?: string;
+}
+
+function parseAssetMetadata(raw: unknown): {
+  readonly imageDimensions?: MintedAssetDimensions;
+  readonly fileRevision?: string;
+} {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as { imageDimensions?: unknown; fileRevision?: unknown };
+  const dimsRaw = obj.imageDimensions;
+  const dims =
+    dimsRaw &&
+    typeof dimsRaw === "object" &&
+    typeof (dimsRaw as { width?: unknown }).width === "number" &&
+    typeof (dimsRaw as { height?: unknown }).height === "number" &&
+    Number.isFinite((dimsRaw as { width: number }).width) &&
+    Number.isFinite((dimsRaw as { height: number }).height) &&
+    (dimsRaw as { width: number }).width > 0 &&
+    (dimsRaw as { height: number }).height > 0
+      ? {
+          width: (dimsRaw as { width: number }).width,
+          height: (dimsRaw as { height: number }).height,
+        }
+      : undefined;
+  const rev =
+    typeof obj.fileRevision === "string" && obj.fileRevision.trim().length > 0
+      ? obj.fileRevision.trim()
+      : undefined;
+  return {
+    ...(dims ? { imageDimensions: dims } : {}),
+    ...(rev ? { fileRevision: rev } : {}),
+  };
 }
 
 const UNSAFE_SCHEME_RE = /^\s*(?:javascript|vbscript|file|data:text\/html|data:image\/svg\+xml)/i;
@@ -185,7 +223,7 @@ export async function mintThreadAssetUrl(client: HostClient, threadId: string, a
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
   const url = resolveMintedUrl(minted.relativeUrl, true);
   if (!url) return null;
-  return { url, expiresAt: minted.expiresAt };
+  return { url, expiresAt: minted.expiresAt, ...parseAssetMetadata(minted) };
 }
 
 /** One fresh URL for a workspace file (images/videos in markdown or tool output), or null when unsafe/refused. */
@@ -203,7 +241,7 @@ export async function mintWorkspaceAssetUrl(
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
   const url = resolveMintedUrl(minted.relativeUrl, false);
   if (!url) return null;
-  return { url, expiresAt: minted.expiresAt, sourcePath: relativePath };
+  return { url, expiresAt: minted.expiresAt, sourcePath: relativePath, ...parseAssetMetadata(minted) };
 }
 
 /** Resolves and sanitizes a host-minted relative `/api/assets/...` URL or safe image `data:` URL for display. */
@@ -285,7 +323,7 @@ export async function mintAssetResourceUrl(
     const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
     if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
     const url = resolveMintedUrl(minted.relativeUrl, false);
-    return url ? { url, expiresAt: minted.expiresAt, sourcePath: absPath } : null;
+    return url ? { url, expiresAt: minted.expiresAt, sourcePath: absPath, ...parseAssetMetadata(minted) } : null;
   }
   if (resource._tag === "draft-workspace-file") {
     const cwd = resource.cwd || ctx.cwd || null;

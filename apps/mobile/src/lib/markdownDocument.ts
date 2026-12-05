@@ -190,24 +190,35 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
   );
 }
 
+interface VideoTagState {
+  open: number;
+  emitted: boolean;
+  label: string;
+}
+
 /**
  * Called only for parsed HTML nodes, so Markdown code examples keep their literal tags.
- * `anchors` is shared across sibling inline HTML nodes because each of those carries a single tag.
+ * `anchors` and `videos` are shared across sibling inline HTML nodes because each of those carries a single tag.
  */
 export function markdownHtmlContent(
   content: string,
-  options: { readonly anchors?: AnchorState; readonly inTableCell?: boolean } = {},
+  options: {
+    readonly anchors?: AnchorState;
+    readonly videos?: VideoTagState;
+    readonly inTableCell?: boolean;
+  } = {},
 ): string {
   const tags = markdownHtmlTags(content);
   const anchors =
     options.anchors ??
     anchorMarkdown(tags.map((tag) => tag[0]).filter((tag) => ANCHOR_TAG.test(tag)));
+  const videos: VideoTagState = options.videos ?? { open: 0, emitted: false, label: "" };
   let result = "";
   let end = 0;
   for (const match of tags) {
     const text = content.slice(end, match.index);
     result += anchors.open > 0 ? escapeLinkLabel(text) : text;
-    const replacement = htmlTagMarkdown(match[0], anchors, options);
+    const replacement = htmlTagMarkdown(match[0], anchors, videos, options);
     if (replacement === "[" && bangBefore(result, result.length))
       result = `${result.slice(0, -1)}\\!`;
     result +=
@@ -223,6 +234,7 @@ export function markdownHtmlContent(
 function htmlTagMarkdown(
   tag: string,
   anchors: AnchorState,
+  videos: VideoTagState,
   options: { readonly inTableCell?: boolean },
 ): string {
   if (tag.startsWith("<!--")) return "";
@@ -237,6 +249,37 @@ function htmlTagMarkdown(
     if (!src) return "";
     const alt = (attribute(tag, "alt") ?? "").replace(/[\\[\]&]/g, "\\$&");
     return `![${alt}](${markdownDestination(src)})`;
+  }
+  if (/^<video\b/i.test(tag)) {
+    const selfClosing = /\/\s*>$/.test(tag);
+    const label = (
+      attribute(tag, "title") ??
+      attribute(tag, "aria-label") ??
+      attribute(tag, "alt") ??
+      ""
+    ).replace(/[\\[\]&]/g, "\\$&");
+    const src = attribute(tag, "src");
+    if (!selfClosing) {
+      videos.open += 1;
+      videos.emitted = Boolean(src);
+      videos.label = label;
+    }
+    return src ? `![${label}](${markdownDestination(src)})` : "";
+  }
+  if (/^<\/video\s*>/i.test(tag)) {
+    if (videos.open > 0) videos.open -= 1;
+    if (videos.open === 0) {
+      videos.emitted = false;
+      videos.label = "";
+    }
+    return "";
+  }
+  if (/^<source\b/i.test(tag)) {
+    if (videos.open <= 0 || videos.emitted) return "";
+    const src = attribute(tag, "src");
+    if (!src) return "";
+    videos.emitted = true;
+    return `![${videos.label}](${markdownDestination(src)})`;
   }
   // A line break would end the table row, so a cell keeps its content on one line.
   const cellBreak = " ";
@@ -270,6 +313,10 @@ export function markdownWithHtml(markdown: string): string {
                 : [],
             ),
           );
+    const videos: VideoTagState | undefined =
+      node.type === "root" || node.type === "blockquote" || node.type === "listItem"
+        ? undefined
+        : { open: 0, emitted: false, label: "" };
     for (const child of children) {
       const start = child.position?.start.offset;
       const end = child.position?.end.offset;
@@ -285,7 +332,7 @@ export function markdownWithHtml(markdown: string): string {
         visit(child, inTableCell, linkLabel);
         continue;
       }
-      const content = markdownHtmlContent(child.value, { anchors, inTableCell });
+      const content = markdownHtmlContent(child.value, { anchors, videos, inTableCell });
       if (start === undefined || end === undefined) continue;
       // Text before an outermost link is never edited, so this edit cannot overlap another.
       if (content.startsWith("[") && !linkLabel && bangBefore(source, start))

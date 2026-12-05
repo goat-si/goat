@@ -76,6 +76,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "host_unavailable" => c(Unavailable),
         // Failed before sending any RPC frame to the remote peer (unknown, offline, or refused handshake).
         "peer_unreachable" => before(Unavailable),
+        // A peer that cannot record a call's key refuses it before changing anything.
+        "receipt_store_unavailable" => before(Unavailable),
         "remote_hosts_unavailable" => before(Unavailable),
         "machine_not_found" => before(NotFound),
         "ambiguous_host" => before(InvalidRequest),

@@ -1,8 +1,17 @@
 /**
- * Slack Web API helpers (`apps.connections.open`, `auth.test`, `chat.postMessage`),
- * error types, URL validation, and default fetch/WebSocket factories for the sidecar.
+ * Slack Web API helpers (`apps.connections.open`, `auth.test`, `chat.*` messages and streams,
+ * agent/assistant session status, suggested prompts, reactions, `conversations.list`, file
+ * download), error types, URL validation, and default fetch/WebSocket factories for the sidecar.
+ *
+ * Every call sends the bot token as a Bearer header only to the Slack API base URL (file
+ * downloads only to Slack file hosts) and every error string passes through
+ * {@link redactSlackTokens}.
  */
-import { SlackHttp429Error, SlackSidecarShutdownError } from "./rateLimiter.ts";
+import {
+  SlackHttp429Error,
+  SlackSidecarShutdownError,
+  type SlackRateLimitQueue,
+} from "./rateLimiter.ts";
 import {
   redactSlackError,
   redactSlackTokens,
@@ -112,6 +121,7 @@ export const defaultFetchImpl: SlackHttpFetch = async (url, init): Promise<Slack
     ...(init.headers !== undefined ? { headers: init.headers } : {}),
     ...(init.body !== undefined ? { body: init.body } : {}),
     ...(init.signal !== undefined ? { signal: init.signal } : {}),
+    ...(init.redirect !== undefined ? { redirect: init.redirect } : {}),
   });
   return {
     status: response.status,
@@ -121,6 +131,8 @@ export const defaultFetchImpl: SlackHttpFetch = async (url, init): Promise<Slack
     },
     text: () => response.text(),
     json: () => response.json(),
+    arrayBuffer: () => response.arrayBuffer(),
+    body: response.body,
   };
 };
 
@@ -399,4 +411,288 @@ export async function callSlackChatPostMessage(
   }
 
   return typeof record.ts === "string" ? record.ts : "";
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Generic Web API call (rate-limited when a scheduler is supplied)
+// ---------------------------------------------------------------------------------------------
+
+export const SLACK_GENERIC_ID_PATTERN = /^[A-Z0-9]{2,32}$/;
+export const SLACK_TS_VALUE_PATTERN = /^\d{1,12}\.\d{1,9}$/;
+const SLACK_ICON_EMOJI_PATTERN = /^:[a-z0-9_+'-]{1,100}:$/;
+const MAX_SLACK_USERNAME_CHARS = 80;
+
+
+/**
+ * Slack answers that mean "this workspace or app cannot use the native agent method": the caller
+ * switches to the legacy Assistant method (rename) or a reaction (status).
+ */
+export const SLACK_NATIVE_UNAVAILABLE_ERRORS: ReadonlySet<string> = new Set([
+  "unknown_method",
+  "method_not_supported",
+  "not_allowed",
+  "missing_scope",
+  "feature_not_enabled",
+]);
+
+
+/** A request the helper refuses before it reaches Slack (bad ids, both text kinds, ...). */
+export class SlackRequestValidationError extends Error {
+  readonly code = "SLACK_REQUEST_INVALID";
+
+  constructor(message: string) {
+    super(redactSlackTokens(message));
+    this.name = "SlackRequestValidationError";
+  }
+}
+
+export interface SlackWebApiTask {
+  readonly method: string;
+  readonly channelId?: string;
+}
+
+/** Runs one HTTP attempt; a scheduler adds tier buckets, 429 Retry-After retries and fencing. */
+export type SlackWebApiScheduler = <T>(
+  task: SlackWebApiTask,
+  run: (signal: AbortSignal | undefined) => Promise<T>,
+) => Promise<T>;
+
+export interface SlackWebApiContext {
+  readonly fetchImpl: SlackHttpFetch;
+  readonly apiBaseUrl: string;
+  readonly botToken: string;
+  readonly signal?: AbortSignal;
+  readonly schedule?: SlackWebApiScheduler;
+  readonly isShutdown?: () => boolean;
+  readonly shutdownReason?: () => string | undefined;
+}
+
+/**
+ * Builds a context whose calls go through `queue` (per-method tier buckets, per-channel lanes,
+ * HTTP 429 Retry-After pauses and retries). `beforeAttempt` runs before every attempt (lease
+ * fencing) and may throw to refuse it.
+ */
+export function slackWebApiContextWithQueue(
+  base: Omit<SlackWebApiContext, "schedule">,
+  queue: SlackRateLimitQueue,
+  beforeAttempt?: () => void,
+): SlackWebApiContext {
+  const schedule: SlackWebApiScheduler = (task, run) =>
+    queue.enqueue(
+      { method: task.method, ...(task.channelId !== undefined ? { channelId: task.channelId } : {}) },
+      ({ signal }) => {
+        beforeAttempt?.();
+        return run(signal);
+      },
+    );
+  return { ...base, schedule };
+}
+
+function combineSignals(
+  first: AbortSignal | undefined,
+  second: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (first === undefined) return second;
+  if (second === undefined) return first;
+  return AbortSignal.any([first, second]);
+}
+
+function compactBody(body: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+async function readErrorBody(response: SlackHttpResponse): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return "";
+  }
+}
+
+async function sendSlackWebApiRequest(
+  ctx: SlackWebApiContext,
+  method: string,
+  body: Record<string, unknown>,
+  httpMethod: "GET" | "POST",
+  signal: AbortSignal | undefined,
+): Promise<Record<string, unknown>> {
+  const compact = compactBody(body);
+  let endpoint = `${ctx.apiBaseUrl}/${method}`;
+  const headers: Record<string, string> = { Authorization: `Bearer ${ctx.botToken}` };
+  let requestBody: string | undefined;
+  if (httpMethod === "GET") {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(compact)) {
+      query.set(key, typeof value === "string" ? value : JSON.stringify(value));
+    }
+    const qs = query.toString();
+    if (qs.length > 0) endpoint = `${endpoint}?${qs}`;
+  } else {
+    headers["Content-Type"] = "application/json; charset=utf-8";
+    requestBody = JSON.stringify(compact);
+  }
+
+  let response: SlackHttpResponse;
+  try {
+    response = await ctx.fetchImpl(endpoint, {
+      method: httpMethod,
+      headers,
+      ...(requestBody !== undefined ? { body: requestBody } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } catch (error: unknown) {
+    if (ctx.isShutdown?.() === true) {
+      throw new SlackSidecarShutdownError(ctx.shutdownReason?.() ?? "shutdown");
+    }
+    throw new SlackApiError(method, "network_error", redactSlackError(error));
+  }
+
+  if (response.status === 429) {
+    throw new SlackHttp429Error({
+      message: `${method} rate limited (HTTP 429)`,
+      retryAfterHeader: response.headers.get("retry-after"),
+    });
+  }
+  if (!response.ok) {
+    const bodyText = await readErrorBody(response);
+    throw new SlackApiError(
+      method,
+      `http_${response.status}`,
+      `${method} failed with HTTP ${response.status}${bodyText ? `: ${bodyText}` : ""}`,
+      response.status,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (error: unknown) {
+    throw new SlackApiError(
+      method,
+      "invalid_json",
+      `${method} returned invalid JSON: ${redactSlackError(error)}`,
+    );
+  }
+  const record = asRecord(payload);
+  if (record === undefined || record.ok !== true) {
+    const slackError = typeof record?.error === "string" ? record.error : "unknown_error";
+    if (slackError === "ratelimited") {
+      throw new SlackHttp429Error({
+        message: `${method} returned ratelimited`,
+        retryAfterHeader: response.headers.get("retry-after"),
+      });
+    }
+    throw new SlackApiError(method, slackError, `${method} failed: ${slackError}`);
+  }
+  return record;
+}
+
+/**
+ * Calls one Slack Web API method with the bot token. JSON body for POST, query string for GET;
+ * `undefined` fields are dropped. Throws {@link SlackApiError} (`ok: false`, HTTP error, network,
+ * bad JSON), {@link SlackHttp429Error} (HTTP 429 or `ratelimited`) or a shutdown error.
+ */
+export async function callSlackWebApi(
+  ctx: SlackWebApiContext,
+  method: string,
+  body: Record<string, unknown>,
+  options: { readonly httpMethod?: "GET" | "POST"; readonly channelId?: string } = {},
+): Promise<Record<string, unknown>> {
+  const httpMethod = options.httpMethod ?? "POST";
+  const exec = (queueSignal: AbortSignal | undefined) =>
+    sendSlackWebApiRequest(ctx, method, body, httpMethod, combineSignals(ctx.signal, queueSignal));
+  if (ctx.schedule === undefined) return exec(undefined);
+  return ctx.schedule(
+    { method, ...(options.channelId !== undefined ? { channelId: options.channelId } : {}) },
+    exec,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------------------------
+
+export function requireSlackId(field: string, value: unknown): string {
+  if (typeof value !== "string" || !SLACK_GENERIC_ID_PATTERN.test(value)) {
+    throw new SlackRequestValidationError(`${field} must be a Slack id`);
+  }
+  return value;
+}
+
+export function optionalSlackId(field: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  return requireSlackId(field, value);
+}
+
+export function requireTs(field: string, value: unknown): string {
+  if (typeof value !== "string" || !SLACK_TS_VALUE_PATTERN.test(value)) {
+    throw new SlackRequestValidationError(`${field} must be a Slack message timestamp`);
+  }
+  return value;
+}
+
+export function optionalTs(field: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  return requireTs(field, value);
+}
+
+export function requireText(field: string, value: unknown, maxChars?: number): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new SlackRequestValidationError(`${field} must be a non-empty string`);
+  }
+  if (maxChars !== undefined && value.length > maxChars) {
+    throw new SlackRequestValidationError(`${field} must be at most ${maxChars} characters`);
+  }
+  return value;
+}
+
+/** `chat:write.customize` overrides: display name, an https icon URL, or an `:emoji:` icon. */
+export interface SlackCustomizeOptions {
+  readonly username?: string;
+  readonly iconUrl?: string;
+  readonly iconEmoji?: string;
+}
+
+export function slackCustomizeFields(options: SlackCustomizeOptions): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (options.username !== undefined) {
+    out.username = requireText("username", options.username, MAX_SLACK_USERNAME_CHARS);
+  }
+  if (options.iconUrl !== undefined) {
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(options.iconUrl);
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed === undefined || parsed.protocol !== "https:" || parsed.username !== "") {
+      throw new SlackRequestValidationError("iconUrl must be an https URL");
+    }
+    out.icon_url = options.iconUrl;
+  }
+  if (options.iconEmoji !== undefined) {
+    if (!SLACK_ICON_EMOJI_PATTERN.test(options.iconEmoji)) {
+      throw new SlackRequestValidationError("iconEmoji must look like :name:");
+    }
+    out.icon_emoji = options.iconEmoji;
+  }
+  if (out.icon_url !== undefined && out.icon_emoji !== undefined) {
+    throw new SlackRequestValidationError("pass iconUrl or iconEmoji, not both");
+  }
+  return out;
+}
+
+
+export function isSlackApiErrorWith(error: unknown, codes: ReadonlySet<string>): error is SlackApiError {
+  return error instanceof SlackApiError && codes.has(error.slackError);
+}
+
+/** True when a native agent method is unavailable here (unknown method, scope, feature off). */
+export function isSlackNativeUnavailableError(error: unknown): error is SlackApiError {
+  return isSlackApiErrorWith(error, SLACK_NATIVE_UNAVAILABLE_ERRORS);
 }

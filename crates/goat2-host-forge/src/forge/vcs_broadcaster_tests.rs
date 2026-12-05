@@ -82,6 +82,38 @@ pub(super) async fn recv_until(
     }
 }
 
+// Exercise the worktree-to-status path before the single-shot edits under test. Rewriting the
+// probe makes progress even if the watcher starts delivering later than the subscription barrier.
+async fn wait_worktree_status_live(sub: &mut VcsStatusSubscription, dir: &Path) -> VcsStatusUpdate {
+    let probe = dir.join("goat-live-status-probe.txt");
+    tokio::time::timeout(LIVE_EVENT_TIMEOUT, async {
+        let mut sequence = 0u64;
+        loop {
+            std::fs::write(&probe, format!("{sequence}\n")).unwrap();
+            sequence += 1;
+            if let Ok(update) = tokio::time::timeout(Duration::from_millis(250), sub.recv()).await {
+                let update = update.expect("status subscription remained open");
+                if update
+                    .status
+                    .working_tree
+                    .files
+                    .iter()
+                    .any(|file| file.path == "goat-live-status-probe.txt")
+                {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("worktree watcher did not publish the probe");
+    std::fs::remove_file(probe).unwrap();
+    recv_until(sub, LIVE_EVENT_TIMEOUT, |update| {
+        !update.status.has_working_tree_changes
+    })
+    .await
+}
+
 #[test]
 fn classify_status_event_ignores_git_objects_logs_and_respects_git_aware_noisy_policies() {
     let root = Path::new("/repo");
@@ -352,6 +384,8 @@ async fn clean_repo_local_replay_emits_no_spurious_status_update() {
     assert!(initial.status.is_repo);
     assert!(!initial.status.has_working_tree_changes);
 
+    let initial = wait_worktree_status_live(&mut sub, dir.path()).await;
+
     // Simulate a delayed local watcher replay (e.g. macOS FSEvents delivering pre-subscribe
     // setup events after `FSEventStreamStart`) while the repository is clean and unchanged.
     broadcaster.notify_mutation(dir.path());
@@ -423,6 +457,7 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     assert!(initial.status.is_repo);
     assert!(!initial.status.has_working_tree_changes);
     assert_eq!(broadcaster.active_status_count(), 1);
+    let initial = wait_worktree_status_live(&mut sub, dir.path()).await;
 
     // Edit file in nested subdir: 1 insertion, 1 deletion.
     std::fs::write(dir.path().join("src/nested/file.txt"), "bbb\n").unwrap();
@@ -518,6 +553,7 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
         .expect("subscribe_status");
     let initial = sub.take_initial().expect("initial snapshot");
     assert!(!initial.status.has_working_tree_changes);
+    let initial = wait_worktree_status_live(&mut sub, dir.path()).await;
 
     // 1. Writes inside git-ignored build outputs produce zero spurious refreshes.
     std::fs::write(dir.path().join("target/debug/noise.bin"), "ignored").unwrap();
@@ -596,6 +632,42 @@ async fn cli_git_stage_commit_and_branch_checkout_stream_status_and_branch() {
     let initial_branch = branch_sub.take_initial().unwrap();
     assert_eq!(initial_branch.ref_name.as_deref(), Some("main"));
     assert!(initial_branch.is_repo);
+    let _ = wait_worktree_status_live(&mut status_sub, dir.path()).await;
+
+    // Prove the separate branch watcher publishes before relying on a single checkout below.
+    run_git(dir.path(), &["branch", "goat-live-branch-probe"]);
+    tokio::time::timeout(LIVE_EVENT_TIMEOUT, async {
+        loop {
+            run_git(dir.path(), &["checkout", "main"]);
+            run_git(dir.path(), &["checkout", "goat-live-branch-probe"]);
+            if let Ok(update) =
+                tokio::time::timeout(Duration::from_millis(250), branch_sub.recv()).await
+                && update.expect("branch stream open").ref_name.as_deref()
+                    == Some("goat-live-branch-probe")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("branch watcher did not publish the probe checkout");
+    run_git(dir.path(), &["checkout", "main"]);
+    tokio::time::timeout(LIVE_EVENT_TIMEOUT, async {
+        loop {
+            if branch_sub
+                .recv()
+                .await
+                .expect("branch stream open")
+                .ref_name
+                .as_deref()
+                == Some("main")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("branch watcher did not publish the restored branch");
 
     // Modify, stage, and commit via external CLI git.
     std::fs::write(dir.path().join("src/nested/file.txt"), "committed\n").unwrap();

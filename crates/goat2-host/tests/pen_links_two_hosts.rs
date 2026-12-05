@@ -2,6 +2,7 @@
 //! `OpenMachine`, `SetMachineInterest`, live `FleetSnapshot` remote projection,
 //! and `host.status` (local + remote over Pen 2 peer RPC).
 
+use goat2_host_testkit as _;
 use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,11 +12,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachineRef, MachineState,
+    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachinePath, MachineRef, MachineState,
     ModelSelection, RunStarted, RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
 };
 use goat2_mesh::link::LinkError;
-use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
+use goat2_mesh::pen::{DirectClass, PenPath, ServiceTarget, SnapshotMember};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
@@ -26,6 +27,7 @@ use goat2_host::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, Surfac
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::mcp::host_status;
+use goat2_host::mcp::remote_dispatch::{PeerDialer, PenPeerDialer, RemoteDialError};
 use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
 use goat2_host::remote_links::RemoteLinks;
 use goat2_host::stall::StallRecorder;
@@ -607,6 +609,132 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
     }
 }
 
+#[tokio::test]
+async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
+    let fx = setup_two_hosts().await;
+    let dialer = PenPeerDialer::new(fx.local.inner.pen_links.clone());
+    assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+    assert!(!dialer.is_bound_peer("unknown-node"));
+    assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+    let remote = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert_eq!(remote.status.enabled, Some(true));
+    let local = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == LOCAL_DEVICE_ID)
+        .unwrap();
+    assert_eq!(local.status.enabled, None);
+
+    for (id, node, enabled, expected) in [
+        ("disable", REMOTE_DEVICE_ID, false, true),
+        ("local", LOCAL_DEVICE_ID, false, false),
+        ("unknown", "unknown-device", false, false),
+        ("enable", REMOTE_DEVICE_ID, true, true),
+    ] {
+        send_json(
+            &mut ws,
+            json!({"type":"set_machine_enabled", "reqId":id,
+            "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}, "enabled":enabled}),
+        )
+        .await;
+        let result = recv_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == id
+        })
+        .await;
+        assert_eq!(result["ok"], expected, "{result}");
+        if id == "local" {
+            assert_eq!(result["error"]["reason"], "invalid_request", "{result}");
+        } else if id == "unknown" {
+            assert_eq!(result["error"]["reason"], "machine_not_found", "{result}");
+        }
+        let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+        let remote = snapshot
+            .machines
+            .iter()
+            .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+            .unwrap();
+        assert_eq!(remote.status.enabled, Some(id == "enable"));
+        // Switching off outbound connections must not revoke inbound authority for
+        // a bound, trusted peer reporting work it already received.
+        assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+        if id != "enable" {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_none());
+            assert!(matches!(
+                dialer.open_rpc_stream(REMOTE_PEN_NODE).await,
+                Err(RemoteDialError::UnknownPeer(_))
+            ));
+        } else {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+        }
+    }
+}
+
+/// A remote card's pending counts survive the actual peer card replay.
+#[tokio::test]
+async fn remote_pending_request_counts_survive_card_replay() {
+    use goat2_contracts::{RequestId, RequestKind, RequestOpened, RunId};
+
+    let fx = setup_two_hosts().await;
+    let id = ThreadId::from("remote-thread-1");
+    let events = [
+        (RequestKind::Question, "question"),
+        (RequestKind::Approval, "approval"),
+        (RequestKind::Resend, "resend:run-remote-1"),
+    ]
+    .into_iter()
+    .map(|(kind, request_id)| {
+        LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            computer_use_app: None,
+            opened_at: None,
+            request_id: RequestId::new(request_id),
+            run_id: Some(RunId::new("run-remote-1")),
+            item_id: None,
+            kind,
+            summary: request_id.into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        })
+    })
+    .collect();
+    fx._remote.store().append(&id, events).unwrap();
+    let owner = fx._remote.store().card(&id).unwrap();
+    assert_eq!(owner.open_asks, 2);
+    assert_eq!(owner.open_resends, Some(1));
+
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    send_json(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"cards-counts","includeRemote":true}),
+    )
+    .await;
+    send_json(&mut ws, json!({"type":"open_machine","reqId":"open-counts","clientRequestId":"open-counts","machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote Box"}})).await;
+    let card = recv_until(&mut ws, |f| {
+        f["type"] == "card_changed"
+            && f["subId"] == "cards-counts"
+            && f["card"]["id"] == "remote-thread-1"
+    })
+    .await;
+    assert_eq!(card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    assert_eq!(card["card"]["openAsks"], 2);
+    assert_eq!(card["card"]["openResends"], 1);
+}
+
 /// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
 /// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
@@ -673,7 +801,7 @@ async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_onl
         .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
         .unwrap();
     assert_eq!(remote_row.status.state, MachineState::Online);
-    assert!(remote_row.status.path.is_some());
+    assert_eq!(remote_row.status.path, None, "no path named: unknown");
     assert!(remote_row.status.last_seen_at.is_some());
     assert!(remote_row.status.version.is_some());
 
@@ -1990,14 +2118,10 @@ async fn mux_status_fetch_records_frame_bytes_and_updates_peer_drain_state() {
     fx.pen_links.stop();
 }
 
-/// Semantic-conflict regression: `reconcile_links` reconciles `disconnected_nodes` and `capacity_evicted`
-/// cleanly — un-interest clears active connection path without counting as an LRU eviction, while
-/// capacity eviction clears active connection path, preserves monotonic byte totals, closes the evicted
-/// peer's mux stream, and increments `lru_evictions`.
+/// The path a link's pipe names is cleared both when interest drops (no LRU eviction counted) and on a
+/// capacity eviction, which keeps byte totals, closes the evicted peer's mux stream and counts in `lru_evictions`.
 #[tokio::test]
 async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_eviction() {
-    use goat2_contracts::MachinePath;
-
     let (_dir_1, host_1) = open_host_with_id("dev-evict-1", "Evict Peer 1");
     let (_dir_2, host_2) = open_host_with_id("dev-evict-2", "Evict Peer 2");
 
@@ -2019,6 +2143,12 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
 
     struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
     impl PeerTransport for MapTransport {
+        fn open_with_path(
+            &self,
+            target: ServiceTarget,
+        ) -> goat2_host::pen_links::PathTransportFuture {
+            goat2_host::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
+        }
         fn open(&self, target: ServiceTarget) -> TransportFuture {
             let tx = self.0.get(&target.node_id).cloned();
             Box::pin(async move {
