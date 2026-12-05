@@ -223,12 +223,14 @@ mod tests {
                 path: "/b".into(),
                 bytes: 1,
                 mtime_hash: "v".into(),
+                target: goat2_host_diagnostics::storage_approval::PlanTarget::Worktree,
             },
             PlanItem {
                 item_id: "a".into(),
                 path: "/a".into(),
                 bytes: 42,
                 mtime_hash: "v".into(),
+                target: goat2_host_diagnostics::storage_approval::PlanTarget::Worktree,
             },
         ];
         let issued = open(&host, &thread, "client", &items).unwrap();
@@ -296,6 +298,7 @@ mod tests {
             path: "/redaction-canary".into(),
             bytes: 7,
             mtime_hash: "v".into(),
+            target: goat2_host_diagnostics::storage_approval::PlanTarget::Worktree,
         }];
         assert!(open(&host, &thread, "hidden", &hidden).is_err());
         let fold = host.inner.store.fold(&thread).unwrap();
@@ -374,6 +377,45 @@ mod tests {
                 4
             );
         }
+        let secret = host
+            .inner
+            .approval_values
+            .register("snapshot-secret")
+            .unwrap();
+        let snapshots = [PlanItem {
+            item_id: "snapshot".into(),
+            path: "/repo".into(),
+            bytes: 42,
+            mtime_hash: "v".into(),
+            target: goat2_host_diagnostics::storage_approval::PlanTarget::Snapshot {
+                repository_path: "/repo".into(),
+                ref_name: "refs/goat/snapshots/snapshot-secret".into(),
+                sha: "a".repeat(40),
+                owner_thread: thread.to_string(),
+            },
+        }];
+        let before = host.inner.store.last_seq(&thread).unwrap();
+        assert!(open(&host, &thread, "snapshot", &snapshots).is_err());
+        assert_eq!(host.inner.store.last_seq(&thread), Some(before));
+        drop(secret);
+        let snapshot = open(&host, &thread, "snapshot", &snapshots).unwrap();
+        assert!(!snapshot.created);
+        let fold = host.inner.store.fold(&thread).unwrap();
+        let display = fold
+            .open_requests
+            .iter()
+            .find(|r| r.request_id == snapshot.request_id)
+            .unwrap()
+            .context
+            .as_deref()
+            .unwrap();
+        assert!(
+            display.contains(
+                "Snapshot\nRepository: /repo\nRef: refs/goat/snapshots/snapshot-secret\n"
+            )
+        );
+        assert!(display.contains(format!("Commit: {}\n", "a".repeat(40)).as_str()));
+        assert!(display.contains("Size: 42 bytes\n"));
         host.shutdown().await;
     }
 }
