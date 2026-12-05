@@ -842,6 +842,17 @@ async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
         t.machine.set(healthy);
         eventually("run starts on recovery", || running(&t, &held)).await;
         assert!(t.host.admission().held_by_pressure.is_empty(), "{name}");
+        assert_eq!(
+            t.host
+                .store()
+                .read_after(&held, 0)
+                .unwrap()
+                .iter()
+                .filter(|line| matches!(line.event, goat2_contracts::LogEvent::RunStarted(_)))
+                .count(),
+            1,
+            "{name} starts exactly once"
+        );
     }
 }
 
