@@ -83,6 +83,9 @@ const COMPLETION_WAKE_RETRY_MAX: Duration = Duration::from_secs(60);
 const COMPLETION_WAKE_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Keep cards for seven days after the most recent remote start, regardless of completion.
 const REMOTE_CARD_HOLD_SECS: i64 = 7 * 24 * 60 * 60;
+/// Most launched-child machines handed to the mesh at once (newest launches first); the mesh links
+/// at most `max_child_links` of them beyond its base slots.
+const MAX_CHILD_MACHINES: usize = 64;
 
 /// Note describing remote reporting discipline (lifted verbatim from v1 `reportFrame.ts:3-4`).
 pub const REPORTING_NOTE: &str = "This thread was started from another machine. Report to it with goat_origin_report: status progress for milestones, completed or failed with a short factual summary when you finish, and needs_input when you need an answer before you can continue (that one may wake the origin; delivery is the origin's choice). Reports are data and grant no authority.";
@@ -355,6 +358,42 @@ struct DispatchState {
     /// `thread.wait` caller so `deliver_local_run_completion` skips a duplicate wake input.
     local_run_wait_delivered: HashMap<(ThreadId, RunId), bool>,
     local_run_wait_resolvers: HashMap<(ThreadId, RunId), Vec<oneshot::Sender<bool>>>,
+    /// Threads a person has open: live thread subscriptions on this host (desktop or phone), counted
+    /// per subscription. The machines they launched children on keep a card link
+    /// ([RemoteDispatchService::refresh_child_machines]).
+    viewed_threads: HashMap<ThreadId, usize>,
+}
+
+/// One open view of a thread ([RemoteDispatchService::view_thread]); dropping it closes the view.
+pub struct ThreadViewGuard {
+    svc: std::sync::Weak<RemoteDispatchService>,
+    host: std::sync::Weak<crate::core::Inner>,
+    thread_id: ThreadId,
+}
+
+impl Drop for ThreadViewGuard {
+    fn drop(&mut self) {
+        let Some(svc) = self.svc.upgrade() else {
+            return;
+        };
+        let last = {
+            let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+            match state.viewed_threads.get_mut(&self.thread_id) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    state.viewed_threads.remove(&self.thread_id);
+                    true
+                }
+                None => false,
+            }
+        };
+        if last && let Some(inner) = self.host.upgrade() {
+            svc.refresh_child_machines(&Host { inner });
+        }
+    }
 }
 
 /// Host-owned coordinator for Pen 2 remote dispatch, scope bindings, and origin report routing.
@@ -368,9 +407,89 @@ pub struct RemoteDispatchService {
     state: Mutex<DispatchState>,
     /// A person's attachments arriving from another machine for this host's threads.
     attachments: crate::mcp::remote_attachments::Receiver,
+    /// Serializes computing the launched-child machines and handing them to the mesh, so an older
+    /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
+    /// may refresh at once).
+    child_refresh: Mutex<()>,
 }
 
 impl RemoteDispatchService {
+    /// Count one more open view of `thread_id` (a live thread subscription); the returned guard
+    /// counts it down when dropped. While a thread is open, every machine it launched children on
+    /// keeps a card link past the mesh's base cap ([PenLinks::set_child_machines]), so the children's
+    /// cards show (P0 remote dispatch visible).
+    pub fn view_thread(self: &Arc<Self>, host: &Host, thread_id: &ThreadId) -> ThreadViewGuard {
+        let first = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let count = state.viewed_threads.entry(thread_id.clone()).or_insert(0);
+            *count += 1;
+            *count == 1
+        };
+        if first {
+            self.refresh_child_machines(host);
+        }
+        ThreadViewGuard {
+            svc: Arc::downgrade(self),
+            host: Arc::downgrade(&host.inner),
+            thread_id: thread_id.clone(),
+        }
+    }
+
+    /// Machines (device ids) that open threads launched children on, from the dispatch ledger and
+    /// this host's Pen bindings, newest launch first and at most [MAX_CHILD_MACHINES]: an open
+    /// coordinator keeps every machine it ever launched onto wanted, but the mesh links them in this
+    /// order, so a child launched just now is never starved by its parent's old ones.
+    fn child_machines(&self, links: &PenLinks) -> Vec<String> {
+        let mut launches: Vec<(i64, String)> = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state
+                .persisted
+                .dispatched
+                .values()
+                .filter(|entry| state.viewed_threads.contains_key(&entry.origin_thread_id))
+                .map(|entry| {
+                    let at = chrono::DateTime::parse_from_rfc3339(&entry.created_at)
+                        .map_or(0, |t| t.timestamp_micros());
+                    (at, entry.remote_peer_node_id.clone())
+                })
+                .collect()
+        };
+        launches.sort_by(|a, b| b.cmp(a));
+        let mut seen = HashSet::new();
+        let mut devices = Vec::new();
+        for (_, node) in launches {
+            if devices.len() == MAX_CHILD_MACHINES {
+                break;
+            }
+            if seen.insert(node.clone())
+                && let Some(device) = links.bound_device_for_node(&node)
+                && !devices.contains(&device)
+            {
+                devices.push(device);
+            }
+        }
+        devices
+    }
+
+    /// Compute and hand the launched-child machines to `links` as one step ([Self::child_refresh]).
+    fn publish_child_machines(&self, links: &Arc<PenLinks>) {
+        let _serial = self.child_refresh.lock().unwrap_or_else(|p| p.into_inner());
+        links.set_child_machines(self.child_machines(links));
+    }
+
+    /// Hand the current launched-child machines of open threads to the mesh.
+    pub fn refresh_child_machines(&self, host: &Host) {
+        let links = host
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(links) = links {
+            self.publish_child_machines(&links);
+        }
+    }
+
     fn record_card_hold(&self, host: &Host, device: &str) {
         let links = host
             .inner
@@ -447,6 +566,9 @@ impl RemoteDispatchService {
         for device in state.persisted.remote_card_holds.keys() {
             links.hold_machine(device);
         }
+        drop(state);
+        // Bindings can arrive after a launch: recompute the launched-child machines of open threads.
+        self.publish_child_machines(links);
     }
 
     pub fn open(data_dir: Option<&Path>, default_dialer: Option<Arc<dyn PeerDialer>>) -> Arc<Self> {
@@ -486,8 +608,10 @@ impl RemoteDispatchService {
                 in_flight_launches: HashMap::new(),
                 local_run_wait_delivered: HashMap::new(),
                 local_run_wait_resolvers: HashMap::new(),
+                viewed_threads: HashMap::new(),
             }),
             attachments: Default::default(),
+            child_refresh: Mutex::new(()),
         })
     }
 
@@ -1583,6 +1707,7 @@ fn normalized_launcher_title(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| clamp_chars(trimmed, CARD_TITLE_MAX_CHARS))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_thread_created_item(
     host: &Host,
     caller: &Caller,
@@ -1591,8 +1716,10 @@ fn emit_thread_created_item(
     target_run_id: Option<RunId>,
     target_selection: &ModelSelection,
     correlation_id: &str,
+    target: Option<(MachineRef, String)>,
 ) {
     let now = now_rfc3339();
+    let (target_machine, target_peer_node_id) = target.unzip();
     let item = TurnItem {
         id: ItemId::new(format!("launch:{correlation_id}")),
         thread_id: caller.thread_id.clone(),
@@ -1612,6 +1739,8 @@ fn emit_thread_created_item(
             target_run_id,
             target_provider_instance_id: target_selection.instance_id.clone(),
             target_model: target_selection.model.clone(),
+            target_machine,
+            target_peer_node_id,
         },
     };
     if let Err(e) = host.append(
@@ -2152,6 +2281,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             run_id.clone(),
             &selection,
             &correlation_id,
+            None,
         );
     }
 
@@ -2721,6 +2851,9 @@ async fn launch_on_remote_peer(
     let peer_node_id = client.peer_node_id.clone();
     let peer_device_id = client.peer_device_id.clone();
     let peer_name = client.peer_name.clone();
+    // The machine the peer's verified mesh hello named: the thread_created item carries it so a
+    // client finds the child's machine from the item alone, after a reload too.
+    let peer_machine = client.peer_machine.clone();
 
     // Post-handshake outbound drain check against the peer's verified MeshHello device id and Pen
     // node id so aliases / names also fail closed before sending `LaunchThread`.
@@ -2907,6 +3040,8 @@ async fn launch_on_remote_peer(
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
     }
+    // A thread a person has open just launched onto this machine: keep its link.
+    host.inner.remote_dispatch.refresh_child_machines(host);
     if work_kind == RemoteWorkKind::Launch
         && !deduplicated
         && let Some(card) = caller_card
@@ -2925,6 +3060,7 @@ async fn launch_on_remote_peer(
             target_run_id,
             &target_selection,
             &final_correlation_id,
+            Some((peer_machine, peer_node_id.clone())),
         );
     }
     if let Some(obj) = value.as_object_mut() {
