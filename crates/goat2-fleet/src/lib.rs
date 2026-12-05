@@ -8,6 +8,7 @@ pub mod auto_update;
 pub mod desktop_app;
 pub mod identity;
 pub mod label;
+pub mod memory;
 pub mod placement;
 pub mod probe;
 pub mod work;
@@ -287,6 +288,7 @@ mod tests {
             memory_total_bytes: Some(16 << 30),
             disk_available_bytes: Some(300),
             disk_total_bytes: Some(1000),
+            ..Reading::default()
         }
     }
 

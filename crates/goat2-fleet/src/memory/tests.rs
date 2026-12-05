@@ -1,0 +1,132 @@
+//! Recorded Macs (fixtures/, one 32 GB Mac mini with 16 KB pages, 2026-12-05) and Linux readings.
+
+use super::*;
+
+const IDLE_BIG_CACHE: &str = include_str!("fixtures/macos-idle-big-cache.txt");
+const ACTIVE_CACHE: &str = include_str!("fixtures/macos-active-cache.txt");
+const WARN: &str = include_str!("fixtures/macos-warn.txt");
+const HEAVY_SWAP: &str = include_str!("fixtures/macos-heavy-swap.txt");
+
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+const MIB: f64 = 1024.0 * 1024.0;
+
+fn two(text: &str) -> (MacRecord, MacRecord) {
+    let recs = mac_recording(text);
+    assert_eq!(recs.len(), 2, "two snapshots 30 s apart");
+    (recs[0].clone(), recs[1].clone())
+}
+
+fn rate(text: &str) -> f64 {
+    let (a, b) = two(text);
+    swap_rate(&a.vm, &b.vm, Duration::from_secs(b.at_secs - a.at_secs)).unwrap()
+}
+
+#[test]
+fn vm_stat_is_read_as_it_prints() {
+    let (a, _) = two(ACTIVE_CACHE);
+    assert_eq!(a.name, "active_cache");
+    assert_eq!(a.kernel, Some(KernelPressure::Normal));
+    assert_eq!(a.total_bytes, 34_359_738_368);
+    assert_eq!(a.vm.page_size, 16_384);
+    assert_eq!(a.vm.free, 6_866);
+    assert_eq!(a.vm.active, 846_804);
+    assert_eq!(a.vm.inactive, 845_171);
+    assert_eq!(a.vm.file_backed, 1_594_559);
+    assert_eq!(a.vm.anonymous, 97_476);
+    assert_eq!(a.vm.compressor, 52_772);
+    assert_eq!(a.vm.swapins, 30_113_060);
+    assert_eq!(a.vm.swapouts, 38_750_278);
+    assert_eq!(two(WARN).0.kernel, Some(KernelPressure::Warn));
+    assert_eq!(two(HEAVY_SWAP).0.kernel, Some(KernelPressure::Critical));
+}
+
+#[test]
+fn a_mac_holding_its_build_output_in_cache_has_that_cache_available() {
+    // 22 GB of mapped build output on the active list: GOAT 1's free + inactive reading called
+    // 13 GB of 32 free, Activity Monitor counts the file cache as available: 25 GB.
+    let (a, _) = two(ACTIVE_CACHE);
+    assert_eq!(a.vm.free_inactive_bytes(), 13_960_757_248);
+    assert_eq!(a.vm.used_bytes(), 7_538_950_144);
+    assert_eq!(a.vm.available_bytes(a.total_bytes), 26_820_788_224);
+    assert!(a.vm.cached_bytes() as f64 / GIB > 24.0);
+}
+
+#[test]
+fn idle_app_memory_counts_as_used_as_activity_monitor_counts_it() {
+    // Inactive anonymous pages are app memory the Mac must compress or swap to reuse; GOAT 1
+    // counted them as free (70%), Activity Monitor as used (56% available).
+    let (a, _) = two(IDLE_BIG_CACHE);
+    assert_eq!(a.vm.free_inactive_bytes(), 24_087_330_816);
+    assert_eq!(a.vm.available_bytes(a.total_bytes), 19_203_506_176);
+}
+
+#[test]
+fn swap_traffic_is_swapped_in_plus_swapped_out_per_second() {
+    assert_eq!(rate(IDLE_BIG_CACHE), 0.0);
+    assert!(
+        (rate(WARN) / MIB - 1.6).abs() < 0.01,
+        "{}",
+        rate(WARN) / MIB
+    );
+    assert!(
+        (rate(HEAVY_SWAP) / MIB - 223.64).abs() < 0.01,
+        "{}",
+        rate(HEAVY_SWAP) / MIB
+    );
+    let (a, b) = two(WARN);
+    assert_eq!(
+        swap_rate(&b.vm, &a.vm, Duration::from_secs(30)),
+        None,
+        "counters went back"
+    );
+    assert_eq!(swap_rate(&a.vm, &b.vm, Duration::ZERO), None);
+}
+
+#[test]
+fn used_never_exceeds_the_total() {
+    let vm = MacVm {
+        page_size: 16_384,
+        anonymous: 10_000_000,
+        ..MacVm::default()
+    };
+    assert_eq!(vm.available_bytes(1 << 30), 0);
+    assert_eq!(MacVm::from_vm_stat("Pages free: 1."), None, "no page size");
+}
+
+#[test]
+fn kernel_levels_are_the_sysctl_values() {
+    assert_eq!(KernelPressure::from_sysctl(1), Some(KernelPressure::Normal));
+    assert_eq!(KernelPressure::from_sysctl(2), Some(KernelPressure::Warn));
+    assert_eq!(
+        KernelPressure::from_sysctl(4),
+        Some(KernelPressure::Critical)
+    );
+    assert_eq!(KernelPressure::from_sysctl(0), None);
+    assert_eq!(KernelPressure::from_sysctl(3), None);
+}
+
+#[test]
+fn linux_psi_and_meminfo_parse() {
+    // lidge (Linux 7.0, 32 GB), 2026-12-05, idle.
+    let psi = Psi::parse(
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=760282256\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=671874356\n",
+    )
+    .unwrap();
+    assert_eq!(psi, Psi::default());
+    let stalled = Psi::parse(
+        "some avg10=48.31 avg60=22.05 avg300=6.10 total=1\nfull avg10=31.50 avg60=12.00 avg300=2.00 total=1\n",
+    )
+    .unwrap();
+    assert_eq!(stalled.some_avg60, 22.05);
+    assert_eq!(stalled.full_avg10, 31.5);
+    assert_eq!(
+        Psi::parse("some avg10=1.00 avg60=1.00 avg300=0.00 total=1\n"),
+        None
+    );
+    assert_eq!(
+        parse_meminfo(
+            "MemTotal:       31881600 kB\nMemFree:         9358960 kB\nMemAvailable:   27110044 kB\n"
+        ),
+        Some((27_110_044 * 1024, 31_881_600 * 1024))
+    );
+}

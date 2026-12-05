@@ -4179,3 +4179,13 @@ GOAT 1 @ `916b5ccc1b2` has no sidebar warning or thread-details load panel (its 
 | `apps/mobile/src/features/goat-bot/goatBotModelMenu.ts` (`next`), `goatBotModelPillMenu.ts` | `apps/mobile/src/features/goat-bot/goatBotModelMenu.ts:62-95` (member menu label = the model its next turn uses) | kept; extended: each menu also names the next turn's model and its provider for the deferred-switch line |
 | `apps/mobile/src/features/goat-bot/GoatBotDeferredSwitch.tsx`, `deferredProviderSwitch.ts` | none (v1 `apps/mobile/src/features/goat-bot/useMobileGoatBotMemberModel.ts:53-104` saves the model and says nothing while a turn runs; v1 `GoatBotScreen.tsx` has no turn stop) | new: copy adapted from GOAT 2 web `apps/web/src/providers/ModelChip.tsx` deferred notice (provider name in place of model name) |
 | `apps/mobile/src/features/workspace/LibraryTabScreen.tsx` (shared Fleet Switcher Sheet) | none (GOAT 1 had no Library tab; v1 tabs Threads, Pulls, Usage) | GOAT 2 only |
+
+## macOS-aware host memory pressure (lane goat2_fleet_macos_memory_pressure, 2026-12-05)
+
+Written difference from v1 (owner request 2026-12-05, research and audit in `docs/lanes/goat2_fleet_macos_memory_pressure.md`).
+
+| GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `crates/goat2-fleet/src/memory.rs` (`MacVm`, `KernelPressure`, `swap_rate`, `Psi`, `parse_meminfo`, `mac_recording`) | `apps/server/src/resourceTelemetry/HostResources.ts:68-77` (darwinAvailableMemory: free + inactive + speculative), `:171-174` (MemAvailable) | written new: macOS available memory is Activity Monitor's (physical - (internal - purgeable + wired + compressor pages)), as Stats and htop count it; v1's formula is kept only as `free_inactive_bytes` for comparison. MemAvailable parsing moved here unchanged. PSI and the kernel level are new (v1 read neither) |
+| `crates/goat2-fleet/src/probe.rs` `sys::{memory, kernel_memory_pressure, memory_psi}` | `HostResources.ts:168-183` | adapted: `host_statistics64` fields as vm_stat prints them, plus `kern.memorystatus_vm_pressure_level` (macOS) and `/proc/pressure/memory` (Linux); v1's cgroup `memory.max` cap (`:184-200`) is still not lifted |
+| `crates/goat2-host-kit/src/pressure.rs` `classify` memory branch, `Settings` swap and PSI fields, `SystemSampler` swap traffic | `apps/server/src/fleet/pressure/pressureModel.ts:232-241`, `packages/contracts/src/hostPressure.ts:116-117` | adapted: with a kernel level (macOS) memory is judged by that level (warn elevated, critical critical) and swap traffic (16 / 128 MiB/s), never by free memory; without one, v1's 10% / 5% MemAvailable thresholds plus PSI (some avg60 10%, full avg10 20%). Sustain, recovery and the 0.8 exit ratio unchanged |
