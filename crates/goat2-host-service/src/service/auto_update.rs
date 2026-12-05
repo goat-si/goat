@@ -924,11 +924,12 @@ fn held_state(
     let given_up: Vec<String> = held
         .iter()
         .filter_map(|(c, h)| match h {
-            Held::GaveUp { attempts } => Some({
-                let _ = reasons;
-                format!("{} failed {attempts} times", delta(c))
-                    + "; update it from the Update dialog"
-            }),
+            Held::GaveUp { attempts } => Some(
+                match reasons.get(&policy::failure_key(c)) {
+                    Some(why) => format!("{} failed {attempts} times (last: {why})", delta(c)),
+                    None => format!("{} failed {attempts} times", delta(c)),
+                } + "; update it from the Update dialog",
+            ),
             _ => None,
         })
         .collect();

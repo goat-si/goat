@@ -99,8 +99,7 @@ pub fn failure_key(candidate: &Candidate) -> String {
 /// on every cc VM). Failures from before builds were recorded never carry over.
 #[must_use]
 pub fn failures_carry_over(recorded_by: Option<&str>, updater: &str) -> bool {
-    let _ = (recorded_by, updater);
-    true
+    recorded_by.is_some_and(|build| same_version(build, updater))
 }
 
 /// Why a candidate does not run this round.
