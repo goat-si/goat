@@ -27,6 +27,7 @@ interface MountOptions {
     readonly needsYou?: ThreadCard["needsYou"];
   }>;
   readonly currentGitBranch?: string | null;
+  readonly limitRecoveryCommands?: boolean;
 }
 
 async function mountThreadColumn(opts: MountOptions = {}) {
@@ -167,7 +168,9 @@ async function mountThreadColumn(opts: MountOptions = {}) {
       listeners.add(cb);
       const off = fake.onFrame((frame) => {
         cb(
-          frame.type === "thread_caught_up"
+          frame.type === "host_status" && opts.limitRecoveryCommands
+            ? { ...frame, limitRecoveryCommands: true }
+            : frame.type === "thread_caught_up"
             ? { ...frame, nativeAgents: [], nativeAgentsFrom: 1, nativeAgentsTruncated: 0 }
             : frame,
         );
@@ -211,6 +214,60 @@ async function mountThreadColumn(opts: MountOptions = {}) {
     },
   };
 }
+
+it("sends the authoritative limit recovery identity when Retry is clicked", async () => {
+  const ctx = await mountThreadColumn({
+    limitRecoveryCommands: true,
+    parentCardPatch: {
+      status: "failed",
+      limitRecovery: { runId: "run-parent-1", generation: 1, autoResume: false, snooze: false, requestId: "recovery-1" },
+    },
+  });
+  try {
+    const retry = await vi.waitFor(() => {
+      const button = [...ctx.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await userEvent.click(retry);
+    await vi.waitFor(() => expect(ctx.sentFrames.filter((f) => f.type === "update_limit_recovery")).toHaveLength(1));
+    expect(ctx.sentFrames.find((f) => f.type === "update_limit_recovery")).toMatchObject({
+      threadId: "t-banner-test", expectedRunId: "run-parent-1", resetAt: null, action: "resume_now",
+    });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("sends resume at reset from the mounted recovery controls", async () => {
+  const resetAt = "2099-01-01T00:00:00.000Z";
+  const ctx = await mountThreadColumn({ limitRecoveryCommands: true, parentCardPatch: {
+    status: "failed",
+    limitRecovery: { runId: "run-parent-1", generation: 1, resetAt, autoResume: false, snooze: false, requestId: "recovery-2" },
+  } });
+  try {
+    const button = await vi.waitFor(() => {
+      const found = [...ctx.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Resume at reset");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await userEvent.click(button);
+    await vi.waitFor(() => expect(ctx.sentFrames.filter((f) => f.type === "update_limit_recovery")).toHaveLength(1));
+    expect(ctx.sentFrames.find((f) => f.type === "update_limit_recovery")).toMatchObject({ threadId: "t-banner-test", expectedRunId: "run-parent-1", resetAt, action: "resume_at_reset" });
+  } finally { ctx.cleanup(); }
+});
+
+it("does not offer limit recovery without the host capability", async () => {
+  const ctx = await mountThreadColumn({ parentCardPatch: {
+    status: "failed",
+    limitRecovery: { runId: "run-parent-1", generation: 1, autoResume: false, snooze: false, requestId: "recovery-3" },
+  } });
+  try {
+    await vi.waitFor(() => expect(ctx.host.querySelector('[data-status-banner="rate-limit"]')).not.toBeNull());
+    expect(ctx.host.querySelector('[data-status-banner-action="retry"]')).toBeNull();
+    expect(ctx.sentFrames.filter((f) => f.type === "update_limit_recovery")).toHaveLength(0);
+  } finally { ctx.cleanup(); }
+});
 
 it("renders GOAT 1 attached ComposerTasksBadge with progress segments and expandable list instead of rounded pill", async () => {
   const todoItem = item("t-banner-test", "run-parent-1", "todo-1", AT, {
@@ -541,6 +598,7 @@ it("shows the run's wait on its model (cause, attempt) and, once the host gave u
     await vi.waitFor(() => {
       expect(exhausted.sentFrames.some((f) => f.type === "retry_thread" && f.threadId === "t-banner-test")).toBe(true);
     });
+    expect(exhausted.sentFrames.some((f) => f.type === "update_limit_recovery")).toBe(false);
   } finally {
     exhausted.cleanup();
   }

@@ -2311,6 +2311,10 @@ export class HostClient {
     return this.remoteThreadCommandsSupported;
   }
 
+  updateLimitRecovery(input: Omit<Extract<ClientFrame, { type: "update_limit_recovery" }>, "type" | "reqId" | "clientRequestId">) {
+    return this.command({ type: "update_limit_recovery", ...input });
+  }
+
   /** Whether this host reads a remote thread's skills from its machine (host_status remoteSkills); null before a status. */
   remoteSkills(): boolean | null {
     return this.remoteSkillsSupported;

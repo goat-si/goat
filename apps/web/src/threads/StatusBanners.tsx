@@ -97,6 +97,7 @@ export function deriveStatusBanners(input: {
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly lines?: ReadonlyArray<LogLine> | undefined;
   readonly cardStatus?: ThreadCard["status"] | null | undefined;
+  readonly limitRecovery?: ThreadCard["limitRecovery"] | undefined;
   readonly locale?: WebLocale | undefined;
 }): ReadonlyArray<StatusBannerItem> {
   const locale = input.locale ?? getWebLocale();
@@ -148,7 +149,9 @@ export function deriveStatusBanners(input: {
     (input.providerUsage.exhausted || input.providerUsage.remainingPercent === 0);
   const runRateLimit = detectRunRateLimitMessage(input.lines, input.cardStatus, locale);
 
-  if (usageExhausted && input.providerUsage) {
+  if (input.limitRecovery) {
+    items.push({ id: "rate-limit-run", kind: "rate-limit", label: webT("status.rateLimit.label", undefined, locale), detail: runRateLimit ?? webT("status.rateLimit.fallbackDetail", undefined, locale), recovery: "retry-or-switch" });
+  } else if (usageExhausted && input.providerUsage) {
     const parsedReset = input.providerUsage.resetsAt ? Date.parse(input.providerUsage.resetsAt) : Number.NaN;
     const label = input.providerUsage.label ?? webT("status.usageLimit.defaultProvider", undefined, locale);
     const detail = Number.isFinite(parsedReset)
@@ -270,6 +273,7 @@ export function StatusBanners(props: {
   readonly workspace?: ReactNode;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
+  readonly limitRecoveryActions?: ReactNode;
 }) {
   const tr = useWebT();
   if (props.items.length === 0 && !props.workspace) return null;
@@ -336,7 +340,7 @@ export function StatusBanners(props: {
                   gap: 6,
                 }}
               >
-                {props.onRetry ? (
+                {item.id === "rate-limit-run" && props.limitRecoveryActions ? props.limitRecoveryActions : item.id === "rate-limit-run" && props.onRetry ? (
                   <button
                     type="button"
                     data-status-banner-action="retry"

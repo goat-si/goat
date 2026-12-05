@@ -24,6 +24,7 @@ export function UsageLimitRecoveryActions({ runId, resetAt, recovery, snoozedUnt
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const deadline = resetAt ? Date.parse(resetAt) : NaN;
+  // ratchet-allow react-effect-hooks -- Refresh the deadline when it passes or the page returns to visibility.
   useEffect(() => {
     setNow(Date.now());
     if (!Number.isFinite(deadline)) return;

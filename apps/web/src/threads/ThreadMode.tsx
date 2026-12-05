@@ -57,7 +57,9 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
-import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { useLimitRecoverySupported, useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { UsageLimitRecoveryActions } from "./UsageLimitRecoveryActions.tsx";
+import type { LimitRecoveryAction } from "@goat2/contracts-rs";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -1040,6 +1042,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // A host with remoteThreadCommands forwards change_thread and queue edits to the thread's machine (HostClient adds
   // the machine); an older host cannot, so those controls stay read-only and say why.
   const remoteCommands = useRemoteThreadCommands();
+  const limitRecoverySupported = useLimitRecoverySupported(card?.machine);
   const remoteLocked = Boolean(card?.machine) && !remoteCommands;
   // A remote thread's held Codex turn is stopped on its machine (host_status remoteMoreThreadCommands).
   const remoteMoreCommands = useRemoteMoreThreadCommands();
@@ -1233,6 +1236,16 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null);
   const displayedSelection = card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION;
   const usage = useProviderUsage(displayedSelection);
+  const recovery = card?.limitRecovery;
+  const recoveryBusy = useRef(false);
+  const changeLimitRecovery = async (action: LimitRecoveryAction) => {
+    if (!card || !recovery || !limitRecoverySupported || snap.connection !== "open" || recoveryBusy.current) return;
+    recoveryBusy.current = true;
+    try {
+      const result = await client.updateLimitRecovery({ threadId: card.id, expectedRunId: recovery.runId, resetAt: recovery.resetAt ?? null, action, ...threadMachine });
+      if (!result.ok) throw new Error(result.error?.message ?? "The host did not take this.");
+    } finally { recoveryBusy.current = false; }
+  };
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
   const statusBanners = useMemo(
@@ -1248,9 +1261,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
         lines: view?.lines,
         cardStatus: card?.status ?? null,
+        limitRecovery: recovery,
         locale,
       }),
-    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status, card, newTarget.machine, locale],
+    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status, card, newTarget.machine, locale, recovery],
   );
   // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
   // as v1 applies project defaults to a fresh draft.
@@ -1909,7 +1923,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" onRetry={recovery && !recovery.resetAt && limitRecoverySupported && snap.connection === "open" ? () => { void changeLimitRecovery("resume_now").catch((e: unknown) => setError(e instanceof Error ? e.message : "The host did not take this.")); } : undefined} limitRecoveryActions={recovery?.resetAt && card ? <UsageLimitRecoveryActions runId={recovery.runId} resetAt={recovery.resetAt} recovery={recovery} snoozedUntil={card.snoozedUntil} supported={limitRecoverySupported && snap.connection === "open"} onChange={changeLimitRecovery} /> : null} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}

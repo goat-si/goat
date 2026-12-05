@@ -292,9 +292,18 @@ describe("web i18n live rendering in English and Korean", () => {
     const bannersView = mount(
       createElement(StatusBanners, { items: koBanners, onRetry: vi.fn(), onSwitchModel: vi.fn() }),
     );
-    expect(bannersView.container.textContent).toContain("다시 시도");
+    expect(bannersView.container.textContent).not.toContain("다시 시도");
     expect(bannersView.container.textContent).toContain("모델 전환");
     bannersView.unmount();
+
+    const recoveryBanners = deriveStatusBanners({
+      connection: "open",
+      limitRecovery: { runId: "r-1", generation: 1, autoResume: false, snooze: false, requestId: "recovery-1" },
+    });
+    const recoveryView = mount(createElement(StatusBanners, { items: recoveryBanners, onRetry: vi.fn(), onSwitchModel: vi.fn() }));
+    expect(recoveryView.container.textContent).toContain("다시 시도");
+    expect(recoveryView.container.textContent).toContain("모델 전환");
+    recoveryView.unmount();
 
     const plannedView = mount(createElement(PlannedSettingsPage, { label: "스냅샷" }));
     expect(plannedView.container.textContent).toContain("스냅샷");
