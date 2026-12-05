@@ -27,6 +27,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
+import { quietCardsEqual } from "./quietCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -1004,7 +1005,8 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
+  const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
   const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations), [cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   return <ThreadSidebarList cards={listCards} {...props} />;
 }

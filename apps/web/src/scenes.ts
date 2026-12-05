@@ -10,6 +10,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "25D-0": return { ...base, pinned: [], panelThreadId: "t-review-7712" };
     case "1N65-1": return { ...base, mode: "threads", threadId: "t-billing" };
     case "worktree-restore": case "1NEM-1": case "1OXX-1": return { ...base, mode: "threads", threadId: "t-billing" };
+    // Lane goat2_ts_composer_machine_picker: a fleet of several machines for the new thread's Run on picker.
+    case "machine-picker": return { ...base, mode: "threads", threadId: "t-billing" };
     // Lane F verification scenes (not boards): v1 plan card and compaction row; an interrupted run.
     case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // P3-R verification scenes (not boards): Explored reads in the billing turn; Settings > General (tool calls in chat).

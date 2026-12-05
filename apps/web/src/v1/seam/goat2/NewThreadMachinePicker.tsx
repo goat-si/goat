@@ -1,11 +1,72 @@
+// GOAT 2 seam (lane goat2_ts_composer_machine_picker): the new thread's Run on control at the bottom of the composer. It is
+// GOAT 1's composer machine picker (BranchToolbarEnvironmentSelector.tsx @ 916b5ccc1b2): a composer control with the
+// machine's icon and name (:124-147), aria-label "Run on", the composer.host shortcut (Mod+Shift+H, packages/shared/src/
+// keybindings.ts:269; ChatComposer openControl clicks it) and its tooltip "<machine> · <shortcut>" (:148-151), a "Run on"
+// list of machines where one that cannot take the thread is disabled with its reason (:181-198), and no control at all when
+// there is no other machine to pick (BranchToolbar.logic.ts shouldShowEnvironmentIndicator). The owner's 2026-12-05 brief
+// adds the phone Fleet Switcher Sheet's search, status line and Recent picks (newThreadMachines.ts). Picking a machine
+// loads that machine's projects, providers and Git projects over the host (get_machine_new_thread_options), as before.
+import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { useEffect, useState } from "react";
-import { ComposerControlChevron } from "../../components/chat/ComposerControl";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { ComposerControl, ComposerControlChevron } from "../../components/chat/ComposerControl";
+import { ComposerContextLabel } from "../../components/ComposerContextLabel";
+import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
+import { useComposerMenuProps } from "../../components/chat/composerEventScope";
+import { CheckIcon } from "../../components/solar";
+import { Combobox, ComboboxEmpty, ComboboxItem, ComboboxList, ComboboxPopup, ComboboxSearchInput, ComboboxTrigger } from "../../components/ui/combobox";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { shortcutLabelForCommand } from "../../keybindings";
+import { cn } from "../../lib/utils";
 import { useFleetFeed } from "../../../fleet/useFleetFeed.ts";
 import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { useClient } from "../../../host/HostProvider.tsx";
-import { useWebT } from "../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../i18n/index.ts";
+import { useResolvedKeybindings } from "./keybindingsStore";
 import { clearRemoteNewThreadOptions, setRemoteNewThreadOptions, targetNewThreadMachine, useNewThreadDraft } from "./newThreadDraft";
+import {
+  newThreadMachineGroups,
+  newThreadMachineRows,
+  readRecentNewThreadMachines,
+  recordRecentNewThreadMachine,
+  type NewThreadMachineItem,
+  type NewThreadMachineRow,
+} from "./newThreadMachines";
+
+type Translate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
+
+/** What a person reads under a machine's name: whether it can take the thread, else why not, then how busy it is. */
+export function machineStatusText(row: NewThreadMachineRow, t: Translate): string {
+  if (row.reconnecting) return t("fleet.status.reconnecting");
+  // The host keeps only a last-known record of a machine it cannot reach now: never call that one online.
+  if (row.lastKnown && row.state === "online") return t("fleet.status.lastKnown");
+  switch (row.state) {
+    case "online": {
+      const parts = [row.health === "critical" ? t("newThread.machine.overloaded") : row.health === "elevated" ? t("newThread.machine.underLoad") : t("settings.machines.status.online")];
+      if (row.attention > 0) parts.push(t("newThread.machine.needsYouCount", { count: row.attention }));
+      if (row.running > 0) parts.push(t("fleet.status.runningCount", { count: row.running }));
+      if (row.held > 0) parts.push(t("newThread.machine.heldCount", { count: row.held }));
+      return parts.join(" · ");
+    }
+    case "offline":
+      return t("fleet.status.offline");
+    case "goat_off":
+      return t("fleet.status.switchedOff");
+    case "update_needed":
+      return t("fleet.status.updateAvailable");
+    case "blocked":
+      return t("fleet.status.needsAttention");
+    default:
+      return t("fleet.status.unknown");
+  }
+}
+
+function statusDotClass(row: NewThreadMachineRow): string {
+  if (!row.available) return "bg-muted-foreground/40";
+  if (row.health === "critical") return "bg-destructive";
+  if (row.health === "elevated" || row.attention > 0) return "bg-warning";
+  return "bg-success";
+}
 
 export function NewThreadMachinePicker() {
   const client = useClient();
@@ -14,6 +75,11 @@ export function NewThreadMachinePicker() {
   const [retry, setRetry] = useState(0);
   const t = useWebT();
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [recent, setRecent] = useState(readRecentNewThreadMachines);
+  const menuProps = useComposerMenuProps();
+  const shortcut = shortcutLabelForCommand(useResolvedKeybindings(), "composer.host");
   const machine = draft.machine;
   // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host and discard stale replies
   useEffect(() => {
@@ -29,15 +95,89 @@ export function NewThreadMachinePicker() {
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
     return () => { active = false; };
   }, [client, machine?.nodeId, retry]);
-  const localId = findLocalFleetMachine(snapshot)?.status.machine.nodeId;
-  const machines = live ? (snapshot?.machines ?? []).filter((m) => m.status.state === "online" && !m.cached && m.status.machine.nodeId !== localId).map((m) => m.status.machine) : [];
-  const selectMachine = (id: string) => targetNewThreadMachine(id ? machines.find((m: MachineRef) => m.nodeId === id) ?? null : null);
-  return <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-    <label className="relative inline-flex h-7 items-center gap-1 rounded-(--control-radius) border border-transparent px-1.75 font-normal text-sm text-foreground/70 hover:bg-accent sm:h-6 sm:text-xs dark:text-muted-foreground">{t("newThread.runOn")} <select aria-label={t("newThread.runOn")} value={machine?.nodeId ?? ""} onChange={(event) => selectMachine(event.target.value)} className="appearance-none bg-transparent pr-3 outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      <option value="">{t("newThread.thisMachine")}</option>
-      {machine && !machines.some((m) => m.nodeId === machine.nodeId) ? <option value={machine.nodeId} disabled>{machine.name || machine.nodeId}</option> : null}
-      {machines.map((m) => <option key={m.nodeId} value={m.nodeId}>{m.name || m.nodeId}</option>)}
-    </select><ComposerControlChevron size="xs" className="pointer-events-none absolute right-1" /></label>
+  const rows = newThreadMachineRows(snapshot, live, findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null, t("newThread.thisMachine"));
+  // The chosen machine left the fleet list: it stays shown (disabled) so the control never names another machine.
+  const chosen: NewThreadMachineRow = machine
+    ? (rows.find((row) => row.key === machine.nodeId) ?? { ...rows[0], key: machine.nodeId, machine, name: machine.name || machine.nodeId, state: "offline", available: false, running: 0, attention: 0, held: 0, health: "ok" })
+    : rows[0];
+  const listed = machine && !rows.some((row) => row.key === machine.nodeId) ? [...rows, chosen] : rows;
+  // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator).
+  if (listed.length <= 1) return null;
+  const groups = newThreadMachineGroups(listed, query, recent);
+  const allItems = newThreadMachineGroups(listed, "", recent);
+  const chosenItem: NewThreadMachineItem = { value: chosen.key, label: chosen.name, row: chosen };
+  const pick = (row: NewThreadMachineRow) => {
+    if (!row.available) return;
+    setOpen(false);
+    setQuery("");
+    setRecent(recordRecentNewThreadMachine(row.key));
+    targetNewThreadMachine(row.machine as MachineRef | null);
+  };
+  const tooltip = shortcut ? chosen.name + " · " + shortcut : chosen.name;
+  return <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
+    <Combobox
+      items={allItems}
+      filteredItems={groups}
+      autoHighlight
+      open={open}
+      onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}
+      value={chosenItem}
+      itemToStringLabel={(item: NewThreadMachineItem) => item.label}
+      isItemEqualToValue={(a: NewThreadMachineItem, b: NewThreadMachineItem) => a.row.key === b.row.key}
+      onValueChange={(item: NewThreadMachineItem | null) => { if (item) pick(item.row); }}
+    >
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <ComboboxTrigger
+              render={<ComposerControl size="xs" />}
+              className="min-w-0 max-w-full active:scale-100"
+              aria-label={t("newThread.runOn")}
+              data-composer-shortcut="composer.host"
+              data-composer-context-control
+            />
+          }
+        >
+          <EnvironmentMachineIcon kind={chosen.machine ? "server" : "laptop"} className="size-3 shrink-0" />
+          <ComposerContextLabel>{chosen.name}</ComposerContextLabel>
+          <ComposerControlChevron size="xs" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{tooltip}</TooltipPopup>
+      </Tooltip>
+      <ComboboxPopup side="top" align="start" className="w-80 overflow-hidden" {...menuProps}>
+        <ComboboxSearchInput
+          aria-label={t("newThread.machine.search")}
+          placeholder={t("newThread.machine.search")}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <ComboboxEmpty>{t("newThread.machine.empty")}</ComboboxEmpty>
+        <ComboboxList scrollAreaClassName="max-h-80">
+          {(group: { value: "recent" | "all"; items: NewThreadMachineItem[] }) => (
+            <ComboboxPrimitive.Group key={group.value} items={group.items} className="pb-1">
+              <ComboboxPrimitive.GroupLabel className="px-2 py-1.5 font-medium text-muted-foreground text-xs">
+                {group.value === "recent" ? t("newThread.machine.recent") : t("newThread.runOn")}
+              </ComboboxPrimitive.GroupLabel>
+              <ComboboxPrimitive.Collection>
+                {(item: NewThreadMachineItem) => (
+                  <ComboboxItem key={item.value} hideIndicator value={item} disabled={!item.row.available} data-machine-row={item.row.key}>
+                    <span className="relative inline-flex shrink-0">
+                      <EnvironmentMachineIcon kind={item.row.machine ? "server" : "laptop"} className="size-4" />
+                      <span aria-hidden="true" className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-popover", statusDotClass(item.row))} />
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{item.row.name}</span>
+                      <span className="truncate text-muted-foreground text-xs">{machineStatusText(item.row, t)}</span>
+                    </span>
+                    {item.row.key === chosen.key ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+                  </ComboboxItem>
+                )}
+              </ComboboxPrimitive.Collection>
+            </ComboboxPrimitive.Group>
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
     {machine && error ? <span role="alert">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
     {machine && !error && !draft.remoteProviders ? <span>{t("newThread.machineOptionsLoading")}</span> : null}
   </div>;

@@ -48,6 +48,8 @@ pub(crate) mod worktree {
 }
 
 pub(crate) mod server {
+    // Windows keys use goat2_host_kit::owner_acl (verified owner-only DACL) instead.
+    #[cfg(not(windows))]
     pub(crate) use goat2_host_kit::staging::make_staging_private;
 
     #[cfg(test)]
