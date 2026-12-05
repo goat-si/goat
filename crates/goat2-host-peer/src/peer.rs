@@ -126,7 +126,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
 pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
-pub const MESH_CAPABILITIES: [&str; 42 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 43 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
