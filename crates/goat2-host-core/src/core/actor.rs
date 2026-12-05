@@ -10061,6 +10061,11 @@ impl Actor {
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
+                // A fenced watchdog Stop acknowledges the already-stopping run without sending
+                // a second interrupt, which could fail and tear down the engine session.
+                if already_stopping && expected_run.is_some() {
+                    return Some(run_id);
+                }
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;

@@ -2789,8 +2789,47 @@ async fn work_stall_stop_rejects_when_watchdog_is_off() {
         run_id: run,
         last_activity_at: "2027-01-15T08:00:00.000Z".into(),
     };
-    assert!(crate::api::WsHost::command(&host, command).await.is_err());
+    let error = crate::api::WsHost::command(&host, command)
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, "not_available");
     assert_eq!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_stall_stop_does_not_interrupt_a_stopping_run_twice() {
+    use crate::engine::fake::FakeCall;
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (_, _, card) = worker(&host, "Index");
+    stall_send(&host, &card.id, "start-for-stop").await;
+    let active = stall_active(&host, &card.id, None).await;
+    let turn = stall_engine_started(&fake, &card.id, None).await;
+    let run = active.active_run_id.clone().unwrap();
+    watchdog::observe(&host, &active, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    fake.hold_interrupts(true);
+    for key in ["stop-first", "stop-second"] {
+        crate::api::WsHost::command(&host, stall_stop_frame(&card.id, &run, key))
+            .await
+            .expect("stopping is acknowledged");
+    }
+    let calls = fake.calls();
+    assert_eq!(calls.iter().filter(|call| matches!(call, FakeCall::Interrupt { thread_id, .. } if thread_id == &card.id)).count(), 1);
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &card.id))
+    );
+    assert_eq!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
+    assert_eq!(fake.release_interrupts(&card.id), 1);
+    fake.hold_interrupts(false);
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
 }
 

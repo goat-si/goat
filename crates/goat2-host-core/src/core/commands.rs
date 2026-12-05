@@ -7336,6 +7336,12 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             last_activity_at,
             ..
         } => {
+            if !crate::bot::watchdog::serves_rows(host) {
+                return Err(Refused::from(command_error(
+                    Reason::NotAvailable,
+                    "the bot work watchdog is not enabled",
+                )));
+            }
             if crate::bot::watchdog::stall_can_stop(host, &thread_id, &run_id, &last_activity_at) {
                 #[cfg(test)]
                 pause_stall_stop(&thread_id).await;

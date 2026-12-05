@@ -2,6 +2,14 @@
 
 ## S2b: run-fenced stall Stop
 
+The client half belongs to `goat2_p7_bot_screens`. `GOAT2_BOT_WATCHDOG` defaults off and stays
+off until that half lands; while off the host advertises no `botStallStop` and refuses the command
+with `not_available`. A Stop already in flight is acknowledged without a second engine interrupt.
+
+R1 red-first on merged base `d4ae95782`: `cargo test -p goat2-host-core --lib work_stall_stop`
+reported 4 passed and 2 failed: the held fake recorded **2** interrupts instead of 1, and the off
+switch returned `thread_not_found` instead of `not_available` (`/tmp/goat2-s2b-r1-red.log`).
+
 The watchdog Stop command must check the notified run and quiet stretch, and the worker actor must
 fence the stop by run ID. Remote routing is future work: stall notices and rows will need the
 worker's `MachineRef` so Stop can reach its owning host.
