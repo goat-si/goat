@@ -37,3 +37,4 @@ pkg:@goat/client-runtime/pull-request-reviewers
 packages/client-runtime/src/pullRequestReviewers.ts
 adapted:apps/web/src/components/pullRequest/PullRequestReviewerPicker.tsx b386af7cf36de5919fc44181cbb9268a973f7a95108312ec1555bf4cbe5bfde5
 adapted:apps/web/src/components/pullRequest/PullRequestLabelPicker.tsx 09ccdcc52f1d042e0f69ced4cdb1310036140444d226829e216d4c64f2ba6853
+adapted:apps/web/src/components/PullRequestThreadDialog.tsx 5578bc4022b3ef1457929fc5bfa279bafd5321a307f47e98ae4ad835cfbe3b6f

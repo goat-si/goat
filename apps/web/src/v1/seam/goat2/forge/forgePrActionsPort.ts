@@ -2,7 +2,7 @@ import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef,
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
-export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels";
+export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
 export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
 export interface PrActionsPort {
   supportsPrMethod?(method: PrActionMethod): boolean;

@@ -14,6 +14,7 @@ import {
   FileDiffIcon,
   RefreshCwIcon,
   TagIcon,
+  GitBranchIcon,
 } from "../../../components/solar";
 import ChatMarkdown from "../../../components/ChatMarkdown";
 import { Badge } from "../../../components/ui/badge";
@@ -22,7 +23,7 @@ import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
@@ -33,6 +34,9 @@ import { PullRequestReviewContext } from "../../../components/pullRequest/PullRe
 import { PullRequestPeopleContext, type PullRequestPeopleControls } from "../../../components/pullRequest/PullRequestPeopleContext";
 import { PullRequestReviewerPicker } from "../../../components/pullRequest/PullRequestReviewerPicker";
 import { PullRequestLabelPicker } from "../../../components/pullRequest/PullRequestLabelPicker";
+import { PullRequestThreadDialog } from "../../../components/PullRequestThreadDialog";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
@@ -40,6 +44,7 @@ import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";
 import { usePrPeople } from "./usePrPeople.ts";
+import { usePrCheckout } from "./usePrCheckout.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
@@ -75,6 +80,7 @@ export interface V1PullRequestDetailSurfaceProps {
   readonly onOpenDiffTab?: (() => void) | undefined;
   readonly revealUrl?: string | undefined;
   readonly onRevealSettled?: ((url: string) => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 
 const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly labelKey: WebTranslationKey }> = [
@@ -97,6 +103,7 @@ export function V1PullRequestDetailSurface({
   onOpenDiffTab,
   revealUrl,
   onRevealSettled,
+  onOpenThread,
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -108,11 +115,12 @@ export function V1PullRequestDetailSurface({
   const [refreshTick, setRefreshTick] = useState(0);
   const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
+  const [checkoutScope, setCheckoutScope] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
   const refKey = pullRequestKey(reference);
   const resolvedMachine = resolveScopeMachineNodeId(client, threadId);
   const machineNodeId = resolvedMachine.machineNodeId ?? null;
-  const machine = resolvedMachine.scopeObj?.machine;
+  const machine = resolvedMachine.scopeObj?.machine ?? (resolvedMachine.machineNodeId && client ? machineForNode(client.getSnapshot().state.cards, resolvedMachine.machineNodeId) : undefined);
   const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
   const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
   const people = usePrPeople(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, discussion);
@@ -204,6 +212,9 @@ export function V1PullRequestDetailSurface({
   const activeDetail =
     detail?.scope === actionScopeKey ? detail.value : null;
   const summary = activeDetail?.summary ?? null;
+  const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
+  const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
+  const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread);
   const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
@@ -274,6 +285,7 @@ export function V1PullRequestDetailSurface({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {summary ? <Tooltip><TooltipTrigger render={<Button size="xs" variant="outline" aria-label="Check out" disabled={!available("git_prepare_pull_request_thread") || !cwd || !threadId || !canWriteSource || !checkout.canStart} onClick={() => setCheckoutScope(actionScopeKey)} />}><GitBranchIcon aria-hidden className="size-3.5" /><span>Check out</span></TooltipTrigger><TooltipPopup>{!available("git_prepare_pull_request_thread") ? "Pull request checkout is unavailable on this host." : !checkout.canStart ? "The current thread's model is unavailable." : "Check out this pull request"}</TooltipPopup></Tooltip> : null}
             {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} /> : null}
             {summary ? (
               <a
@@ -359,6 +371,7 @@ export function V1PullRequestDetailSurface({
         {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">Pull request actions unavailable on this host.</p> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">Pull request editing unavailable on this host.</p> : null}
         {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
+        {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && !machine && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} remoteName={machine?.name || machine?.nodeId} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
         <div className="flex items-center gap-1 pt-1" role="tablist" aria-label="Pull request sections">
           {DETAIL_TABS.map((tab) => {

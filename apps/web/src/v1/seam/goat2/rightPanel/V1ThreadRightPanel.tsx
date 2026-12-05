@@ -783,6 +783,7 @@ function PresentRightPanel(
       }}
       onBackToList={() => store().open(ref, "pull-requests")}
       onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
+      onOpenThread={props.onOpenThread}
     />
   ) : (
     <PlannedSurface surface={activeSurface} />
