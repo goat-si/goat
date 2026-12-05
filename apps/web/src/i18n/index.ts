@@ -35,6 +35,8 @@ const pendingLoads = new Map<WebLocale, Promise<void>>();
 // then waits for the next explicit request (a language change), so a broken chunk never loops.
 const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
 const failedAttempts = new Map<WebLocale, number>();
+// A retry waiting for its delay: renders and t() calls in between start no load of their own.
+const scheduledRetries = new Map<WebLocale, ReturnType<typeof setTimeout>>();
 
 let localeOverride: WebLocale | null = null;
 const listeners = new Set<() => void>();
@@ -63,11 +65,15 @@ export function normalizeWebLocale(raw: string | null | undefined): WebLocale {
 /** Loads a language's catalog once; resolves when it is ready or the attempt failed (English stays until it loads). */
 export function loadWebLocale(locale: WebLocale): Promise<void> {
   failedAttempts.delete(locale);
+  const retry = scheduledRetries.get(locale);
+  if (retry !== undefined) clearTimeout(retry);
+  scheduledRetries.delete(locale);
   return ensureWebLocale(locale);
 }
 
 function ensureWebLocale(locale: WebLocale): Promise<void> {
   if (catalogs[locale]) return Promise.resolve();
+  if (scheduledRetries.has(locale)) return Promise.resolve();
   if ((failedAttempts.get(locale) ?? 0) > RETRY_DELAYS_MS.length) return Promise.resolve();
   let load = pendingLoads.get(locale);
   const loader = loaders[locale as LoadedLocale];
@@ -92,9 +98,13 @@ function ensureWebLocale(locale: WebLocale): Promise<void> {
           "GOAT 2 web i18n: the " + locale + " catalog did not load; showing English, retrying in " + delay + " ms",
           error,
         );
-        setTimeout(() => {
-          if (requestedWebLocale() === locale) void ensureWebLocale(locale);
-        }, delay);
+        scheduledRetries.set(
+          locale,
+          setTimeout(() => {
+            scheduledRetries.delete(locale);
+            if (requestedWebLocale() === locale) void ensureWebLocale(locale);
+          }, delay),
+        );
       },
     );
     pendingLoads.set(locale, load);
@@ -117,6 +127,8 @@ export function resetWebCatalogsForTest(): void {
   }
   pendingLoads.clear();
   failedAttempts.clear();
+  for (const retry of scheduledRetries.values()) clearTimeout(retry);
+  scheduledRetries.clear();
 }
 
 function requestedWebLocale(): WebLocale {

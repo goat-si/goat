@@ -1860,7 +1860,17 @@ fn default_binary_health_check(installed: &Path, expected_version: &str) -> Resu
         .ok_or_else(|| "installed binary path is not valid UTF-8".to_owned())?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let output = loop {
-        match std::process::Command::new(program).arg("version").output() {
+        // std output()'s stdio; each attempt spawns under the host's spawn lock
+        // (goat2_engine_api::spawn_guard), the wait and the retry sleep outside it.
+        let mut probe = std::process::Command::new(program);
+        probe
+            .arg("version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match goat2_engine_api::spawn_guard::spawn_locked(|| probe.spawn())
+            .and_then(std::process::Child::wait_with_output)
+        {
             Err(err) if err.raw_os_error() == Some(26) && std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }

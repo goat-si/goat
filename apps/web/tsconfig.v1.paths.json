@@ -26,6 +26,9 @@
       "@base-ui/react/popover": [
         "./src/v1/seam/base-ui/popover.ts"
       ],
+      "@base-ui/react/preview-card": [
+        "./src/v1/seam/base-ui/preview-card.ts"
+      ],
       "@base-ui/react/select": [
         "./src/v1/seam/base-ui/select.ts"
       ],

@@ -7,7 +7,7 @@ import { catalog, type CatalogFilter, type CatalogItem } from "./view.ts";
 import { addCustomAcpAgent, isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction } from "./catalogActions.ts";
 import { Button, ErrorLine, FAINT, INK, LINE, LinkButton, Logo, MUTED, Plus, Row, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 
 const FILTERS: Array<[CatalogFilter, WebTranslationKey]> = [["all", "providers.catalog.filter.all"], ["ready", "providers.catalog.filter.ready"], ["cloud", "providers.catalog.filter.cloud"]];
 
@@ -25,6 +25,8 @@ export function Catalog({
   initialCustomName?: string | undefined;
 }) {
   const tr = useWebT();
+  // catalog() translates badges and blurbs, so a language switch (or a catalog that finished loading) rebuilds it.
+  const locale = useWebLocale();
   const call = useProviderCall();
   const { running: busy, error } = useCatalogAction();
   const [query, setQuery] = useState("");
@@ -35,7 +37,7 @@ export function Catalog({
   const [customName, setCustomName] = useState(initialCustomName ?? "");
   const [customCommand, setCustomCommand] = useState("");
   const [customArgs, setCustomArgs] = useState("");
-  const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden]);
+  const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden, locale]);
   const mac = items.filter((i) => i.section === "mac");
   const more = items.filter((i) => i.section === "more");
   const firstAction = items.find(isAddableCatalogItem)?.key;
