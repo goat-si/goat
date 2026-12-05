@@ -40,7 +40,9 @@ use super::git_actions::{
     run_stacked_action_with_text_options,
 };
 use super::helper::{HelperBackend, HelperConfig};
-use super::vcs_broadcaster::{VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription};
+use super::vcs_broadcaster::{
+    VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription, VcsWatcherEventCounts,
+};
 use super::{
     ExecutionContext, ForgeError, ForgeOperation, ForgeRead, ForgeService, PullRequestListRef,
     PullRequestRef, SurfaceId,
@@ -1478,6 +1480,13 @@ impl ForgeHost {
             .subscribe_branch(cwd)
             .await
             .map_err(Into::into)
+    }
+
+    /// OS events delivered to the live VCS watchers for `cwd` (observability for
+    /// live tests; see `VcsStatusBroadcaster::watcher_event_counts`).
+    #[doc(hidden)]
+    pub fn vcs_watcher_event_counts(&self, cwd: &Path) -> VcsWatcherEventCounts {
+        self.vcs_broadcaster.watcher_event_counts(cwd)
     }
 
     /// Explicit user-triggered isolated upstream fetch that broadcasts any updated status to
