@@ -838,7 +838,7 @@ const RESTART_PAIRS: usize = 7;
 
 /// One start of the host: every goat.jsonl aged first; once the first cards arrive, file access
 /// times tell which logs the start read (the host settles and rebuilds before its ready line).
-fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
+fn measure_start(env: &HostEnv, fixture_ids: &HashSet<&str>) -> Result<Value, String> {
     let logs = age_logs(env.data)?;
     let mut host = Host::start(env)?;
     if !host.pump(WAIT, |h| h.cards_caught_up.is_some()) {
@@ -853,7 +853,7 @@ fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
         "firstCardsFrameMs": ms(host.first_card.unwrap() - host.spawned),
         "cardsCaughtUpMs": ms(host.cards_caught_up.unwrap() - host.spawned),
         "cards": host.cards.len(),
-        "createdThreadCards": host.cards.values().filter(|c| c["title"].as_str().is_some_and(|t| t.starts_with(title))).count(),
+        "createdThreadCards": host.cards.keys().filter(|id| fixture_ids.contains(id.as_str())).count(),
     });
     host.stop()?;
     let open = store_opens(env.data).last().cloned().unwrap_or(Value::Null);
@@ -863,7 +863,7 @@ fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
         open["fields"].clone()
     };
     Ok(
-        json!({"start": start, "storeOpen": {"threads": report["threads"], "logsOpened": report["logsOpened"], "settled": report["settled"].as_array().map_or(0, Vec::len), "index": report["index"], "timings": report["timings"]}}),
+        json!({"start": start, "storeOpen": {"threads": report["threads"], "logsOpened": report["logsOpened"], "settled": report["settled"].as_array().map_or(0, Vec::len), "settledRuns": report["settled"], "index": report["index"], "timings": report["timings"]}}),
     )
 }
 
@@ -1006,7 +1006,8 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
                 max_runs: None,
                 hold: false,
             };
-            samples[k].push(measure_start(&env, "startup thread ")?);
+            let fixture_ids = s.ids.iter().map(String::as_str).collect();
+            samples[k].push(measure_start(&env, &fixture_ids)?);
         }
     }
     let paired: Vec<f64> = samples[0]
@@ -1083,6 +1084,7 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
     host.kill9();
     release(&cfake, u64::MAX);
     std::thread::sleep(Duration::from_millis(500));
+    let fixture_ids = ids.iter().map(String::as_str).collect();
     let mut crash = Vec::new();
     for k in 0..5 {
         let sdir = ctx.root.join(format!("c1-crash-start-{k}"));
@@ -1096,12 +1098,19 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
             max_runs: None,
             hold: false,
         };
-        crash.push(measure_start(&env, "startup thread ")?);
+        crash.push(measure_start(&env, &fixture_ids)?);
     }
     let crash_read = most_read(&crash);
     let crash_settled = crash.iter().all(|s| {
-        s["storeOpen"]["settled"].as_u64() == Some(OPEN_RUNS as u64)
-            && s["start"]["createdThreadCards"].as_u64() == Some(1000)
+        let settled = s["storeOpen"]["settledRuns"].as_array();
+        s["start"]["createdThreadCards"].as_u64() == Some(1000)
+            && settled.is_some_and(|runs| {
+                runs.len() == OPEN_RUNS
+                    && targets.iter().all(|id| {
+                        runs.iter()
+                            .any(|r| r["threadId"] == *id && r["outcome"] == "interrupted")
+                    })
+            })
     });
     let crash_ok = crash_settled && crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64;
     evidence.insert("threads1000OpenRuns5".into(), json!({"shutdown": "SIGKILL with 5 runs open", "openRunThreads": targets, "restarts": crash, "mostLogsReadAtOneStart": crash_read, "medianFirstCardsFrameMs": median_of(&crash, "firstCardsFrameMs"), "everyStartSettledTheOpenRuns": crash_settled, "withinReadLimit": crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64}));
