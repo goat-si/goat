@@ -12,7 +12,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -502,6 +502,8 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests ? { forge: true } : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
+      ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
+      ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
@@ -613,6 +615,47 @@ export class FakeHost implements Transport {
     this.fleetAlerts = true;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
   }
+
+  /** Part 10 (PRD part10 index.md done conditions 2-3): this machine's names and Tailscale state as goat2-host answers
+   * identity_read, advertised with host_status.machineIdentity. Off until serveMachineIdentity(), as on a host without
+   * Pen. setTailscale() changes what the next identity_read says, as the host reads Tailscale again on every call. */
+  private machineIdentity: MachineIdentity | null = null;
+  serveMachineIdentity(identity: MachineIdentity) {
+    this.machineIdentity = { ...identity };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setTailscale(tailscale: MachineIdentity["tailscale"]) {
+    if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, tailscale };
+  }
+
+  /** Add a machine over SSH as goat2-host answers it (host_status.sshConnect): the hosts it lists, a host key to review
+   * first, then the machine joins the fleet and the fleet feed shows it. Off until serveSshConnect(). */
+  private sshScene: { hosts: SshHostEntry[]; joins: Record<string, MachineRef>; trusted: Set<string> } | null = null;
+  private joinedMachines: MachineRef[] = [];
+  serveSshConnect(hosts: ReadonlyArray<SshHostEntry>, joins: Readonly<Record<string, MachineRef>>) {
+    this.sshScene = { hosts: [...hosts], joins: { ...joins }, trusted: new Set() };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  private sshConnect(frame: Extract<ClientFrame, { type: "ssh_connect" }>): Omit<CommandResult, "reqId"> {
+    const scene = this.sshScene;
+    if (scene === null) return this.fail("not_available", "Add a machine over SSH needs a real host.");
+    const machine = scene.joins[frame.target];
+    const alias = `goat2-${frame.target}`;
+    if (machine === undefined) {
+      return this.ok({ sshConnect: { target: frame.target, alias, outcome: "failed", step: "reachability", failure: "unreachable", message: `GOAT could not reach ${frame.target}.` } });
+    }
+    const token = `trust-${frame.target}`.padEnd(32, "0");
+    if (!scene.trusted.has(frame.target) && frame.trustToken !== token) {
+      return this.ok({ sshConnect: { target: frame.target, alias, outcome: "needs_trust", step: "host_key", hostKey: { fingerprint: "SHA256:demoDemoDemoDemoDemoDemoDemoDemoDemoDemoDem", algorithm: "ssh-ed25519" }, trustToken: token } });
+    }
+    scene.trusted.add(frame.target);
+    if (!this.joinedMachines.some((m) => m.nodeId === machine.nodeId)) {
+      this.joinedMachines.push(machine);
+      if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines: this.machineIdentity.machines + 1 };
+      for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+    }
+    return this.ok({ sshConnect: { target: frame.target, alias, outcome: "connected", step: "done", machine } });
+  }
   private fleetSnapshot(): FleetSnapshot {
     if (this.fleetOverride !== null) return this.fleetOverride;
     // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
@@ -631,7 +674,10 @@ export class FakeHost implements Transport {
           pressure: { ...local.sample.pressure, loadPerCore: row.loadPerCore } },
       })) };
     }
-    if (!this.fleetAlerts) return { machines: [local] };
+    if (!this.fleetAlerts) {
+      const joined = this.joinedMachines.map((machine) => ({ status: { machine, state: "online" as const, path: "direct" as const, version: "0.0.0+demo" }, sample: local.sample }));
+      return { machines: [local, ...joined] };
+    }
     const mini = { nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60", name: "Mac mini" };
     const unknown = (penNodeId: string) => ({ nodeId: penNodeId, name: "Unknown machine" });
     return {
@@ -1505,14 +1551,28 @@ export class FakeHost implements Transport {
       case "opencodex_sync":
       case "ssh_host_prepare":
         return this.fail("not_available", "Handled before command dispatch.");
-      // Add a machine over SSH needs a real host (~/.ssh, ssh, Pen); the fake host does not advertise sshConnect.
+      // Add a machine over SSH needs a real host (~/.ssh, ssh, Pen); only the serveSshConnect() scene answers it.
       case "ssh_hosts_list":
+        if (this.sshScene !== null) return this.ok({ sshHosts: { hosts: [...this.sshScene.hosts] } });
+        return this.fail("not_available", "Add a machine over SSH needs a real host.");
       case "ssh_connect":
+        return this.sshConnect(frame);
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
-      // The owner and machine name live in a real Pen node; the fake host does not advertise machineIdentity.
+      // The owner and machine name live in a real Pen node; only the serveMachineIdentity() scene answers them.
       case "identity_read":
+        if (this.machineIdentity !== null) return this.ok({ identity: { ...this.machineIdentity } });
+        return this.fail("not_available", "Owner and machine names need a real host.");
       case "identity_set":
+        if (this.machineIdentity !== null) {
+          this.machineIdentity = {
+            ...this.machineIdentity,
+            ...(frame.ownerName !== undefined ? { ownerName: frame.ownerName } : {}),
+            ...(frame.machineName !== undefined ? { machineName: frame.machineName } : {}),
+            needsConfirmation: false,
+          };
+          return this.ok({ identity: { ...this.machineIdentity } });
+        }
         return this.fail("not_available", "Owner and machine names need a real host.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];

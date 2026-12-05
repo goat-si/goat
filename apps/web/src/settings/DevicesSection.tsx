@@ -7,6 +7,7 @@ import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
 import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";
 import type { CommandResult } from "../host/wire.ts";
+import { isAnonymousIdentity, useMachineIdentity } from "../identity/machineIdentity.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 
@@ -91,6 +92,9 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const locale = useWebLocale();
   const webT = useWebT();
   const feed = usePhonesFeed();
+  // Without a GOAT account (PRD part10 done condition 3) the phone dials this machine over Tailscale and nothing pushes
+  // to it: the QR says both. Unknown until the host answered identity_read, and then nothing is said.
+  const anonymous = isAnonymousIdentity(useMachineIdentity().state) === true;
   const [invite, setInvite] = useState<PhoneInvite | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
@@ -170,6 +174,12 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
               <div style={t(13, 18, INK, 500)}>{webT("settings.devices.scanTitle")}</div>
               <div style={t(12, 16, MUTED)}>{webT("settings.devices.scanDetail")}</div>
+              {anonymous ? (
+                <div data-phone-invite-no-account="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <div style={t(12, 16, MUTED)}>{webT("settings.devices.anonTailscale")}</div>
+                  <div style={t(12, 16, MUTED)}>{webT("settings.devices.anonAlerts")}</div>
+                </div>
+              ) : null}
               <div role="timer" style={{ ...t(12, 16, FAINT), fontVariantNumeric: "tabular-nums" }}>{webT("settings.devices.expiresIn", { time: left })}</div>
             </div>
             <button type="button" onClick={() => { cancelInvite(); setInvite(null); }} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>

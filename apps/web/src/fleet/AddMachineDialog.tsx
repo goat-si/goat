@@ -5,6 +5,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { SshConnectResult, SshForgetResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
+import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 
@@ -51,7 +52,16 @@ const field = {
   ...text(13, INK),
 } as const;
 
-export function AddMachineDialog({ port, onClose }: { readonly port: AddMachinePort; readonly onClose: () => void }) {
+export function AddMachineDialog({
+  port,
+  onClose,
+  tailscaleOff = null,
+}: {
+  readonly port: AddMachinePort;
+  readonly onClose: () => void;
+  /** Set while this machine has no account and Tailscale is off (PRD part10 done condition 2): said above the form. */
+  readonly tailscaleOff?: TailscaleOffKey | null;
+}) {
   const webT = useWebT();
   const titleId = useId();
   const listId = useId();
@@ -175,6 +185,15 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
         {phase.kind === "form" || phase.kind === "connecting" ? (
           <>
             <div style={text(13, MUTED)}>{webT("fleet.add.description")}</div>
+            {tailscaleOff !== null ? (
+              <div
+                role="note"
+                data-add-machine-tailscale-off=""
+                style={{ ...text(13, INK), backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 8, padding: "8px 10px" }}
+              >
+                {webT(tailscaleOff)}
+              </div>
+            ) : null}
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <span style={text(12, MUTED, 500)}>{webT("fleet.add.hostLabel")}</span>
               <input
