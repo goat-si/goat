@@ -7,6 +7,10 @@
 ## DF2 fleet update target count (2026-12-03)
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
+## Update dialog lists only what needs updating (2026-12-05)
+
+The Update dialog (`apps/web/src/v1/seam/goat2/updates/`) adapts GOAT 1's rule that items already on the latest version are not listed: `apps/web/src/components/sidebar/updateEverything.logic.ts:67`,`:84` (servers already on the target are in neither list) and `apps/web/src/components/ProviderUpdatesAction.tsx:29-33`,`:71` (a machine is listed only with provider update candidates) @ `bdd74b94d6`. GOAT 2 hides up-to-date runtime, app and server rows, lists only machines with an update or a failed check, starts each machine collapsed to one line (checkbox, disclosure button, update count) and names the up-to-date machines behind one expandable line. The collapsible groups and their copy are new: GOAT 1 has no per-machine list to expand.
+
 The effective thread working directory in `crates/goat2-contracts/src/card.rs` adapts v1's worktree-first resolution at `apps/server/src/orchestration-v2/RuntimePolicy.ts:91`, `Orchestrator.ts:3856`, `apps/web/src/components/DiffPanel.tsx:159`, and `ChatView.tsx:1631` @ `916b5ccc1b2`; the host-owned card projection is new in GOAT 2.
 
 Clone progress contracts in `crates/goat2-contracts/src/project_clone.rs` adapt v1 `packages/contracts/src/projectClone.ts` at `916b5ccc1b2`; the progress parser and failure classifier in `crates/goat2-host/src/projects/clone.rs` port v1 `apps/server/src/project/gitCloneProgress.ts` and `apps/server/src/vcs/gitFailureClassification.ts` at that commit.

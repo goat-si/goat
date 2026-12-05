@@ -135,7 +135,8 @@ describe("Runtimes tab grouped by machine", () => {
     expect(header("goat2-cc-01")?.textContent).toContain("cc-01");
     const rows = Array.from(cc01.querySelectorAll<HTMLElement>("[data-fleet-row]")).map((row) =>
       row.getAttribute("data-fleet-row"));
-    expect(rows).toEqual(["dev-cc01:opencodex", "dev-cc01:agy", "dev-cc01:codex"]);
+    // Its OpenCodex is already on the latest version, so it gets no row.
+    expect(rows).toEqual(["dev-cc01:agy", "dev-cc01:codex"]);
     // The machine name is said once, in the header, never again on each runtime row.
     for (const row of cc01.querySelectorAll("[data-fleet-row]")) expect(row.textContent).not.toContain("cc-01");
     expect(cc01.querySelector('[data-fleet-row="dev-cc01:codex"]')?.textContent).toContain("Codex");
@@ -153,7 +154,8 @@ describe("Runtimes tab grouped by machine", () => {
     expect(header("goat2-cc-02")?.textContent).not.toMatch(/Home|Child/u);
     for (const row of document.querySelectorAll("[data-fleet-row]")) expect(row.textContent).not.toMatch(/Home|Child/u);
 
-    expect(header("goat2-cc-02")?.textContent).toContain("GOAT server 0.3.0 \u2192 0.4.0");
+    // The server line is inside the machine, shown when it is opened.
+    expect(machine("goat2-cc-02").querySelector("[data-fleet-machine-body]")?.textContent).toContain("GOAT server 0.3.0 \u2192 0.4.0");
     const offline = machine("goat2-cc-03");
     expect(offline.textContent).toContain("cc-03 did not answer in 30 s");
     expect(offline.querySelectorAll("[data-fleet-row]").length).toBe(0);

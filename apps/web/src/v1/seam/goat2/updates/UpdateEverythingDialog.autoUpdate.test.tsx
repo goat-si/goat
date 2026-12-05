@@ -116,8 +116,9 @@ async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTING
   return transport;
 }
 
+// Every runtime here is up to date, so each machine is named in the "up to date" list with its last result.
 const header = (host: string) =>
-  document.querySelector('[data-fleet-machine="' + host + '"] [data-fleet-machine-header]')?.textContent ?? "";
+  document.querySelector('[data-fleet-up-to-date-machine="' + host + '"]')?.textContent ?? "";
 const runtimesSwitch = () => {
   const el = document.querySelector<HTMLElement>("[data-fleet-auto-runtimes]");
   if (!el) throw new Error("expected the runtimes switch");
@@ -132,7 +133,7 @@ describe("Automatic updates in the Update dialog", () => {
     expect(header("local")).toContain("Codex 0.172.0 → 0.174.0");
     expect(header("goat2-cc-01")).toContain("Automatic update failed: Antigravity: npm ERR! network");
     expect(header("goat2-cc-01")).toContain("retry at");
-    expect(document.querySelector('[data-fleet-machine="goat2-cc-01"] [data-fleet-auto-update="failed"]')).not.toBeNull();
+    expect(document.querySelector('[data-fleet-up-to-date-machine="goat2-cc-01"] [data-fleet-auto-update="failed"]')).not.toBeNull();
   });
 
   it("turns this machine's automatic runtime updates off with one switch", async () => {

@@ -22,19 +22,22 @@ import {
 } from "../../../components/ui/dialog";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
-import { AppServerRow, RuntimeMachineSection, RuntimeRow } from "./UpdateEverythingRows.tsx";
+import { AppServerRow, RuntimeMachineSection, RuntimeRow, UpToDateMachines } from "./UpdateEverythingRows.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
 import {
   countFleetUpdateTabs,
   countFleetUpdateMachines,
   countSelectedActionable,
   groupRuntimeItemsByMachine,
+  isAppServerRowShown,
+  listRuntimeMachines,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
   selectAllState,
   selectableRuntimeIds,
   sortAppServerItemsForDisplay,
+  upToDateAppServerMachines,
   type FleetUpdateTab,
   type RowProgressMap,
   type RowProgressState,
@@ -87,6 +90,8 @@ export function UpdateEverythingDialog({
   const [applyUnknownOutcome, setApplyUnknownOutcome] = useState<boolean>(false);
   const [orderEnforced, setOrderEnforced] = useState<boolean>(false);
   const [syncState, setSyncState] = useState<OpenCodexSyncState>({ status: "idle" });
+  // Machines opened on the Runtimes tab; every machine starts closed.
+  const [expandedMachines, setExpandedMachines] = useState<ReadonlySet<string>>(() => new Set());
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const checkSeqRef = useRef<number>(0);
@@ -211,9 +216,12 @@ export function UpdateEverythingDialog({
   const tabCounts = countFleetUpdateTabs(check, rowProgress);
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
   const sortedAppAndServers = sortAppServerItemsForDisplay(check?.appAndServers ?? []);
-  const runtimeMachines = groupRuntimeItemsByMachine(check);
+  const shownAppAndServers = sortedAppAndServers.filter((item) => isAppServerRowShown(item, rowProgress[item.id]));
+  const upToDateServers = upToDateAppServerMachines(sortedAppAndServers, rowProgress);
+  const runtimeMachines = listRuntimeMachines(groupRuntimeItemsByMachine(check), rowProgress);
   const allRuntimeIds = selectableRuntimeIds(check?.runtimes ?? [], rowProgress);
   const allRuntimesState = selectAllState(allRuntimeIds, selectedIds);
+  const machinesWithUpdates = runtimeMachines.listed.filter((entry) => entry.updateIds.length > 0).length;
   const showCheckingMore = loadingCheck || (check?.checkingMore === true && !pollStopped);
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -267,6 +275,15 @@ export function UpdateEverythingDialog({
         if (nextChecked) next.add(id);
         else next.delete(id);
       }
+      return next;
+    });
+  };
+
+  const handleToggleMachine = (host: string) => {
+    setExpandedMachines((prev) => {
+      const next = new Set(prev);
+      if (next.has(host)) next.delete(host);
+      else next.add(host);
       return next;
     });
   };
@@ -640,7 +657,7 @@ export function UpdateEverythingDialog({
               data-fleet-panel="app_and_servers"
               className="flex flex-col gap-3"
             >
-              {sortedAppAndServers.length === 0 ? (
+              {shownAppAndServers.length === 0 ? (
                 <div
                   data-fleet-empty="app_and_servers"
                   className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
@@ -661,7 +678,7 @@ export function UpdateEverythingDialog({
                 </div>
               ) : (
                 <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
-                  {sortedAppAndServers.map((item) => (
+                  {shownAppAndServers.map((item) => (
                     <AppServerRow
                       key={item.id}
                       item={item}
@@ -676,6 +693,7 @@ export function UpdateEverythingDialog({
                   ))}
                 </div>
               )}
+              <UpToDateMachines machines={upToDateServers} />
             </div>
           ) : (
             <div
@@ -685,7 +703,7 @@ export function UpdateEverythingDialog({
               data-fleet-panel="runtimes"
               className="flex flex-col gap-3"
             >
-              {runtimeMachines.length === 0 ? (
+              {runtimeMachines.listed.length === 0 ? (
                 <div
                   data-fleet-empty="runtimes"
                   className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
@@ -706,33 +724,50 @@ export function UpdateEverythingDialog({
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
-                  <label
-                    data-fleet-select-all=""
-                    className={cn(
-                      "flex items-center gap-2.5 px-3 text-xs text-muted-foreground",
-                      allRuntimeIds.length > 0 && !isApplying ? "cursor-pointer" : "cursor-default",
-                    )}
-                  >
-                    <Checkbox
-                      checked={allRuntimesState === "checked"}
-                      indeterminate={allRuntimesState === "mixed"}
-                      disabled={allRuntimeIds.length === 0 || isApplying}
-                      onCheckedChange={() => handleToggleMany(allRuntimeIds, allRuntimesState !== "checked")}
-                    />
-                    <span>{t("fleetUpdates.dialog.selectAllRuntimes")}</span>
-                  </label>
-                  {runtimeMachines.map((group) => (
+                  {allRuntimeIds.length > 0 ? (
+                    <label
+                      data-fleet-select-all=""
+                      className={cn(
+                        "flex items-center gap-2.5 px-3 text-xs text-muted-foreground",
+                        isApplying ? "cursor-default" : "cursor-pointer",
+                      )}
+                    >
+                      <Checkbox
+                        checked={allRuntimesState === "checked"}
+                        indeterminate={allRuntimesState === "mixed"}
+                        disabled={isApplying}
+                        aria-label={t("fleetUpdates.dialog.selectAllRuntimes")}
+                        onCheckedChange={() => handleToggleMany(allRuntimeIds, allRuntimesState !== "checked")}
+                      />
+                      <span className="tabular-nums">
+                        {t("fleetUpdates.dialog.summary", {
+                          machines: t(
+                            machinesWithUpdates === 1 ? "fleetUpdates.dialog.machinesOne" : "fleetUpdates.dialog.machinesOther",
+                            { count: machinesWithUpdates },
+                          ),
+                          updates: t(
+                            allRuntimeIds.length === 1 ? "fleetUpdates.dialog.updatesOne" : "fleetUpdates.dialog.updatesOther",
+                            { count: allRuntimeIds.length },
+                          ),
+                        })}
+                      </span>
+                    </label>
+                  ) : null}
+                  {runtimeMachines.listed.map(({ group, rows, updateIds, checkFailed }) => (
                     <RuntimeMachineSection
                       key={group.key}
                       group={group}
-                      selectableIds={selectableRuntimeIds(group.items, rowProgress)}
+                      selectableIds={updateIds}
                       selectedIds={selectedIds}
+                      checkFailed={checkFailed}
+                      expanded={expandedMachines.has(group.key)}
                       busyApplying={isApplying}
                       retrying={loadingCheck}
+                      onToggleExpanded={handleToggleMachine}
                       onToggleMany={handleToggleMany}
                       onRetryMachine={(host) => void runCheck({ force: true, hosts: [host] })}
                     >
-                      {group.items.map((item) => (
+                      {rows.map((item) => (
                         <RuntimeRow
                           key={item.id}
                           item={item}
@@ -748,6 +783,14 @@ export function UpdateEverythingDialog({
                   ))}
                 </div>
               )}
+              <UpToDateMachines
+                machines={runtimeMachines.upToDate.map((group) => ({
+                  key: group.key,
+                  name: group.name,
+                  isThisMachine: group.isThisMachine,
+                  autoUpdate: group.autoUpdate,
+                }))}
+              />
 
               <div
                 data-opencodex-sync-strip=""

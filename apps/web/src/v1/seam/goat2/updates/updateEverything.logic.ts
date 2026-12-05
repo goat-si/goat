@@ -281,6 +281,83 @@ export function selectableRuntimeIds(
   return items.filter((item) => isSelectableRuntimeItem(item, rowProgress[item.id])).map((item) => item.id);
 }
 
+function hasRowProgress(progress?: RowProgressState): boolean {
+  return progress !== undefined && progress.status !== "idle";
+}
+
+/**
+ * Whether a runtime gets a row: an update, a check that could not finish, or a row being updated.
+ * A runtime already on the latest version gets none, as GOAT 1 lists a machine's providers only
+ * when they have an update (apps/web/src/components/ProviderUpdatesAction.tsx:29-33 @ bdd74b94d6).
+ */
+export function isRuntimeRowShown(item: FleetRuntimeUpdateItem, progress?: RowProgressState): boolean {
+  if (hasRowProgress(progress) || isRuntimeUpdate(item)) return true;
+  return item.status !== "up_to_date" && describeFleetRowNote(item.error) !== null;
+}
+
+/** Whether an app or server gets a row; one already on the latest version gets none. */
+export function isAppServerRowShown(item: FleetAppOrServerUpdateItem, progress?: RowProgressState): boolean {
+  return item.status !== "up_to_date" || hasRowProgress(progress);
+}
+
+/** A machine listed on the Runtimes tab, with the rows it shows when opened. */
+export interface ListedRuntimeMachine {
+  readonly group: RuntimeMachineGroup;
+  readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
+  /** Rows that can still be picked for an update. */
+  readonly updateIds: ReadonlyArray<string>;
+  /** No update to pick, but a runtime check did not finish. */
+  readonly checkFailed: boolean;
+}
+
+/**
+ * Splits the Runtimes tab into machines with something to say (an update, a row being updated, a
+ * check that failed or did not answer) and machines that are up to date. A runtime that publishes
+ * no version feed does not list a machine by itself: that never changes, so it would list it forever.
+ */
+export function listRuntimeMachines(
+  groups: ReadonlyArray<RuntimeMachineGroup>,
+  rowProgress: RowProgressMap,
+): { readonly listed: ReadonlyArray<ListedRuntimeMachine>; readonly upToDate: ReadonlyArray<RuntimeMachineGroup> } {
+  const listed: ListedRuntimeMachine[] = [];
+  const upToDate: RuntimeMachineGroup[] = [];
+  for (const group of groups) {
+    const rows = group.items.filter((item) => isRuntimeRowShown(item, rowProgress[item.id]));
+    const updateIds = selectableRuntimeIds(rows, rowProgress);
+    const failedRows = rows.filter((item) => {
+      if (isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id])) return false;
+      return describeFleetRowNote(item.error)?.kind !== "no_feed";
+    });
+    const worthListing =
+      group.offline ||
+      group.status !== null ||
+      failedRows.length > 0 ||
+      rows.some((item) => isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id]));
+    if (worthListing) {
+      listed.push({ group, rows, updateIds, checkFailed: updateIds.length === 0 && failedRows.length > 0 });
+    } else {
+      upToDate.push(group);
+    }
+  }
+  return { listed, upToDate };
+}
+
+/** Machines whose every app and server row is already on the latest version, by display name. */
+export function upToDateAppServerMachines(
+  items: ReadonlyArray<FleetAppOrServerUpdateItem>,
+  rowProgress: RowProgressMap,
+): ReadonlyArray<{ readonly key: string; readonly name: string }> {
+  const shownHosts = new Set(
+    items.filter((item) => isAppServerRowShown(item, rowProgress[item.id])).map((item) => item.hostId),
+  );
+  const machines = new Map<string, string>();
+  for (const item of items) {
+    if (shownHosts.has(item.hostId) || machines.has(item.hostId)) continue;
+    machines.set(item.hostId, formatMachineDisplayName(item.hostName, item.hostSubtitle));
+  }
+  return Array.from(machines, ([key, name]) => ({ key, name }));
+}
+
 /** A select-all box: checked when every pickable row is picked, mixed when some are. */
 export function selectAllState(
   ids: ReadonlyArray<string>,
