@@ -825,17 +825,16 @@ async fn change_thread_workspace(
     } else {
         path
     };
-    let target = path
-        .canonicalize()
+    let target = canonical_bounded(&path)
+        .await
         .map_err(|_| Refused::passing(Reason::InvalidRequest, "worktree path does not exist"))?;
     let target_text = target.to_str().ok_or_else(|| {
         Refused::passing(Reason::InvalidRequest, "worktree path is not valid UTF-8")
     })?;
     if restrict_workspace
-        && !crate::files::file_io::known_workspace(
-            target_text,
-            &crate::forge::ws::known_workspaces(host),
-        )
+        && !crate::forge::ws::inside_known_workspace(host, std::path::Path::new(target_text))
+            .await
+            .map_err(Refused::passing_error)?
     {
         return Err(Refused::passing(
             Reason::NotAllowed,
@@ -872,15 +871,19 @@ async fn change_thread_workspace(
         .map_err(|_| {
             Refused::passing(Reason::InvalidRequest, "cannot list repository worktrees")
         })?;
-    let record = records
-        .iter()
-        .find(|r| !r.bare && !r.prunable && r.path.canonicalize().is_ok_and(|p| p == target))
-        .ok_or_else(|| {
-            Refused::passing(
-                Reason::InvalidRequest,
-                "target is not a registered worktree of this repository",
-            )
-        })?;
+    let mut found = None;
+    for r in records.iter().filter(|r| !r.bare && !r.prunable) {
+        if canonical_bounded(&r.path).await.is_ok_and(|p| p == target) {
+            found = Some(r);
+            break;
+        }
+    }
+    let record = found.ok_or_else(|| {
+        Refused::passing(
+            Reason::InvalidRequest,
+            "target is not a registered worktree of this repository",
+        )
+    })?;
     if branch
         .as_ref()
         .is_some_and(|b| record.branch.as_deref() != Some(b.as_str()))
@@ -1012,13 +1015,13 @@ async fn authorize_phone_workspace_change(
             ));
         }
     };
-    let target = path
-        .canonicalize()
+    let target = canonical_bounded(&path)
+        .await
         .map_err(|_| command_error(Reason::InvalidRequest, "worktree path does not exist"))?;
     let target = target
         .to_str()
         .ok_or_else(|| command_error(Reason::InvalidRequest, "worktree path is not valid UTF-8"))?;
-    if !crate::files::file_io::known_workspace(target, &crate::forge::ws::known_workspaces(host)) {
+    if !crate::forge::ws::inside_known_workspace(host, std::path::Path::new(target)).await? {
         return Err(command_error(
             Reason::NotAllowed,
             "target is outside known workspaces",
