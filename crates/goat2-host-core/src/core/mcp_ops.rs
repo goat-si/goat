@@ -2474,6 +2474,9 @@ fn redact_provider_value(value: &mut serde_json::Value, secrets: &[String]) {
 
 #[async_trait]
 impl McpHost for Host {
+    fn bot_proposals_enabled(&self) -> bool {
+        self.options().bot_proposals_enabled
+    }
     async fn provider_list(
         &self,
         caller: &Caller,
@@ -7315,6 +7318,14 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::BotProposalsArgs,
     ) -> SurfaceResult {
+        if !self.options().bot_proposals_enabled {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "bot proposals are disabled",
+                false,
+            );
+        }
         if caller.kind != goat2_contracts::ThreadKind::Bot
             || crate::bot::registry::bot_of_thread(self, &caller.thread_id).is_none()
         {

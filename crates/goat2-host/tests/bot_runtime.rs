@@ -558,6 +558,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
 async fn bot_proposal_retry_accept_and_dismiss() {
     let t = setup_quiet().await;
     assert!(WsHost::serves_bot_proposals(&t.host));
+    assert!(McpHost::bot_proposals_enabled(&t.host));
     let (_, thread) = bot(&t);
     say(&t, &thread, "proposal-start", "propose a helper").await;
     let me = caller(&t, &thread).await;
@@ -652,84 +653,6 @@ async fn bot_proposal_retry_accept_and_dismiss() {
 }
 
 #[tokio::test]
-async fn accepted_proposal_survives_interrupted_bot_creation() {
-    let t = setup_opts(|opts| {
-        quiet(opts);
-        opts.bot_guards.expiry_tick = Duration::from_secs(3600);
-    })
-    .await;
-    let (_, thread) = bot(&t);
-    say(&t, &thread, "recovery-start", "propose a helper").await;
-    let me = caller(&t, &thread).await;
-    let result = t
-        .host
-        .bot_propose(
-            &me,
-            goat2_host::api::BotProposeArgs {
-                name: "Recovery".into(),
-                face: None,
-                purpose: "Help".into(),
-                instructions: None,
-                reason: "Useful".into(),
-                client_request_id: "recovery".into(),
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = result else {
-        panic!("{result:?}")
-    };
-    let id = value["proposalId"].as_str().unwrap().to_owned();
-    let obstruction = t
-        .dir
-        .path()
-        .join("bots")
-        .join(format!("bot_proposal_{id}.json"));
-    std::fs::create_dir(&obstruction).unwrap();
-    let frame = |key: &str, accept: bool| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":id, "accept":accept});
-    assert!(command(&t, frame("fail-create", true)).await.is_err());
-    let store_path = t.dir.path().join("bots/proposals/store.json");
-    let mut persisted: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&store_path).unwrap()).unwrap();
-    assert_eq!(persisted[0]["proposal"]["status"], "accepted");
-    assert_eq!(
-        persisted[0]["proposal"]["botId"],
-        format!("bot_proposal_{id}")
-    );
-    persisted[0]["proposal"]["expiresAt"] = "2000-01-01T00:00:00Z".into();
-    std::fs::write(&store_path, serde_json::to_vec(&persisted).unwrap()).unwrap();
-    std::fs::remove_dir(obstruction).unwrap();
-    let t = reopen(t).await;
-    assert_eq!(
-        t.host
-            .bots()
-            .iter()
-            .filter(|b| b.name == "Recovery")
-            .count(),
-        1
-    );
-    assert_eq!(
-        command(&t, frame("dismiss-recovery", false))
-            .await
-            .unwrap_err()
-            .reason,
-        "not_found"
-    );
-    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"recovery-list", "clientRequestId":"recovery-list"})).await.unwrap();
-    let persisted: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(store_path).unwrap()).unwrap();
-    assert_eq!(persisted[0]["proposal"]["status"], "accepted");
-    command(&t, frame("accept-recovery", true)).await.unwrap();
-    assert_eq!(
-        t.host
-            .bots()
-            .iter()
-            .filter(|b| b.name == "Recovery")
-            .count(),
-        1
-    );
-}
-
-#[tokio::test]
 async fn bot_proposals_are_disabled_by_default() {
     let t = setup_opts(|opts| {
         quiet(opts);
@@ -737,6 +660,7 @@ async fn bot_proposals_are_disabled_by_default() {
     })
     .await;
     assert!(!WsHost::serves_bot_proposals(&t.host));
+    assert!(!McpHost::bot_proposals_enabled(&t.host));
     let (_, thread) = bot(&t);
     say(&t, &thread, "off-start", "propose a helper").await;
     let me = caller(&t, &thread).await;
@@ -757,9 +681,126 @@ async fn bot_proposals_are_disabled_by_default() {
     assert!(
         matches!(result, SurfaceResult::Error { ref error } if error.reason == "not_available")
     );
+    let mut outsider = me.clone();
+    outsider.kind = goat2_contracts::ThreadKind::User;
+    let result = t
+        .host
+        .bot_proposals(
+            &outsider,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: "off".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, SurfaceResult::Error { ref error } if error.reason == "not_available")
+    );
     assert_eq!(command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"off-list", "clientRequestId":"off-list"})).await.unwrap_err().reason, "not_available");
     assert_eq!(command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"off-resolve", "clientRequestId":"off-resolve", "proposalId":"p", "accept":true})).await.unwrap_err().reason, "not_available");
     assert!(!t.dir.path().join("bots/proposals/store.json").exists());
+}
+
+#[tokio::test]
+async fn corrupt_proposal_store_does_not_prevent_host_start() {
+    let prepare = |path: &std::path::Path| {
+        std::fs::create_dir_all(path.join("bots/proposals")).unwrap();
+        std::fs::write(path.join("bots/proposals/store.json"), b"not json").unwrap();
+    };
+    let off = setup_prepared(prepare, |opts| {
+        quiet(opts);
+        opts.bot_proposals_enabled = false;
+    })
+    .await;
+    assert!(!WsHost::serves_bot_proposals(&off.host));
+    let on = setup_prepared(prepare, quiet).await;
+    let (_, thread) = bot(&on);
+    say(&on, &thread, "corrupt-start", "propose").await;
+    let me = caller(&on, &thread).await;
+    let result = on
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Helper".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "corrupt".into(),
+            },
+        )
+        .await;
+    assert!(matches!(result, SurfaceResult::Error { .. }));
+    assert!(command(&on, serde_json::json!({"type":"list_bot_proposals", "reqId":"corrupt-list", "clientRequestId":"corrupt-list"})).await.is_err());
+}
+
+#[tokio::test]
+async fn deleted_accepted_proposal_bot_is_not_recreated() {
+    let t = setup_quiet().await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "deleted-start", "propose").await;
+    let me = caller(&t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Delete me".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: None,
+        reason: "Useful".into(),
+        client_request_id: "deleted".into(),
+    };
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args.clone()).await else {
+        panic!("proposal refused")
+    };
+    let id = value["proposalId"].as_str().unwrap().to_owned();
+    let resolve = |key: &str| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":id, "accept":true});
+    let bot_id = command(&t, resolve("delete-accept"))
+        .await
+        .unwrap()
+        .bot_id
+        .unwrap();
+    command(&t, serde_json::json!({"type":"archive_bot", "reqId":"archive", "clientRequestId":"archive", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"delete_bot", "reqId":"delete", "clientRequestId":"delete", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"after-list", "clientRequestId":"after-list"})).await.unwrap();
+    assert!(matches!(
+        t.host.bot_propose(&me, args.clone()).await,
+        SurfaceResult::Ok { .. }
+    ));
+    assert_eq!(
+        command(&t, resolve("after-delete"))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_found"
+    );
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+    let t = reopen(t).await;
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"restart-list", "clientRequestId":"restart-list"})).await.unwrap();
+    say(&t, &thread, "restart-propose", "propose").await;
+    eventually("new bot session", || {
+        t.fake
+            .calls()
+            .iter()
+            .filter(
+                |call| matches!(call, FakeCall::Start { thread_id, .. } if thread_id == &thread),
+            )
+            .count()
+            >= 2
+    })
+    .await;
+    let restarted = caller(&t, &thread).await;
+    assert!(matches!(
+        t.host.bot_propose(&restarted, args).await,
+        SurfaceResult::Ok { .. }
+    ));
+    assert_eq!(
+        command(&t, resolve("after-restart"))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_found"
+    );
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
 }
 
 #[tokio::test]

@@ -1932,9 +1932,6 @@ impl Host {
         self.spawn_flusher();
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
-        crate::bot::proposals::reconcile_startup(self)
-            .await
-            .map_err(std::io::Error::other)?;
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;

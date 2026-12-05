@@ -131,28 +131,6 @@ fn create_accepted(
     .map_err(|e| e.to_string())
 }
 
-fn reconcile(host: &Host, entries: &[Entry]) -> Result<(), String> {
-    for entry in entries {
-        if entry.proposal.status == BotProposalStatus::Accepted {
-            let id = entry
-                .proposal
-                .bot_id
-                .as_ref()
-                .ok_or_else(|| "accepted proposal has no bot ID".to_owned())?;
-            if host.bot(id).is_none() {
-                create_accepted(host, &entry.proposal)?;
-                super::models::request(host);
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) async fn reconcile_startup(host: &Host) -> Result<(), String> {
-    let _guard = host.inner.bot.proposals_lock.lock().await;
-    reconcile(host, &read(host)?)
-}
-
 pub(crate) async fn expire(host: &Host) -> Result<(), String> {
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host)?;
@@ -210,7 +188,6 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let result = (|| -> Result<String, CommandError> {
         let mut entries = read(host).map_err(internal)?;
-        reconcile(host, &entries).map_err(internal)?;
         sweep(host, &mut entries).map_err(internal)?;
         let now = (host.options().proposal_clock)();
         let previous_len = entries.len();
@@ -281,7 +258,6 @@ pub(crate) async fn list(host: &Host) -> Result<CommandValue, CommandError> {
     }
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
-    reconcile(host, &entries).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     Ok(CommandValue {
         bot_proposals: Some(
@@ -321,7 +297,6 @@ pub(crate) async fn list_for_bot(
     let wanted = request_hash(caller, key);
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
-    reconcile(host, &entries).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     let now = (host.options().proposal_clock)();
     let mut proposals = Vec::new();
@@ -345,7 +320,6 @@ pub(crate) async fn resolve(
     }
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
-    reconcile(host, &entries).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     let entry = entries
         .iter_mut()
@@ -367,7 +341,7 @@ pub(crate) async fn resolve(
     let changed = p.status != wanted;
     if changed {
         // v1 commits the decision with bot creation (channelBotProposals.ts:141-153).
-        // Persist first here so recovery must finish an accepted decision after interruption.
+        // Persist first; an interrupted create never allows this decision to be dismissed.
         if accept {
             p.bot_id = Some(BotId::new(format!("bot_proposal_{}", p.proposal_id)));
         }
@@ -382,7 +356,18 @@ pub(crate) async fn resolve(
             .iter()
             .find(|e| e.proposal.proposal_id == id)
             .expect("proposal retained");
-        let profile = create_accepted(host, &proposal.proposal).map_err(internal)?;
+        let profile = if changed {
+            create_accepted(host, &proposal.proposal).map_err(internal)?
+        } else {
+            proposal
+                .proposal
+                .bot_id
+                .as_ref()
+                .and_then(|id| host.bot(id))
+                .ok_or_else(|| {
+                    command_err(ErrorCode::NotFound, "not_found", "accepted bot not found")
+                })?
+        };
         if changed {
             super::models::request(host);
         }

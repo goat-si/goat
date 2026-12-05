@@ -27,7 +27,15 @@ const MAX_NEAREST_CHARS: usize = 200;
 
 const NONE_NEXT_HINT: &str = "No path shares a word with this query, which does not mean GOAT lacks the capability. Try other words, a path from nearest, or goat_describe without arguments for every resource.";
 
-fn availability(entry: &Value, caller: &api::Caller) -> Value {
+fn availability(entry: &Value, caller: &api::Caller, proposals_enabled: bool) -> Value {
+    if !proposals_enabled
+        && matches!(
+            entry["path"].as_str(),
+            Some("bot.propose" | "bot.proposals")
+        )
+    {
+        return json!({"now": false, "reason": "Bot proposals are disabled on this host."});
+    }
     if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
         let path = entry["path"].as_str().unwrap_or("");
         return match super::check_outside_client_policy(&client, path, entry, None) {
@@ -57,8 +65,8 @@ fn availability(entry: &Value, caller: &api::Caller) -> Value {
     }
 }
 
-fn is_available_to_caller(entry: &Value, caller: &api::Caller) -> bool {
-    availability(entry, caller)["now"] == true
+fn is_available_to_caller(entry: &Value, caller: &api::Caller, proposals_enabled: bool) -> bool {
+    availability(entry, caller, proposals_enabled)["now"] == true
 }
 
 fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {
@@ -66,13 +74,22 @@ fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool)
     (screen_capable || p != "screen.run") && (code_mode_exposed || p != "code.run")
 }
 
-fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value {
+fn described(
+    e: &Value,
+    detail: &str,
+    path: bool,
+    caller: &api::Caller,
+    proposals_enabled: bool,
+) -> Value {
     if detail == "full" && path {
         let mut out = e.clone();
         if let Some(obj) = out.as_object_mut() {
             obj.entry("signature".to_owned())
                 .or_insert_with(|| json!(signature(e)));
-            obj.insert("available".to_owned(), availability(e, caller));
+            obj.insert(
+                "available".to_owned(),
+                availability(e, caller, proposals_enabled),
+            );
             if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
                 obj.insert("argumentShapes".to_owned(), shapes);
             }
@@ -86,7 +103,7 @@ fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value
                 result[key] = value.clone();
             }
         }
-        result["available"] = availability(e, caller);
+        result["available"] = availability(e, caller, proposals_enabled);
         result["signature"] = json!(signature(e));
         if path {
             for key in ["guide", "examples"] {
@@ -378,11 +395,12 @@ fn resolve_describe_path(obj: &serde_json::Map<String, Value>) -> Result<Option<
     Ok(Some(first))
 }
 
-pub(super) fn describe(
+pub(super) fn describe_with_proposals(
     args: &Value,
     caller: &api::Caller,
     screen_capable: bool,
     code_mode_exposed: bool,
+    proposals_enabled: bool,
 ) -> SurfaceResult {
     let describe_entry = entry("surface.describe").expect("registry has surface.describe");
     let Some(obj) = args.as_object() else {
@@ -489,7 +507,7 @@ pub(super) fn describe(
                     .iter()
                     .any(|existing: &Value| existing["path"] == e["path"])
                 {
-                    found.push(described(e, path_detail, true, caller));
+                    found.push(described(e, path_detail, true, caller, proposals_enabled));
                 }
             } else {
                 missing.push(
@@ -612,7 +630,7 @@ pub(super) fn describe(
         };
         let unavailable_to_caller = ranked
             .iter()
-            .filter(|m| !is_available_to_caller(m.entry, caller))
+            .filter(|m| !is_available_to_caller(m.entry, caller, proposals_enabled))
             .count();
 
         let total = ranked.len();
@@ -648,7 +666,7 @@ pub(super) fn describe(
             .skip(offset)
             .take(limit)
             .map(|m| {
-                let mut item = described(m.entry, detail, false, caller);
+                let mut item = described(m.entry, detail, false, caller, proposals_enabled);
                 item["match"] = json!(match m.tier {
                     0 => "exact",
                     1 => "all",
@@ -707,7 +725,7 @@ pub(super) fn describe(
             entry(path).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
         {
             return SurfaceResult::ok(
-                json!({"depth": "path", "entry": described(e, path_detail, true, caller)}),
+                json!({"depth": "path", "entry": described(e, path_detail, true, caller, proposals_enabled)}),
             );
         }
         let selected: Vec<_> = entries
@@ -724,11 +742,17 @@ pub(super) fn describe(
         if selected.is_empty() {
             // A name that is no path or resource is searched (GOAT 1 describe.ts:316-327).
             let search = goat2_host_mcp_catalog::unknown_name_search(path, detail, args);
-            return describe(&search, caller, screen_capable, code_mode_exposed);
+            return describe_with_proposals(
+                &search,
+                caller,
+                screen_capable,
+                code_mode_exposed,
+                proposals_enabled,
+            );
         }
         let selected: Vec<_> = selected
             .into_iter()
-            .map(|e| described(e, detail, false, caller))
+            .map(|e| described(e, detail, false, caller, proposals_enabled))
             .collect();
         return SurfaceResult::ok(
             json!({"depth": "resource", "resource": path, "entries": selected}),
@@ -754,6 +778,16 @@ pub(super) fn describe(
         "resources": resources,
         "next": "Pass a resource, path, paths, or query to goat_describe."
     }))
+}
+
+#[cfg(test)]
+pub(super) fn describe(
+    args: &Value,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+) -> SurfaceResult {
+    describe_with_proposals(args, caller, screen_capable, code_mode_exposed, true)
 }
 
 #[cfg(test)]
@@ -909,6 +943,47 @@ mod tests {
         assert_eq!(
             worker_res["value"]["entry"]["available"],
             json!({"now": true})
+        );
+    }
+
+    #[test]
+    fn proposal_availability_tracks_host_switch() {
+        let caller = test_caller(ThreadKind::Bot);
+        for path in ["bot.propose", "bot.proposals"] {
+            for enabled in [false, true] {
+                for detail in ["summary", "full"] {
+                    let result = serde_json::to_value(describe_with_proposals(
+                        &json!({"path":path, "detail":detail}),
+                        &caller,
+                        true,
+                        false,
+                        enabled,
+                    ))
+                    .unwrap();
+                    assert_eq!(result["value"]["entry"]["available"]["now"], enabled);
+                    if !enabled {
+                        assert!(
+                            result["value"]["entry"]["available"]["reason"]
+                                .as_str()
+                                .is_some_and(|s| !s.is_empty())
+                        );
+                    }
+                }
+            }
+        }
+        let result = serde_json::to_value(describe_with_proposals(
+            &json!({"query":"bot proposals", "limit":50}),
+            &caller,
+            true,
+            false,
+            false,
+        ))
+        .unwrap();
+        assert!(
+            result["value"]["coverage"]["unavailableToCaller"]
+                .as_u64()
+                .unwrap()
+                >= 1
         );
     }
 

@@ -2063,6 +2063,15 @@ async fn bot_proposal_paths_dispatch_through_mcp() {
     )
     .await;
     assert_eq!(listed["status"], "ok", "{listed}");
+    for path in ["bot.propose", "bot.proposals"] {
+        let described = call(&url, "good", "goat_describe", json!({"path":path})).await;
+        assert_eq!(described["value"]["entry"]["available"]["now"], false);
+        assert!(
+            described["value"]["entry"]["available"]["reason"]
+                .as_str()
+                .is_some()
+        );
+    }
     let routes = host.routes.lock().unwrap();
     assert!(routes.contains(&"bot.propose"));
     assert!(routes.contains(&"bot.proposals"));
