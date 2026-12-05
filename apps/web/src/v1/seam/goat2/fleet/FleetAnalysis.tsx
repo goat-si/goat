@@ -661,6 +661,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                       }}
                     >
                       {relayBytes === undefined ? "—" : formatRelayBytes(relayBytes)}
+                      {relayBytes !== undefined && view.relay?.deviceWarningBytes != null && relayBytes >= view.relay.deviceWarningBytes ? <span data-fleet-device-relay-warning={hostId} aria-label={webT("relay.deviceWarning", { threshold: formatRelayBytes(view.relay.deviceWarningBytes) })}> · {webT("relay.warningShort")}</span> : null}
                     </div>
 
                     <div style={{ display: "flex", justifyContent: "flex-end" }}>

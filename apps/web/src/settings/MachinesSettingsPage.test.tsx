@@ -355,7 +355,7 @@ describe("Settings › Machines", () => {
     expect(homeRow?.id).toBe("machines-home");
     expect(homeRow?.textContent).toContain("Home: Studio Box · 2 voters · healthy");
     expect(relayRow?.id).toBe("machines-relay");
-    expect(relayRow?.textContent).toContain("Relay: 120 MB today");
+    expect(relayRow?.textContent).toContain("Relay: 126 MB");
     expect(relayRow?.textContent).not.toContain("of 10 GB");
 
     // Drill into Machines › Home: renders ONLY host-reported voterNodeIds (2), not machines.length (3).
@@ -385,7 +385,7 @@ describe("Settings › Machines", () => {
     expect(deepRelay.container.querySelector('[data-machines-subpage="relay"]')).not.toBeNull();
   });
 
-  it("hides voter controls on 1 device and hides relay cap detail below 80% while showing it at >= 80%", () => {
+  it("hides voter controls on 1 device and hides relay warning below the threshold and shows it at equality", () => {
     // 1 device: voter controls hidden even when host reports Home metadata.
     const single = mountMachines(
       {
@@ -397,14 +397,14 @@ describe("Settings › Machines", () => {
     expect(single.container.querySelector("[data-home-voter-controls]")).toBeNull();
     expect(single.container.querySelector("[data-home-single-device-note]")).not.toBeNull();
 
-    // 79% relay usage: cap hidden.
+    // 80% relay usage: warning hidden.
     const capBytes = 10 * 1024 ** 3;
     const under = mountMachines({
       machines: [makeMachine("local-0", "Studio Box"), makeMachine("remote-1", "Cloud Box", { path: "relay" })],
-      relay: { bytesToday: Math.floor(capBytes * 0.79), capBytes, perMachineBytes: { "remote-1": Math.floor(capBytes * 0.79) } },
+      relay: { bytesToday: Math.floor(capBytes * 0.8), capBytes, perMachineBytes: { "remote-1": Math.floor(capBytes * 0.8) } },
     });
     const underSummary = under.container.querySelector('[data-machines-summary-row="relay"]')?.textContent ?? "";
-    expect(underSummary).toContain("today");
+    expect(underSummary).toContain("24 hours");
     expect(underSummary).not.toContain("of 10 GB");
     act(() => {
       under.container.querySelector<HTMLButtonElement>('[data-machines-summary-row="relay"]')?.click();
@@ -412,20 +412,39 @@ describe("Settings › Machines", () => {
     expect(under.container.querySelector("[data-relay-cap-detail]")).toBeNull();
     expect(under.container.querySelector('[data-relay-machine-row="local-0"]')?.textContent).toContain("—");
 
-    // 80% relay usage: cap shown.
+    // Equality: warning shown.
     const atCap = mountMachines({
       machines: [makeMachine("local-0", "Studio Box"), makeMachine("remote-1", "Cloud Box", { path: "relay" })],
-      relay: { bytesToday: Math.ceil(capBytes * 0.8), capBytes, perMachineBytes: { "remote-1": Math.ceil(capBytes * 0.8) } },
+      relay: { bytesToday: capBytes, capBytes, perMachineBytes: { "remote-1": capBytes } },
     });
     const atCapSummary = atCap.container.querySelector('[data-machines-summary-row="relay"]')?.textContent ?? "";
-    expect(atCapSummary).toContain("of 10 GB");
+    expect(atCapSummary).toContain("Fleet relay warning at 10.7 GB");
     act(() => {
       atCap.container.querySelector<HTMLButtonElement>('[data-machines-summary-row="relay"]')?.click();
     });
     const capDetail = atCap.container.querySelector("[data-relay-cap-detail]");
     expect(capDetail).not.toBeNull();
-    expect(capDetail?.textContent).toContain("80%");
-    expect(capDetail?.textContent).toContain("10 GB");
+    expect(capDetail?.textContent).toContain("Nothing is stopped.");
+    expect(capDetail?.textContent).toContain("10.7 GB");
+  });
+
+  it.each([4_999_999_999, 5_000_000_000, 5_000_000_001])("shows reported device and fleet warnings at equality: %i", (bytes) => {
+    const relay = { bytesToday: bytes * 6, capBytes: 30_000_000_000, deviceWarningBytes: 5_000_000_000, perMachineBytes: { "remote-1": bytes, "remote-3": bytes * 5 } };
+    const snapshot = { machines: [makeMachine("local-0", "Studio"), makeMachine("remote-1", "Away", { state: "offline", sample: null }), makeMachine("remote-2", "Unknown"), makeMachine("remote-3", "Other peer")], relay };
+    const { container } = mountMachines(snapshot, { initialMachineId: "remote-1" });
+    expect(container.querySelector("[data-machine-relay-warning]") !== null).toBe(bytes >= 5_000_000_000);
+    expect(container.textContent?.includes("Fleet relay warning at 30 GB")).toBe(bytes >= 5_000_000_000);
+    act(() => container.querySelector<HTMLButtonElement>('[data-machines-summary-row="relay"]')?.click());
+    expect(container.querySelector('[data-relay-machine-row="remote-1"]')?.textContent?.includes("Device relay warning at 5 GB")).toBe(bytes >= 5_000_000_000);
+    expect(container.querySelector('[data-relay-machine-row="remote-2"]')?.textContent).toContain("—");
+  });
+
+  it.each([0, undefined])("does not warn for disabled or missing thresholds: %s", (threshold) => {
+    const relay = { bytesToday: 100, ...(threshold === undefined ? {} : { capBytes: threshold, deviceWarningBytes: threshold }), perMachineBytes: { "remote-1": 100 } };
+    const snapshot = { machines: [makeMachine("local-0", "Studio"), makeMachine("remote-1", "Away", { state: "offline", sample: null })], relay };
+    const { container } = mountMachines(snapshot, { initialMachineId: "remote-1" });
+    expect(container.textContent).not.toContain("relay warning");
+    expect(container.textContent?.toLowerCase()).not.toContain("quota");
   });
 
   it("scopes local endpoint in Details, avoids claiming Now on offline peers without lastSeenAt, and omits healthy when host omits it", () => {
