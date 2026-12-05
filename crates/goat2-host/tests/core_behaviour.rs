@@ -8148,7 +8148,95 @@ fn engine_group() -> i32 {
     let pid = child.id() as i32;
     // Reaped through waitpid on the pid.
     std::mem::forget(child);
+    // The group exists before any shutdown budget is armed (spawn returns once the child runs
+    // in its own group).
+    // SAFETY: signal 0 only checks that our own child's group exists.
+    assert_eq!(
+        unsafe { libc::kill(-pid, 0) },
+        0,
+        "engine group {pid} started"
+    );
     pid
+}
+
+/// Kills the stand-in groups when a test fails midway, so none outlives it; a passing test reaps
+/// each one itself.
+#[cfg(unix)]
+struct KillGroupsOnPanic(Vec<i32>);
+
+#[cfg(unix)]
+impl Drop for KillGroupsOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for group in &self.0 {
+                // SAFETY: ends our own stand-in process groups.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+/// Waits on our own child from a thread and reaps it: the instant it ended and whether a signal
+/// ended it.
+#[cfg(unix)]
+fn watch_end(pid: i32) -> std::thread::JoinHandle<(std::time::Instant, bool)> {
+    std::thread::spawn(move || {
+        let mut status = 0;
+        loop {
+            // SAFETY: a blocking wait on our own child, reaped only here.
+            let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if rc == pid {
+                return (std::time::Instant::now(), libc::WIFSIGNALED(status));
+            }
+            let err = std::io::Error::last_os_error();
+            assert_eq!(
+                err.raw_os_error(),
+                Some(libc::EINTR),
+                "waitpid {pid}: {err}"
+            );
+        }
+    })
+}
+
+/// The end a `watch_end` thread saw, waiting (up to 10 s) for the child to end.
+#[cfg(unix)]
+async fn watched_end(
+    pid: i32,
+    watch: std::thread::JoinHandle<(std::time::Instant, bool)>,
+) -> (std::time::Instant, bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !watch.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "engine group {pid} still running"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    watch.join().unwrap()
+}
+
+/// Asserts a stuck engine's group was killed by a signal after the shutdown budget ran out (never
+/// earlier) and within a generous load allowance of it.
+#[cfg(unix)]
+async fn killed_after_the_budget(
+    group: i32,
+    watch: std::thread::JoinHandle<(std::time::Instant, bool)>,
+    shutdown_started: std::time::Instant,
+) {
+    let budget = goat2_host::core::ENGINE_SHUTDOWN_BUDGET;
+    let (ended, by_signal) = watched_end(group, watch).await;
+    assert!(by_signal, "{group} ended by a signal");
+    let after = ended.duration_since(shutdown_started);
+    assert!(
+        after >= budget,
+        "{group} was given the whole budget before its kill, killed after {after:?}"
+    );
+    assert!(
+        after < budget * 3,
+        "{group} killed within the budget plus a load allowance, killed after {after:?}"
+    );
 }
 
 /// Waits (up to 2 s) for our own child to end; true when a signal ended it.
@@ -8185,11 +8273,13 @@ fn still_running(pid: i32) -> bool {
 #[tokio::test]
 async fn shutdown_kills_only_the_engines_that_do_not_stop_within_the_budget() {
     let t = setup_with(manual(), |_| {}).await;
+    let mut groups = KillGroupsOnPanic(Vec::new());
     let mut stuck = Vec::new();
     for n in 0..3 {
         let id = start_user_thread(&t, &format!("stuck {n}"), Some("go")).await;
         eventually("running", || running(&t, &id)).await;
         let group = engine_group();
+        groups.0.push(group);
         t.fake.set_pgid(&id, group);
         t.fake.hang_shutdown(&id);
         stuck.push(group);
@@ -8197,16 +8287,24 @@ async fn shutdown_kills_only_the_engines_that_do_not_stop_within_the_budget() {
     let id = start_user_thread(&t, "responsive", Some("go")).await;
     eventually("running", || running(&t, &id)).await;
     let responsive = engine_group();
+    groups.0.push(responsive);
     t.fake.set_pgid(&id, responsive);
+    let watches: Vec<_> = stuck
+        .iter()
+        .map(|&group| (group, watch_end(group)))
+        .collect();
+    // Every engine runs before shutdown arms its budget. The kill is timed on its own: the
+    // whole shutdown also runs bounded steps before and after the engine phase, so under load
+    // its total gets a generous allowance.
     let started = std::time::Instant::now();
     t.host.shutdown().await;
     let took = started.elapsed();
     assert!(
-        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET * 3,
         "shutdown took {took:?}"
     );
-    for group in stuck {
-        assert!(reaped_by_signal(group).await, "{group} ended by a signal");
+    for (group, watch) in watches {
+        killed_after_the_budget(group, watch, started).await;
     }
     assert!(
         shut_down(&t, &id),
@@ -8341,9 +8439,11 @@ async fn an_engine_launched_during_shutdown_that_does_not_stop_is_killed() {
     t.fake.hold_starts(true);
     let id = start_user_thread(&t, "launching", Some("go")).await;
     let group = engine_group();
+    let _groups = KillGroupsOnPanic(vec![group]);
     t.fake.set_pgid(&id, group);
     t.fake.hang_shutdown(&id);
     eventually("a start in flight", || t.fake.starts_in_flight() == 1).await;
+    let watch = watch_end(group);
     let started = std::time::Instant::now();
     // Released only once shutdown's fence is set (its first poll): the engine launches during
     // shutdown.
@@ -8356,11 +8456,11 @@ async fn an_engine_launched_during_shutdown_that_does_not_stop_is_killed() {
     shutdown.await;
     let took = started.elapsed();
     assert!(
-        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET * 3,
         "shutdown took {took:?}"
     );
     assert!(shut_down(&t, &id), "the late engine was asked to stop");
-    assert!(reaped_by_signal(group).await, "and its group was killed");
+    killed_after_the_budget(group, watch, started).await;
 }
 
 #[tokio::test]
