@@ -128,6 +128,23 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 
+// Retain each trigger's Base UI root; keep a popup mounted after its first open for exit transitions.
+function RowTooltip({ children, popup, disabled }: {
+  children: ReactNode;
+  popup: ReactNode;
+  disabled?: boolean | undefined;
+}) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <Tooltip disabled={disabled} onOpenChange={(open) => {
+      if (open) setOpened(true);
+    }}>
+      {children}
+      {opened ? popup : null}
+    </Tooltip>
+  );
+}
+
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
 // environment's map, and every memoized row, stable across them.
@@ -961,7 +978,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   );
   const draftIndicator = hasUnsentDraft ? (
-    <Tooltip>
+    <RowTooltip popup={<TooltipPopup side="top">Unsent draft</TooltipPopup>}>
       <TooltipTrigger
         render={
           <span
@@ -974,14 +991,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       >
         <SquarePenIcon aria-hidden className={draftPenClassName} />
       </TooltipTrigger>
-      <TooltipPopup side="top">Unsent draft</TooltipPopup>
-    </Tooltip>
+    </RowTooltip>
   ) : null;
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
-      <Tooltip>
+      <RowTooltip popup={<TooltipPopup>Unpin thread</TooltipPopup>}>
         <TooltipTrigger
           render={
             <button
@@ -1001,8 +1017,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
           />
         </TooltipTrigger>
-        <TooltipPopup>Unpin thread</TooltipPopup>
-      </Tooltip>
+      </RowTooltip>
     ) : (
       <PinIcon
         aria-label="Pinned"
@@ -1020,7 +1035,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn("list-none", sortable?.isDragging && "relative z-20")}
       >
-        <Tooltip disabled={isRenaming || sortable?.isDragging}>
+        <RowTooltip disabled={isRenaming || sortable?.isDragging} popup={detailsTooltip}>
           <TooltipTrigger
             render={
               <div
@@ -1088,7 +1103,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       {props.snoozeWakeLabelText}
                     </span>
                   ) : isWoke ? (
-                    <Tooltip>
+                    <RowTooltip popup={<TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>}>
                       <TooltipTrigger
                         render={
                           <button
@@ -1102,11 +1117,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           </button>
                         }
                       />
-                      <TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>
-                    </Tooltip>
+                    </RowTooltip>
                   ) : topStatus && topStatus.icon !== "done" && topStatus.icon !== "woke" ? (
                     // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
-                    <Tooltip>
+                    <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
                     <TooltipTrigger
                       delay={200}
                       render={
@@ -1167,8 +1181,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         {topStatus.label}
                       </span>
                     </TooltipTrigger>
-                    <TooltipPopup side="top">{topStatus.label}</TooltipPopup>
-                    </Tooltip>
+                    </RowTooltip>
                   ) : (
                     <span className="text-xs">
                       <RelativeTimeLabel
@@ -1197,7 +1210,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     </button>
                   )
                 ) : !props.settlementSupported ? null : variantAction === "unsettle" ? (
-                  <Tooltip>
+                  <RowTooltip popup={<TooltipPopup side="right">Reopen</TooltipPopup>}>
                     <TooltipTrigger
                       render={
                         <button
@@ -1214,8 +1227,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     >
                       <Undo2Icon className="mb-px size-3.5" />
                     </TooltipTrigger>
-                    <TooltipPopup side="right">Reopen</TooltipPopup>
-                  </Tooltip>
+                  </RowTooltip>
                 ) : (
                   <button
                     type="button"
@@ -1235,8 +1247,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.sweepAction !== null ? dragDestination : null}
             {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
           </TooltipTrigger>
-          {detailsTooltip}
-        </Tooltip>
+        </RowTooltip>
         {delegatedChildrenGroup}
         {props.launchGroup}
       </li>
@@ -1255,7 +1266,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         sortable?.isDragging && "relative z-20",
       )}
     >
-      <Tooltip disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging}>
+      <RowTooltip disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging} popup={detailsTooltip}>
         <TooltipTrigger
           render={
             <div
@@ -1337,7 +1348,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       </span>
                     ) : topStatus ? (
                       isWokeStatus ? (
-                        <Tooltip>
+                        <RowTooltip popup={<TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>}>
                           <TooltipTrigger
                             render={
                               <button
@@ -1354,10 +1365,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                               </button>
                             }
                           />
-                          <TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>
-                        </Tooltip>
+                        </RowTooltip>
                       ) : (
-                        <Tooltip>
+                        <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
                         <TooltipTrigger
                           delay={200}
                           render={
@@ -1422,8 +1432,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                             {topStatus.label}
                           </span>
                         </TooltipTrigger>
-                        <TooltipPopup side="top">{topStatus.label}</TooltipPopup>
-                        </Tooltip>
+                        </RowTooltip>
                       )
                     ) : null}
                   </span>
@@ -1438,7 +1447,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )}
                     >
                       {hasUnsentDraft ? (
-                        <Tooltip>
+                        <RowTooltip popup={<TooltipPopup side="top">Discard draft</TooltipPopup>}>
                           <TooltipTrigger
                             render={
                               <button
@@ -1451,8 +1460,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           >
                             <XIcon className="size-3.5" />
                           </TooltipTrigger>
-                          <TooltipPopup side="top">Discard draft</TooltipPopup>
-                        </Tooltip>
+                        </RowTooltip>
                       ) : null}
                       {showSnoozeButton ? (
                         <SnoozeMenuButton
@@ -1464,7 +1472,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         />
                       ) : null}
                       {props.settlementSupported ? (
-                        <Tooltip>
+                        <RowTooltip popup={<TooltipPopup side="right">
+                            {variantAction === "unsettle" ? "Reopen" : "Mark done"}
+                          </TooltipPopup>}>
                           <TooltipTrigger
                             render={
                               <button
@@ -1490,10 +1500,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                               <CheckIcon className="size-3.5" />
                             )}
                           </TooltipTrigger>
-                          <TooltipPopup side="right">
-                            {variantAction === "unsettle" ? "Reopen" : "Mark done"}
-                          </TooltipPopup>
-                        </Tooltip>
+                        </RowTooltip>
                       ) : null}
                     </span>
                   ) : null}
@@ -1538,8 +1545,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
         </TooltipTrigger>
-        {detailsTooltip}
-      </Tooltip>
+      </RowTooltip>
       {delegatedChildrenGroup}
       {props.launchGroup}
     </li>
@@ -1632,7 +1638,21 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
       className="list-none"
       {...fileDropHandlers}
     >
-      <Tooltip>
+      <RowTooltip popup={<SidebarThreadTooltip
+          thread={checkoutThread}
+          project={props.project}
+          projectDisplayName={props.projectDisplayName}
+          environmentLabel={props.environmentLabel}
+          environmentMachine={props.environmentMachine}
+          providerEntry={providerEntry}
+          providerEntryByInstanceId={props.providerEntryByInstanceId}
+          showInstanceBadge={showInstanceBadge}
+          modelInstanceId={modelInstanceId}
+          modelLabel={modelLabel}
+          branchMismatch={branchMismatch}
+          terminalStatus={terminalStatus}
+          terminalProcessCount={runningTerminalIds.length}
+        />}>
         <TooltipTrigger
           render={
             <button
@@ -1716,22 +1736,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             ) : null}
           </span>
         </TooltipTrigger>
-        <SidebarThreadTooltip
-          thread={checkoutThread}
-          project={props.project}
-          projectDisplayName={props.projectDisplayName}
-          environmentLabel={props.environmentLabel}
-          environmentMachine={props.environmentMachine}
-          providerEntry={providerEntry}
-          providerEntryByInstanceId={props.providerEntryByInstanceId}
-          showInstanceBadge={showInstanceBadge}
-          modelInstanceId={modelInstanceId}
-          modelLabel={modelLabel}
-          branchMismatch={branchMismatch}
-          terminalStatus={terminalStatus}
-          terminalProcessCount={runningTerminalIds.length}
-        />
-      </Tooltip>
+      </RowTooltip>
     </li>
   );
 });
