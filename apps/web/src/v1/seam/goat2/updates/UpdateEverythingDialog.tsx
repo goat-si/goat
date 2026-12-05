@@ -1,5 +1,6 @@
 // GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type {
   FleetAppOrServerUpdateItem,
   FleetUpdateCheckResult,
@@ -77,6 +78,9 @@ export function UpdateEverythingDialog({
 }: UpdateEverythingDialogProps) {
   const client = useOptionalHostClient();
   const t = useWebT();
+  const desktop = useDesktopUpdates();
+  const appState = desktop.state;
+  const showApp = typeof window !== "undefined" && !!window.goat2Desktop?.getUpdateState && !!appState && (["available", "downloading", "downloaded"].includes(appState.status) || (appState.status === "error" && appState.errorContext === "download" && !!appState.availableVersion));
 
   const [check, setCheck] = useState<FleetUpdateCheckResult | null>(initialCheck);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
@@ -620,6 +624,12 @@ export function UpdateEverythingDialog({
         </DialogHeader>
 
         <DialogPanel className="gap-3 pt-1">
+          {activeTab === "app_and_servers" && showApp && appState ? (
+            <div data-desktop-update-row="" className="flex items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2 text-xs">
+              <div><div className="font-medium">{t("fleetUpdates.dialog.thisApp")}</div><div>{appState.currentVersion} → {appState.downloadedVersion ?? appState.availableVersion}</div><div>{desktop.summary.description}</div></div>
+              {desktop.summary.actionLabel ? <Button type="button" size="xs" variant="outline" disabled={desktop.summary.busy} onClick={() => { if (desktop.summary.actionKind === "download") void desktop.downloadUpdate(); else if (desktop.summary.actionKind === "install") void desktop.installUpdate(); else if (desktop.summary.actionKind === "check") void desktop.checkForUpdate(); }}>{desktop.summary.actionLabel}</Button> : null}
+            </div>
+          ) : null}
           {check !== null && !unsupported ? (
             <AutoUpdateSwitches local={check.autoUpdate?.find((entry) => entry.host === "local")?.state ?? null} />
           ) : null}

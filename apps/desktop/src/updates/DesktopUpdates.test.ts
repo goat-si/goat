@@ -20,6 +20,15 @@ function setup(choice: InstallChoice = "now", autoDownload = false) {
   return { feed, work, updates };
 }
 
+test("logs the reason for each update check", async () => {
+  const lines: string[] = [];
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: new FakeUpdateFeed(), runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", log: (line: string) => lines.push(line) });
+  updates.configure();
+  await updates.check();
+  updates.dispose();
+  assert.deepEqual(lines, ["updates: checking for updates (manual/ipc)"]);
+});
+
 test("Dev never touches updater even when configured, checked, downloaded, installed or disposed", async () => {
   const feed = new FakeUpdateFeed(); const work = new Work();
   const updates = new DesktopUpdates({currentVersion: "1.0.0-dev.1", channel: "dev", updater: feed, runningWork: work, storage: new FakeUpdateStorage(), askInstall: async () => "now"});

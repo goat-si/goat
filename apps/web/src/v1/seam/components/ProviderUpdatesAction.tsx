@@ -1,7 +1,9 @@
 // GOAT 2 seam for v1 apps/web/src/components/ProviderUpdatesAction.tsx:
 // Triggers the GOAT 1 parity Fleet Update modal (`UpdateEverythingDialog`).
 // Fail-closed hidden across all entry points until the connected host confirms `fleet_update_check` support.
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useDesktopUpdates } from "../../../desktop/desktopUpdates.ts";
+import { createNewerHostUpdateCheck } from "../../../desktop/newerHostUpdateCheck.ts";
 import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../host/fleetUpdateProbe.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { useWebT } from "../../../i18n/index.ts";
@@ -52,6 +54,8 @@ function ProviderUpdatesTrigger({
 }: ProviderUpdatesActionProps = {}) {
   const client = useOptionalHostClient();
   const t = useWebT();
+  const desktop = useDesktopUpdates();
+  const bridge = typeof window !== "undefined" && !!window.goat2Desktop?.getUpdateState && !!window.goat2Desktop?.onUpdateState && !!window.goat2Desktop?.checkForUpdate;
 
   const probe = client ? fleetUpdateProbe(client) : null;
   const shared = useSyncExternalStore(
@@ -62,7 +66,18 @@ function ProviderUpdatesTrigger({
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const snapshot = shared.latest ?? shared.settled;
-  const totalCount = shared.displayedCount ?? countFleetUpdateMachines(snapshot, {}) ?? countFleetUpdateMachines(shared.settled, {});
+  const checkNewer = useMemo(() => createNewerHostUpdateCheck(desktop.state?.currentVersion ?? "", () => { void desktop.checkForUpdate(); }), [desktop.state?.currentVersion, desktop.checkForUpdate]);
+  useEffect(() => {
+    if (variant !== "sidebar" || !bridge) return;
+    for (const row of snapshot?.appAndServers ?? []) {
+      if (row.kind !== "server") continue;
+      checkNewer(row.currentVersion);
+      if (row.isHome || row.hostId === "local" || row.transport === "local") checkNewer(row.targetVersion);
+    }
+  }, [variant, bridge, snapshot, checkNewer]);
+  const fleetCount = shared.displayedCount ?? countFleetUpdateMachines(snapshot, {}) ?? countFleetUpdateMachines(shared.settled, {});
+  const appUpdate = desktop.state !== null && ["available", "downloading", "downloaded"].includes(desktop.state.status);
+  const totalCount = fleetCount === null && !appUpdate ? null : (fleetCount ?? 0) + (appUpdate ? 1 : 0);
   const capability = shared.capability;
 
   if (!client) {
@@ -71,22 +86,25 @@ function ProviderUpdatesTrigger({
 
   // Fail-closed feature gate: hide all entry points until the host confirms fleet update support
   // (unless explicitly opened via defaultOpen in a controlled test/story).
-  if (capability !== "supported" && !open) {
+  if (capability !== "supported" && !open && !(variant === "sidebar" && bridge)) {
     return null;
   }
 
-  if (variant === "sidebar" && (totalCount === null || totalCount === 0) && !open) {
+  if (variant === "sidebar" && (totalCount === null || totalCount === 0) && !open && !bridge) {
     return null;
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && !open && variant === "sidebar" && bridge && !["available", "downloading", "downloaded", "checking"].includes(desktop.state?.status ?? "")) {
+      void desktop.checkForUpdate();
+    }
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);
   };
 
   const label =
     variant === "sidebar"
-      ? t("fleetUpdates.trigger.availableCount", { count: totalCount ?? 0 })
+      ? totalCount ? t("fleetUpdates.trigger.availableCount", { count: totalCount }) : t("fleetUpdates.trigger.openModal")
       : variant === "machines"
         ? totalCount !== null && totalCount > 0
           ? t("fleetUpdates.trigger.machinesButtonCount", { count: totalCount })
@@ -134,7 +152,7 @@ function ProviderUpdatesTrigger({
   return (
     <>
       {variant === "sidebar" ? (
-        totalCount !== null && totalCount > 0 && <TooltipProvider delay={0}><Tooltip>
+        <TooltipProvider delay={0}><Tooltip>
           <TooltipTrigger render={<button
             type="button"
             aria-label={label}
@@ -143,7 +161,7 @@ function ProviderUpdatesTrigger({
             data-fleet-update-trigger="sidebar"
           />}>
             <CircleArrowUpIcon className="size-4" aria-hidden />
-            <span aria-hidden="true">{totalCount}</span>
+            {totalCount ? <span aria-hidden="true">{totalCount}</span> : null}
           </TooltipTrigger>
           <TooltipPopup side="right">{label}</TooltipPopup>
         </Tooltip></TooltipProvider>

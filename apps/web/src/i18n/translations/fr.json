@@ -2287,6 +2287,7 @@
   "fleetUpdates.dialog.unsupported": "Les mises à jour du parc ne sont pas encore prises en charge par cet hôte.",
   "fleetUpdates.dialog.emptyAppAndServers": "L’application et les serveurs sont à jour.",
   "fleetUpdates.dialog.emptyRuntimes": "Toutes les CLI des fournisseurs et les environnements OpenCodex sont à jour.",
+  "fleetUpdates.dialog.thisApp": "Cette application",
   "fleetUpdates.dialog.badgeApp": "App",
   "fleetUpdates.dialog.badgeHome": "Home",
   "fleetUpdates.dialog.badgeChild": "Nœud enfant",

@@ -7,6 +7,11 @@
 ## DF2 fleet update target count (2026-12-03)
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
+
+| GOAT 2 adaptation | GOAT 1 source | Behavior |
+| --- | --- | --- |
+| `apps/web/src/desktop/newerHostUpdateCheck.ts` | `apps/web/src/components/sidebar/newerHostUpdateCheck.logic.ts:9-18` @ `916b5ccc1b2` | Check once per newer host or local feed version, using normalized GOAT 2 release tags. |
+
 ## Update dialog lists only what needs updating (2026-12-05)
 
 The Update dialog (`apps/web/src/v1/seam/goat2/updates/`) adapts GOAT 1's rule that items already on the latest version are not listed: `apps/web/src/components/sidebar/updateEverything.logic.ts:67`,`:84` (servers already on the target are in neither list) and `apps/web/src/components/ProviderUpdatesAction.tsx:29-33`,`:71` (a machine is listed only with provider update candidates) @ `bdd74b94d6`. GOAT 2 hides up-to-date runtime, app and server rows, lists only machines with an update or a failed check, starts each machine collapsed to one line (checkbox, disclosure button, update count) and names the up-to-date machines behind one expandable line. The collapsible groups and their copy are new: GOAT 1 has no per-machine list to expand.

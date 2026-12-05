@@ -2287,6 +2287,7 @@
   "fleetUpdates.dialog.unsupported": "このホストはまだフリートの更新に対応していません。",
   "fleetUpdates.dialog.emptyAppAndServers": "アプリとサーバーは最新です。",
   "fleetUpdates.dialog.emptyRuntimes": "すべてのプロバイダー CLI と OpenCodex ランタイムが最新です。",
+  "fleetUpdates.dialog.thisApp": "このアプリ",
   "fleetUpdates.dialog.badgeApp": "アプリ",
   "fleetUpdates.dialog.badgeHome": "ホーム",
   "fleetUpdates.dialog.badgeChild": "子ノード",

@@ -31,6 +31,7 @@ export interface DesktopUpdatesOptions {
   checkTimeoutMs?: number;
   idleInstallDelayMs?: number;
   autoDownload?: boolean;
+  log?: (line: string) => void;
 }
 export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
 class UpdateCheckTimeout extends Error {}
@@ -230,8 +231,8 @@ export class DesktopUpdates {
       if (this.action || (typeof detail === "string" && detail.startsWith("Cannot check for updates"))) return;
       this.set({ ...this.state, status: "error", message: `Desktop updater background operation reported an error. ${describeUpdateErrorCause(error)}`, checkedAt: this.timestamp(), downloadPercent: null });
     });
-    this.timers.push(setTimeout(() => { void this.check(); }, STARTUP_DELAY));
-    const poll = () => { if (this.disposed) return; void this.check(); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
+    this.timers.push(setTimeout(() => { void this.check("startup"); }, STARTUP_DELAY));
+    const poll = () => { if (this.disposed) return; void this.check("poll"); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
     this.timers.push(setTimeout(poll, POLL_INTERVAL));
   }
   private isNightlyToLatestSwitch(targetVersion: string): boolean {
@@ -320,10 +321,11 @@ export class DesktopUpdates {
       if (timer) clearTimeout(timer);
     }
   }
-  async check(): Promise<{ checked: boolean; state: DesktopUpdateState }> {
+  async check(reason: "startup" | "poll" | "manual/ipc" = "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     try { await this.ready; } catch { return { checked: false, state: this.state }; }
     if (!this.configured || this.disposed || this.state.channel === "dev" || this.action) return { checked: false, state: this.state };
     this.action = "check";
+    this.options.log?.(`updates: checking for updates (${reason})`);
     this.set(checkStart(this.state, this.timestamp()));
     try { await this.checkFeed(); }
     catch (error) { this.set({ ...checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null }); }
@@ -342,7 +344,7 @@ export class DesktopUpdates {
     if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
     if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
     this.action = "channel"; this.options.updater.allowDowngrade = true;
-    try { this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
+    try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
     catch (error) { this.set(checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp())); }
     finally { this.options.updater.allowDowngrade = false; this.action = null; }
     if (this.options.autoDownload !== false && this.state.status === "available") await this.automaticDownload();
