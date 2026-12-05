@@ -1,0 +1,10 @@
+{
+  "type": "get_project_clone",
+  "reqId": "req",
+  "clientRequestId": "key",
+  "cloneId": "clone-1",
+  "machine": {
+    "nodeId": "device-b",
+    "name": "Remote machine"
+  }
+}
