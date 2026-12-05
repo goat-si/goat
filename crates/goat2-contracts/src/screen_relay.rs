@@ -1667,6 +1667,7 @@ mod tests {
             json!({"op":"fill_secret","tabRef":tab(),"target":target_selector(),"origin":"https://example.com","kind":"one_time_code","value":"123456"}),
             json!({"op":"fill_login","tabRef":tab(),"origin":"https://example.com","username":"alice","password":"secret-password"}),
             json!({"op":"fill_card","tabRef":tab(),"origin":"https://example.com","number":"4111111111111111","expiryMonth":"12","expiryYear":"2030","cvc":"123","name":"Alice"}),
+            json!({"op":"live_frame","tabRef":tab(),"maxWidth":960,"quality":72,"allowHumanOwner":false}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {
