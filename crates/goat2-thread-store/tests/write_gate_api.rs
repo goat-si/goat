@@ -172,28 +172,11 @@ fn a_read_only_open_reports_what_it_left_untouched() {
         "{:?}",
         report.untouched
     );
-    // The torn thread is checked at first touch: its tail is read up to the last full line, and
-    // the repair it may not make is reported (review R1: a first touch's note is not dropped).
+    // A read-only store builds its rows from the folders at open (review R2 P1-3), so the torn
+    // thread's tail is read there, up to the last full line, and the repair it may not make is in
+    // the startup report; nothing found later is dropped either (Store::untouched).
     let card = store.card(&tid("torn")).unwrap().unwrap();
     assert_eq!(card.applied_seq, 2);
-    assert!(
-        store
-            .untouched()
-            .iter()
-            .any(|p| p.thread_id == "torn" && p.detail.contains("incomplete bytes")),
-        "{:?}",
-        store.untouched()
-    );
-    drop(store);
-    // Without the index the rebuild meets the torn tail first and reports it.
-    std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();
-    let (_store, report) = open_faults(
-        dir.path(),
-        Faults {
-            fake_unsupported_volume: true,
-            ..Default::default()
-        },
-    );
     assert!(
         report
             .untouched
@@ -202,6 +185,7 @@ fn a_read_only_open_reports_what_it_left_untouched() {
         "{:?}",
         report.untouched
     );
+    assert!(store.untouched().is_empty(), "{:?}", store.untouched());
 }
 
 /// A refused settlement (identity unavailable at open) is reported as untouched.

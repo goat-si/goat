@@ -250,10 +250,11 @@ possible (one identity read immediately before the rename, no other work in betw
 1. **Store::open on an unsupported volume opens read-only, and read-only means no write at all**
    (coordinator resolution of review R1 P1-1). The volume is checked before anything else. The store
    creates nothing (no `threads/`, no lock file; an existing lock file is locked through a read-only
-   handle), never deletes, recreates or writes `cards.sqlite` (no epoch, no rows, no maintenance), and
-   SQLite touches nothing next to it: an existing, complete index of this schema with no pending WAL is
-   opened `mode=ro&immutable=1`; a missing, stale, incomplete or WAL-pending one is rebuilt into an
-   in-memory index, reported as `IndexOutcome::Rebuilt { reason: "read-only, rows built in memory: ..." }`.
+   handle), and never opens `cards.sqlite` at all, not even read-only or immutable (review R2 P1-3: another
+   process may be writing it): the rows are always built in an in-memory index from the thread folders,
+   reported as `IndexOutcome::Rebuilt { reason: "read-only, rows built in memory: cards.sqlite is not opened; ..." }`.
+   Host upload maintenance (`uploads.sweep()`), draft uploads and upload staging take no write either
+   (review R2 P1-1).
    No repairs, no settlement, no card.json, no trash sweep, no delete; every thread write is refused
    with the move hint; the host starts and host.diagnostics shows `dataDirVolume` once. What it left is
    in `StartupReport.untouched` (open) and `Store::untouched()` (first touches after open).
@@ -351,3 +352,19 @@ findings are the existing ones). Windows CI probe: run 47496414620 on probe sha 
 1e9c76fce05, adds only the probe workflow), all steps green; probe branch deleted. (Two earlier probe
 attempts that checked the head out by sha, runs 47496269108 and 47496341745, were rejected by GitHub
 before any job started.)
+
+## Review round 2 delta (coordinator decision a)
+
+Merged `origin/goat2_checkpoint_deleted_thread_r0` (865b1078732) into this branch, assuming the
+landing order **checkpoint_r0 first, write_gate second** (merge 756b3148e4, parents a1881959aa6 and
+865b1078732). The conflict in `checkpoint/mod.rs` and `tests.rs` is resolved by keeping R0's
+`write_checkpoint_file` (non-recursive `checkpoints` create, typed `CheckpointWriteError::ThreadGone`
+and `RestoreCheckpointError::ThreadGone`) and running it inside the thread write gate; a gate refusal
+is the new `CheckpointWriteError::Refused` (`ThreadGone` when the folder is gone). Both test sets
+are kept; R0's `deleted_thread` tests pass.
+
+| Review R2 item | Fix | Test (red at 756b3148e4, green now) |
+|---|---|---|
+| P1-1 upload maintenance and drafts in a read-only data folder | `uploads.sweep()` returns at once when the store refuses writes; draft create, draft discard, draft publish and binding settlement take the data folder's refusal | host-assets tests/write_gate.rs a_read_only_data_folder_is_not_swept_and_takes_no_draft (whole data folder, bytes and times, upload-parts and the draft area included; sweep, then a draft create) |
+| P1-2 staging before the thread's own gate | `put` checks the thread's own gate (volume and hot-log identity, `with_thread_write_gate` with no write) before anything is staged; a draft checks the data folder's refusal; publication repeats the check under the gate | an_upload_is_refused_before_staging_when_its_threads_gate_refuses (supported volume, `fail_file_id`, evicted writer: upload-parts never made) |
+| P1-3 immutable index read | a read-only store never opens cards.sqlite; rows always in memory from the folders; the immutable path is removed | thread-store tests/write_gate.rs a_read_only_open_builds_rows_from_the_folders_and_never_reads_the_index (an index row whose folder is gone is not served) |
