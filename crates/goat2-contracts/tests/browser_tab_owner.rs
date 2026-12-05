@@ -1,0 +1,14 @@
+use goat2_contracts::HostFrame;
+use serde_json::json;
+
+#[test]
+fn browser_tab_owner_round_trips_and_accepts_future_owners() {
+    for owner in ["agent", "person", "unknown", "future_owner"] {
+        let value = json!({"type":"browser_tab_owner", "subId":"s", "threadId":"t", "tabId":"tab", "generation":1, "owner":owner, "sequence":2});
+        let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(frame).unwrap(), value);
+        let schema = schemars::schema_for!(HostFrame);
+        let validator = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+        assert!(validator.is_valid(&value));
+    }
+}
