@@ -2939,7 +2939,15 @@ impl PenLinks {
                 result = changed.changed() => {
                     if result.is_err() || !self.is_valid_rpc_incarnation(node, device, generation) { return Err(PeerStatusError::NotFound); }
                 }
-                result = &mut future => return if self.is_valid_rpc_incarnation(node, device, generation) { result } else { Err(PeerStatusError::NotFound) },
+                result = &mut future => {
+                    let _guard = self.reconcile_lock.lock().unwrap_or_else(|p| p.into_inner());
+                    let current = self.is_current_rpc_incarnation_locked(node, device, generation);
+                    // The request itself can raise an identity alert. Preserve that refusal only
+                    // while the same enabled binding and member incarnation still exist.
+                    let allowed = current && (matches!(&result, Err(PeerStatusError::IdentityMismatch))
+                        || self.alerts.claimed(node).is_none());
+                    return if allowed { result } else { Err(PeerStatusError::NotFound) };
+                },
             }
         }
     }
@@ -2951,10 +2959,20 @@ impl PenLinks {
         device_id: &str,
         member_gen: u64,
     ) -> bool {
+        self.is_current_rpc_incarnation_locked(pen_node_id, device_id, member_gen)
+            && self.alerts.claimed(pen_node_id).is_none()
+    }
+
+    /// Caller must hold `self.reconcile_lock`; identity alerts do not change membership.
+    fn is_current_rpc_incarnation_locked(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+    ) -> bool {
         !self.stopped.load(Ordering::SeqCst)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
             && self.machine_enabled(device_id) == Some(true)
-            && self.alerts.claimed(pen_node_id).is_none()
             && self
                 .members
                 .lock()

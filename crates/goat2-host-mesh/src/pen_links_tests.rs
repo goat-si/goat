@@ -2495,3 +2495,35 @@ async fn disabling_cancels_open_unlinked_probe_without_marking_unreachable() {
     assert!(!pen.members.lock().unwrap().get(A).unwrap().host_unreachable);
     pen.stop();
 }
+
+#[tokio::test]
+async fn rpc_guard_preserves_own_identity_refusal_but_fences_disabled_result() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    let result: Result<(), PeerStatusError> = pen
+        .guard_peer_rpc(A, "device-a", generation, async {
+            pen.on_rpc_identity_refused(A, "device-a", generation, "test refusal");
+            Err(PeerStatusError::IdentityMismatch)
+        })
+        .await;
+    assert!(matches!(result, Err(PeerStatusError::IdentityMismatch)));
+    pen.alerts.clear(A);
+    let result: Result<(), PeerStatusError> = pen
+        .guard_peer_rpc(A, "device-a", generation, async {
+            pen.set_machine_enabled("device-a", false).unwrap();
+            Err(PeerStatusError::IdentityMismatch)
+        })
+        .await;
+    assert!(matches!(result, Err(PeerStatusError::NotFound)));
+    pen.stop();
+}
