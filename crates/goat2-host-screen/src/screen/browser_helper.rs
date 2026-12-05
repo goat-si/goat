@@ -3322,7 +3322,7 @@ rl.on("line", (line) => {
 
             // When GOAT2_BROWSER_HELPER_RUN_AS_NODE=0, packaged Electron is skipped and PATH node is used.
             let fake_path_dir = dir.path().join("path-bin");
-            let path_node = fake_path_dir.join("node");
+            let path_node = fake_path_dir.join(format!("node{}", std::env::consts::EXE_SUFFIX));
             fs::create_dir_all(&fake_path_dir).unwrap();
             fs::write(&path_node, "#!/bin/sh\n").unwrap();
             #[cfg(unix)]

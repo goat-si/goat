@@ -32,16 +32,32 @@ pub fn random_appcontainer_name() -> String {
     format!("Goat2.Cell.{}", uuid::Uuid::new_v4().simple())
 }
 
-/// Build a Windows `CREATE_UNICODE_ENVIRONMENT` block containing ONLY `SystemRoot=<system_root>`,
-/// terminated by double NUL (`0u16, 0u16`). Rejects embedded NULs or newlines by stripping them.
-pub fn build_minimal_env_block(system_root: &str) -> Vec<u16> {
-    let clean: String = system_root
-        .chars()
-        .filter(|&c| c != '\0' && c != '\r' && c != '\n')
-        .collect();
-    let entry = format!("SystemRoot={clean}");
-    let mut block: Vec<u16> = entry.encode_utf16().collect();
-    block.push(0);
+/// Build the cell's Windows `CREATE_UNICODE_ENVIRONMENT` block: `SystemRoot` plus
+/// `LOCALAPPDATA`, `TEMP` and `TMP` pointing into the cell's own per-spawn AppContainer folder
+/// (`container_folder`, from `GetAppContainerFolderPath`). `CreateProcessW` refuses an
+/// AppContainer launch whose block lacks `LOCALAPPDATA` with `ERROR_ENVVAR_NOT_FOUND` (203);
+/// no host path or other host variable is passed. Entries are sorted case-insensitively as
+/// Windows requires, and the block ends with a double NUL. Embedded NULs or newlines are stripped.
+pub fn build_cell_env_block(system_root: &str, container_folder: &str) -> Vec<u16> {
+    let clean = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|&c| c != '\0' && c != '\r' && c != '\n')
+            .collect()
+    };
+    let folder = clean(container_folder);
+    let temp = format!(r"{}\Temp", folder.trim_end_matches('\\'));
+    let entries = [
+        ("LOCALAPPDATA", folder.clone()),
+        ("SystemRoot", clean(system_root)),
+        ("TEMP", temp.clone()),
+        ("TMP", temp),
+    ];
+    let mut block: Vec<u16> = Vec::new();
+    for (name, value) in entries {
+        block.extend(format!("{name}={value}").encode_utf16());
+        block.push(0);
+    }
     block.push(0);
     block
 }
@@ -365,6 +381,59 @@ pub mod platform {
         ) -> i32;
 
         fn DeleteAppContainerProfile(psz_app_container_name: *const u16) -> i32;
+
+        fn GetAppContainerFolderPath(
+            psz_app_container_sid: *const u16,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *const core::ffi::c_void);
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertSidToStringSidW(sid: PSID, string_sid: *mut *mut u16) -> i32;
+    }
+
+    /// Reads a NUL-terminated UTF-16 string.
+    ///
+    /// # Safety
+    /// `ptr` must point to a valid NUL-terminated UTF-16 string.
+    unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
+        let mut len = 0usize;
+        // SAFETY: the caller guarantees a NUL terminator.
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: `len` u16 values were just read from `ptr`.
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
+    }
+
+    /// The folder Windows made for the AppContainer `sid` (`...\Packages\<name>\AC`).
+    fn container_folder_path(sid: PSID) -> io::Result<String> {
+        let mut sid_str: *mut u16 = ptr::null_mut();
+        // SAFETY: valid SID and out pointer; the string is freed with LocalFree below.
+        if unsafe { ConvertSidToStringSidW(sid, &mut sid_str) } == 0 || sid_str.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let _sid_str_guard = LocalMemGuard(sid_str as *mut core::ffi::c_void);
+        let mut path: *mut u16 = ptr::null_mut();
+        // SAFETY: valid NUL-terminated SID string and out pointer.
+        let hr = unsafe { GetAppContainerFolderPath(sid_str, &mut path) };
+        if hr < 0 || path.is_null() {
+            return Err(io::Error::other(format!(
+                "GetAppContainerFolderPath failed: HRESULT 0x{:08x}",
+                hr as u32
+            )));
+        }
+        // SAFETY: Windows returned a NUL-terminated string allocated with CoTaskMemAlloc.
+        let folder = unsafe { wide_ptr_to_string(path) };
+        // SAFETY: frees the string Windows allocated above.
+        unsafe { CoTaskMemFree(path as *const core::ffi::c_void) };
+        Ok(folder)
     }
 
     #[link(name = "kernel32")]
@@ -846,9 +915,11 @@ pub mod platform {
         let mut job = create_job_object()?;
         job.profile = Some(profile);
 
-        // 3. Minimal environment `{SystemRoot}` and CWD `%SystemRoot%\System32`.
+        // 3. Minimal environment (`SystemRoot`, and `LOCALAPPDATA`/`TEMP`/`TMP` inside the cell's
+        //    own container folder) and CWD `%SystemRoot%\System32`.
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        let mut env_block = build_minimal_env_block(&system_root);
+        let container_folder = container_folder_path(sid)?;
+        let mut env_block = build_cell_env_block(&system_root, &container_folder);
         let cwd_w = to_wide_nul(OsStr::new(&format!(r"{system_root}\System32")));
         let app_w = to_wide_nul(path.as_os_str());
         let mut cmdline_w = to_wide_nul(OsStr::new(&format!("\"{}\"", path.display())));
@@ -1343,16 +1414,36 @@ mod tests {
     }
 
     #[test]
-    fn minimal_env_block_contains_only_system_root_double_nul_terminated() {
-        let block = build_minimal_env_block(r"C:\Windows");
+    fn cell_env_block_holds_only_the_sorted_container_variables_double_nul_terminated() {
+        let folder = r"C:\Users\u\AppData\Local\Packages\goat2.cell.ab\AC";
+        let block = build_cell_env_block(r"C:\Windows", folder);
         assert!(block.ends_with(&[0, 0]));
         let decoded = String::from_utf16(&block[..block.len() - 2]).unwrap();
-        assert_eq!(decoded, r"SystemRoot=C:\Windows");
-        assert!(!decoded.contains('\0'));
+        let entries: Vec<&str> = decoded.split('\0').collect();
+        assert_eq!(
+            entries,
+            [
+                format!("LOCALAPPDATA={folder}").as_str(),
+                r"SystemRoot=C:\Windows",
+                format!(r"TEMP={folder}\Temp").as_str(),
+                format!(r"TMP={folder}\Temp").as_str(),
+            ]
+        );
+        let mut sorted = entries.clone();
+        sorted.sort_by_key(|e| e.to_ascii_uppercase());
+        assert_eq!(entries, sorted, "Windows wants the block sorted");
 
-        let sanitized = build_minimal_env_block("C:\\Windows\0\r\nEXTRA=1");
+        let sanitized = build_cell_env_block("C:\\Windows\0\r\nEXTRA=1", r"C:\AC\");
         let decoded2 = String::from_utf16(&sanitized[..sanitized.len() - 2]).unwrap();
-        assert_eq!(decoded2, r"SystemRoot=C:\WindowsEXTRA=1");
+        assert_eq!(
+            decoded2.split('\0').collect::<Vec<_>>(),
+            [
+                r"LOCALAPPDATA=C:\AC\",
+                r"SystemRoot=C:\WindowsEXTRA=1",
+                r"TEMP=C:\AC\Temp",
+                r"TMP=C:\AC\Temp",
+            ]
+        );
     }
 
     #[test]
