@@ -15,6 +15,8 @@ export type DailyShortcutAction =
   | { readonly type: "jump_slot"; readonly index: number }
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
+  | { readonly type: "toggle_browser" }
+  | { readonly type: "reopen_closed_view" }
   | { readonly type: "close_active" }
   | { readonly type: "stop_turn" }
   | { readonly type: "toggle_model_picker" }
@@ -135,6 +137,14 @@ export function resolveDailyShortcut(
         case "rightPanel.close":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "close_active" };
+        // GOAT 1 chatRouteCommands.ts:118 (preview.toggle, Cmd+Shift+J) and ReopenClosedViewShortcut.tsx:198-224
+        // (view.reopenClosed, Cmd+Shift+T; v1 skips it while the command palette is open).
+        case "preview.toggle":
+          if (ctx.hasOverlay) return null;
+          return { type: "toggle_browser" };
+        case "view.reopenClosed":
+          if (ctx.hasOverlay) return null;
+          return { type: "reopen_closed_view" };
         case "modelPicker.toggle":
           if (!canToggleModelPicker) return null;
           return { type: "toggle_model_picker" };

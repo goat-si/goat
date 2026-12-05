@@ -50,6 +50,7 @@ import { type HoldReason, noteAgentCursorFrame, notePersonInput, releasePersonHo
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
+import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
@@ -173,7 +174,7 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef);
   if (request.action === "close") {
     const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
-    if (surface) store.closeSurface(panelRef, surface.id);
+    if (surface) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surface.id));
     return;
   }
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
@@ -262,7 +263,7 @@ function closeFinishedAgentBrowserTabs(
     const surface = panel.surfaces.find(
       (item) => item.kind === "preview" && item.resourceId === entry.tab.tabId,
     );
-    if (surface) useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id);
+    if (surface) closeWithoutReopenRecord(() => useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id));
   }
 }
 
@@ -355,6 +356,8 @@ function useBrowserHostLifetime(): void {
           surface.kind === "preview" && surface.resourceId && !kept.has(surface.resourceId) ? [surface.resourceId] : [],
         );
         if (closed.length === 0) continue;
+        // A person's close (the store counted a close action) is remembered for Cmd+Shift+T before the tab's page goes.
+        rememberClosedBrowserTabs(threadKey, closed, state.closeRevisionByThreadKey[threadKey] !== previous.closeRevisionByThreadKey[threadKey]);
         const currentTabs = useGoat2BrowserTabsStore.getState().byThreadKey[threadKey]?.tabs ?? {};
         const threadRef = parseScopedThreadKey(threadKey);
         if (threadRef) {

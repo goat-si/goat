@@ -85,7 +85,8 @@ import {
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
@@ -332,6 +333,9 @@ export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel
 export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleRightPanel;
 export const toggleThreadDiffPanel: typeof Api.toggleThreadDiffPanel = toggleDiffPanel;
 export const closeThreadRightPanelTab: typeof Api.closeThreadRightPanelTab = closeRightPanelTab;
+export const toggleThreadBrowser: typeof Api.toggleThreadBrowser = toggleBrowser;
+export const reopenClosedRightPanelView: typeof Api.reopenClosedRightPanelView = reopenClosedView;
+export const hasClosedRightPanelViews: typeof Api.hasClosedRightPanelViews = hasClosedViews;
 export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = AgentsDetailsSection;
 export const Goat2BrowserHost: typeof Api.Goat2BrowserHost = lazy(() => import("./browser/Goat2BrowserHost.tsx").then((m) => ({ default: m.Goat2BrowserHost })));
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
