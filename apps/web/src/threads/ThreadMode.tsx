@@ -1213,8 +1213,9 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     void run({ type: "retry_thread", threadId: card.id, ...threadMachine }).finally(() => retryingPreparation.current.delete(runId));
   };
   const skipSetup = async (expectedRunId: string) => {
-    if (!card || card.machine) throw new Error(webT("worktree.setupRefusal.unavailable"));
-    const retry = await run(setupSkipCommand(card.id, expectedRunId));
+    if (!card || remoteLocked) throw new Error(webT("worktree.setupRefusal.unavailable"));
+    // The thread's machine travels with the skip, so a local thread with the same id never takes it (light check P2).
+    const retry = await run({ ...setupSkipCommand(card.id, expectedRunId), ...threadMachine });
     if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
@@ -1885,7 +1886,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             pending={pending}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
-            onRetryWorkspacePreparation={card.machine ? undefined : retryPreparation} onSkipSetup={card.machine ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            // A thread on another machine retries there when this host forwards its commands (remoteThreadCommands;
+            // goat2-host-peer thread_commands.rs forwards retry_thread with skipSetup/expectedRunId), as GOAT 1 offers
+            // Retry on every environment it is connected to (TimelineWorkEntryRow.tsx:329-340 @ 916b5ccc1b2).
+            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
             composerArea={composerAreaNode} />
           </div>
         </V1Boundary>
@@ -1961,7 +1965,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={handleRestoreBranch}
                 attachedAbove={queuedBanner}
-                {...(card.machine ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
+                {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
             ) : queuedBanner
           } drawer={dock.drawer}
