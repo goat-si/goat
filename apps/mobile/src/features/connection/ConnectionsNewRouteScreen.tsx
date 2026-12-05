@@ -643,6 +643,7 @@ export function ConnectionsNewRouteScreen({
                 "Camera access is only requested when you tap the scanner to read a pairing QR code.",
               )}
             </Text>
+            {hasCloudPublicConfig() ? <SignedOutPairingNotes /> : <NoAccountPairingNotes />}
           </View>
 
           {penPairingView !== null || penPairingError !== null ? (
@@ -765,6 +766,35 @@ export function ConnectionsNewRouteScreen({
 }
 
 const SCAN_CARD_HEIGHT = 250;
+
+/**
+ * Without an account there is no managed relay and no push (PRD Part 10 done condition 3; owner decision 2026-11-29):
+ * the phone reaches the machine over Tailscale (or the same network), and alerts arrive only while GOAT is open.
+ * Wording lifted from desktop Pair a device (settings.devices.anonTailscale / anonAlerts), which adapts GOAT 1
+ * pairingDiagnosticsCopy.ts:21 and GoatBotLocalNotificationsSettings.tsx:51.
+ */
+function NoAccountPairingNotes() {
+  const gt = useSafeGT();
+  return (
+    <>
+      <Text className="px-4 text-sm leading-normal text-foreground-muted">
+        {gt(
+          "To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.",
+        )}
+      </Text>
+      <Text className="px-4 text-sm leading-normal text-foreground-muted">
+        {gt("Without an account, this phone gets alerts only while GOAT is open on it.")}
+      </Text>
+    </>
+  );
+}
+
+/** A build with GOAT Connect: the no-account notes only while nobody is signed in on this phone. */
+function SignedOutPairingNotes() {
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
+  return isLoaded && !isSignedIn ? <NoAccountPairingNotes /> : null;
+}
+
 const SCAN_RETICLE_SIZE = 150;
 const SCAN_RETICLE_TOP = 36;
 const SCAN_RETICLE_RADIUS = 28;

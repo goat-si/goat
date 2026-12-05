@@ -35,6 +35,8 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
         canAskAgain: true,
       })),
       onBarcodeScanned: null as ((result: { data: string }) => void) | null,
+      cloud: false,
+      auth: { isLoaded: false, isSignedIn: false },
     },
   };
 });
@@ -80,7 +82,7 @@ vi.mock("@effect/atom-react", async () => {
     useAtomValue: (atom: Parameters<typeof appAtomRegistry.get>[0]) => appAtomRegistry.get(atom),
   };
 });
-vi.mock("@clerk/expo", () => ({ useAuth: () => ({ isLoaded: false, isSignedIn: false }) }));
+vi.mock("@clerk/expo", () => ({ useAuth: () => harness.auth }));
 vi.mock("expo-camera", () => ({
   CameraView: (props: { onBarcodeScanned?: (result: { data: string }) => void }) => {
     harness.onBarcodeScanned = props.onBarcodeScanned ?? null;
@@ -149,7 +151,7 @@ vi.mock("../settings/components/SettingsScreen", () => ({
 }));
 vi.mock("../settings/settings-navigation", () => ({ leaveSettingsPage: harness.leave }));
 vi.mock("../workspace/workspace-selection-store", () => ({ workspaceHasColumns: () => false }));
-vi.mock("../cloud/publicConfig", () => ({ hasCloudPublicConfig: () => false }));
+vi.mock("../cloud/publicConfig", () => ({ hasCloudPublicConfig: () => harness.cloud }));
 vi.mock("./CloudEnvironmentRows", () => ({ CloudEnvironmentRows: () => null }));
 vi.mock("./useConnectionController", () => ({
   useConnectionController: () => ({
@@ -210,6 +212,8 @@ function setup(params: Params = { intent: "change-hub" }, dev = false) {
   harness.remove.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   harness.cameraPermission = null;
   harness.onBarcodeScanned = null;
+  harness.cloud = false;
+  harness.auth = { isLoaded: false, isSignedIn: false };
   harness.penMachinesList.mockReset().mockResolvedValue([]);
   harness.recoverMachineIdentities.mockReset().mockResolvedValue([]);
   harness.getMobilePenMachines.mockReset().mockResolvedValue({
@@ -895,4 +899,31 @@ it("shows a calm error without dialing when params.pen is malformed", async () =
   expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
   expect(harness.connect).not.toHaveBeenCalled();
   expect(screen.container.textContent).toContain("Invalid pairing link");
+});
+
+const TAILSCALE_LINE =
+  "To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.";
+const ALERTS_LINE = "Without an account, this phone gets alerts only while GOAT is open on it.";
+
+it("says how to pair over Tailscale and that alerts need GOAT open when there is no account", () => {
+  {
+    // a build without GOAT Connect has no account at all
+    using screen = setup({ intent: "hub" });
+    expect(screen.container.textContent).toContain(TAILSCALE_LINE);
+    expect(screen.container.textContent).toContain(ALERTS_LINE);
+  }
+  {
+    using screen = setup({ intent: "hub" });
+    harness.cloud = true;
+    harness.auth = { isLoaded: true, isSignedIn: false };
+    screen.rerender();
+    expect(screen.container.textContent).toContain(TAILSCALE_LINE);
+    expect(screen.container.textContent).toContain(ALERTS_LINE);
+
+    // signed in: the managed relay and push work, so neither line shows
+    harness.auth = { isLoaded: true, isSignedIn: true };
+    screen.rerender();
+    expect(screen.container.textContent).not.toContain(TAILSCALE_LINE);
+    expect(screen.container.textContent).not.toContain(ALERTS_LINE);
+  }
 });
