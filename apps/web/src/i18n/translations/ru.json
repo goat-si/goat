@@ -5505,5 +5505,12 @@
   "chart.area": "диаграмма с областями",
   "chart.pie": "круговая диаграмма",
   "chart.donut": "кольцевая диаграмма",
-  "chart.scatter": "точечная диаграмма"
+  "chart.scatter": "точечная диаграмма",
+  "composer.quotaReached": "Лимит исчерпан",
+  "composer.quotaPercent": "{used}% лимита",
+  "composer.quotaProvider": "Использование провайдера",
+  "composer.quotaExhausted": "{subject} исчерпан. Смените модель, чтобы продолжить.",
+  "composer.quotaExhaustedReset": "{subject} исчерпан. Сброс: {reset}. Смените модель, чтобы продолжить.",
+  "composer.quotaWarning": "{subject}: использовано {used}% (осталось {remaining}%). Нажмите, чтобы сменить модель.",
+  "composer.quotaWarningReset": "{subject}: использовано {used}% (осталось {remaining}%). Сброс: {reset}. Нажмите, чтобы сменить модель."
 }

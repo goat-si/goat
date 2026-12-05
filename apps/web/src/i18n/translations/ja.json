@@ -5505,5 +5505,12 @@
   "chart.area": "面グラフ",
   "chart.pie": "円グラフ",
   "chart.donut": "ドーナツグラフ",
-  "chart.scatter": "散布図"
+  "chart.scatter": "散布図",
+  "composer.quotaReached": "利用枠に到達",
+  "composer.quotaPercent": "利用枠の {used}%",
+  "composer.quotaProvider": "プロバイダーの使用量",
+  "composer.quotaExhausted": "{subject} を使い切りました。続行するにはモデルを切り替えてください。",
+  "composer.quotaExhaustedReset": "{subject} を使い切りました。リセット: {reset}。続行するにはモデルを切り替えてください。",
+  "composer.quotaWarning": "{subject}: {used}% 使用済み（残り {remaining}%）。クリックしてモデルを切り替えます。",
+  "composer.quotaWarningReset": "{subject}: {used}% 使用済み（残り {remaining}%）。リセット: {reset}。クリックしてモデルを切り替えます。"
 }

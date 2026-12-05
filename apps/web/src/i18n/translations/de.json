@@ -5505,5 +5505,12 @@
   "chart.area": "Flächendiagramm",
   "chart.pie": "Kreisdiagramm",
   "chart.donut": "Ringdiagramm",
-  "chart.scatter": "Streudiagramm"
+  "chart.scatter": "Streudiagramm",
+  "composer.quotaReached": "Kontingent erreicht",
+  "composer.quotaPercent": "{used}% des Kontingents",
+  "composer.quotaProvider": "Anbieternutzung",
+  "composer.quotaExhausted": "{subject} ist aufgebraucht. Wechsle das Modell, um fortzufahren.",
+  "composer.quotaExhaustedReset": "{subject} ist aufgebraucht. Zurücksetzung: {reset}. Wechsle das Modell, um fortzufahren.",
+  "composer.quotaWarning": "{subject}: {used}% genutzt ({remaining}% übrig). Klicke, um das Modell zu wechseln.",
+  "composer.quotaWarningReset": "{subject}: {used}% genutzt ({remaining}% übrig). Zurücksetzung: {reset}. Klicke, um das Modell zu wechseln."
 }

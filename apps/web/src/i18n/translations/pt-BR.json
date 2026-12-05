@@ -5505,5 +5505,12 @@
   "chart.area": "gráfico de área",
   "chart.pie": "gráfico de pizza",
   "chart.donut": "gráfico de rosca",
-  "chart.scatter": "gráfico de dispersão"
+  "chart.scatter": "gráfico de dispersão",
+  "composer.quotaReached": "Cota atingida",
+  "composer.quotaPercent": "{used}% da cota",
+  "composer.quotaProvider": "Uso do provedor",
+  "composer.quotaExhausted": "{subject} foi esgotado. Troque de modelo para continuar.",
+  "composer.quotaExhaustedReset": "{subject} foi esgotado. Reinicia {reset}. Troque de modelo para continuar.",
+  "composer.quotaWarning": "{subject}: {used}% usado ({remaining}% restante). Clique para trocar de modelo.",
+  "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Reinicia {reset}. Clique para trocar de modelo."
 }

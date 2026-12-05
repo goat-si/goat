@@ -5505,5 +5505,12 @@
   "chart.area": "面积图",
   "chart.pie": "饼图",
   "chart.donut": "环形图",
-  "chart.scatter": "散点图"
+  "chart.scatter": "散点图",
+  "composer.quotaReached": "已达到配额",
+  "composer.quotaPercent": "配额的 {used}%",
+  "composer.quotaProvider": "提供商使用量",
+  "composer.quotaExhausted": "{subject}已耗尽。请切换模型以继续。",
+  "composer.quotaExhaustedReset": "{subject}已耗尽。重置时间：{reset}。请切换模型以继续。",
+  "composer.quotaWarning": "{subject}：已使用 {used}%（剩余 {remaining}%）。点击切换模型。",
+  "composer.quotaWarningReset": "{subject}：已使用 {used}%（剩余 {remaining}%）。重置时间：{reset}。点击切换模型。"
 }

@@ -5505,5 +5505,12 @@
   "chart.area": "gráfico de áreas",
   "chart.pie": "gráfico circular",
   "chart.donut": "gráfico de anillo",
-  "chart.scatter": "gráfico de dispersión"
+  "chart.scatter": "gráfico de dispersión",
+  "composer.quotaReached": "Cuota alcanzada",
+  "composer.quotaPercent": "{used}% de cuota",
+  "composer.quotaProvider": "Uso del proveedor",
+  "composer.quotaExhausted": "{subject} se ha agotado. Cambia de modelo para continuar.",
+  "composer.quotaExhaustedReset": "{subject} se ha agotado. Se restablece {reset}. Cambia de modelo para continuar.",
+  "composer.quotaWarning": "{subject}: {used}% usado ({remaining}% restante). Haz clic para cambiar de modelo.",
+  "composer.quotaWarningReset": "{subject}: {used}% usado ({remaining}% restante). Se restablece {reset}. Haz clic para cambiar de modelo."
 }

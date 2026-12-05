@@ -5505,5 +5505,12 @@
   "chart.area": "area chart",
   "chart.pie": "pie chart",
   "chart.donut": "donut chart",
-  "chart.scatter": "scatter chart"
+  "chart.scatter": "scatter chart",
+  "composer.quotaReached": "Quota reached",
+  "composer.quotaPercent": "{used}% quota",
+  "composer.quotaProvider": "Provider usage",
+  "composer.quotaExhausted": "{subject} is exhausted. Switch models to continue.",
+  "composer.quotaExhaustedReset": "{subject} is exhausted. Resets {reset}. Switch models to continue.",
+  "composer.quotaWarning": "{subject}: {used}% used ({remaining}% left). Click to switch models.",
+  "composer.quotaWarningReset": "{subject}: {used}% used ({remaining}% left). Resets {reset}. Click to switch models."
 }

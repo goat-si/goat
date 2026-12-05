@@ -5505,5 +5505,12 @@
   "chart.area": "graphique en aires",
   "chart.pie": "graphique circulaire",
   "chart.donut": "graphique en anneau",
-  "chart.scatter": "nuage de points"
+  "chart.scatter": "nuage de points",
+  "composer.quotaReached": "Quota atteint",
+  "composer.quotaPercent": "{used}% du quota",
+  "composer.quotaProvider": "Utilisation du fournisseur",
+  "composer.quotaExhausted": "{subject} est épuisé. Changez de modèle pour continuer.",
+  "composer.quotaExhaustedReset": "{subject} est épuisé. Réinitialisation : {reset}. Changez de modèle pour continuer.",
+  "composer.quotaWarning": "{subject} : {used}% utilisé ({remaining}% restant). Cliquez pour changer de modèle.",
+  "composer.quotaWarningReset": "{subject} : {used}% utilisé ({remaining}% restant). Réinitialisation : {reset}. Cliquez pour changer de modèle."
 }

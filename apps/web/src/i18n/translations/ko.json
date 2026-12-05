@@ -5505,5 +5505,12 @@
   "chart.area": "영역 차트",
   "chart.pie": "원형 차트",
   "chart.donut": "도넛 차트",
-  "chart.scatter": "산점도"
+  "chart.scatter": "산점도",
+  "composer.quotaReached": "사용 한도에 도달했어요",
+  "composer.quotaPercent": "한도 {used}%",
+  "composer.quotaProvider": "프로바이더 사용량",
+  "composer.quotaExhausted": "{subject}을(를) 모두 사용했어요. 계속하려면 모델을 바꿔 주세요.",
+  "composer.quotaExhaustedReset": "{subject}을(를) 모두 사용했어요. {reset}에 초기화돼요. 계속하려면 모델을 바꿔 주세요.",
+  "composer.quotaWarning": "{subject}: {used}% 사용했어요 ({remaining}% 남음). 클릭해 모델을 바꿔 주세요.",
+  "composer.quotaWarningReset": "{subject}: {used}% 사용했어요 ({remaining}% 남음). {reset}에 초기화돼요. 클릭해 모델을 바꿔 주세요."
 }

@@ -1,3 +1,4 @@
+import { getWebLocale, webT } from "../i18n/index";
 // Silent-until-threshold composer usage derivation (U-17).
 // Pure module shared between StatusBanners and composer chrome: stays silent below 80% used
 // and surfaces calm warning/exhausted state at or above threshold with zero React/DOM dependencies.
@@ -33,16 +34,16 @@ export function deriveComposerUsageThreshold(
 
   const parsedReset = usage.resetsAt ? Date.parse(usage.resetsAt) : Number.NaN;
   const resetsAt = usage.resetsAt && Number.isFinite(parsedReset) ? usage.resetsAt : null;
-  const resetText = resetsAt !== null ? ` Resets ${new Date(parsedReset).toLocaleString()}.` : "";
-  const subject = usage.label ?? "Provider usage";
+  const reset = resetsAt !== null ? new Date(parsedReset).toLocaleString(getWebLocale()) : null;
+  const subject = usage.label ?? webT("composer.quotaProvider");
 
   if (isExhausted || clampedRemaining <= 0) {
     return {
       level: "exhausted",
       usedPercent: 100,
       remainingPercent: 0,
-      label: "Quota reached",
-      detail: `${subject} is exhausted.${resetText} Switch models to continue.`,
+      label: webT("composer.quotaReached"),
+      detail: reset === null ? webT("composer.quotaExhausted", { subject }) : webT("composer.quotaExhaustedReset", { subject, reset }),
       resetsAt,
     };
   }
@@ -53,8 +54,8 @@ export function deriveComposerUsageThreshold(
     level: "warning",
     usedPercent: roundedUsed,
     remainingPercent: roundedRemaining,
-    label: `${roundedUsed}% quota`,
-    detail: `${subject}: ${roundedUsed}% used (${roundedRemaining}% left).${resetText} Click to switch models.`,
+    label: webT("composer.quotaPercent", { used: roundedUsed }),
+    detail: reset === null ? webT("composer.quotaWarning", { subject, used: roundedUsed, remaining: roundedRemaining }) : webT("composer.quotaWarningReset", { subject, used: roundedUsed, remaining: roundedRemaining, reset }),
     resetsAt,
   };
 }
