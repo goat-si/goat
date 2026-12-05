@@ -1325,6 +1325,30 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::ModelSelection")]
         text_generation_model_selection: Option<crate::ModelSelection>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::SourceControlWritingStyle")]
+        source_control_writing_style: Option<crate::SourceControlWritingStyle>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::source_control_instructions::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        source_control_custom_instructions: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        follow_change_request_templates: Option<bool>,
         /// Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
         /// clears it). Absent leaves it; null is invalid.
         #[serde(
@@ -2490,6 +2514,34 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_pr: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Fast-forward the current branch from its upstream.
+    #[serde(deserialize_with = "closed_git_pull")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitPull {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -5660,6 +5712,9 @@ impl ClientFrame {
             | Self::GitRunAction {
                 client_request_id, ..
             }
+            | Self::GitPull {
+                client_request_id, ..
+            }
             | Self::GitCreateBranch {
                 client_request_id, ..
             }
@@ -6091,6 +6146,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitActionResult")]
     pub git_action: Option<Box<crate::GitActionResult>>,
+    /// Result of `git_pull`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitPullResult")]
+    pub git_pull: Option<crate::GitPullResult>,
     /// Result of `git_create_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -6727,6 +6791,10 @@ pub enum HostFrame {
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {
         sub_id: String,
+        /// True when the selected source-control text generator is ready.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        git_text_generation: bool,
         pressure: crate::HostPressure,
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,
@@ -6859,6 +6927,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         forge: bool,
+        /// This host supports fast-forward Git pulls.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        git_pull: bool,
         /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
         /// `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -8830,6 +8902,46 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         r.cwd,
         r.thread_id,
         r.include_pr,
+        r.machine,
+    ))
+}
+
+#[allow(clippy::type_complexity)]
+fn closed_git_pull<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        Option<ThreadId>,
+        Option<crate::GitCwdOnlyIntent>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.thread_id,
+        r.cwd_only_intent,
         r.machine,
     ))
 }

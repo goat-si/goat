@@ -3513,6 +3513,11 @@ export class HostClient {
     return this.trackedMutation({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
+  gitPull(input: Omit<CommandBody<"git_pull">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_pull", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
   /** Read the pull request linked to a thread (P3-G / S12). */
   threadPullRequest(
     input: Omit<CommandBody<"thread_pull_request">, "type">,

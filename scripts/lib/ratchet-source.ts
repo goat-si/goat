@@ -167,13 +167,20 @@ function insideSpawnGuard(code: string, index: number, end: number): boolean {
 /** Production spawn, pipe and socketpair sites outside the spawn lock, in source order. */
 export function unlockedSpawnSites(file: string, code: string): RatchetFinding[] {
   const sites: RatchetFinding[] = [];
+  // A `use` declaration only names a function (`use libc::openpty;`), so each one is a range to skip.
+  // It starts an item (after `;`, `{`, `}` or the file start, looked behind so back-to-back
+  // declarations each match), and its tree holds only paths, braces, commas, `*` and `as`: neither
+  // `impl Trait + use <'a>` nor a macro body like `{ use cmd.spawn() };` is one.
+  const uses = [...code.matchAll(/(?<=^|[;{}])\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?use\s[\w:\s{},*]*;/gu)]
+    .map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
+  const inUse = (index: number) => uses.some(([start, end]) => index >= start && index < end);
   addMatches(sites, file, code, SPAWN_AND_WAIT, "unlocked-spawns-and-pipes");
   for (const m of code.matchAll(STATUS_CALL)) {
     if (!COMMAND_STATEMENT.test(statementBefore(code, m.index ?? 0))) continue;
     sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
   }
   for (const m of code.matchAll(SPAWN_OR_DESCRIPTOR)) {
-    if (insideSpawnGuard(code, m.index ?? 0, (m.index ?? 0) + m[0].length)) continue;
+    if (inUse(m.index ?? 0) || insideSpawnGuard(code, m.index ?? 0, (m.index ?? 0) + m[0].length)) continue;
     sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
   }
   return sites.sort((a, b) => a.line - b.line);

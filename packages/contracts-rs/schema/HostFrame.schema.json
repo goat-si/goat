@@ -1660,6 +1660,10 @@
           "$ref": "#/$defs/GitInitResult",
           "description": "Result of `git_init`. Absent-only; null is invalid."
         },
+        "gitPull": {
+          "$ref": "#/$defs/GitPullResult",
+          "description": "Result of `git_pull`."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -5300,6 +5304,38 @@
         }
       ]
     },
+    "GitPullResult": {
+      "additionalProperties": false,
+      "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "properties": {
+        "refName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GitPullStatus"
+        },
+        "upstreamRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "refName",
+        "upstreamRef"
+      ],
+      "type": "object"
+    },
+    "GitPullStatus": {
+      "description": "GOAT v1 `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "enum": [
+        "pulled",
+        "skipped_up_to_date"
+      ],
+      "type": "string"
+    },
     "GitPushStep": {
       "description": "Push step outcome of `git_run_action` (v1 `git.ts:325-330`).",
       "properties": {
@@ -6081,6 +6117,10 @@
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
           "type": "boolean"
         },
+        "followChangeRequestTemplates": {
+          "default": true,
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
@@ -6176,6 +6216,14 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "sourceControlCustomInstructions": {
+          "default": "",
+          "type": "string"
+        },
+        "sourceControlWritingStyle": {
+          "$ref": "#/$defs/SourceControlWritingStyle",
+          "default": "repo_conventions"
         },
         "storageCleanup": {
           "$ref": "#/$defs/StorageCleanupSettings",
@@ -16403,6 +16451,15 @@
         }
       ]
     },
+    "SourceControlWritingStyle": {
+      "description": "Source-control writing style (v1 settings.ts:887-902).",
+      "enum": [
+        "repo_conventions",
+        "conventional_commits",
+        "custom"
+      ],
+      "type": "string"
+    },
     "SshHostPrepareResult": {
       "description": "Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.",
       "properties": {
@@ -21912,6 +21969,14 @@
         },
         "forge": {
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
+          "type": "boolean"
+        },
+        "gitPull": {
+          "description": "This host supports fast-forward Git pulls.",
+          "type": "boolean"
+        },
+        "gitTextGeneration": {
+          "description": "True when the selected source-control text generator is ready.",
           "type": "boolean"
         },
         "keepAwakeWhileAgentsWork": {

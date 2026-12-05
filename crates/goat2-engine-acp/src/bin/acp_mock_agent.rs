@@ -25,6 +25,10 @@
 //!   `GOAT_ACP_SESSION_DELETE_CLOSE_STDOUT=1` (GOAT 2) closes its stdout first (stderr stays open).
 //! - `GOAT_ACP_EMIT_COMMANDS=1` (GOAT 2): send `available_commands_update` (`/review`) right after `session/new`.
 //! - `GOAT_ACP_REQUEST_LOG_PATH=<file>` (GOAT 2): append every inbound message as a JSON line.
+//! - `GOAT_ACP_HOLD_STDIN_AFTER=<method>` with `GOAT_ACP_HOLD_STDIN_RELEASE=<file>` (GOAT 2): after the
+//!   first inbound message with this method (its answer still goes out), append `{"hold": true}` to the
+//!   request log and read nothing more from stdin until the file exists (a slow reader, so a large
+//!   write to it blocks).
 //! - `GOAT_ACP_PROMPT_RESPONSE_TEXT`: the reply text (default `hello from mock`).
 //! - `GOAT_ACP_EMIT_TOOL_CALLS=1`: `before tool`, an `echo hello` command, `after tool`.
 //! - `GOAT_ACP_PERMISSION_REQUEST_COUNT=<n>`: ask permission n times for `cat server/package.json`.
@@ -359,6 +363,17 @@ fn signed_in(agent: &Agent) -> bool {
         || env("GOAT_ACP_AUTH_STATE_PATH").is_some_and(|p| std::path::Path::new(&p).exists())
         || env("GOAT_ACP_AUTH_ENV_VAR")
             .is_some_and(|name| env(&name).is_some_and(|v| !v.is_empty()))
+}
+
+/// `GOAT_ACP_HOLD_STDIN_AFTER` (GOAT 2): stop reading stdin until the release file exists.
+fn hold_stdin() {
+    log_inbound(&json!({"hold": true}));
+    let Some(release) = env("GOAT_ACP_HOLD_STDIN_RELEASE") else {
+        return;
+    };
+    while !std::path::Path::new(&release).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn log_inbound(message: &Value) {
@@ -1381,6 +1396,7 @@ fn main() {
         let _ = out.flush();
     }
     let stdin = std::io::stdin();
+    let mut hold_after = env("GOAT_ACP_HOLD_STDIN_AFTER");
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -1391,6 +1407,7 @@ fn main() {
             .get("method")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let hold = hold_after.is_some() && method == hold_after;
         let id = message.get("id").cloned();
         match (method, id) {
             (Some(method), Some(id)) => {
@@ -1426,6 +1443,10 @@ fn main() {
                 }
             }
             _ => {}
+        }
+        if hold {
+            hold_after = None;
+            hold_stdin();
         }
     }
     if env("GOAT_ACP_SESSION_DELETE_HANG").is_some() {

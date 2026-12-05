@@ -1067,11 +1067,20 @@ pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
     "botWorkKind is only for work a bot's thread starts; leave it out";
 
 /// Whether `card` is a bot's thread for [bot_work_kind_for] (S1b), from provenance the host
-/// itself recorded: a registered bot's own session thread, or a thread the host stamped with a
-/// `botWorkKind` when a bot's thread started it (here or on a peer that checked its caller). A
-/// card's `botId` alone does not count: a person's `start_thread` may set it on a user thread.
+/// itself recorded: a registered bot's own session thread; one of that bot's channel
+/// conversations (a `kind: bot` thread whose parent is the same bot's session thread, as the
+/// Slack runtime creates them; a person's `start_thread` gives a `bot` thread no parent); or a
+/// thread the host stamped with a `botWorkKind` when a bot's thread started it (here or on a
+/// peer that checked its caller). A card's `botId` alone does not count: a person's
+/// `start_thread` may set it on a user thread.
 pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
-    card.bot_work_kind.is_some() || crate::bot::registry::is_bot_thread(host, &card.id)
+    card.bot_work_kind.is_some()
+        || crate::bot::registry::is_bot_thread(host, &card.id)
+        || (card.kind == ThreadKind::Bot
+            && card.parent.as_ref().is_some_and(|parent| {
+                crate::bot::registry::bot_of_thread(host, &parent.thread_id)
+                    .is_some_and(|bot| card.bot_id.as_ref() == Some(&bot.bot_id))
+            }))
 }
 
 /// The `botWorkKind` a new thread records (S1b, owner decision D5); `bot_caller` is
@@ -2355,6 +2364,7 @@ async fn handle_merge_back_inner(
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
+            | Command::GitPull { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitInit { .. }
@@ -2405,6 +2415,7 @@ async fn handle_merge_back_inner(
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
+                    | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
                     | Command::GitInit { .. }
@@ -3731,6 +3742,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TerminalRestart { .. }
         | Command::ListRefs { .. }
         | Command::GitStatus { .. }
+        | Command::GitPull { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
         | Command::GitInit { .. }
@@ -4250,24 +4262,18 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        Command::ImportFromDev { .. } => {
-            let host_clone = host.clone();
-            let result = tokio::task::spawn_blocking(move || host_clone.import_from_dev())
-                .await
-                .map_err(|e| command_error(Reason::Internal, format!("dev import join: {e}")))?;
-            match result {
-                Ok(report) => Ok(CommandValue {
-                    dev_import: Some(report),
-                    ..CommandValue::default()
-                }),
-                Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
-                    Err(Refused::passing(Reason::NotAvailable, msg))
-                }
-                Err(crate::dev_import::DevImportError::Internal(msg)) => {
-                    Err(Refused::passing(Reason::Internal, msg))
-                }
+        Command::ImportFromDev { .. } => match host.import_from_dev().await {
+            Ok(report) => Ok(CommandValue {
+                dev_import: Some(report),
+                ..CommandValue::default()
+            }),
+            Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
+                Err(Refused::passing(Reason::NotAvailable, msg))
             }
-        }
+            Err(crate::dev_import::DevImportError::Internal(msg)) => {
+                Err(Refused::passing(Reason::Internal, msg))
+            }
+        },
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())
@@ -6480,6 +6486,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             goat_bot_alerts,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
+            source_control_writing_style,
+            source_control_custom_instructions,
+            follow_change_request_templates,
             thread_title_instructions,
             disabled_global_skills,
             agent_tool_listing,
@@ -6513,7 +6522,19 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // unfenced could let it deliver memory after memory was reported off.
             let _memory_fence = if memory_enabled == Some(false) {
                 match host.inner.memory.send_fence_pause().await {
-                    Some(fence) => Some(fence),
+                    Some(fence) => {
+                        // Every frozen session block built so far is revoked durably before the
+                        // setting is stored (never reused for a resumed session, also after a
+                        // restart); when that cannot be recorded the change is refused.
+                        if let Err(why) = host.inner.memory.revoke_frozen_memory() {
+                            return Err(command_error(
+                                Reason::NotAllowed,
+                                format!("Memory was not turned off: {why}. Try again."),
+                            )
+                            .into());
+                        }
+                        Some(fence)
+                    }
                     None => {
                         return Err(command_error(
                             Reason::NotAllowed,
@@ -6536,6 +6557,15 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(style) = source_control_writing_style {
+                        s.source_control_writing_style = style;
+                    }
+                    if let Some(instructions) = source_control_custom_instructions {
+                        s.source_control_custom_instructions = instructions;
+                    }
+                    if let Some(follow) = follow_change_request_templates {
+                        s.follow_change_request_templates = follow;
                     }
                     if let Some(text) = thread_title_instructions {
                         s.thread_title_instructions = text;
@@ -6721,6 +6751,47 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
+/// The source-control text options of a git action: saved writing style, custom instructions and
+/// template opt-in, whether the selected text writer is Claude (CLAUDE.md is then read), and for a
+/// PR the thread's redacted context (GOAT 1 GitManager.ts:475-525).
+async fn git_text_options(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    action: goat2_contracts::GitStackedAction,
+) -> crate::forge::git_actions::GitTextOptions {
+    let settings = host.inner.settings.get();
+    let claude_writer = host
+        .inner
+        .providers
+        .factory_for_start(
+            settings
+                .text_generation_model_selection
+                .instance_id
+                .as_str(),
+        )
+        .is_ok_and(|(_, _, driver)| driver == "claudeAgent");
+    let thread_context = match thread_id {
+        Some(id)
+            if matches!(
+                action,
+                goat2_contracts::GitStackedAction::CreatePr
+                    | goat2_contracts::GitStackedAction::CommitPushPr
+            ) =>
+        {
+            crate::git_text::thread_context(host, id).await
+        }
+        _ => None,
+    };
+    crate::forge::git_actions::GitTextOptions {
+        style: settings.source_control_writing_style,
+        custom_instructions: settings.source_control_custom_instructions,
+        follow_templates: settings.follow_change_request_templates,
+        thread_context,
+        claude_writer,
+        ..Default::default()
+    }
+}
+
 /// Isolated partition for [Command::GitRunAction] so its deep git-action future chain does not
 /// share [execute_10]'s debug stack frame on 2 MiB Linux test threads.
 async fn execute_14(host: &Host, frame: Command) -> Executed {
@@ -6793,9 +6864,11 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                 Some(lock) => Some(lock.lock_owned().await),
                 None => None,
             };
+            let options = git_text_options(host, thread_id.as_ref(), action).await;
             match Box::pin(host.inner.forge.git_run_action_guarded(
                 input,
                 thread_id.clone(),
+                &options,
                 repo_guard.as_ref(),
             ))
             .await
@@ -6876,6 +6949,36 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 global_skills: Some(inventory),
                 ..Default::default()
             })
+        }
+        Command::GitPull {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host.inner.forge.git_pull(cwd_path, thread_id).await {
+                Ok(result) => Ok(CommandValue {
+                    git_pull: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => Err(crate::forge::ws::map_forge_error(err.into()).into()),
+            }
         }
         Command::GitCreateBranch {
             cwd,
@@ -8953,6 +9056,7 @@ impl WsHost for Host {
             },
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
+            git_text_generation: crate::git_text::ready(self),
         })
     }
 

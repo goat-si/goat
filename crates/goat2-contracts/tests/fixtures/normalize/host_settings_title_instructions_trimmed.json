@@ -79,7 +79,10 @@
         "worktreeKeepRecent": 15,
         "worktreeCleanupPreview": true,
         "worktreeSnapshotDays": 30
-      }
+      },
+      "sourceControlWritingStyle": "repo_conventions",
+      "sourceControlCustomInstructions": "",
+      "followChangeRequestTemplates": true
     }
   }
 }

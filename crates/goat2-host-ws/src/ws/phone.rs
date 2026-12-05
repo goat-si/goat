@@ -961,7 +961,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitPull { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1213,6 +1213,19 @@ mod tests {
 
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        let pull: ClientFrame = serde_json::from_value(json!({
+            "type": "git_pull", "reqId": "pull", "clientRequestId": "pull",
+            "cwd": "/repo", "cwdOnlyIntent": "project"
+        }))
+        .unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &pull,
+            &["orchestration:read", "filesystem:read"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &pull,
+            &["source-control:write"]
+        ));
         let browse: ClientFrame = serde_json::from_value(json!({
             "type": "browse_directory",
             "reqId": "r1",

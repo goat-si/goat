@@ -1196,8 +1196,40 @@ function TextGenerationSection({
       />
 
       <ThreadTitleInstructionsRow host={host} />
+      <SourceControlWritingRows host={host} />
     </SettingsSection>
   );
+}
+
+/** v1 SourceControlWritingSettings.tsx:54-74, 212-369 @ 064e2b2814d. */
+function SourceControlWritingRows({ host }: { readonly host: HostGeneralSettingsState }) {
+  const style = host.settings.sourceControlWritingStyle ?? "repo_conventions";
+  const instructions = host.settings.sourceControlCustomInstructions ?? "";
+  const templates = host.settings.followChangeRequestTemplates ?? true;
+  const labels = { repo_conventions: "Repository conventions", conventional_commits: "Conventional Commits", custom: "Custom instructions" } as const;
+  const descriptions = {
+    repo_conventions: "Commit messages and pull request titles and descriptions match each project's history.",
+    conventional_commits: "Conventional Commit prefixes, with short pull request titles and descriptions.",
+    custom: "Your instructions shape commit messages and pull request titles and descriptions.",
+  } as const;
+  const disabled = host.status !== "live";
+  return <>
+    <SettingsRow id="source-control-writing-style" title="Commit and pull request writing" description={descriptions[style]} status={host.errors.sourceControlWritingStyle ? <span role="alert">{host.errors.sourceControlWritingStyle}</span> : null} control={
+      <Select value={style} disabled={disabled || host.saving.sourceControlWritingStyle === true} onValueChange={(value) => {
+        if (value === "repo_conventions" || value === "conventional_commits" || value === "custom") void host.save("sourceControlWritingStyle", { sourceControlWritingStyle: value });
+      }}>
+        <SelectTrigger aria-label="Commit and pull request writing"><SelectValue>{labels[style]}</SelectValue></SelectTrigger>
+        <SelectPopup align="end" alignItemWithTrigger={false}>
+          {Object.entries(labels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+        </SelectPopup>
+      </Select>
+    } />
+    {style === "custom" ? <div className="mt-3 max-w-2xl pb-3.5"><Textarea key={instructions} defaultValue={instructions} disabled={disabled || host.saving.sourceControlCustomInstructions === true} aria-label="Custom commit and pull request instructions" rows={4} placeholder="Keep commit subjects under 60 characters. Keep pull request descriptions short and plain." onBlur={(event) => {
+      const next = event.currentTarget.value.trim();
+      if (next !== instructions) void host.save("sourceControlCustomInstructions", { sourceControlCustomInstructions: next });
+    }} />{host.errors.sourceControlCustomInstructions ? <span role="alert">{host.errors.sourceControlCustomInstructions}</span> : null}</div> : null}
+    <SettingsRow id="follow-change-request-templates" title="Follow pull request templates" description="Use the repository's pull request template when it has one." status={host.errors.followChangeRequestTemplates ? <span role="alert">{host.errors.followChangeRequestTemplates}</span> : null} control={<Switch aria-label="Follow pull request templates" checked={templates} disabled={disabled || host.saving.followChangeRequestTemplates === true} onCheckedChange={(checked) => void host.save("followChangeRequestTemplates", { followChangeRequestTemplates: Boolean(checked) })} />} />
+  </>;
 }
 
 /** Adapted from GOAT v1 ThreadTitleInstructionsSettings.tsx @916b5ccc1b2, wired to HostSettings.threadTitleInstructions. */

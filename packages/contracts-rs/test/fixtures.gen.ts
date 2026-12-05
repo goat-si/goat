@@ -1162,6 +1162,14 @@ export const client_frame__git_init = {
   "type": "git_init"
 } satisfies ClientFrame;
 
+export const client_frame__git_pull = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_pull"
+} satisfies ClientFrame;
+
 export const client_frame__git_run_action = {
   "action": "commit_push_pr",
   "clientRequestId": "c",
@@ -6309,6 +6317,7 @@ export const host_frame__settings = {
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
+    "followChangeRequestTemplates": true,
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -6346,6 +6355,8 @@ export const host_frame__settings = {
         "time": "09:00"
       }
     ],
+    "sourceControlCustomInstructions": "",
+    "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
       "worktreeCleanupPreview": true,
@@ -6853,6 +6864,7 @@ export const host_settings_file__example = {
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
+    "followChangeRequestTemplates": true,
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -6890,6 +6902,8 @@ export const host_settings_file__example = {
         "time": "09:00"
       }
     ],
+    "sourceControlCustomInstructions": "",
+    "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
       "worktreeCleanupPreview": true,
@@ -6928,6 +6942,7 @@ export const host_settings_file__future_values = {
       "goat:my-skill"
     ],
     "enableAgentThemeWrites": true,
+    "followChangeRequestTemplates": true,
     "goatBotAlerts": "digest_only",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {
@@ -6977,6 +6992,8 @@ export const host_settings_file__future_values = {
         "time": "09:00"
       }
     ],
+    "sourceControlCustomInstructions": "",
+    "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
       "worktreeCleanupPreview": true,

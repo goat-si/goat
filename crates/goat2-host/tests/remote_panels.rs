@@ -1252,6 +1252,98 @@ async fn outdated_peer_without_ui_remote_panels_returns_remote_outdated() {
     ui_server.abort();
 }
 
+/// Lane goat2_git_sync wiring: Git Pull on a thread that lives on another machine is forwarded to
+/// the owner, fast-forwards the owner's checkout and keeps the same peer role gate as the other
+/// git panel writes (GOAT 1 vcs.pull, packages/contracts/src/git.ts:129-132 @ 064e2b2814d).
+#[tokio::test]
+async fn remote_git_pull_fast_forwards_the_owner_checkout() {
+    let mesh = Mesh::new(false).await;
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join("origin.git");
+    let work = root.path().join("work");
+    let other = root.path().join("other");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    git(
+        root.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    git(&work, &["config", "user.name", "Test User"]);
+    git(&work, &["config", "user.email", "test@example.com"]);
+    std::fs::write(work.join("README.md"), "base\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "initial"]);
+    git(&work, &["push", "-q", "-u", "origin", "main"]);
+    git(
+        root.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.name", "Test User"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    std::fs::write(other.join("README.md"), "upstream change\n").unwrap();
+    git(&other, &["commit", "-q", "-am", "upstream"]);
+    git(&other, &["push", "-q"]);
+    let upstream_head = git(&other, &["rev-parse", "HEAD"]);
+    let before = git(&work, &["rev-parse", "HEAD"]);
+    assert_ne!(before, upstream_head);
+
+    let remote_tid = start_thread_in(&mesh.b.host, &work).await;
+    let remote_cwd = work.to_str().unwrap();
+    let mut ws = mesh.connect().await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_pull",
+            "reqId": "g-pull",
+            "clientRequestId": "gc-pull",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let pulled = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-pull"
+    })
+    .await;
+    assert_eq!(pulled["ok"], true, "{pulled}");
+    assert_eq!(pulled["value"]["gitPull"]["status"], "pulled", "{pulled}");
+    assert_eq!(pulled["value"]["gitPull"]["refName"], "main", "{pulled}");
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), upstream_head);
+
+    // Same fail-closed role gate as git_run_action: a Worker peer may not pull on host B.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_pull",
+            "reqId": "g-pull-denied",
+            "clientRequestId": "gc-pull-denied",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let denied = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-pull-denied"
+    })
+    .await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
     let mesh = Mesh::new(cfg!(unix)).await;
