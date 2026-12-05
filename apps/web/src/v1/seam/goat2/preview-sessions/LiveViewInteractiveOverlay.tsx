@@ -270,9 +270,8 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
     setServerViewport(null);
     setPending(false);
     setError(null);
-    if (controllerRef.current !== "none") {
-      applyController("none");
-    }
+    controllerRef.current = "none";
+    setController("none");
     const onBlur = () => {
       // Unconditionally invalidate any in-flight takeControl() reply on blur (Rule 4).
       epochRef.current += 1;
@@ -328,6 +327,7 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
       epochRef.current += 1;
       if (controllerRef.current === "you") {
         controllerRef.current = "none";
+        onControlChangeRef.current?.(false);
         releaseOnHost(effectMachine);
       }
     };
@@ -406,7 +406,10 @@ export function LiveViewInteractiveSurface({
   // oxlint-disable-next-line goat/react-effect-budget -- attaches non-passive wheel listener to prevent outer page scroll and focuses hidden IME textarea on takeover
   useEffect(() => {
     const el = surfaceRef.current;
-    if (!control.controlling || !el) return;
+    if (!control.controlling || !el) {
+      composingRef.current = false;
+      return;
+    }
     inputRef.current?.focus({ preventScroll: true });
     const onWheel = (event: WheelEvent) => {
       if (!controlRef.current.controlling) return;
@@ -424,6 +427,7 @@ export function LiveViewInteractiveSurface({
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => {
+      composingRef.current = false;
       el.removeEventListener("wheel", onWheel);
     };
   }, [control.controlling]);
@@ -590,7 +594,7 @@ export function LiveViewInteractiveSurface({
           ref={inputRef}
           data-live-view-ime-input="true"
           aria-hidden="true"
-          tabIndex={0}
+          tabIndex={-1}
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
