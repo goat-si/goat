@@ -23,3 +23,14 @@ test("repository-wide comment IDs must belong to the requested PR before a write
   await runProviderWrite(allowed as never, "pr.update_comment", key, { commentId: "99", kind: "issue-comment", body: "hello" }, (effect) => Effect.runPromise(effect as Effect.Effect<unknown>) as never, () => {});
   assert.equal(calls, 1);
 });
+
+test("capability reads preserve reported GitHub and GitLab metadata", async () => {
+  const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
+  for (const kind of ["github", "gitlab"]) {
+    const provider = { kind, capabilities: {}, getViewerPermissions: () => Effect.succeed({ actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false }),
+      getChangeRequest: () => Effect.succeed({ url: `https://example.test/org/repo/pull/7`, autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 0 }),
+      getRoutingIdentity: () => Effect.succeed({ accountId: "42", viewer: "alice" }) };
+    const result = await runProviderWrite(provider as never, "pr.capabilities", key, {}, (effect) => Effect.runPromise(effect as Effect.Effect<unknown>) as never, () => {});
+    assert.deepEqual({ accountId: (result as Record<string, unknown>).accountId, autoMergeEnabled: (result as Record<string, unknown>).autoMergeEnabled, autoMergeMethod: (result as Record<string, unknown>).autoMergeMethod, workflowApprovalsRequired: (result as Record<string, unknown>).workflowApprovalsRequired }, { accountId: "42", autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 0 });
+  }
+});

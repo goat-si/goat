@@ -111,8 +111,16 @@ export const getGoat2PullRequestLabelCandidates = (wire: Goat2Wire, input: PullR
 
 export function applyGoat2PullRequestPermissions(detail: PullRequestDetail, raw: unknown): PullRequestDetail {
   if (typeof raw !== "object" || raw === null || !("capabilities" in raw) || !("viewerPermissions" in raw)) throw new Error("Host did not return pull request permissions.");
+  const fields = raw as Record<string, unknown>;
+  if (fields.autoMergeEnabled !== undefined && typeof fields.autoMergeEnabled !== "boolean") throw new Error("Invalid auto merge state.");
+  if (fields.autoMergeMethod !== undefined && !["merge", "squash", "rebase", "fast-forward"].includes(String(fields.autoMergeMethod))) throw new Error("Invalid auto merge method.");
+  if (fields.workflowApprovalsRequired !== undefined && (!Number.isSafeInteger(fields.workflowApprovalsRequired) || (fields.workflowApprovalsRequired as number) < 0)) throw new Error("Invalid workflow approvals.");
   return { ...detail, capabilities: Schema.decodeUnknownSync(PullRequestCapabilities)(raw.capabilities),
-    viewerPermissions: Schema.decodeUnknownSync(PullRequestViewerPermissions)(raw.viewerPermissions) };
+    viewerPermissions: Schema.decodeUnknownSync(PullRequestViewerPermissions)(raw.viewerPermissions),
+    ...(fields.autoMergeEnabled === undefined ? {} : { autoMergeEnabled: fields.autoMergeEnabled as boolean }),
+    ...(fields.autoMergeMethod === undefined ? {} : { autoMergeMethod: fields.autoMergeMethod as "merge" | "squash" | "rebase" | "fast-forward" }),
+    ...(fields.workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired: fields.workflowApprovalsRequired as number }) };
+
 }
 
 export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullRequestRef & { readonly threadId?: string }, detail: PullRequestDetail) {

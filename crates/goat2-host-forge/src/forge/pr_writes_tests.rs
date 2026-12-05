@@ -814,7 +814,7 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true}})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
@@ -867,6 +867,13 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         .unwrap();
     assert!(capabilities.capabilities.comment);
     assert!(capabilities.viewer_permissions.comment);
+    assert_eq!(capabilities.account_id.as_deref(), Some("42"));
+    assert_eq!(capabilities.auto_merge_enabled, Some(false));
+    assert_eq!(
+        capabilities.auto_merge_method,
+        Some(goat2_contracts::PullRequestMergeMethod::Squash)
+    );
+    assert_eq!(capabilities.workflow_approvals_required, Some(0));
     host.pull_request_run_action(cwd.clone(), pr.clone(), json!({"action":"close"}))
         .await
         .unwrap();

@@ -50,6 +50,16 @@ describe("GOAT 2 pull request write mapping", () => {
     const raw = { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["squash"], search: false,
       review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } },
       viewerPermissions: { actions: ["merge"], comment: true, resolve: false, verdicts: [], requestReviewers: false } };
+    const extra = { ...raw, accountId: "42", autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 0 };
+    const enriched = applyGoat2PullRequestPermissions({ title: "Change" } as never, extra);
+    expect(enriched).toMatchObject({ autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 0 });
+    const disabled = applyGoat2PullRequestPermissions({ title: "Change" } as never, { ...raw, autoMergeEnabled: false, workflowApprovalsRequired: 0 });
+    expect(disabled.autoMergeEnabled).toBe(false);
+    expect(disabled.workflowApprovalsRequired).toBe(0);
+    for (const bad of [{ autoMergeEnabled: null }, { autoMergeMethod: "invalid" }, { workflowApprovalsRequired: -1 }]) {
+      expect(() => applyGoat2PullRequestPermissions({} as never, { ...raw, ...bad })).toThrow();
+    }
+
     const detail = applyGoat2PullRequestPermissions({ title: "Change" } as never, raw);
     expect(detail.title).toBe("Change");
     expect(detail.capabilities.actions).toEqual(["merge"]);
