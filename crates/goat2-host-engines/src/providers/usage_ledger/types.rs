@@ -78,6 +78,10 @@ pub enum UsageProvider {
     OpenCode,
     Cursor,
     Grok,
+    /// Pi coding agent session history (v1 packages/provider-pi/src/server/usage.ts @ 916b5ccc1b2).
+    Pi,
+    /// OMO (Pi's branded build) session history, same format as Pi.
+    Omo,
     Other,
 }
 
@@ -92,6 +96,8 @@ impl UsageProvider {
             Self::OpenCode => "opencode",
             Self::Cursor => "cursor",
             Self::Grok => "grok",
+            Self::Pi => "pi",
+            Self::Omo => "omo",
             Self::Other => "other",
         }
     }
@@ -401,6 +407,10 @@ pub struct UsageLedgerConfig {
     pub cursor_logs_dir: Option<PathBuf>,
     /// Optional explicit Grok logs root (defaults to `<home_dir>/.grok`).
     pub grok_logs_dir: Option<PathBuf>,
+    /// Optional explicit Pi sessions root (defaults to `<home_dir>/.pi/agent/sessions`; see [Self::with_env]).
+    pub pi_sessions_dir: Option<PathBuf>,
+    /// Optional explicit OMO sessions root (defaults to `<home_dir>/.omo/agent/sessions`; see [Self::with_env]).
+    pub omo_sessions_dir: Option<PathBuf>,
     /// Optional path to persist cursor & incremental ledger cache
     /// (typically `<data_dir>/usage-ledger-cursor.json`). When `None`, runs in-memory only.
     pub cursor_path: Option<PathBuf>,
@@ -457,6 +467,8 @@ impl UsageLedgerConfig {
             opencode_data_dir: None,
             cursor_logs_dir: None,
             grok_logs_dir: None,
+            pi_sessions_dir: None,
+            omo_sessions_dir: None,
             cursor_path,
             pricing_cache_path,
             pricing_overrides_path,
@@ -531,4 +543,88 @@ impl UsageLedgerConfig {
             .clone()
             .unwrap_or_else(|| self.home_dir.join(".grok"))
     }
+
+    /// Effective directory scanned for Pi session history.
+    pub fn effective_pi_dir(&self) -> PathBuf {
+        self.pi_sessions_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".pi").join("agent").join("sessions"))
+    }
+
+    /// Effective directory scanned for OMO session history.
+    pub fn effective_omo_dir(&self) -> PathBuf {
+        self.omo_sessions_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".omo").join("agent").join("sessions"))
+    }
+
+    /// Resolve the Pi and OMO session directories from the host's environment the way Pi and OMO do (v1
+    /// `resolvePiSessionsDir`, packages/provider-pi/src/server/usage.ts:224-236; `resolveOmoSessionsDir` and
+    /// `resolveOmoAgentDir`, profile.ts:46-71; OMO's `settings.json` `sessionDir`, usage.ts:156-176 @ 916b5ccc1b2).
+    /// Explicit fields win. Only absolute and `~` paths count: a relative path depends on the agent's working
+    /// directory and cannot be found reliably (v1 docs/user/usage.md).
+    pub fn with_env(mut self, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let home = self.home_dir.clone();
+        let get = |key: &str| {
+            lookup(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let path = |raw: &str| expand_home_path(raw, &home);
+        if self.pi_sessions_dir.is_none() {
+            self.pi_sessions_dir = match get("PI_CODING_AGENT_SESSION_DIR") {
+                Some(dir) => path(&dir),
+                None => get("PI_CODING_AGENT_DIR")
+                    .and_then(|dir| path(&dir))
+                    .map(|agent| agent.join("sessions")),
+            };
+        }
+        if self.omo_sessions_dir.is_none() {
+            let agent_dir = [
+                "OMO_CODING_AGENT_DIR",
+                "SENPI_CODING_AGENT_DIR",
+                "PI_CODING_AGENT_DIR",
+            ]
+            .into_iter()
+            .find_map(get)
+            .and_then(|dir| path(&dir))
+            .unwrap_or_else(|| home.join(".omo").join("agent"));
+            let session_dir = get("OMO_CODING_AGENT_SESSION_DIR")
+                .or_else(|| omo_settings_session_dir(&agent_dir));
+            self.omo_sessions_dir = Some(
+                session_dir
+                    .and_then(|dir| path(&dir))
+                    .unwrap_or_else(|| agent_dir.join("sessions")),
+            );
+        }
+        self
+    }
+
+    /// [Self::with_env] over this process's environment (named variables only).
+    pub fn with_process_env(self) -> Self {
+        self.with_env(|key| std::env::var(key).ok())
+    }
+}
+
+/// `~` and `~/...` against `home`; other relative paths are refused.
+fn expand_home_path(raw: &str, home: &std::path::Path) -> Option<PathBuf> {
+    if raw == "~" {
+        return Some(home.to_path_buf());
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return Some(home.join(rest));
+    }
+    let candidate = PathBuf::from(raw);
+    candidate.is_absolute().then_some(candidate)
+}
+
+/// OMO's `<agent dir>/settings.json` `sessionDir`, when present.
+fn omo_settings_session_dir(agent_dir: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(agent_dir.join("settings.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value
+        .get("sessionDir")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }

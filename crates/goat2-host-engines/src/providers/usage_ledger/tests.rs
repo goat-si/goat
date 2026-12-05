@@ -2487,3 +2487,177 @@ fn archived_cursor_survives_inode_reuse_and_compacts_bounded_archive_totals() {
         260 * 15 + 120
     );
 }
+
+#[test]
+fn scans_pi_and_omo_session_history_like_goat1_and_counts_a_forked_copy_once() {
+    // v1 packages/provider-pi/src/server/usage.ts:28-120 @ 916b5ccc1b2 (goat2_ts_p6_usage_reconcile U8).
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let pi_dir = home.join(".pi").join("agent").join("sessions");
+    let first = pi_dir
+        .join("--home-dev-repo--")
+        .join("2026-11-30T10-00-00_a.jsonl");
+    let fork = pi_dir
+        .join("--home-dev-repo--")
+        .join("2026-11-30T11-00-00_b.jsonl");
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    let m1 = r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-11-30T10:01:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":1000,"output":300,"cacheRead":5000,"cacheWrite":200,"reasoning":100,"cost":{"total":0.05}}}}"#;
+    let first_lines = [
+        r#"{"type":"session","id":"pi-sess-1","timestamp":"2026-11-30T10:00:00.000Z","cwd":"/home/dev/repo"}"#,
+        m1,
+        r#"{"type":"message","id":"u1","timestamp":"2026-11-30T10:00:30.000Z","message":{"role":"user","content":"hi"}}"#,
+        r#"{"type":"message","id":"t1","timestamp":"2026-11-30T10:02:00.000Z","message":{"role":"toolResult","usage":{"input":50,"output":10,"cost":{"total":0.001}}}}"#,
+        r#"{"type":"compaction","id":"c1","timestamp":"2026-11-30T10:03:00.000Z","usage":{"input":2000,"output":400}}"#,
+        r#"{"type":"message","id":"m2","timestamp":"2026-11-30T10:04:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","responseModel":"claude-sonnet-4-5-20250929","usage":{"input":10,"output":5}}}"#,
+        r#"{"type":"message","id":"m0","timestamp":"2026-11-30T10:05:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":0,"output":0}}}"#,
+    ];
+    fs::write(&first, first_lines.join("\n") + "\n").unwrap();
+    // A fork keeps the parent's record ids and timestamps: the copied m1 must count once.
+    let fork_lines = [
+        r#"{"type":"session","id":"pi-sess-2","timestamp":"2026-11-30T11:00:00.000Z","cwd":"/home/dev/repo"}"#,
+        m1,
+        r#"{"type":"message","id":"m9","timestamp":"2026-11-30T11:01:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":7,"output":3}}}"#,
+    ];
+    fs::write(&fork, fork_lines.join("\n") + "\n").unwrap();
+    let omo = home
+        .join(".omo")
+        .join("agent")
+        .join("sessions")
+        .join("x")
+        .join("omo-1.jsonl");
+    fs::create_dir_all(omo.parent().unwrap()).unwrap();
+    fs::write(
+        &omo,
+        concat!(
+            r#"{"type":"session","id":"omo-sess-1","timestamp":"2026-11-30T09:00:00.000Z"}"#,
+            "\n",
+            r#"{"type":"usage","id":"o1","timestamp":"2026-11-30T09:01:00.000Z","provider":"openai","model":"gpt-6.1-terra","usage":{"input":40,"output":20,"cost":{"total":0.002}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    let stats = ledger.scan_without_save();
+    assert_eq!(stats.files_discovered, 3);
+    let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
+
+    let pi = snap
+        .today
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Pi)
+        .expect("pi row");
+    assert_eq!(pi.aggregate.event_count, 5);
+    assert_eq!(pi.aggregate.input_tokens, 1000 + 50 + 2000 + 10 + 7);
+    assert_eq!(pi.aggregate.cache_read_tokens, 5000);
+    assert_eq!(pi.aggregate.cache_write_tokens, 200);
+    assert_eq!(pi.aggregate.output_tokens, 200 + 10 + 400 + 5 + 3);
+    assert_eq!(pi.aggregate.reasoning_tokens, 100);
+
+    let mut models: Vec<&str> = snap
+        .today
+        .by_model
+        .iter()
+        .filter(|r| r.provider == UsageProvider::Pi)
+        .map(|r| r.model.as_str())
+        .collect();
+    models.sort_unstable();
+    assert_eq!(
+        models,
+        [
+            "Tools/summaries",
+            "anthropic/claude-sonnet-4-5",
+            "anthropic/claude-sonnet-4-5-20250929"
+        ]
+    );
+    let mut sessions: Vec<&str> = snap
+        .today
+        .by_session
+        .iter()
+        .filter(|r| r.provider == UsageProvider::Pi)
+        .map(|r| r.session_id.as_str())
+        .collect();
+    sessions.sort_unstable();
+    assert_eq!(sessions, ["pi-sess-1", "pi-sess-2"]);
+
+    let omo_row = snap
+        .today
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Omo)
+        .expect("omo row");
+    assert_eq!(omo_row.aggregate.event_count, 1);
+    assert_eq!(omo_row.aggregate.input_tokens, 40);
+    assert_approx(omo_row.aggregate.reported_cost_usd.unwrap(), 0.002);
+
+    let wire = to_wire_snapshot(&snap);
+    assert!(
+        wire.today
+            .by_provider
+            .iter()
+            .any(|r| r.provider.as_str() == "pi")
+    );
+    assert!(
+        wire.today
+            .by_provider
+            .iter()
+            .any(|r| r.provider.as_str() == "omo")
+    );
+}
+
+#[test]
+fn pi_and_omo_session_dirs_follow_their_environment_variables() {
+    // v1 resolvePiSessionsDir (packages/provider-pi/src/server/usage.ts:224-236) and resolveOmoSessionsDir /
+    // resolveOmoAgentDir (profile.ts:46-71) @ 916b5ccc1b2.
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    };
+    let none = UsageLedgerConfig::new(&home, None).with_env(env(&[]));
+    assert_eq!(none.effective_pi_dir(), home.join(".pi/agent/sessions"));
+    assert_eq!(none.effective_omo_dir(), home.join(".omo/agent/sessions"));
+
+    let session = UsageLedgerConfig::new(&home, None).with_env(env(&[
+        ("PI_CODING_AGENT_SESSION_DIR", "~/pi-sessions"),
+        ("PI_CODING_AGENT_DIR", "/opt/pi-agent"),
+    ]));
+    assert_eq!(session.effective_pi_dir(), home.join("pi-sessions"));
+    // OMO falls back to PI_CODING_AGENT_DIR for its agent dir.
+    assert_eq!(
+        session.effective_omo_dir(),
+        PathBuf::from("/opt/pi-agent/sessions")
+    );
+
+    let agent = UsageLedgerConfig::new(&home, None).with_env(env(&[
+        ("PI_CODING_AGENT_DIR", "/opt/pi-agent"),
+        ("OMO_CODING_AGENT_SESSION_DIR", "/srv/omo"),
+    ]));
+    assert_eq!(
+        agent.effective_pi_dir(),
+        PathBuf::from("/opt/pi-agent/sessions")
+    );
+    assert_eq!(agent.effective_omo_dir(), PathBuf::from("/srv/omo"));
+
+    // A relative path depends on the agent's working directory: ignored.
+    let relative = UsageLedgerConfig::new(&home, None)
+        .with_env(env(&[("PI_CODING_AGENT_SESSION_DIR", "rel/sessions")]));
+    assert_eq!(relative.effective_pi_dir(), home.join(".pi/agent/sessions"));
+
+    // OMO's settings.json sessionDir applies when its session variable is unset.
+    let omo_agent = home.join(".omo").join("agent");
+    fs::create_dir_all(&omo_agent).unwrap();
+    fs::write(
+        omo_agent.join("settings.json"),
+        r#"{"sessionDir":"~/omo-elsewhere"}"#,
+    )
+    .unwrap();
+    let settings = UsageLedgerConfig::new(&home, None).with_env(env(&[]));
+    assert_eq!(settings.effective_omo_dir(), home.join("omo-elsewhere"));
+}

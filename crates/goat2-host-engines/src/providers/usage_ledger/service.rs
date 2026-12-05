@@ -846,6 +846,8 @@ fn to_wire_provider(provider: UsageProvider) -> WireProvider {
         UsageProvider::OpenCode => WireProvider::OpenCode,
         UsageProvider::Cursor => WireProvider::Cursor,
         UsageProvider::Grok => WireProvider::Grok,
+        UsageProvider::Pi => WireProvider::Pi,
+        UsageProvider::Omo => WireProvider::Omo,
         UsageProvider::Other => WireProvider::Other,
     }
 }
