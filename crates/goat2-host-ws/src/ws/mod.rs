@@ -6589,6 +6589,7 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["card"]["title"], "next");
         let bot = BotProfile {
+            tools: None,
             bot_id: "b".into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -10176,6 +10177,7 @@ mod tests {
 
     fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         BotProfile {
+            tools: None,
             bot_id: bot_id.into(),
             name: "bot".into(),
             purpose: "test".into(),

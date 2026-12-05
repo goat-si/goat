@@ -6408,6 +6408,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            tools,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -6418,6 +6419,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                tools,
             },
             exclude_shared_memory,
         )

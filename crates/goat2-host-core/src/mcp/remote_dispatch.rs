@@ -2445,7 +2445,9 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         && let Some(outcome) = card.latest_run_outcome
     {
         let status = match outcome {
-            goat2_contracts::LatestRunOutcome::StoppedByPerson => json!("cancelled"),
+            // v1 records a tools-change stop as task.cancelled too (channelBotToolRevocation.ts:30).
+            goat2_contracts::LatestRunOutcome::StoppedByPerson
+            | goat2_contracts::LatestRunOutcome::ToolsChanged => json!("cancelled"),
             other => json!(other),
         };
         out.insert("status".into(), status);

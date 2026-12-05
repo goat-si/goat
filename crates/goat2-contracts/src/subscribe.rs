@@ -1628,6 +1628,12 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+        /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+        /// "tools_changed"`) and replaces its session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tools: Option<crate::bot::BotTools>,
     },
     /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
     /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
