@@ -363,13 +363,6 @@
     "Context handoff pending",
     "Context handoff"
   ],
-  "apps/web/src/v1/seam/components/files/InlineAudioPreview.tsx": [
-    "Open",
-    "Loading audio…",
-    "Audio unavailable",
-    "Retrying…",
-    "Retry"
-  ],
   "apps/web/src/v1/seam/components/files/ProjectFilePicker.tsx": [
     "Search files",
     "Search files...",
@@ -548,30 +541,6 @@
     "Previous agents list",
     "No previous agents yet."
   ],
-  "apps/web/src/v1/seam/goat2/browser/PreviewMoreMenu.tsx": [
-    "Preview menu",
-    "More",
-    "Hard reload",
-    "Open DevTools",
-    "Hide device toolbar",
-    "Show device toolbar",
-    "Unmute tab",
-    "Mute tab",
-    "Zoom",
-    "Zoom out",
-    "Zoom in",
-    "Reset zoom"
-  ],
-  "apps/web/src/v1/seam/goat2/browser/PreviewUnreachable.tsx": [
-    "This site can&rsquo;t be reached",
-    "Try:",
-    "Checking your connection",
-    "Confirming the dev server is running",
-    "Checking the proxy and the firewall",
-    "Hide details",
-    "Details",
-    "Reload"
-  ],
   "apps/web/src/v1/seam/goat2/browser/V1BrowserTab.tsx": [
     "Unable to start element picker",
     "Element attached (preview thumbnail unavailable)",
@@ -695,16 +664,6 @@
   ],
   "apps/web/src/v1/seam/goat2/fleet/FleetGraphCard.tsx": [
     "Esc"
-  ],
-  "apps/web/src/v1/seam/goat2/forge/GitCommitTextFields.tsx": [
-    "Commit message (optional)",
-    "Commit message",
-    "Commit message",
-    "Leave empty to auto-generate",
-    "Describe your changes",
-    "Pull request title",
-    "Pull request title",
-    "Describe your changes"
   ],
   "apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx": [
     "Changes",
@@ -850,12 +809,6 @@
   ],
   "apps/web/src/v1/seam/goat2/rightPanel/V1ThreadRightPanel.tsx": [
     "Path copied"
-  ],
-  "apps/web/src/v1/seam/goat2/sideChat/V1SideChatSurface.tsx": [
-    "Ask on the side. The main thread keeps going.",
-    "Main thread:",
-    "Toggle side chat",
-    "Side chat"
   ],
   "apps/web/src/v1/seam/goat2/sidebar/Goat2SidebarLaunchGroup.tsx": [
     "Launched threads: {}. {}",
