@@ -2376,6 +2376,7 @@
   "voice.cancel": "取消语音录制（Escape）",
   "voice.confirm": "确认语音文本",
   "context.startFirst": "请先开始线程。",
+  "context.historyUnknown": "无法获取对话记录。请先发送一条消息。",
   "context.waitTurn": "请等待当前这一轮完成。",
   "context.offline": "未连接到主机。",
   "context.waitModel": "请等待模型切换完成。",

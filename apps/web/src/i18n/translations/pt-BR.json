@@ -2376,6 +2376,7 @@
   "voice.cancel": "Cancelar a gravação de voz (Escape)",
   "voice.confirm": "Confirmar o texto de voz",
   "context.startFirst": "Inicie a conversa primeiro.",
+  "context.historyUnknown": "O histórico da conversa não está disponível. Envie uma mensagem primeiro.",
   "context.waitTurn": "Aguarde o turno atual terminar.",
   "context.offline": "Sem conexão com o host.",
   "context.waitModel": "Aguarde a troca de modelo terminar.",
