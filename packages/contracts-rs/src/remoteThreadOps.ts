@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -45,6 +45,10 @@ const cmd = (what: string): RemoteOwnerOp => ({ remote: "owner", since: "remoteT
 
 export const REMOTE_THREAD_OPS = {
   locate_thread: { remote: "local", why: "The connected host locates a thread across its linked peers." },
+  work_stall_wait: {
+    remote: "local",
+    why: "The bot's own host answers Wait from its work ledger of the workers that bot started.",
+  },
   // control and thread view
   send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER,
   // panels: files
@@ -57,10 +61,24 @@ export const REMOTE_THREAD_OPS = {
   terminal_open: OWNER, terminal_open_tui: OWNER, terminal_list: OWNER, terminal_close: OWNER, terminal_clear: OWNER,
   terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
   // panels: git, VCS, pull requests
-  vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_pull: OWNER,
-  git_create_branch: OWNER, git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER,
-  pull_request_list: OWNER, pull_request_get: OWNER,
-  thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
+  vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_prepare_pull_request_thread: OWNER, git_pull: OWNER, git_create_branch: OWNER,
+  git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
+  pull_request_run_action: OWNER,
+  pull_request_update: OWNER,
+  pull_request_comment: OWNER,
+  pull_request_update_comment: OWNER,
+  pull_request_submit_review: OWNER,
+  pull_request_reply_thread: OWNER,
+  pull_request_set_thread_resolution: OWNER,
+  pull_request_set_reaction: OWNER,
+  pull_request_request_reviewers: OWNER,
+  pull_request_set_labels: OWNER,
+  pull_request_capabilities: OWNER,
+  pull_request_reviewer_candidates: OWNER,
+  pull_request_label_candidates: OWNER,
+  pull_request_timeline: OWNER, pull_request_diff: OWNER, pull_request_diff_file_contents: OWNER, pull_request_linked_threads: OWNER,
+  thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER,
+  watch_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
   subscribe_vcs_status: OWNER, subscribe_vcs_branch: OWNER, vcs_refresh_upstream: OWNER,
   // composer and run
   // A frame naming a remote thread stays unsupported (this host does not have the thread). The composer never sends one:
@@ -70,7 +88,7 @@ export const REMOTE_THREAD_OPS = {
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
-  stop_held_turn: no("Stopping a held Codex turn of"),
+  stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
   // timeline
   create_asset_url: { remote: "owner", since: "remoteAssets", what: "Opening images and files of" }, get_turn_item: cmd("Loading item details of"),
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
@@ -81,14 +99,16 @@ export const REMOTE_THREAD_OPS = {
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   // workspace and worktree
   get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
-  change_thread_workspace: no("Changing the workspace of"), handoff_worktree: no("Handing off the worktree of"),
+  change_thread_workspace: OWNER, handoff_worktree: no("Handing off the worktree of"),
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
   // thread organization
-  fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: cmd("Renaming"),
+  // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
+  // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.
+  fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" }, merge_back: no("Merging back"), rename_thread: cmd("Renaming"),
   regenerate_thread_title: cmd("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
   settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),
   snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
-  reorder_pinned_thread: no("Reordering pinned"),
+  reorder_pinned_thread: { remote: "owner", since: "remoteMoreThreadCommands", what: "Reordering pinned" },
   // computer use, skills, memory
   list_computer_use_apps: no("Listing computer use apps of"), list_desktop_apps: no("Listing desktop apps for"),
   revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: { remote: "owner", since: "remoteSkills", what: "Reading the skills of" },

@@ -517,6 +517,12 @@ export function listGoat2ProjectRoots(
   }));
 }
 
+/** The card last recorded for a thread on this machine, or on machine `nodeId`. */
+export function getGoat2RecordedCard(wire: Goat2Wire, threadId: string, nodeId?: string | null): ThreadCard | undefined {
+  const key = nodeId ? `${nodeId}\0${threadId}` : threadId;
+  return wireRegistries.get(wire)?.cards.get(key);
+}
+
 export function getGoat2ThreadCwd(wire: Goat2Wire, threadId: string): string | undefined {
   const entry = wireRegistries.get(wire)?.threads.get(threadId);
   if (!entry) return undefined;

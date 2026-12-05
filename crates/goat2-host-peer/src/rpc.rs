@@ -87,6 +87,12 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code_mode: Option<goat2_contracts::ProviderCodeMode>,
     },
+    /// The Home asks this machine, an OpenCodex Child, for a fenced sync bound to the Home's link to it
+    /// ([crate::peer::MESH_CAP_OPENCODEX_CHILD_SYNC], P1-03.1). Needs [crate::peer::PeerCapability::RemoteUpdate] (full
+    /// peers only). The answer is a [goat2_contracts::OpenCodexChildSyncOutcome].
+    OpencodexChildSync {
+        link_id: String,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -214,6 +220,45 @@ pub enum PeerRpcBody {
         /// thread's actor) when the thread's current mode is above it, as the local interrupt does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ceiling: Option<RuntimeMode>,
+    },
+    /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
+    /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own
+    /// thread, for the thread's launcher or, on a full peer, any caller, never above
+    /// `callerRuntimeMode`.
+    OrganizeThread {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        input: goat2_contracts::ThreadOrganizeInput,
+    },
+    /// Agent-origin `decision.list` of the threads the caller launched on this peer
+    /// ([crate::peer::MESH_CAP_REMOTE_DECISIONS]): their open items, or with `status` their
+    /// history. Items above `callerRuntimeMode` (or the launch's ceiling) need the person.
+    DecisionList {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<goat2_contracts::DecisionStatus>,
+        /// The launcher's page: items after this `decision.list` cursor, at most `limit`
+        /// (1 to 100), with `truncated` when more follow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Agent-origin `decision.read` of one open item of a thread the caller launched on this peer.
+    DecisionRead {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        id: String,
+    },
+    /// Agent-origin `decision.answer` of one open item of a thread the caller launched on this
+    /// peer, checked against the full stored request there (`input.host` is not sent).
+    DecisionAnswer {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_thread_title: Option<String>,
+        input: goat2_contracts::DecisionAnswerInput,
     },
     DeliverOriginReport {
         correlation_id: String,
@@ -378,10 +423,47 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "requestId",
             "answer",
         ],
+        // ui_thread_control.side_chat_fork/1: a person's side chat of, or fork of, one of this
+        // host's threads. No `parent` (an agent's child fork) and no launch fields: a start must be
+        // a user side chat (checked below), which inherits its parent's model, mode and folder.
+        Some("start_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "kind",
+            "title",
+            "sideChatOf",
+        ],
+        // ui_thread_control.more_commands/1.
+        Some("reorder_pinned_thread") => {
+            &["type", "reqId", "clientRequestId", "threadId", "orderKey"]
+        }
+        Some("stop_held_turn") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "nativeTurnId",
+        ],
+        Some("fork_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "runId",
+            "title",
+            "worktree",
+        ],
         _ => return Err(D::Error::custom("unsupported UI command")),
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(D::Error::custom("unknown UI command field"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("start_thread")
+        && (object.get("kind").and_then(Value::as_str) != Some("user")
+            || !object.get("sideChatOf").is_some_and(Value::is_string))
+    {
+        return Err(D::Error::custom("only a side chat start is a UI command"));
     }
     if object.get("type").and_then(Value::as_str) == Some("answer_secret_request") {
         // A serde type error quotes the offending value, which may be the secret itself.
@@ -770,6 +852,9 @@ mod tests {
             json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
             json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
             json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
+            // ui_thread_control.more_commands/1.
+            json!({"type":"reorder_pinned_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "orderKey":"a0"}),
+            json!({"type":"stop_held_turn", "reqId":"r", "clientRequestId":"c", "threadId":"t", "nativeTurnId":"turn-1"}),
         ] {
             let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
             assert!(
@@ -785,13 +870,56 @@ mod tests {
                 );
             }
         }
-        // Still closed: fork is not forwarded by this surface (delete and archive are, under
-        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1).
-        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        // Still closed: merge back is not forwarded by this surface (delete and archive are, under
+        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1;
+        // side chat starts and forks under ui_thread_control.side_chat_fork/1).
+        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "merge_back", "reqId":"r", "clientRequestId":"c", "threadId":"t", "targetThreadId":"u"}}});
         assert!(
             serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-            "fork_thread"
+            "merge_back"
         );
+    }
+
+    #[test]
+    fn side_chat_starts_and_forks_are_closed_to_this_host_s_own_thread() {
+        // ui_thread_control.side_chat_fork/1: the sending host cleared `machine`.
+        let side = json!({"type":"start_thread", "reqId":"r", "clientRequestId":"c", "kind":"user", "title":"Side 1", "sideChatOf":"t"});
+        let fork = json!({"type":"fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "title":"x", "worktree": {"includeUncommitted": true}});
+        for frame in [side.clone(), fork.clone()] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+            let parsed = serde_json::from_value::<PeerRpcRequest>(valid.clone());
+            assert!(parsed.is_ok(), "{valid}: {parsed:?}");
+            // Never another machine, an agent's child fork (parent) or launch fields (model, folder, text).
+            for field in [
+                "machine",
+                "parent",
+                "modelSelection",
+                "cwd",
+                "text",
+                "projectId",
+                "unexpected",
+            ] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!("x");
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field} on {valid}"
+                );
+            }
+        }
+        let fork_plain = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(fork_plain).is_ok());
+        // A start without sideChatOf (a launch) or of another kind is not a UI command.
+        for start in [
+            json!({"type":"start_thread", "reqId":"r", "clientRequestId":"c", "kind":"user", "title":"x"}),
+            json!({"type":"start_thread", "reqId":"r", "clientRequestId":"c", "kind":"bot", "sideChatOf":"t"}),
+        ] {
+            let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": start}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(frame.clone()).is_err(),
+                "{frame}"
+            );
+        }
     }
 
     #[test]

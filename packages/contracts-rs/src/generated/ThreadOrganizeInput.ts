@@ -2,4 +2,8 @@
 import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
-export type ThreadOrganizeInput = { "action": "pin", threadId?: ThreadId, clientRequestId?: string, } | { "action": "unpin", threadId?: ThreadId, clientRequestId?: string, } | { "action": "snooze", threadId?: ThreadId, snoozedUntil: IsoDateTime, clientRequestId?: string, } | { "action": "unsnooze", threadId?: ThreadId, clientRequestId?: string, } | { "action": "settle", threadId?: ThreadId, clientRequestId?: string, } | { "action": "unsettle", threadId?: ThreadId, clientRequestId?: string, } | { "action": "archive", threadId?: ThreadId, clientRequestId?: string, } | { "action": "unarchive", threadId?: ThreadId, clientRequestId?: string, } | { "action": "mark_unread", threadId?: ThreadId, clientRequestId?: string, };
+/**
+ * MCP `thread.organize` (v1 apps/server/src/mcp/toolkits/thread/tools.ts:46-76 @916b5ccc1b2).
+ * GOAT 2 adds `host`: the machine that owns the thread, omitted for this machine.
+ */
+export type ThreadOrganizeInput = { "action": "pin", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "unpin", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "snooze", threadId?: ThreadId, snoozedUntil: IsoDateTime, clientRequestId?: string, host?: string, } | { "action": "unsnooze", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "settle", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "unsettle", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "archive", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "unarchive", threadId?: ThreadId, clientRequestId?: string, host?: string, } | { "action": "mark_unread", threadId?: ThreadId, clientRequestId?: string, host?: string, };

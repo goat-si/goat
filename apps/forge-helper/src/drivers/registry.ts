@@ -144,6 +144,12 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
     detail: "Provider unavailable.", auth: { status: "unknown", account: null, host: null, detail: null },
   });
   return {
+    async writePullRequest(method, key, input, signal, context) {
+      if (!context.credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(context.credential.provider, signal);
+      if (!adapter.writePullRequest) throw new ForgeError("unavailable");
+      return adapter.writePullRequest(method, key, input, context.credential, signal);
+    },
     async pauseUpdates(credential, signal) {
       if (signal.aborted) throw new ForgeError("cancelled");
       const pending = instances.get(credential.provider);
@@ -189,6 +195,13 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (signal.aborted) throw new ForgeError("cancelled");
       if (!adapter.getPullRequestActivity) throw new ForgeError("unavailable");
       return adapter.getPullRequestActivity(key, context.credential!, signal);
+    },
+    async getCheckoutInfo(key, signal, context) {
+      const credential = context.credential;
+      if (!credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.getCheckoutInfo) throw new ForgeError("unavailable");
+      return adapter.getCheckoutInfo(key, credential, signal);
     },
     async getPullRequestTimeline(key, signal, context) {
       const credential = context.credential;

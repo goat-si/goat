@@ -1136,7 +1136,12 @@ pub(crate) async fn placement(
         load_per_core: local_fleet_sample
             .as_ref()
             .and_then(|s| s.load_per_core)
-            .or_else(|| local_status.as_ref().and_then(|s| s.pressure.load_per_core)),
+            .or_else(|| local_status.as_ref().and_then(|s| s.pressure.load_per_core))
+            .or_else(|| {
+                local_fleet_sample
+                    .as_ref()
+                    .map(goat2_fleet::placement::cpu_as_load)
+            }),
         running: local_status
             .as_ref()
             .map(|s| s.admission.running)
@@ -1169,6 +1174,8 @@ pub(crate) async fn placement(
             }
             let drain_state = machine_drain_state(host, &device_id);
             let active_path = links.active_path_for_node(&pen_node_id);
+            // A connected link is reachable whether or not Pen named its route (an older Pen names none).
+            let connected = links.is_member_connected(&pen_node_id);
             let cached = links.cached_host_status(&device_id);
             let relayed = active_path == Some(MachinePath::Relay)
                 || cached
@@ -1199,7 +1206,13 @@ pub(crate) async fn placement(
                             .sample
                             .as_ref()
                             .and_then(|s| s.load_per_core)
-                            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core)),
+                            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core))
+                            .or_else(|| {
+                                remote
+                                    .sample
+                                    .as_ref()
+                                    .map(goat2_fleet::placement::cpu_as_load)
+                            }),
                         running: remote
                             .admission
                             .as_ref()
@@ -1234,8 +1247,8 @@ pub(crate) async fn placement(
                 }
                 None => PlacementCandidate {
                     host_key: Some(device_id),
-                    reachable: active_path.is_some(),
-                    compatible: active_path.is_some(),
+                    reachable: connected,
+                    compatible: connected,
                     drain_state,
                     pressure_level: None,
                     load_per_core: None,

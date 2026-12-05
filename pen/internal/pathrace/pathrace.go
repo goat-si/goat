@@ -112,6 +112,14 @@ func ForgetRelayWinners() {
 // relay race with more entries, so the first verified message 2 wins whichever path it came on. A session won by a
 // direct candidate is named relay.DirectLabel, so its traffic counts as direct.
 func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, error) {
+	sec, used, _, err := OpenPathsWinner(ctx, direct, relays, nodeID, start)
+	return sec, used, err
+}
+
+// OpenPathsWinner is OpenPaths that also returns the URL that won: the direct candidate's own URL when the label is
+// relay.DirectLabel, else the relay's URL (the same as the label). A pipe names the address class of a direct win from it
+// (contract "Exact dial and the ready line").
+func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, string, error) {
 	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
 	isDirect := map[string]bool{}
 	var paths []string
@@ -130,7 +138,7 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 		}
 	}
 	if len(paths) == 0 {
-		return nil, "", errors.New("relay: no relays")
+		return nil, "", "", errors.New("relay: no relays")
 	}
 	// directFailed closes once every direct candidate has failed (at once when there are none).
 	directFailed := make(chan struct{})
@@ -246,8 +254,10 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 			p, err := start(ctx, c)
 			if err != nil {
 				// A refusal ends the race only on a relay: a direct address comes from a record and may be stale or
-				// another host, so its close before message 2 verifies is that candidate's failure alone.
-				refusal := NodeRefused(err) && !isDirect[u]
+				// another host, so its close before message 2 verifies is that candidate's failure alone. The node's
+				// explained refusal is message 2 itself, which verified against the node's key: it ends the race on
+				// any path (contract v1.8).
+				refusal := (NodeRefused(err) && !isDirect[u]) || explainedRefusal(err)
 				mu.Lock()
 				delete(conns, u)
 				lost := decided
@@ -302,22 +312,22 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 				r.pending.Abort(wire.CodeNormal)
 				if isDirect[r.url] {
 					// Close codes travel outside Noise, and a direct socket is plain ws: no close on it is the node's.
-					return nil, "", &DirectPathError{err.Error()}
+					return nil, "", "", &DirectPathError{err.Error()}
 				}
-				return nil, "", err
+				return nil, "", "", err
 			}
 			emit("confirmed", r.url)
 			if len(direct) > 0 {
 				noteWinner(nodeID, !isDirect[r.url])
 			}
 			if isDirect[r.url] {
-				return sec, relay.DirectLabel, nil
+				return sec, relay.DirectLabel, r.url, nil
 			}
-			return sec, r.url, nil
+			return sec, r.url, r.url, nil
 		}
 		if r.refusal {
 			go drain(len(relays) - i - 1)
-			return nil, "", r.err
+			return nil, "", "", r.err
 		}
 		if isDirect[r.url] {
 			// A direct candidate's close is unauthenticated (it may be a stale address or another host): it never
@@ -337,10 +347,10 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 	dcancel()
 	for _, err := range []error{handshakeErr, offline, last} {
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
-	return nil, "", ErrDirectFailed
+	return nil, "", "", ErrDirectFailed
 }
 
 // DirectPathError is a direct winner's failure after its handshake: it carries no close code (none on a direct path is
@@ -357,6 +367,12 @@ var ErrDirectFailed = errors.New("no direct path answered")
 func NodeRefused(err error) bool {
 	code := relay.CodeOf(err)
 	return (code == wire.CodeNotAdmitted || code == wire.CodeCrypto) && !errors.Is(err, session.ErrBadMessage2)
+}
+
+// explainedRefusal reports the node's explained refusal (session.RefusedError), read from a message 2 that verified.
+func explainedRefusal(err error) bool {
+	var refused *session.RefusedError
+	return errors.As(err, &refused)
 }
 
 // ControlServices are the service streams a relay carries as control (contract "Relay metering"):

@@ -12,6 +12,7 @@ use goat2_contracts::{
     UserNotified,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, UserSendArgs, WsHost};
+use goat2_host::bot::fast_tier::{FAST_TIER_HINT, with_hint};
 use goat2_host::bot::guards::{GuardOptions, SESSION_WORKING};
 use goat2_host::bot::notes;
 use goat2_host::core::{Host, HostOptions};
@@ -683,6 +684,54 @@ fn starts(t: &T, id: &ThreadId) -> Vec<Option<String>> {
 }
 
 #[tokio::test]
+async fn pi_and_omo_compact_preserve_bot_and_worker_briefs() {
+    for driver in [
+        goat2_contracts::EngineDriver::Pi,
+        goat2_contracts::EngineDriver::Omo,
+    ] {
+        let t = setup_quiet().await;
+        t.fake.set_driver(driver.clone());
+        let (_, id) = bot(&t);
+        say(&t, &id, "bot-compact", "  /compact").await;
+        eventually("bot compact starts", || running(&t, &id)).await;
+        assert_eq!(t.fake.turn_texts(&id)[0], "  /compact");
+        t.fake.finish_turn(&id, "done");
+        settled(&t, &id).await;
+        say(&t, &id, "bot-after-compact", "hello").await;
+        eventually("bot regular turn starts", || {
+            t.fake.turn_texts(&id).len() == 2
+        })
+        .await;
+        assert!(t.fake.turn_texts(&id)[1].contains("## Identity\n"));
+        let me = caller(&t, &id).await;
+        let started = t
+            .host
+            .thread_start(
+                &me,
+                goat2_host::api::ThreadStartMcpInput {
+                    task: "/compact".into(),
+                    ..goat2_host::api::thread_start_input("")
+                },
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = started else {
+            panic!("{started:?}")
+        };
+        let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+        eventually("worker compact starts", || running(&t, &worker)).await;
+        assert_eq!(t.fake.turn_texts(&worker)[0], "/compact");
+        t.fake.finish_turn(&worker, "done");
+        settled(&t, &worker).await;
+        say(&t, &worker, "worker-after-compact", "continue").await;
+        eventually("worker regular turn starts", || {
+            t.fake.turn_texts(&worker).len() == 2
+        })
+        .await;
+        assert!(t.fake.turn_texts(&worker)[1].contains("goat_thread_report_result"));
+    }
+}
+
+#[tokio::test]
 async fn the_first_turn_of_a_bot_session_carries_the_brief() {
     let t = setup().await;
     let (_, id) = bot(&t);
@@ -699,8 +748,8 @@ async fn the_first_turn_of_a_bot_session_carries_the_brief() {
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
     assert_eq!(
         t.fake.turn_texts(&id)[1],
-        "and now?",
-        "the live session takes later messages as they are"
+        with_hint("and now?"),
+        "the live session takes later messages without a brief (a quick one with the fast-tier hint)"
     );
     assert_eq!(starts(&t, &id).len(), 1);
 }
@@ -732,7 +781,7 @@ async fn notes_are_in_the_brief_and_a_changed_note_waits_for_the_idle_boundary()
     // Same notes: the live session takes the next message as is.
     say(&t, &id, "n-2", "thanks").await;
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
-    assert_eq!(t.fake.turn_texts(&id)[1], "thanks");
+    assert_eq!(t.fake.turn_texts(&id)[1], with_hint("thanks"));
     assert_eq!(starts(&t, &id).len(), 1);
     reply(&t, &id, "Any time.").await;
     t.fake.finish_turn(&id, "Any time.");
@@ -741,7 +790,7 @@ async fn notes_are_in_the_brief_and_a_changed_note_waits_for_the_idle_boundary()
     notes::append(&path, "Jun prefers short answers", "2026-11-28", None, None).unwrap();
     say(&t, &id, "n-3", "hello again").await;
     eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
-    assert_eq!(t.fake.turn_texts(&id)[2], "hello again");
+    assert_eq!(t.fake.turn_texts(&id)[2], with_hint("hello again"));
     assert_eq!(
         starts(&t, &id).len(),
         1,
@@ -1026,18 +1075,22 @@ async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
         let sent = send_to_user(&t, &me, kind, text).await;
         assert!(sent.is_ok(), "{text}: {sent:?}");
     }
-    for kind in [NotifyKind::Ack, NotifyKind::Result] {
-        let third = send_to_user(&t, &me, kind, "again").await;
-        assert!(
-            matches!(third, SurfaceResult::Error { ref error } if error.reason == "already_sent")
-        );
+    let third = send_to_user(&t, &me, NotifyKind::Ack, "again").await;
+    assert!(matches!(third, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
+    // Every message has its result: two more bubbles go to the newest one (three in all), then
+    // the run has said all it may.
+    for text in ["Noon in Seoul.", "(UTC+9)"] {
+        let more = send_to_user(&t, &me, NotifyKind::Result, text).await;
+        assert!(more.is_ok(), "{text}: {more:?}");
     }
+    let over = send_to_user(&t, &me, NotifyKind::Result, "again").await;
+    assert!(matches!(over, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
     t.fake.finish_turn(&id, "It is noon.");
     eventually("idle", || !running(&t, &id)).await;
     tokio::time::sleep(Duration::from_millis(1_000)).await;
     assert_eq!(
         notified(&t, &id).len(),
-        4,
+        6,
         "no host line for answered messages"
     );
 }
@@ -1329,7 +1382,7 @@ async fn a_session_record_that_cannot_be_written_never_rotates_the_live_session(
     settled(&t, &id).await;
     say(&t, &id, "rw-2", "again").await;
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
-    assert_eq!(t.fake.turn_texts(&id)[1], "again");
+    assert_eq!(t.fake.turn_texts(&id)[1], with_hint("again"));
     assert_eq!(starts(&t, &id).len(), 1, "the live session keeps its brief");
 }
 
@@ -2038,6 +2091,8 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     assert_eq!(items[0]["from"]["parentThreadId"], id.as_str());
     let answer = |option: &str| goat2_contracts::DecisionAnswerInput {
         id: item_id.clone(),
+        host: None,
+        text: None,
         option_id: Some(option.into()),
         answers: None,
         decision: None,
@@ -2063,6 +2118,224 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     assert!(
         matches!(again, SurfaceResult::Error { ref error } if error.reason == "decision_not_found")
     );
+}
+
+/// Lane goat2_decision_free_text: a durable decision takes a typed answer as well as an option.
+/// The parent answers with `decision.answer` `text` (or `optionId: "other"` plus text), the person
+/// with `resolve_request` outcome `answered` and `text`; the asking thread is told the words as
+/// the answer, the log records `answered` with the text and no option, and history shows them.
+#[tokio::test]
+async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "dft-1", "pick a database and build it").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
+                task: "Build the store".into(),
+                ..goat2_host::api::thread_start_input("")
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    let ask = |summary: &str, key: &str| goat2_host::api::RequestAskArgs {
+        kind: goat2_host::api::AskKind::Decision,
+        summary: summary.into(),
+        detail: None,
+        options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
+        recommended: Some("sqlite".into()),
+        questions: Vec::new(),
+        expires_at: None,
+        client_request_id: Some(key.into()),
+    };
+    let open_id = |t: &T| -> String {
+        let fold = t.host.store().fold(&worker).unwrap();
+        let r = fold
+            .open_requests
+            .iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Decision)
+            .expect("an open decision");
+        format!("decision:{worker}:{}", r.request_id)
+    };
+    let answer =
+        |id: &str, option: Option<&str>, text: Option<&str>| goat2_contracts::DecisionAnswerInput {
+            id: id.into(),
+            host: None,
+            option_id: option.map(Into::into),
+            text: text.map(Into::into),
+            answers: None,
+            decision: None,
+            reason: "the parent knows the plan".into(),
+        };
+    let error_reason = |r: SurfaceResult| match r {
+        SurfaceResult::Error { error } => error.reason,
+        other => panic!("expected an error, got {other:?}"),
+    };
+
+    // 1. The parent answers in its own words.
+    let asked = t
+        .host
+        .request_ask(&wme, ask("Pick a database", "dft-a"))
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let first = open_id(&t);
+    // Neither an option and words together, nor nothing at all.
+    assert_eq!(
+        error_reason(
+            t.host
+                .decision_answer(&me, answer(&first, Some("pg"), Some("DuckDB")))
+                .await
+        ),
+        "invalid_params"
+    );
+    assert_eq!(
+        error_reason(
+            t.host
+                .decision_answer(&me, answer(&first, None, None))
+                .await
+        ),
+        "invalid_params"
+    );
+    let done = t
+        .host
+        .decision_answer(
+            &me,
+            answer(&first, None, Some("Use DuckDB, it is embedded")),
+        )
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+    t.fake.finish_turn(&worker, "asked");
+    eventually("worker gets the typed answer", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: Use DuckDB, it is embedded\nAnswered by: GOAT"))
+    })
+    .await;
+    let resolved = t
+        .host
+        .store()
+        .read_after(&worker, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if first.ends_with(r.request_id.as_str()) => Some(r),
+            _ => None,
+        })
+        .expect("resolved");
+    assert_eq!(resolved.outcome, goat2_contracts::RequestOutcome::Answered);
+    assert_eq!(resolved.option_id, None);
+    assert_eq!(resolved.text.as_deref(), Some("Use DuckDB, it is embedded"));
+    // History shows the words as the answer.
+    let history = t
+        .host
+        .decision_list(
+            &me,
+            serde_json::from_value(serde_json::json!({"status": "answered"})).unwrap(),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = history else {
+        panic!("{history:?}")
+    };
+    assert!(
+        value["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == first.as_str() && i["answer"] == "Use DuckDB, it is embedded"),
+        "{value}"
+    );
+
+    // 2. optionId "other" with words is a typed answer too (no option has that id).
+    eventually("worker running again", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let asked = t.host.request_ask(&wme, ask("Pick a cache", "dft-b")).await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let second = open_id(&t);
+    let done = t
+        .host
+        .decision_answer(&me, answer(&second, Some("other"), Some("No cache yet")))
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+    t.fake.finish_turn(&worker, "asked again");
+    eventually("worker gets the second typed answer", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: No cache yet\n"))
+    })
+    .await;
+
+    // 3. The person answers in the dock with resolve_request answered + text.
+    eventually("worker running a third time", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let asked = t.host.request_ask(&wme, ask("Pick a queue", "dft-c")).await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let third = open_id(&t);
+    let request_id = goat2_contracts::RequestId::new(third.rsplit_once(':').unwrap().1);
+    let person =
+        |text: Option<&str>, option: Option<&str>, key: &str| ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            thread_id: worker.clone(),
+            request_id: request_id.clone(),
+            outcome: goat2_contracts::RequestOutcome::Answered,
+            text: text.map(Into::into),
+            answers: None,
+            option_id: option.map(Into::into),
+        };
+    // A blank answer or an answer naming an option is refused; the decision stays open.
+    assert!(
+        t.host
+            .command(person(Some("   "), None, "dft-p1"))
+            .await
+            .is_err()
+    );
+    assert!(
+        t.host
+            .command(person(Some("Kafka"), Some("pg"), "dft-p2"))
+            .await
+            .is_err()
+    );
+    assert!(t.host.command(person(None, None, "dft-p3")).await.is_err());
+    assert_eq!(open_id(&t), third);
+    t.host
+        .command(person(Some("  Use Redis streams  "), None, "dft-p4"))
+        .await
+        .unwrap();
+    t.fake.finish_turn(&worker, "asked a third time");
+    eventually("worker gets the person's words", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: Use Redis streams\nAnswered by: the person"))
+    })
+    .await;
 }
 
 /// C5-21 (lane E): decision.list and decision.read return clamped items, but the parent can
@@ -2103,6 +2376,7 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
             &me,
             goat2_host::bot::decisions::DecisionReadArgs {
                 id: item_id.clone(),
+                host: None,
             },
         )
         .await;
@@ -2123,6 +2397,8 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: item_id,
+                host: None,
+                text: None,
                 option_id: Some("o24".into()),
                 answers: None,
                 decision: None,
@@ -2228,6 +2504,8 @@ async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: item_id.clone(),
+                host: None,
+                text: None,
                 option_id: Some("a".into()),
                 answers: None,
                 decision: None,
@@ -2531,6 +2809,8 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: items[0]["id"].as_str().unwrap().into(),
+                host: None,
+                text: None,
                 option_id: None,
                 answers: Some(answers),
                 decision: None,
@@ -3350,6 +3630,8 @@ async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: items[0]["id"].as_str().unwrap().into(),
+                host: None,
+                text: None,
                 option_id: None,
                 answers: None,
                 decision: Some(goat2_contracts::DecisionApprovalAnswer::Accept),
@@ -4498,4 +4780,228 @@ async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without
     assert_eq!(find_bot(&host, &main.bot_id), before_bot);
     assert_eq!(host.store().card(&tid).unwrap().engine, before_card.engine);
     host.shutdown().await;
+}
+
+// ---------------------------------------------------------------- fast reply (PRD bot 4.1)
+
+/// A reply is one bubble or, for a short line plus a separate draft, two or three; a fourth is
+/// refused, an ack after the first result is refused, and the final answer is not sent again.
+#[tokio::test]
+async fn a_reply_is_one_to_three_result_bubbles_and_a_fourth_is_refused() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "bb-1", "write a draft email to Kim about Friday").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    for text in [
+        "Here is a draft you can paste:",
+        "Hi Kim, can we move Friday's sync to 3pm? Thanks!",
+        "Want it shorter?",
+    ] {
+        let sent = send_to_user(&t, &me, NotifyKind::Result, text).await;
+        assert!(sent.is_ok(), "{text}: {sent:?}");
+    }
+    let fourth = send_to_user(&t, &me, NotifyKind::Result, "one more").await;
+    let SurfaceResult::Error { error } = fourth else {
+        panic!("a fourth bubble went out: {fourth:?}")
+    };
+    assert_eq!(error.reason, "already_sent");
+    assert!(error.message.contains("at most 3"), "{}", error.message);
+    let ack = send_to_user(&t, &me, NotifyKind::Ack, "on it").await;
+    assert!(matches!(ack, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
+    t.fake.finish_turn(&id, "Want it shorter?");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sent: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .map(|n| (n.kind, n.text))
+        .collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent.iter().all(|(kind, _)| *kind == NotifyKind::Result));
+    assert_eq!(
+        sent[1].1,
+        "Hi Kim, can we move Friday's sync to 3pm? Thanks!"
+    );
+}
+
+/// A result settles the run's first message: a message steered in after it is never given that
+/// stale first message as its ack when a tool call follows (the run's first message belonged to
+/// the answered request).
+#[tokio::test]
+async fn a_result_settles_the_first_message_so_a_later_tool_call_never_acks_with_it() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "fm-1", "check the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let first = assistant_item(&id, &ItemId::new("fm-c"), &turn_id, "Let me look.");
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id,
+            item: Box::new(first),
+            locator: None,
+        },
+    );
+    let me = caller(&t, &id).await;
+    assert!(
+        send_to_user(&t, &me, NotifyKind::Result, "The build passes.")
+            .await
+            .is_ok()
+    );
+    say_default(&t, &id, "fm-2", "and the lint?").await;
+    eventually("steered", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &id))
+    })
+    .await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo clippy"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sent = notified(&t, &id);
+    assert_eq!(sent.len(), 1, "no stale first message as an ack: {sent:?}");
+    // The second message still owes its own receipt, so the session's ack goes out.
+    let ack = send_to_user(&t, &me, NotifyKind::Ack, "Running the lint.").await;
+    assert!(ack.is_ok(), "{ack:?}");
+}
+
+/// PRD bot 4.1 #3: on a bot, the person's message queued behind a running turn starts the next
+/// run ahead of a worker's report that was queued before it; the report runs after.
+#[tokio::test]
+async fn a_persons_message_runs_before_a_queued_worker_report_on_a_bot() {
+    let t = setup_steering_opts(false, quiet).await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "mb-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let reported = t
+        .host
+        .report_result(
+            &wme,
+            goat2_host::api::ReportResultArgs {
+                outcome: goat2_host::api::ReportOutcome::Succeeded,
+                summary: "3 tests fixed, all green".into(),
+                branch: None,
+                commits: None,
+                pull_requests: None,
+                tests: None,
+                run_id: None,
+            },
+        )
+        .await;
+    assert!(reported.is_ok());
+    t.fake.finish_turn(&worker, "Fixed.");
+    let queued = |t: &T| {
+        t.host
+            .store()
+            .fold(&id)
+            .map(|f| f.queued_inputs)
+            .unwrap_or_default()
+    };
+    eventually("the report waits in the bot's queue", || {
+        queued(&t)
+            .iter()
+            .any(|q| matches!(q.source, goat2_contracts::InputSource::Child { .. }))
+    })
+    .await;
+    say(&t, &id, "mb-2", "how is it going?").await;
+    eventually("the person's message waits too", || {
+        queued(&t).iter().any(|q| q.text == "how is it going?")
+    })
+    .await;
+    t.fake.finish_turn(&id, "A worker is on it.");
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    let second = &t.fake.turn_texts(&id)[1];
+    assert!(second.ends_with("how is it going?"), "{second}");
+    assert!(!second.contains("3 tests fixed"), "{second}");
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Still fixing.");
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    assert!(t.fake.turn_texts(&id)[2].contains("3 tests fixed, all green"));
+}
+
+/// PRD bot 4.1 #4: a quick message after a turn without tools carries the fast-tier hint; a work
+/// request, the first (briefed) turn and a message after a tool-using turn do not; the bot's
+/// model never changes.
+#[tokio::test]
+async fn a_quick_message_carries_the_fast_tier_hint_and_the_model_stays() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    let model = t.host.store().card(&id).unwrap().engine.model_selection;
+    let turn = |t: &T, n: usize| t.fake.turn_texts(&id)[n].clone();
+    say(&t, &id, "ft-1", "hello").await;
+    eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
+    assert!(
+        !turn(&t, 0).contains(FAST_TIER_HINT),
+        "the brief stays as built"
+    );
+    t.fake.finish_turn(&id, "Hi.");
+    settled(&t, &id).await;
+    say(&t, &id, "ft-2", "고마워").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(turn(&t, 1), with_hint("고마워"));
+    t.fake.finish_turn(&id, "천만에.");
+    settled(&t, &id).await;
+    say(&t, &id, "ft-3", "fix the tests in this repo").await;
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    assert_eq!(turn(&t, 2), "fix the tests in this repo");
+    t.fake.emit(&id, command_item(&t, &id, "cargo test"));
+    t.fake.finish_turn(&id, "Done.");
+    settled(&t, &id).await;
+    say(&t, &id, "ft-4", "thanks").await;
+    eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
+    assert_eq!(turn(&t, 3), "thanks", "the turn before used tools");
+    // The log keeps the person's words; the model is the one the person chose.
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(lines.iter().any(|l| matches!(
+        &l.event,
+        LogEvent::InputAccepted(i) if i.text == "고마워"
+    )));
+    assert_eq!(
+        t.host.store().card(&id).unwrap().engine.model_selection,
+        model
+    );
+}
+
+/// The reading signal: a bot run's run.started, which names the person's message, is in the log
+/// (with the card's activeRunStartedAt) before the bot has said anything, and a message steered
+/// in mid-turn gets input.delivered as a steer.
+#[tokio::test]
+async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "rd-1", "hello").await;
+    eventually("running", || running(&t, &id)).await;
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let input = lines
+        .iter()
+        .find_map(|l| match &l.event {
+            LogEvent::InputAccepted(i) if i.text == "hello" => Some(i.input_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(lines.iter().any(|l| matches!(
+        &l.event,
+        LogEvent::RunStarted(s) if s.input_ids.contains(&input)
+    )));
+    assert!(notified(&t, &id).is_empty(), "read before any reply");
+    let card = t.host.store().card(&id).unwrap();
+    assert!(card.active_run_id.is_some());
+    assert!(card.active_run_started_at.is_some());
+    say_default(&t, &id, "rd-2", "and you?").await;
+    eventually("the steer is delivered", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+            matches!(
+                &l.event,
+                LogEvent::InputDelivered(d)
+                    if d.delivered_as == goat2_contracts::DeliveredAs::Steer
+                        && d.outcome == goat2_contracts::DeliveryOutcome::Accepted
+            )
+        })
+    })
+    .await;
 }

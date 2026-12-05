@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
@@ -271,7 +272,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               ...ERROR_TEXT,
             }}
           >
-            {formError}
+            <HostErrorText message={formError} />
           </div>
         ) : null}
 

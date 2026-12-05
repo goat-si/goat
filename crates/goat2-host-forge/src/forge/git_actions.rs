@@ -353,9 +353,15 @@ fn validate_file_path(path: &str) -> Result<(), GitActionError> {
         ));
     }
     let p = Path::new(path);
+    // `is_absolute` alone misses Windows `/x` and `\x` (rooted, no drive: the current drive's
+    // root), so any root or prefix component is refused.
     if p.is_absolute()
-        || p.components()
-            .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return Err(GitActionError::InvalidRequest(
             "Commit file paths must be relative to the repository.".to_owned(),
@@ -688,6 +694,16 @@ pub async fn read_git_status_with_options(
     if !status_out.success() {
         if is_non_repository_stderr(&status_out.stderr) {
             return Ok(non_repo_status());
+        }
+        if status_out
+            .stderr
+            .to_ascii_lowercase()
+            .contains("index.lock")
+        {
+            return Err(GitActionError::Precondition(
+                "Git index is locked. Status will resume when the index lock is removed."
+                    .to_owned(),
+            ));
         }
         return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
     }

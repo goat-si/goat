@@ -18,7 +18,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -154,6 +154,7 @@ export interface AgentCursorFrameEvent {
   readonly subId: string;
   readonly machine?: MachineRef | undefined;
 }
+export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
@@ -299,6 +300,8 @@ export interface HostSnapshot {
   demo: string | null;
   /** Local CLI usage ledger snapshot (subscribe_usage / query_usage); null until received or when unsupported. */
   usageLedger?: UsageLedgerSnapshot | null;
+  /** The host refused or failed subscribe_usage (or sent a snapshot this client cannot read): Usage says so. */
+  usageLedgerUnavailable?: boolean;
   /** Host-wide computer-use emergency stop state (updated by computer_use_state frames). */
   computerUseState?: ComputerUseStateSnapshot;
 }
@@ -464,12 +467,30 @@ export class HostClient {
     "git_run_action",
     "git_create_branch",
     "git_checkout_branch",
+    "git_prepare_pull_request_thread",
     "git_delete_branch",
     "git_init",
     "publish_repository",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_run_action",
+    "pull_request_update",
+    "pull_request_comment",
+    "pull_request_update_comment",
+    "pull_request_submit_review",
+    "pull_request_reply_thread",
+    "pull_request_set_thread_resolution",
+    "pull_request_set_reaction",
+    "pull_request_request_reviewers",
+    "pull_request_set_labels",
+    "pull_request_capabilities",
+    "pull_request_reviewer_candidates",
+    "pull_request_label_candidates",
+    "pull_request_timeline",
+    "pull_request_diff",
+    "pull_request_diff_file_contents",
+    "pull_request_linked_threads",
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
@@ -502,10 +523,16 @@ export class HostClient {
   private remoteAssetsSupported: boolean | null = null;
   /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
   private remoteSkillsSupported: boolean | null = null;
+  /** The host forwards a side chat start and fork_thread for another machine's thread (host_status remoteSideChatFork). */
+  private remoteSideChatForkSupported: boolean | null = null;
+  /** The host forwards reorder_pinned_thread and stop_held_turn for another machine's thread (host_status remoteMoreThreadCommands). */
+  private remoteMoreThreadCommandsSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
   private remotePreviewSupported: boolean | null = null;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText). */
+  private decisionFreeTextSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -560,6 +587,8 @@ export class HostClient {
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
+  /** This machine's custom keybindings pushed by the host after every saved change (`keybindings_updated`). */
+  private keybindingsWatchers = new Set<(rules: ReadonlyArray<KeybindingEntry>) => void>();
   /** Live appearance updates pushed by the host (`appearance_updated` frame). */
   private appearanceWatchers = new Set<(appearance: ClientAppearanceSettings) => void>();
   private lastAppearance: ClientAppearanceSettings | null = null;
@@ -569,6 +598,9 @@ export class HostClient {
   private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
   private threadAgentCursors = new Map<string, Map<string, AgentCursorSnapshot>>();
   private threadAgentCursorWatchers = new Map<string, Set<() => void>>();
+  private browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
+  private browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
+  private browserOwnersReady = new Map<string, string | undefined>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
@@ -632,7 +664,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; remoteMoreThreadCommands?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -671,12 +703,15 @@ export class HostClient {
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
+      this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
+      this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
       if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
+      this.decisionFreeTextSupported = event === "status" ? typed?.decisionFreeText === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -914,6 +949,7 @@ export class HostClient {
       this.set({ accessRefused: null });
     }
     const prev = this.snapshot;
+    if (prev.connection === "open" && s !== "open") this.clearBrowserOwners(null);
     const everConnected = prev.everConnected === true || s === "open";
     const disconnectCount =
       s === "closed" && prev.connection === "open" && !this.intentionallyClosed
@@ -1030,17 +1066,43 @@ export class HostClient {
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
       this.clearAllAgentCursorsInternal();
+      this.clearBrowserOwners(null);
     }
   }
 
   private onFrame(frame: HostFrame) {
     // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
     if (this.snapshot.accessRefused) return;
+    if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
+      if (this.snapshot.state.threads[frame.threadId]?.subId !== frame.subId) return;
+      if (frame.type === "browser_tab_owner") {
+        if (frame.machine !== undefined) return;
+        if (typeof frame.tabId !== "string" || !Number.isSafeInteger(frame.sequence) || frame.sequence < 1 || !Number.isSafeInteger(frame.generation) || frame.generation < 1 || typeof frame.owner !== "string") {
+          this.clearBrowserOwners(frame.threadId);
+          return;
+        }
+        const owners = this.browserOwners.get(frame.threadId) ?? new Map();
+        const previous = owners.get(frame.tabId);
+        if (previous && frame.sequence <= previous.sequence) return;
+        owners.set(frame.tabId, frame); // Keep closed records as sequence watermarks until the next replay.
+        this.browserOwners.set(frame.threadId, owners);
+      } else {
+        if (!this.browserOwners.has(frame.threadId)) this.browserOwners.set(frame.threadId, new Map());
+        this.browserOwnersReady.set(frame.threadId, frame.ownerEpoch);
+      }
+      for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      return;
+    }
+    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
+    if (frame.type === "error" && frame.subId && frame.code === "owner_stream_lagged") {
+      for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
+    }
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
       if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
         this.usageSubId = null;
+        this.set({ usageLedgerUnavailable: true });
         return;
       }
       if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0 && this.fleetUpdateReqIds.size === 0))) {
@@ -1276,6 +1338,10 @@ export class HostClient {
       this.notifySettingsWatchers(frame.settings);
       return;
     }
+    if (frame.type === "keybindings_updated") {
+      for (const cb of [...this.keybindingsWatchers]) cb(frame.rules);
+      return;
+    }
     if (frame.type === "appearance_updated") {
       this.lastAppearance = frame.appearance;
       for (const cb of [...this.appearanceWatchers]) cb(frame.appearance);
@@ -1325,12 +1391,13 @@ export class HostClient {
     if (frame.type === "usage") {
       if (frame.subId === this.usageSubId) {
         const parsed = extractUsageLedgerSnapshot(frame.snapshot);
-        if (parsed) this.set({ usageLedger: parsed });
+        this.set(parsed ? { usageLedger: parsed, usageLedgerUnavailable: false } : { usageLedgerUnavailable: true });
       }
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.usageSubId) {
       this.usageSubId = null;
+      this.set({ usageLedgerUnavailable: true });
       return;
     }
     if (frame.type === "error" && frame.reqId !== undefined) {
@@ -1498,7 +1565,7 @@ export class HostClient {
         this.usagePending.delete(frame.reqId);
         clearTimeout(usageWaiter.timer);
         const parsed = frame.ok ? extractUsageLedgerFromCommandValue(frame.value) : null;
-        if (parsed) this.set({ usageLedger: parsed });
+        if (parsed) this.set({ usageLedger: parsed, usageLedgerUnavailable: false });
         usageWaiter.resolve(parsed);
         return;
       }
@@ -2000,6 +2067,7 @@ export class HostClient {
       const m = (this.watched.get(threadId) ?? 1) - 1;
       if (m > 0) { this.watched.set(threadId, m); return; }
       this.watched.delete(threadId);
+      this.clearBrowserOwners(threadId);
       this.clearThreadAgentCursorsInternal(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
@@ -2020,6 +2088,7 @@ export class HostClient {
   retryThreadView(threadId: string): void {
     const view = this.snapshot.state.threads[threadId];
     if (!view?.subId || this.snapshot.connection !== "open") return;
+    this.clearBrowserOwners(threadId);
     this.send({ type: "unsubscribe", subId: view.subId });
     const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
     const next = this.subscribeThreadView(fresh);
@@ -2245,9 +2314,32 @@ export class HostClient {
     return this.remoteSkillsSupported;
   }
 
+  /**
+   * Whether this host forwards a side chat start and fork_thread of a remote thread to its machine, which creates
+   * them there (host_status remoteSideChatFork; GOAT 1 creates both in the thread's own environment,
+   * SideChatSurface.tsx:92-105, useForkThread.ts:80-82 @ 916b5ccc1b2); null before a host status.
+   */
+  remoteSideChatFork(): boolean | null {
+    return this.remoteSideChatForkSupported;
+  }
+
+  /** Whether this host forwards a remote thread's pinned reorder and held-turn stop to its machine
+   * (host_status remoteMoreThreadCommands); null before a host status. */
+  remoteMoreThreadCommands(): boolean | null {
+    return this.remoteMoreThreadCommandsSupported;
+  }
+
   /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
   checkpointRevertMarkers(): boolean | null {
     return this.checkpointRevertMarkersSupported;
+  }
+
+  /**
+   * Whether this host takes a typed answer to a durable decision (host_status decisionFreeText): the dock and the inbox
+   * then offer "write your own answer" beside the options. null before a host status.
+   */
+  decisionFreeText(): boolean | null {
+    return this.decisionFreeTextSupported;
   }
 
   /**
@@ -2284,7 +2376,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -3125,6 +3217,22 @@ export class HostClient {
   hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
+  /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
+  watchKeybindingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keybindings"); }
+  /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
+  getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });
+  }
+  /** Replaces this machine's custom keybindings (`keybindings_save`); every local window then hears `keybindings_updated`.
+   * `ifAbsent`: only when the host has no keybindings file yet; otherwise it answers the rules it keeps. */
+  saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "keybindings_save", rules: rules.map((rule) => ({ ...rule })), ...(options?.ifAbsent === true ? { ifAbsent: true } : {}) }, clientRequestId);
+  }
+  /** Subscribes to `keybindings_updated` pushes (a save from any window on this machine). */
+  watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void {
+    this.keybindingsWatchers.add(cb);
+    return () => { this.keybindingsWatchers.delete(cb); };
+  }
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */
@@ -3749,7 +3857,8 @@ export class HostClient {
         ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
         ...(input.hostIds !== undefined ? { hostIds: input.hostIds } : {}),
       },
-      120_000,
+      // The host may wait up to 5.5 minutes on one OpenCodex Child (P1-03.1): wait longer than it.
+      480_000,
       clientRequestId,
     );
     if (!result.ok) {
@@ -3987,6 +4096,91 @@ export class HostClient {
     return this.command({ type: "pull_request_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestRunAction(input: Omit<CommandBody<"pull_request_run_action">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdate(input: Omit<CommandBody<"pull_request_update">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestComment(input: Omit<CommandBody<"pull_request_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdateComment(input: Omit<CommandBody<"pull_request_update_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSubmitReview(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_submit_review", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestReplyThread(input: Omit<CommandBody<"pull_request_reply_thread">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reply_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetThreadResolution(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_thread_resolution", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetReaction(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_request_reviewers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetLabels(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_labels", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestCapabilities(input: Omit<CommandBody<"pull_request_capabilities">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_capabilities", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestReviewerCandidates(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reviewer_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLabelCandidates(input: Omit<CommandBody<"pull_request_label_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_label_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiff(input: Omit<CommandBody<"pull_request_diff">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiffFileContents(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff_file_contents", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLinkedThreads(input: Omit<CommandBody<"pull_request_linked_threads">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_linked_threads", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
   /** Read discovered forge providers and auth status (P3-G / S12). */
   forgeProviders(
     input: Omit<CommandBody<"forge_providers">, "type"> = {},
@@ -4010,6 +4204,28 @@ export class HostClient {
     };
   }
 
+  subscribeBrowserOwners(listener: (event: BrowserOwnerEvent) => void): () => void {
+    this.browserOwnerWatchers.add(listener);
+    // A listener can outlive its previous subscription state while detached. Fence it before
+    // replaying records whose host epoch is not known until the replay marker arrives.
+    listener({ type: "browser_tab_owners_reset", threadId: null });
+    for (const [threadId, owners] of this.browserOwners) {
+      for (const owner of owners.values()) listener(owner);
+      if (this.browserOwnersReady.has(threadId)) {
+        const subId = this.snapshot.state.threads[threadId]?.subId;
+        const ownerEpoch = this.browserOwnersReady.get(threadId);
+        if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
+      }
+    }
+    return () => this.browserOwnerWatchers.delete(listener);
+  }
+
+  private clearBrowserOwners(threadId: string | null): void {
+    if (threadId === null) { this.browserOwners.clear(); this.browserOwnersReady.clear(); }
+    else { this.browserOwners.delete(threadId); this.browserOwnersReady.delete(threadId); }
+    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId });
+  }
+
   /** Create a local Git branch, optionally checking it out. */
   gitCreateBranch(
     input: Omit<CommandBody<"git_create_branch">, "type">,
@@ -4026,6 +4242,15 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_checkout_branch", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  /** Prepare a pull request checkout for a thread. */
+  gitPreparePullRequestThread(
+    input: Omit<CommandBody<"git_prepare_pull_request_thread">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_prepare_pull_request_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Initialize a Git repository in the workspace. */
@@ -4156,6 +4381,7 @@ export class HostClient {
   close() {
     this.intentionallyClosed = true;
     this.clearAllAgentCursorsInternal();
+    this.clearBrowserOwners(null);
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });
     }
@@ -4163,17 +4389,43 @@ export class HostClient {
   }
 }
 
+const USAGE_LEDGER_AGGREGATE_NUMBERS = [
+  "eventCount", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens", "totalTokens",
+  "cacheHitRate", "estimatedCostUsd", "effectiveCostUsd", "pricedEventCount", "unpricedEventCount",
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUsageLedgerAggregateLike(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (!USAGE_LEDGER_AGGREGATE_NUMBERS.every((key) => typeof value[key] === "number" && Number.isFinite(value[key]))) return false;
+  return value.reportedCostUsd === undefined || (typeof value.reportedCostUsd === "number" && Number.isFinite(value.reportedCostUsd));
+}
+
+function isUsageLedgerRowList(value: unknown, row: (rec: Record<string, unknown>) => boolean): boolean {
+  return Array.isArray(value) && value.every((item) => isPlainRecord(item) && typeof item.provider === "string" && isUsageLedgerAggregateLike(item.aggregate) && row(item));
+}
+
+/** Every row the Usage page reads is checked, so a malformed frame reads as "could not report usage", never a crash. */
 function isUsageLedgerBucketLike(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
+  if (!isPlainRecord(value)) return false;
   return (
-    typeof rec.window === "string" &&
-    rec.totals !== null &&
-    typeof rec.totals === "object" &&
-    Array.isArray(rec.byProvider) &&
-    Array.isArray(rec.byModel) &&
-    Array.isArray(rec.byDay) &&
-    Array.isArray(rec.bySession)
+    typeof value.window === "string" &&
+    isUsageLedgerAggregateLike(value.totals) &&
+    isUsageLedgerRowList(value.byProvider, () => true) &&
+    isUsageLedgerRowList(value.byModel, (rec) => typeof rec.model === "string") &&
+    isUsageLedgerRowList(value.byDay, (rec) => typeof rec.day === "string") &&
+    isUsageLedgerRowList(
+      value.bySession,
+      (rec) =>
+        typeof rec.sessionId === "string" &&
+        Array.isArray(rec.models) &&
+        rec.models.every((model) => typeof model === "string") &&
+        (rec.firstSeen === undefined || typeof rec.firstSeen === "string") &&
+        (rec.lastSeen === undefined || typeof rec.lastSeen === "string"),
+    )
   );
 }
 

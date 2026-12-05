@@ -2050,6 +2050,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
     let notified = |run: &str| {
         LogEvent::UserNotified(UserNotified {
             routine_missed: None,
+            stall: None,
             run_id: Some(RunId::new(run)),
             kind: NotifyKind::Result,
             text: "done".into(),

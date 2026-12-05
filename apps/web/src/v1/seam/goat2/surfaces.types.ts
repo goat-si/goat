@@ -468,6 +468,8 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 export declare function initializeAppearance(): void;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("../../../host/client.ts").HostClient): () => void;
+/** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
+export declare function connectKeybindingsHost(client: import("../../../host/client.ts").HostClient): () => void;
 
 /** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
  * Mounted once at the app root; every V1Boundary also carries it. */
@@ -742,6 +744,9 @@ export declare const V1AgentsDetailsSection: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
 }>;
 export declare function openThreadFindForId(threadId: string): void;
+export declare function openThreadFindQueryForId(threadId: string, query: string): void;
+export declare function closeThreadFindForSurface(): void;
+export declare function useThreadFindQueryForId(threadId: string | null): string;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
   /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
@@ -844,6 +849,9 @@ export declare const V1ThreadTimeline: ComponentType<{
   locale?: CuaLocale | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   composerArea?: HTMLElement | null | undefined;
+  /** An in-flow strip between the timeline and its composer: the Scroll to end pill shows there, off the timeline's text
+   * (the right panel's agent detail; goat2_ts_agents_panel_render). */
+  scrollToEndDock?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -851,6 +859,7 @@ export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { read
 /** What the dock sends back: resolve_request's outcome with answers / optionId. */
 export type V1DockResolve = { readonly requestId: string } & (
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
   | { readonly outcome: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" }
@@ -873,6 +882,8 @@ export declare function useV1RequestDock(input: {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText): decisions take one too. */
+  readonly decisionFreeText?: boolean;
   /** Display name of the bot requesting computer use (defaults to "GOAT"). */
   readonly botName?: string;
   /** Opens Settings > Computer use directly from the permission-needed dock card. */
@@ -1301,6 +1312,7 @@ export declare function useV1ComposerTriggers(input: {
 
 export declare function useV1ProviderCommands(entry: import("@goat2/contracts-rs").ServerProviderEntry | undefined, cwd: string | null): {
   readonly commands: ReadonlyArray<V1ProviderSlashCommand>;
+  readonly skills: ReadonlyArray<V1ProviderSkill>;
   readonly refresh: () => void;
 };
 
@@ -1595,7 +1607,7 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly onOpenSettings: () => void;
 }>;
 
-/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + local CLI usage ledger + active thread token snapshots. */
+/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
 export declare const V1UsageScreen: ComponentType<{
   readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly providersRefused: string | null;
@@ -1604,6 +1616,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
+  readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;
@@ -1858,3 +1871,8 @@ export declare function getSidebarRowLayout(): SidebarRowLayout;
 export declare function setSidebarRowLayout(layout: SidebarRowLayout): void;
 export declare function useSidebarRowLayout(): SidebarRowLayout;
 export declare function resolveSidebarRowVariant(section: "priority" | "pinned" | "active" | "settled" | "snoozed", parentVariant: "card" | "slim" | undefined, layout: SidebarRowLayout): "card" | "slim";
+
+export declare function startWorkspaceFocus(): () => void;
+export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolean;
+export declare function workspaceAreaProps(name: string, order: number, label?: string): { "data-workspace-area": string; "data-workspace-order": number; "aria-label"?: string; role?: "region"; tabIndex: -1 };
+export declare function toggleThreadRightPanelMaximized(threadId: string | null): boolean;

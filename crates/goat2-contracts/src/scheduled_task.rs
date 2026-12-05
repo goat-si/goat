@@ -155,12 +155,20 @@ pub struct ScheduledTaskLastRun {
     pub notification_suppressed: Option<bool>,
 }
 
+crate::open_enum! {
+    /// Bot routine kind (GOAT 1 `packages/contracts/src/scheduledTask.ts:269-272` @ 916b5ccc1b2).
+    pub enum ScheduledTaskRoutineMode {
+        CheckIn => "check_in",
+        Work => "work",
+    }
+}
+
 /// Public wire representation of a scheduled task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledTaskView {
-    /// `check_in` for a bot session; GOAT 2 does not yet produce `work` routines.
-    pub routine_mode: Option<String>,
+    /// `check_in` checks for work; `work` is a work routine. GOAT 2 currently creates only check-ins.
+    pub routine_mode: Option<ScheduledTaskRoutineMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub active_hours: Option<ScheduledTaskActiveHours>,

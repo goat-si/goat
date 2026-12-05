@@ -16,6 +16,8 @@ import {
 } from "../../testing/memoryNativeHarness";
 
 const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFontSize: 16 }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 // Event lines resolve their routine or task against the home's reads, which this test does not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
@@ -58,6 +60,7 @@ vi.mock("./GoatBotMarkdown", async () => {
 });
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachButton: () => null,
+  goatBotAttachmentPaste: () => async () => {},
   GoatBotAttachmentStrip: () => null,
   releaseGoatBotAttachments: () => {},
 }));
@@ -159,7 +162,7 @@ it("shows time in a same-day pause stamp", async () => {
   expect(view.container.textContent).toMatch(/\d/);
 });
 
-it("ends a person's group with its time and keeps read receipts out of the transcript", async () => {
+it("shows a quiet Read receipt on the latest read user message and keeps unread/earlier receipts quiet", async () => {
   h = createNativeMemoryHarness();
   view = renderNative(
     h,
@@ -169,10 +172,19 @@ it("ends a person's group with its time and keeps read receipts out of the trans
     />,
   );
   await view.render();
-  expect(view.container.textContent).not.toContain("Read");
+  expect(view.container.textContent).toContain("Read");
   expect(view.container.textContent).toMatch(/^Hello.*\d/);
+  // Earlier read messages (showReceipt: false) omit the Read receipt.
+  await view.rerender(
+    <GoatBotTimelineRow
+      {...props}
+      row={user({ state: "read", readAt: "2026-10-12T09:41:00Z" }, false)}
+    />,
+  );
+  expect(view.container.textContent).not.toContain("Read");
   await view.rerender(<GoatBotTimelineRow {...props} row={user({ state: "delivered" }, true)} />);
   expect(view.container.textContent).not.toContain("Delivered");
+  expect(view.container.textContent).not.toContain("Read");
   await view.rerender(<GoatBotTimelineRow {...props} row={user({ state: "sending" }, true)} />);
   expect(view.container.textContent).toContain("Sending…");
   await view.rerender(<GoatBotTimelineRow {...props} row={user({ state: "queued" }, true)} />);

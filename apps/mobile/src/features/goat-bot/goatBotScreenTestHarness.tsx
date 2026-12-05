@@ -4,7 +4,9 @@ import type { GoatBotActivity, GoatBotRow } from "@goat/client-runtime/goatBot";
 import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import type { ComposerEditorProps } from "../../native/GoatComposerEditor";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -14,6 +16,7 @@ const appearance = vi.hoisted(() => ({
 }));
 const screenSession = vi.hoisted(() => ({
   activity: null as GoatBotActivity | null,
+  liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -235,6 +238,7 @@ vi.mock("./MobileBotWork", () => ({
 const list = vi.hoisted(() => ({
   props: null as Record<string, unknown> | null,
   scrollToIndex: vi.fn(),
+  scrollToEnd: vi.fn(),
   // Rows whose cells are scrolled out of the window: their items stay in the data.
   unmounted: new Set<string>(),
 }));
@@ -260,6 +264,18 @@ vi.mock("./GoatBotFace", () => ({
     />
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+  useResolveClassNames: () => ({}),
+}));
 vi.mock("./GoatBotShimmerText", () => ({
   GoatBotShimmerText: (props: { label: string; animate: boolean; style?: unknown }) => (
     <span data-sweep={String(props.animate)} data-style={JSON.stringify(props.style)}>
@@ -273,6 +289,13 @@ const picker = vi.hoisted(() => ({
   // Picks started from the chat's +, and the one still open: it answers when a test settles it.
   picks: [] as Array<"media" | "files">,
   settle: null as null | ((files: ReadonlyArray<DraftComposerAttachment>) => void),
+  // Images pasted into the message box: what the box's editor hands the chat, and what it took.
+  paste: null as null | ((uris: ReadonlyArray<string>) => void),
+  pasted: [] as Array<ReadonlyArray<string>>,
+  // A paste whose images are still being read: it joins when a test settles it.
+  holdPaste: false,
+  settlePaste: null as null | (() => void),
+  discarded: [] as Array<ReadonlyArray<string>>,
 }));
 // What the chat's composer can do now; each composer test resets it with setupComposer().
 const composer = vi.hoisted(() => ({
@@ -312,6 +335,28 @@ vi.mock("../threads/ComposerSurface", () => ({
       {props.children}
     </div>
   ),
+}));
+// The coding composer's native editor (the bot's message box), as an input the tests can type into.
+// Its Return setting reads the app's preferences: none saved here.
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("../../native/GoatComposerEditor", () => ({
+  ComposerEditor: (props: ComposerEditorProps) => {
+    picker.paste = props.onPasteImages ?? null;
+    return (
+      <input
+        aria-label={
+          props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
+        }
+        data-style={JSON.stringify(props.textStyle)}
+        value={props.value}
+        readOnly={props.readOnly === true || props.editable === false}
+        onChange={(event) => props.onChangeText(event.currentTarget.value)}
+      />
+    );
+  },
 }));
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
@@ -530,8 +575,39 @@ vi.mock("./GoatBotComposerAttachments", () => ({
       };
     };
   },
+  // A paste's contract at the native converter's edge: each pasted image becomes one image file
+  // of the message, taken in the lifetime current when it lands.
+  goatBotAttachmentPaste: (target: GoatBotAttachmentPickTarget) => async (uris: ReadonlyArray<string>) => {
+    const signal = target.getLifetime();
+    if (!signal || uris.length === 0) return;
+    picker.pasted.push(uris);
+    target.onIntake?.(1);
+    const settle = () => {
+      picker.settlePaste = null;
+      target.onPicked(
+        uris.map((uri, index) => ({
+          id: `pasted-${picker.pasted.length}-${index}`,
+          type: "image" as const,
+          name: "pasted-image.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+          dataUrl: `data:image/png;base64,${uri.length}`,
+          previewUri: `data:image/png;base64,${uri.length}`,
+        })) as unknown as ReadonlyArray<DraftComposerAttachment>,
+        signal,
+      );
+      target.onIntake?.(-1);
+    };
+    if (picker.holdPaste) picker.settlePaste = settle;
+    else settle();
+  },
+  discardGoatBotPaste: (uris: ReadonlyArray<string>) => {
+    picker.discarded.push(uris);
+  },
   GoatBotAttachmentStrip: (props: { attachments: ReadonlyArray<unknown> }) =>
-    props.attachments.length > 0 ? <div aria-label="Attachments" /> : null,
+    props.attachments.length > 0 ? (
+      <div aria-label="Attachments" data-count={props.attachments.length} />
+    ) : null,
   releaseGoatBotAttachments: picker.release,
 }));
 vi.mock("@legendapp/list/react-native", async () => {
@@ -554,7 +630,8 @@ vi.mock("@legendapp/list/react-native", async () => {
       ref?: { current: unknown };
     }) => {
       list.props = props;
-      if (props.ref) props.ref.current = { scrollToIndex: list.scrollToIndex };
+      if (props.ref)
+        props.ref.current = { scrollToIndex: list.scrollToIndex, scrollToEnd: list.scrollToEnd };
       return (
         <>
           {props.data?.length ? null : props.ListEmptyComponent}
@@ -652,6 +729,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
+      liveStatus: screenSession.liveStatus,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,
@@ -704,6 +782,11 @@ export function setupComposer() {
   picker.onPicked = null;
   picker.picks = [];
   picker.settle = null;
+  picker.paste = null;
+  picker.pasted = [];
+  picker.holdPaste = false;
+  picker.settlePaste = null;
+  picker.discarded = [];
   picker.release.mockClear();
 }
 

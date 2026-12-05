@@ -295,7 +295,16 @@ export function buildLinuxDesktopWrapper(exeName: string): string {
     '  target=$(readlink "$script")',
     '  case "$target" in /*) script="$target" ;; *) script="$dir/$target" ;; esac',
     "done",
-    `exec "$(CDPATH= cd "$(dirname "$script")" && pwd)/${exeName}" "$@"`,
+    'dir=$(CDPATH= cd "$(dirname "$script")" && pwd) || exit 1',
+    'helper="$dir/chrome-sandbox"',
+    // Match GOAT 1's helper check. Probe as the invoking user because sysctls alone miss per-process restrictions.
+    'if ! { [ -f "$helper" ] && [ -x "$helper" ] && [ "$(stat -Lc %u:%a -- "$helper" 2>/dev/null)" = 0:4755 ]; }; then',
+    '  if command -v unshare >/dev/null && ! unshare --user --map-root-user /bin/true 2>/dev/null; then',
+    '    echo "GOAT 2: chrome-sandbox is not configured and user namespaces are restricted. Starting Electron with --no-sandbox." >&2',
+    '    set -- --no-sandbox "$@"',
+    '  fi',
+    'fi',
+    `exec "$dir/${exeName}" "$@"`,
     "",
   ].join("\n");
 }
@@ -340,7 +349,7 @@ async function stageServerPieces(
   stageDir: string,
   options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly repoRoot: string; readonly serverRuntimeDir: string },
 ): Promise<void> {
-  for (const helper of rt.GOAT2_SERVER_HELPERS) {
+  for (const helper of rt.serverHelpersForTarget(options.platform, options.arch)) {
     await copyHelperDeploy(join(options.repoRoot, "build", `${helper}-deploy`), join(stageDir, helper), helper, true);
   }
   const runtimeDir = resolve(options.serverRuntimeDir);
@@ -617,7 +626,7 @@ export async function packagePlatformRelease(
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");
     }
 
-    for (const helper of rt.GOAT2_SERVER_HELPERS) {
+    for (const helper of rt.serverHelpersForTarget(platform, arch)) {
       await copyHelperDeploy(
         join(repoRoot, "build", `${helper}-deploy`),
         join(resourcesDir, helper),

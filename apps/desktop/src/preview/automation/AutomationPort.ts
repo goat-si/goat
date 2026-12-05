@@ -138,6 +138,8 @@ export type AutomationEvent =
       readonly ref: AgentTabRef;
       readonly surfaceGeneration: number;
       readonly controller: AutomationController;
+      /** False when this state change is not a fresh owner report for the host. */
+      readonly ownerReport?: boolean;
       readonly nav: AutomationNavState;
       readonly reset?: SurfaceResetReason;
     }

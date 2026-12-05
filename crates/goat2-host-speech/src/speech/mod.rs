@@ -1,8 +1,12 @@
 //! Voice PCM16 WebSocket relay, resumable model download verification, and GPU-to-CPU fallback.
 
+pub mod catalog;
 pub mod fallback;
+pub mod helper;
+pub mod management;
 pub mod models;
 pub mod relay;
+pub mod settings;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +31,7 @@ pub use models::{
     ModelDownloadManager, SpeechModelEntry, SpeechModelManifest, sha256_hex, verify_file_sha256,
 };
 pub use relay::{EnqueueOutcome, PcmBackpressureQueue, SpeechServerEvent, is_valid_session_id};
+pub use settings::{SpeechAcceleration, SpeechSettings};
 
 /// Hard per-session PCM16 backpressure bound (128 KiB = 131,072 bytes).
 pub const SPEECH_PCM_BACKPRESSURE_MAX_BYTES: usize = 128 * 1024;
@@ -75,6 +80,10 @@ pub struct SpeechCapabilityStatus {
     pub active_sessions: usize,
     pub models_dir: String,
     pub models: Vec<InstalledSpeechModel>,
+    pub catalog: bool,
+    pub selected_model_id: String,
+    pub helper_available: bool,
+    pub download: Option<management::DownloadSnapshot>,
 }
 
 /// Structured response returned by `GET /api/speech/models`.
@@ -120,6 +129,22 @@ pub enum SpeechBackendError {
 /// Pluggable speech transcription backend consumed by [SpeechService].
 #[async_trait]
 pub trait SpeechBackend: Send + Sync {
+    fn requires_installed_model(&self) -> bool {
+        false
+    }
+    fn supports_direct_oneshot(&self) -> bool {
+        false
+    }
+
+    async fn transcribe_oneshot(
+        &self,
+        _config: &SpeechSessionConfig,
+        _pcm16: &[u8],
+    ) -> Result<String, SpeechBackendError> {
+        Err(SpeechBackendError::Failed(
+            "One-shot transcription is unavailable.".into(),
+        ))
+    }
     async fn transcribe_chunk(
         &self,
         session_id: &str,
@@ -199,6 +224,9 @@ pub struct SpeechService {
     sessions_empty_notify: Notify,
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
+    settings: RwLock<SpeechSettings>,
+    download_state: Mutex<management::DownloadState>,
+    model_source: RwLock<Arc<dyn ModelByteSource>>,
     backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
     http_transcribe_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
@@ -215,12 +243,28 @@ impl SpeechService {
             .ok()
             .filter(|v| v == "1")
             .map(|_| Arc::new(LocalRelaySpeechBackend) as Arc<dyn SpeechBackend>);
-        Self::with_optional_backend(
+        let service = Self::with_optional_backend(
             data_dir,
             ui_token,
             backend,
             AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-        )
+        );
+        if let Some(entry) =
+            std::env::var_os("GOAT2_SPEECH_HELPER_ENTRY").filter(|value| !value.is_empty())
+        {
+            let node = std::env::var_os("GOAT2_SPEECH_HELPER_NODE")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "node".into());
+            let run_as_node = std::env::var_os("GOAT2_SPEECH_HELPER_RUN_AS_NODE")
+                .is_some_and(|value| value == "1");
+            service.attach_backend(Arc::new(helper::HelperSpeechBackend::new(
+                &service,
+                node.into(),
+                entry.into(),
+                run_as_node,
+            )));
+        }
+        service
     }
 
     /// Creates a speech service with an injectable [SpeechBackend] and [AccelerationStateMachine].
@@ -240,6 +284,10 @@ impl SpeechService {
         fallback: AccelerationStateMachine,
     ) -> Arc<Self> {
         let models = ModelDownloadManager::new(&data_dir);
+        let settings = SpeechSettings::load(&data_dir).unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to read speech settings; using defaults");
+            SpeechSettings::default()
+        });
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Arc::new(Self {
             data_dir,
@@ -247,6 +295,9 @@ impl SpeechService {
             active_sessions: Mutex::new(HashSet::new()),
             sessions_empty_notify: Notify::new(),
             models,
+            settings: RwLock::new(settings),
+            download_state: Mutex::new(management::DownloadState::default()),
+            model_source: RwLock::new(Arc::new(management::HttpsSource)),
             fallback,
             backend: RwLock::new(backend),
             http_transcribe_semaphore: Arc::new(Semaphore::new(
@@ -294,6 +345,10 @@ impl SpeechService {
     /// Builds an honest capability and installed-model status snapshot for `GET /api/speech/status`.
     pub fn capability_status(&self) -> SpeechCapabilityStatus {
         let backend_attached = self.is_backend_attached();
+        let selected_model_id = self.settings().model_id;
+        let installed = self
+            .model(&selected_model_id)
+            .is_some_and(|m| self.model_installed(&m));
         let shutting_down = self.is_shutting_down();
         let (state, reason) = if shutting_down {
             (
@@ -303,7 +358,12 @@ impl SpeechService {
         } else if !backend_attached {
             (
                 SpeechCapabilityState::Unavailable,
-                Some("No local speech transcription engine is attached yet.".to_owned()),
+                Some("This build has no speech engine.".to_owned()),
+            )
+        } else if !installed {
+            (
+                SpeechCapabilityState::Unavailable,
+                Some("No voice model is downloaded yet.".to_owned()),
             )
         } else {
             (SpeechCapabilityState::Ready, None)
@@ -316,6 +376,10 @@ impl SpeechService {
             active_sessions: self.active_session_count(),
             models_dir: SPEECH_MODELS_RELATIVE_DIR.to_owned(),
             models: self.models.list_installed_models(),
+            catalog: true,
+            selected_model_id,
+            helper_available: backend_attached,
+            download: self.download_snapshot(),
         }
     }
 
@@ -337,6 +401,20 @@ impl SpeechService {
 
     pub fn models(&self) -> &ModelDownloadManager {
         &self.models
+    }
+
+    pub fn settings(&self) -> SpeechSettings {
+        self.settings
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn save_settings(&self, settings: SpeechSettings) -> std::io::Result<()> {
+        let mut current = self.settings.write().unwrap_or_else(|p| p.into_inner());
+        settings.save(&self.data_dir)?;
+        *current = settings;
+        Ok(())
     }
 
     pub fn fallback(&self) -> &AccelerationStateMachine {

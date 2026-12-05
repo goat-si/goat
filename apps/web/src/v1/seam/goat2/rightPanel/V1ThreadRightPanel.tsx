@@ -36,6 +36,7 @@ import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../../../components/rightPanelSurfaceAvailability";
+import { requestWorkspaceFocus } from "../../../lib/workspaceFocus";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -269,8 +270,7 @@ export function useThreadRightPanel(threadId: string | null) {
     }
   });
   const toggleMaximized = useStableCallback(() => {
-    if (!open) return;
-    useRightPanelStore.getState().setMaximized(ref, !maximized);
+    toggleThreadRightPanelMaximized(threadId);
   });
   const openAgents = useStableCallback((selectedAgentKey?: string) => {
     if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey);
@@ -796,6 +796,8 @@ function PresentRightPanel(
         number: activeSurface.number,
       }}
       detailTab={activeSurface.detailTab ?? "summary"}
+      revealUrl={activeSurface.revealUrl}
+      onRevealSettled={(url) => store().settlePullRequestReveal(ref, activeSurface.id, url)}
       visible={open}
       onChangeDetailTab={(tab) => {
         if (tab === "summary") store().setPullRequestDetailTab(ref, activeSurface.id, "summary");
@@ -805,6 +807,7 @@ function PresentRightPanel(
       }}
       onBackToList={() => store().open(ref, "pull-requests")}
       onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
+      onOpenThread={props.onOpenThread}
     />
   ) : (
     <PlannedSurface surface={activeSurface} />
@@ -983,4 +986,14 @@ function PresentRightPanel(
       </RightPanelSheet>
     </V1DialogPortalContainer>
   );
+}
+
+export function toggleThreadRightPanelMaximized(threadId: string | null): boolean {
+  const ref = rightPanelThreadRef(threadId);
+  const store = useRightPanelStore.getState();
+  const state = selectThreadRightPanelState(store.byThreadKey, ref);
+  if (!state.isOpen) return false;
+  if (!state.maximized) requestWorkspaceFocus({ area: "panel" });
+  store.setMaximized(ref, !state.maximized);
+  return true;
 }

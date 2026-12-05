@@ -15,6 +15,11 @@ const native = vi.hoisted(() => ({
   press: null as null | ((id: string) => void),
   shown: 0,
 }));
+vi.mock("react-native-svg", () => ({
+  default: () => null,
+  Path: () => null,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("react-native", () => ({
   Platform: native.platform,
   // A click stands for a screen reader activating the control.

@@ -1,6 +1,8 @@
+import { localizeHostError } from "../../../i18n/hostErrors";
 import { webT } from "../../../i18n/index.ts";
 import type { ForkWorktreeOptions } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client";
+import { threadKey, threadKeyParts } from "../../../host/threadIdentity";
 import { toastManager } from "../../components/ui/toast";
 import { currentPalettePort, subscribePalettePort } from "./palette/palettePort";
 
@@ -50,16 +52,19 @@ export async function forkOperation(input: {
       return false;
     }
     if (!result.ok || !result.value?.threadId) {
-      toastManager.add({ type: "error", title: webT("fork.failed"), description: result.error?.message ?? webT("fork.noResult") });
+      toastManager.add({ type: "error", title: webT("fork.failed"), description: (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("fork.noResult") });
       return false;
     }
-    const id = result.value.threadId;
+    // A fork of a thread on another machine is created there (host_status remoteSideChatFork): the host answers that
+    // machine's id, opened by its machine-scoped key like every remote card.
+    const source = threadKeyParts(input.threadId);
+    const id = source ? threadKey(result.value.threadId, { nodeId: source.nodeId }) : result.value.threadId;
     input.onCreated?.(id);
     if (!selectionChanged && currentPalettePort()?.activeThreadId === initialThreadId) input.open(id);
     else toastManager.add({ type: "success", title: webT("fork.created"), timeout: 0, actionProps: { children: webT("fork.open"), onClick: () => input.open(id) } });
     return true;
   } catch (error) {
-    toastManager.add({ type: "error", title: webT("fork.failed"), description: error instanceof Error ? error.message : String(error) });
+    toastManager.add({ type: "error", title: webT("fork.failed"), description: error instanceof Error ? localizeHostError(error.message) : String(error) });
     return false;
   } finally {
     clearTimeout(timer);

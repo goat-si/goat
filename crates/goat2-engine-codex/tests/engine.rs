@@ -144,6 +144,7 @@ fn selection() -> ModelSelection {
 
 fn spec(mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -185,6 +186,11 @@ fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::classify_input(&goat2_contracts::EngineDriver::Codex, text, false),
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),
@@ -453,6 +459,29 @@ async fn compact_with_arguments_is_refused_without_sending_a_turn() {
 }
 
 #[tokio::test]
+async fn compact_with_context_only_is_sent_as_a_normal_turn() {
+    let rendered = "/compact\n\n<context>selected tab</context>";
+    let mut recording = load("codex-0.167.0/basic.json");
+    for entry in &mut recording.entries {
+        if let Entry::ExpectOutbound { frame, .. } = entry
+            && frame["method"] == "turn/start"
+        {
+            frame["params"]["input"][0]["text"] = json!(rendered);
+        }
+    }
+    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let mut inputs = input("goat-input-1", rendered);
+    inputs[0].kind = goat2_engine_api::classify_input(&EngineDriver::Codex, "/compact", true);
+    accepted(
+        h.session
+            .start_turn(inputs, &settings(RuntimeMode::ApprovalRequired))
+            .await,
+    );
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn compact_with_leading_whitespace_is_sent_as_literal_text() {
     let mut recording = load("codex-0.167.0/basic.json");
     for entry in &mut recording.entries {
@@ -498,6 +527,12 @@ async fn compact_stop_interrupts_its_owned_native_turn() {
             )
             .await,
     );
+    assert!(matches!(
+        h.session
+            .steer(&turn, input("compact-steer", "/compact"))
+            .await,
+        SteerResult::Declined { .. }
+    ));
     h.session.interrupt(&turn).await.unwrap();
     let events = until(&mut h, is_finished).await;
     assert!(matches!(
@@ -1202,6 +1237,67 @@ async fn a_running_command_shows_first_and_its_completion_keeps_id_and_place() {
             .iter()
             .any(|e| matches!(e, EngineEvent::ItemStarted { .. }))
     );
+    finish(h).await;
+}
+
+/// Codex `sleep` (it ends early when input arrives) is no item of its own, as in v1, but the
+/// turn waits on it: a ToolWait while it lasts, so the host does not call the turn silent. A
+/// sleep of another turn says nothing.
+#[tokio::test]
+async fn a_sleep_is_a_tool_wait_and_never_an_item() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let sleep = json!({"type": "sleep", "id": "sleep-1", "durationMs": 840_000});
+    let note = |method: &str, turn: &str, item: Value| {
+        emit(
+            json!({"method": method, "params": {"threadId": thread, "turnId": turn, "startedAtMs": 1_795_953_000_000_i64, "completedAtMs": 1_795_953_840_000_i64, "item": item}}),
+        )
+    };
+    entries.push(note(
+        "item/started",
+        "someone-elses-turn",
+        json!({"type": "sleep", "id": "sleep-other", "durationMs": 1000}),
+    ));
+    entries.push(note("item/started", &turn, sleep.clone()));
+    entries.push(note("item/completed", &turn, sleep));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("sleep", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let waits: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ToolWait {
+                turn_id,
+                item_id,
+                waiting,
+            } => Some((turn_id.clone(), item_id.as_str().to_string(), *waiting)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        vec![
+            (turn.clone(), "sleep-1".to_string(), true),
+            (turn.clone(), "sleep-1".to_string(), false),
+        ],
+        "{events:#?}"
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. }
+            if item.id.as_str().starts_with("sleep")
+    )));
     finish(h).await;
 }
 
@@ -2833,6 +2929,47 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
         size_bytes: 3,
         blob: None,
     }
+}
+
+#[tokio::test]
+async fn structured_compact_is_sent_as_a_normal_prompt_with_image_and_context() {
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc_1535/codex-structured");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.png");
+    std::fs::write(&file, b"foo").unwrap();
+    let rendered = "/compact\n\n<context>chosen tab</context>";
+    let mut recording = load("codex-0.167.0/basic.json");
+    for entry in &mut recording.entries {
+        if let Entry::ExpectOutbound { frame, .. } = entry
+            && frame["method"] == "turn/start"
+        {
+            frame["params"]["input"] = json!([
+                {"type":"text", "text_elements":[], "text":format!("{rendered}\n\n[Attached image \"a.png\" is saved at: {}]", file.display())},
+                {"type":"image", "url":"data:image/png;base64,Zm9v"}
+            ]);
+        }
+    }
+    let resolved = file.clone();
+    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, move |o| {
+        o.attachment_resolver = Some(Arc::new(move |_, _, bytes| {
+            Some(goat2_engine_codex::attachments::ResolvedAttachment {
+                path: resolved.clone(),
+                bytes: bytes.then(|| std::fs::read(&resolved).unwrap()),
+            })
+        }));
+    })
+    .await;
+    let mut inputs = input("goat-input-1", rendered);
+    inputs[0].kind = goat2_engine_api::classify_input(&EngineDriver::Codex, "/compact", true);
+    inputs[0].attachments.push(image_attachment("att-1"));
+    accepted(
+        h.session
+            .start_turn(inputs, &settings(RuntimeMode::ApprovalRequired))
+            .await,
+    );
+    until(&mut h, is_finished).await;
+    finish(h).await;
 }
 
 #[tokio::test]

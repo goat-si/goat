@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // The GOAT desktop app's row in the Update dialog (App & servers tab).
 // On this machine, inside the desktop app, the row follows the app's own updater, which downloads updates
 // on its own and restarts into them when no thread is running (GOAT 1: ElectronUpdater autoDownload,
@@ -101,7 +102,7 @@ export function describeDesktopAppRow(state: DesktopUpdateState | null, t: WebT)
     case "error": {
       const retryDownload = state.errorContext === "download" && state.availableVersion !== null;
       return failed(
-        state.message ?? t("desktop.updates.errorFallback"),
+        state.message ? localizeHostError(state.message) : t("desktop.updates.errorFallback"),
         retryDownload ? "download" : "check",
         retryDownload ? state.availableVersion : null,
       );

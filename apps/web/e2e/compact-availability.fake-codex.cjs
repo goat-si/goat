@@ -37,7 +37,13 @@ readline.createInterface({ input: process.stdin }).on("line", (raw) => {
     send({ id: frame.id, result: {} });
     const turn = { id: `compact-${process.pid}-${++turnNumber}`, items: [], status: "inProgress", error: null };
     send({ method: "turn/started", params: { threadId: frame.params.threadId, turn } });
-    send({ method: "turn/completed", params: { threadId: frame.params.threadId, turn: { ...turn, status: "completed" } } });
+    const finish = () => send({ method: "turn/completed", params: { threadId: frame.params.threadId, turn: { ...turn, status: "completed" } } });
+    if (process.env.COMPACT_NATIVE_HOLD && fs.existsSync(process.env.COMPACT_NATIVE_HOLD)) {
+      record({ method: "native-held", pid: process.pid });
+      const timer = setInterval(() => {
+        if (fs.existsSync(process.env.COMPACT_NATIVE_RELEASE)) { clearInterval(timer); finish(); }
+      }, 50);
+    } else finish();
     return;
   }
   if (method === "turn/start") {

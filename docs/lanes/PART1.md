@@ -126,6 +126,12 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      on top of Desk A's in-flight tip and lands it as a fast-forward, without re-gating, only if goat2 becomes exactly
      that candidate; otherwise it prints DISCARDED, pushes nothing (exit 5) and reruns as a normal train
      (landing-speed.md 4.8). Flake rule unchanged: isolated 3x rerun, then `GOAT2_MERGE_SKIP_TESTS` + a deflake lane.
+     **Sharded long stage (owner 2026-12-05, opt-in):** `--batch --shard local:2[,jun@macbookpro2]` runs the long
+     test stage as one queue over two slots on the desk and every idle shard Mac (same verdict rules; every red binary is
+     rerun alone 3x on the desk itself; landing-speed.md 4.4 and section 7 row 10).
+     **Resumable rounds (owner 2026-12-05):** `--batch` records every passed stage by its inputs (Rust inputs = paths
+     outside `RUST_FREE`; per test binary with `--shard`), so a rerun with one more skip, or after a TS/docs-only goat2
+     move, keeps what passed; every red binary gets 3 isolated reruns before it can fail the round.
   4. **Push early when others depend on you.** A lane whose work other lanes build on pushes its branch as soon as
      the shared part is stable, so dependents start from it; after it lands they rebase onto goat2.
   5. **Do not wait for CI on a base that is red for a recorded reason** (the failing job and the lane fixing it are
@@ -197,8 +203,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   2. runs **the diff-scoped smart gate with no lock held** in your own worktree (Speed rule 2 above;
      `--full-tests` for the whole workspace), so every machine gates in parallel;
   3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
-     the new commits share **no path** with yours, no shared manifest/lockfile on both sides
-     (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, `rust-toolchain.toml`) and not
+     the new commits share **no path** with yours, no manifest of the same class on both sides (Rust: `Cargo.toml`,
+     `Cargo.lock`, `rust-toolchain.toml`; Node: `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`; the Node
+     files Rust tests read, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `apps/*-helper/package.json` and
+     `packages/secret-redaction/package.json`, count in both classes; Desk B 2026-12-05) and not
      `crates/goat2-contracts/` on both sides, it cherry-picks onto the new goat2 and pushes **without re-gating**,
      then runs a post-push compile check (`cargo check --workspace --all-targets`, `pnpm -r typecheck`). Otherwise it
      re-gates on the new goat2 (outside the lock) and retries, up to 4 rounds;

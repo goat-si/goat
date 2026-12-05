@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../i18n/HostErrorText";
 // GOAT 2's Settings > General page (P3-R + Wave 3-2):
 // - Host-backed settings (crates/goat2-contracts/src/settings.rs HostSettings via watchSettings + update_settings):
 //   newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions.
@@ -1301,7 +1302,7 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
       status={
         statusError ? (
           <span role="alert" className="text-destructive-foreground">
-            {statusError}
+            <HostErrorText message={statusError} />
           </span>
         ) : loading ? (
           webT("settings.general.hostLoading")

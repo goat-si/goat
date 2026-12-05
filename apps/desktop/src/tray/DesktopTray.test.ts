@@ -57,3 +57,25 @@ it('builds gated menus, routes picks and updates the tooltip independently', () 
   tray.destroy();
   assert.equal(destroyed, true);
 });
+
+it('rebuilds the unchanged menu when native UI language changes', async () => {
+  const { setDesktopUiStrings } = await import('../i18n/desktopText.ts');
+  const menus: MenuItemConstructorOptions[][] = [];
+  const tips: string[] = [];
+  const image = { addRepresentation() {}, setTemplateImage() {} } as unknown as NativeImage;
+  const tray = installDesktopTray({
+    platform: 'linux', appName: 'GOAT', createImage: () => image,
+    createTray: () => ({ setContextMenu() {}, setToolTip: tip => tips.push(tip), on() {}, destroy() {} }),
+    buildMenu: items => { menus.push(items); return { on() {} } as MenuPort; },
+    actions: { inbox() {}, openThread() {}, openBot() {}, stopAllComputerUse() {}, openApp() {}, newThread() {}, quit() {} },
+  });
+  try {
+    assert.equal(setDesktopUiStrings({ locale: 'ko', strings: { trayNeedsYouOther: '확인이 필요해요 {count}', trayRunningOther: '{name} · {count}개 실행 중' } }), true);
+    tray.refresh();
+    assert.equal(menus.at(-1)?.[0]?.label, '확인이 필요해요 0');
+    assert.equal(tips.at(-1), 'GOAT · 0개 실행 중');
+  } finally {
+    setDesktopUiStrings({ locale: 'en', strings: {} });
+    tray.destroy();
+  }
+});

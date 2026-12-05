@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Small building blocks of the provider boards (1PBB-2 and siblings). Every value is copied from the board export
 // (design/paper/part2/*.jsx): type sizes, colours, radii, spacing. No values that are not on the boards.
 import { useId, type CSSProperties, type ReactNode } from "react";
@@ -147,6 +148,6 @@ export function LinkButton({ children, onClick, disabled, title, expanded }: { c
 }
 
 export function ErrorLine({ error }: { error: string | null }) {
-  return error ? <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}>{error}</div> : null;
+  return error ? <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}><HostErrorText message={error} /></div> : null;
 }
 

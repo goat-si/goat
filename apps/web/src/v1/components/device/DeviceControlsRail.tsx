@@ -1,3 +1,4 @@
+import { useWebT } from "~/seam/goat2/device/webI18n";
 import type { DeviceHostSummary, DevicePlatform } from "@goat/contracts";
 import {
   CameraIcon as Camera,
@@ -7,7 +8,6 @@ import {
   BoxIcon as Box,
   MaximizeIcon as Maximize,
   EllipsisIcon as MoreHorizontal,
-  PictureInPictureIcon as PictureInPicture2,
   PowerIcon as Power,
   RotateCcwIcon as RotateCcw,
   SlidersHorizontalIcon as SlidersHorizontal,
@@ -44,11 +44,11 @@ export function DeviceControlsRail(props: {
   onScreenshot: () => void;
   toolsOpen: boolean;
   onTools: () => void;
-  onFloat: () => void;
   onClose: () => void;
   onPowerOff: () => void;
   onOpenSettings?: (() => void) | undefined;
 }) {
+  const t = useWebT();
   const { view, handle, controls } = props;
   const popupSide = "left";
   const settings = controls.detail?.settings;
@@ -57,14 +57,14 @@ export function DeviceControlsRail(props: {
   const nextAppearance = settings?.appearance === "dark" ? "light" : "dark";
   return (
     <aside
-      aria-label="Device controls"
+      aria-label={t("deviceUi.tools")}
       data-layout="rail"
       className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-14 flex-col items-center gap-2 overflow-y-auto [justify-content:safe_center] py-3 pr-2 [scrollbar-width:none]"
     >
-      <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/50 bg-background/80 p-2 shadow-sm [scrollbar-width:none]">
+      <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/50 bg-background p-2 shadow-sm [scrollbar-width:none]">
         <RailButton
           tooltipSide={popupSide}
-          label="Home"
+          label={t("deviceUi.home")}
           disabled={inputDisabled}
           onClick={() => handle?.pressButton("home")}
         >
@@ -74,7 +74,7 @@ export function DeviceControlsRail(props: {
           <>
             <RailButton
               tooltipSide={popupSide}
-              label="Back"
+              label={t("deviceUi.back")}
               disabled={inputDisabled}
               onClick={() => handle?.pressButton("back")}
             >
@@ -82,7 +82,7 @@ export function DeviceControlsRail(props: {
             </RailButton>
             <RailButton
               tooltipSide={popupSide}
-              label="Recents"
+              label={t("deviceUi.recents")}
               disabled={inputDisabled}
               onClick={() => handle?.pressButton("recents")}
             >
@@ -95,7 +95,7 @@ export function DeviceControlsRail(props: {
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      aria-label="Rotate device"
+                      aria-label={t("deviceUi.rotate")}
                       disabled={controls.disabled}
                     />
                   }
@@ -106,14 +106,14 @@ export function DeviceControlsRail(props: {
                   <MenuItem
                     onClick={() => void controls.act({ type: "setOrientation", value: "portrait" })}
                   >
-                    Portrait
+                    {t("deviceUi.portrait")}
                   </MenuItem>
                   <MenuItem
                     onClick={() =>
                       void controls.act({ type: "setOrientation", value: "landscape_left" })
                     }
                   >
-                    Landscape
+                    {t("deviceUi.landscape")}
                   </MenuItem>
                 </MenuPopup>
               </Menu>
@@ -122,7 +122,7 @@ export function DeviceControlsRail(props: {
         ) : (
           <RailButton
             tooltipSide={popupSide}
-            label="Rotate device"
+            label={t("deviceUi.rotate")}
             disabled={inputDisabled || !!view.keyboard?.attached}
             onClick={() => handle?.rotate()}
           >
@@ -134,7 +134,7 @@ export function DeviceControlsRail(props: {
             <RailDivider />
             <RailButton
               tooltipSide={popupSide}
-              label={`Switch device to ${nextAppearance} mode`}
+              label={t(nextAppearance === "light" ? "deviceUi.light" : "deviceUi.dark")}
               disabled={controls.disabled || !settings?.appearance}
               onClick={() => void controls.act({ type: "setAppearance", value: nextAppearance })}
             >
@@ -146,8 +146,8 @@ export function DeviceControlsRail(props: {
                   <Button
                     size="icon-sm"
                     variant="ghost"
-                    aria-label="Device text size"
-                    title="Device text size"
+                    aria-label={t("deviceUi.textSize")}
+
                     disabled={controls.disabled || !settings?.textSize}
                   />
                 }
@@ -169,15 +169,15 @@ export function DeviceControlsRail(props: {
                 >
                   {(
                     [
-                      ["small", "Small"],
-                      ["default", "Default"],
-                      ["large", "Large"],
-                      ["extra-large", "Extra large"],
+                      ["small", "deviceUi.small"],
+                      ["default", "deviceUi.defaultSize"],
+                      ["large", "deviceUi.large"],
+                      ["extra-large", "deviceUi.extraLarge"],
                     ] as const
                   ).map(([value, label]) => (
                     <MenuRadioItem key={value} value={value}>
                       <span className="flex items-center gap-2">
-                        <span className="flex-1">{label}</span>
+                        <span className="flex-1">{t(label)}</span>
                         <MenuRadioItemIndicator />
                       </span>
                     </MenuRadioItem>
@@ -187,7 +187,7 @@ export function DeviceControlsRail(props: {
             </Menu>
             <RailButton
               tooltipSide={popupSide}
-              label="Device tools"
+              label={t("deviceUi.tools")}
               pressed={props.toolsOpen}
               onClick={props.onTools}
             >
@@ -197,7 +197,7 @@ export function DeviceControlsRail(props: {
         ) : null}
         <RailButton
           tooltipSide={popupSide}
-          label={props.screenshotPending ? "Capturing screenshot" : "Save screenshot"}
+          label={t(props.screenshotPending ? "deviceUi.capturing" : "deviceUi.screenshot")}
           disabled={!view.streaming || props.screenshotPending}
           onClick={props.onScreenshot}
         >
@@ -209,34 +209,30 @@ export function DeviceControlsRail(props: {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label="More device actions"
-                title="More device actions"
+                aria-label={t("deviceUi.more")}
+
               />
             }
           >
             <MoreHorizontal />
           </MenuTrigger>
           <MenuPopup side={popupSide} align="end">
-            {props.onOpenSettings ? <MenuItem onClick={props.onOpenSettings}>Device settings</MenuItem> : null}
-            <MenuItem onClick={props.onFloat}>
-              <PictureInPicture2 />
-              Float device over chat
-            </MenuItem>
+            {props.onOpenSettings ? <MenuItem onClick={props.onOpenSettings}>{t("deviceUi.deviceSettings")}</MenuItem> : null}
             <MenuItem onClick={props.onClose}>
               <X />
-              Close device panel
+              {t("deviceUi.closePanel")}
             </MenuItem>
             <MenuSeparator />
             <MenuItem variant="destructive" onClick={props.onPowerOff}>
               <Power />
-              Power off device
+              {t("deviceUi.powerOff")}
             </MenuItem>
           </MenuPopup>
         </Menu>
         <RailDivider />
         <RailButton
           tooltipSide={popupSide}
-          label="3D view"
+          label={t("deviceUi.view3d")}
           pressed={view.phone}
           disabled={!view.streaming || !!view.phoneUnavailableReason}
           description={view.phoneUnavailableReason ?? undefined}
@@ -246,7 +242,7 @@ export function DeviceControlsRail(props: {
         </RailButton>
         <RailButton
           tooltipSide={popupSide}
-          label="Flat view"
+          label={t("deviceUi.flatView")}
           pressed={!view.phone}
           disabled={!view.streaming}
           onClick={view.showFlat}
@@ -256,7 +252,7 @@ export function DeviceControlsRail(props: {
         {view.keyboard ? (
           <RailButton
             tooltipSide={popupSide}
-            label={view.keyboard.attached ? "Detach Magic Keyboard" : "Attach Magic Keyboard"}
+            label={t(view.keyboard.attached ? "deviceUi.detach" : "deviceUi.attach")}
             pressed={view.keyboard.attached}
             onClick={view.keyboard.toggle}
           >
@@ -264,7 +260,7 @@ export function DeviceControlsRail(props: {
           </RailButton>
         ) : null}
         {view.phone ? (
-          <RailButton tooltipSide={popupSide} label="Restore 3D view" onClick={view.resetView}>
+          <RailButton tooltipSide={popupSide} label={t("deviceUi.reset3d")} onClick={view.resetView}>
             <Maximize />
           </RailButton>
         ) : null}

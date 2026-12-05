@@ -27,7 +27,7 @@ import {
   startHoldBannerItem,
 } from "../../../components/chat/ThreadActivityBanners";
 import { Button } from "../../../components/ui/button";
-import { presentProviderWait } from "./providerWait.ts";
+import { latestActivityAt, presentProviderWait } from "./providerWait.ts";
 import { runStopBannerItem } from "./runStopBannerItem.ts";
 import {
   branchMismatchKey,
@@ -125,7 +125,14 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   // The run waits on its model (P0 "A turn waits forever when the model never answers"): the
   // cause, attempt and next try; Stop stays on the composer. Retry and Change model once the
   // host gave up.
-  const wait = props.fenced ? null : presentProviderWait(props.card.providerWait);
+  // Hidden when this view already shows the thread working after the host's "since" (a running
+  // tool item, a newer line): the host ends silence with any event.
+  const wait = props.fenced
+    ? null
+    : presentProviderWait(props.card.providerWait, undefined, {
+        itemRunning: Object.values(props.runningItems).some((item) => item.type !== "error"),
+        lastActivityAt: latestActivityAt(props.lines),
+      });
   const waitRunId = props.card.providerWait?.runId;
   if (wait) {
     const { onRetryProviderWait, onChangeModel } = props;

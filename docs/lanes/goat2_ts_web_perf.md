@@ -48,7 +48,12 @@ CI runs the same file in React's dev build (`--project browser-perf`); the budge
 
 | # | Item | Verdict | Before → after (same test, production) |
 |---|---|---|---|
-| 1 | Long thread: every new log line decodes every loaded item again with v1's Schema | FIXED (slice 1) | Schema time over 5 appended turns at 2,000 items 186 → 5 ms (dev build 211 → 16, the budget is 30); append 118 → 69-78 ms a turn; page-back to 2,000 items 987 → 827-863 ms |
+| 1 | Long thread: every new log line decodes every loaded item again with v1's Schema | FIXED (slice 1, LANDED da0193739ad) | Schema time over 5 appended turns at 2,000 items 186 → 5 ms (dev build 211 → 16, the budget is 30); append 118 → 69-78 ms a turn; page-back to 2,000 items 987 → 827-863 ms |
+| 2 | Sidebar re-renders a running thread's row on every routine card frame (local or relayed) | FIXED (slice 2, LANDED 6f818aa5b28; unread on the live card: slice 3a 81b1f4657cc) | owner load, 8 routine frames (5 local, 3 relayed): 67 renders, 40 of them rows, 36 ms → 1 render (the effect-only WorkspaceCardSync), 0 rows, 7 ms (idle window 4-5 ms). Q2's swarm (subagentsScale, 151 card frames of a launch family): sidebar group closed 4,227 → 921 renders (React 374 → 95 ms), open 15,137 → 1,259 (1,100 → 141 ms), thread view 3,574 → 1,839 |
+| 3 | mesh-30: the sidebar rebuilds from all 10,000 cards on each card publish (coordinator 2026-12-05) | PARTLY FIXED (slice 3b LANDED 3dc13308c04; slice 3a 81b1f4657cc: the `ownRank` clock skip) | harness, 10,000 relayed cards, 5 s at 500 changes a second (production React): time in long tasks 5,388 → 2,903 ms, tasks over 100 ms 26 → 1, longest 479 → 132 ms; the page keeps up (78 → 201 commits for the same changes). Real mesh-30 (two runs each side, cc-08): focus-phase long tasks 49-52 → 36-37, other phases within run-to-run noise, budgets still fail (table in slice 3). Remaining: many other whole-map scans per publish (below) |
+| 4 | Memory over 30 minutes of streaming at the owner's load | MEASURED, bounded, not changed | `ownerMemory.performance.browser.test.tsx`, 30 min: 233 answers (1.09 MB streamed), 6,335 routine card frames, 3,614 relayed reports. Post-GC heap 71 MB at start, 88.5 after 1 min, 126 MB at 30 min; growth flattens (minutes 21-30: +0.6 MB/min; workers lane measured the same cause: the thread log and the markdown cache, capped at 500,000 characters). DOM steady at ~13,000 elements, listeners ~1,850 |
+| 5 | Renderer CPU with no work running | MEASURED, fine, not changed | Desktop (`scripts/desktop-idle-cpu.ts`: Electron under Xvfb, real goat2-host on a scratch data dir, window on `goat2-dev://app/` "GOAT 2", 60 s after 30 s warm-up): renderer 0.28 %, Electron main 0.32 %, GPU 0 %, app total 0.60 % of one core; host 0.53 %. Web app at the owner's load with nothing running (`ownerIdle.performance.browser.test.tsx`, 186 cards, a settled thread open, 60 s, production): script 8 ms in the minute, 0 timer callbacks and 0 animation frames a second; task time 1.7 %, which is the CPU profiler's own sampling and GC (no app function above 1 ms). macOS NOT RUN |
+| 6 | Fleet page idle CPU (12 ms per 450 ms window, no renders) | MEASURED, GOAT 1 parity, not changed | the graph's flow animations (lifted v1 `FleetGraph.tsx`; v1 `apps/web/src/components/fleet/FleetGraph.tsx:258-264,558,755` @ 916b5ccc1b2), paused while the window is hidden |
 
 ## Slice 1: decode cache (projectThread.ts)
 
@@ -64,17 +69,127 @@ Red-first: `projectThread.test.ts` "decode cache" (an appended line keeps every 
 without the cache; an answered ask is decoded again; prepended pages move positions) fails on cf70b53da (no cache), and the
 browser-perf budget (Schema self time over 5 appended turns < 30 ms) measured 211 ms there in the dev build and 16 ms after.
 
+Light check P2s (fixed in slice 2): the cache prunes every key the projection did not produce (also after a failed decode
+or a duplicate key), and a failed decode drops its entry. Not changed: a cached encoded item keeps references to nested
+objects of its log line; log lines are never mutated in place (the store replaces them, `apply` in host/store.ts), so a
+nested in-place change cannot happen.
+
+## Slice 2: quiet sidebar cards (threads/quietCards.ts)
+
+GOAT 1's sidebar reads quiet thread shells (`apps/web/src/components/Sidebar.tsx:918` `useQuietThreadShells`;
+`packages/client-runtime/src/state/threadShell.ts:117-142` `sameApartFromStreaming`, `:302-313` @ 916b5ccc1b2): while a run is
+active, a shell change that only moves its timestamps, item counts and latest message keeps the previous shell, except the
+zero crossing. GOAT 2 has the same fields on the card: `updatedAt`, `appliedSeq`, `cardSeq`, `latestAnswerExcerpt` (its
+zero crossing marks the thread answered, cardShell.ts). `ThreadSidebarCards` now selects the cards with `quietCardsEqual`:
+when every card is unchanged or a running card changed only those fields (compared structurally: a frame decodes every
+card afresh), the sidebar keeps the cards it has. Any other change, a run ending, or a card added or removed hands it the
+current map. As in GOAT 1, a running row's time and excerpt are as of its last kept change; click handlers read the store.
+
+Red-first (production React, `ownerLoad.performance.browser.test.tsx`, frames decoded as over the WebSocket with Q2's
+`wireFrames`): "a running thread's routine card frame re-renders no sidebar row" had 40 row renders on da0193739ad, 0 after;
+"a running thread's real change still shows in its row at once" (a rename, local and relayed) passes before and after.
+`quietCards.test.ts` pins the rule's cases.
+
+## Slice 3: incremental sidebar partition (mesh-30)
+
+Split after the light check's round 2 (P1: shells deltas kept every earlier 10,000-card snapshot alive through the shells
+WeakMap cache). Slice 3a (this landing): the `ownRank` clock skip, unread decided on the live card, and the measurement
+tools (`ownerIdle`, `ownerMemory`, `scripts/desktop-idle-cpu.ts`). Slice 3b (LANDED 3dc13308c04, light check APPROVE 0a6170106): the incremental
+shells and partition below, with deltas naming the previous data by a generation number instead of a reference.
+
+At 10,000 cards every card publish rebuilt the sidebar from all of them: every shell (`deriveSidebarShells`), a 10,000-line
+partition signature, the launch fold, the subagent index and every section's sort (`deriveSidebarPartition`), with
+`ownRank` reading the clock for every row. Now:
+
+- `deriveSidebarShells` compares the new cards map with the last one by card identity. When only plain cards changed in
+  place (no launcher, launched thread, parent, subagent owner or side-chat link, the same keys and machines), it rebuilds
+  those shells and keeps every other shell, key and index (`shellsDelta`); anything else is the full build.
+- `deriveSidebarPartition` takes such a delta through `partitionDelta`: when the changed rows' signature lines are the
+  same (a running row's streaming fields) it only swaps their shells into the rows; otherwise it places only the changed
+  rows again (`placeRoot`, shared with the full pass, holds and releases included) and rebuilds only the sections they
+  left or joined, in root order with the same GOAT 1 sorts, so rows come out exactly as a full pass orders them. The
+  launch fold, dot states (`ownLaunchState`, shared with the fold) and subagent index stay.
+- `ownRank` reads the clock only for a thread with a snooze (`resolveCardWokeAt` is null without one).
+- Light check P2 on 4be333cdd: the sidebar decides unread on the live card (`listCardsOf` `live`), so reading a running
+  thread clears its unread mark at once while the row keeps its quiet card.
+
+Checks: `sidebarPartitionCache.test.ts` applies 80 random rounds of changes (status, answer, pin, snooze, settled
+override, unread, times, title) to a world with launch families, subagents, side chats, the owner load and 600 relayed cards
+and compares every round with a full pass over the same cards (rows, order, shells, ranks, sections, dot states, holds,
+releases, wake time), both sort orders; a launch link, an added and a removed card take the full pass. The existing
+`sidebarPrioritySort.test.tsx` (no re-sort while a running row streams) holds. `quietCards.test.ts` has the unread case
+(read before the fix: unread).
+
+Real mesh-30 (`scripts/mesh-30.sh`, fake 30-machine host, production build, cc-08, two runs each):
+
+| gate (budget) | before slice 3 (goat2 + slices 1-2) | after slice 3 |
+|---|---|---|
+| long tasks in return / focus / drop / overflow / epoch (0) | 32 / 52 / 50 / 37 / 63; 31 / 49 / 53 / 39 / 61 | 29 / 36 / 49 / 37 / 55; 29 / 37 / 55 / 36 / 64 |
+| first interaction return / focus (16 ms) | 73.2 / 89.2; 101.8 / 0.4 ms | 87.7 / 32.0; 130.2 / 32.2 ms |
+| reset render (50 ms) | 3,385; 3,804 ms | 3,399; 4,176 ms |
+| hidden CPU (5 %) | 4.71; 8.67 % | 6.50; 7.09 % |
+
+Hidden CPU and first interaction vary that much between runs of the same code (the coordinator's run before slices 1-2:
+9.90 %). The clear change is the focus phase (card churn with the window shown).
+
 ## Open (measured, next slices)
 
-- Sidebar quiet rule: GOAT 1's sidebar reads quiet shells (`Sidebar.tsx:918` `useQuietThreadShells`;
-  `packages/client-runtime/src/state/threadShell.ts:117-142,302-313` @ 916b5ccc1b2): while a run is active, a change that
-  only moves timestamps, item counts and the latest message keeps the previous shell. GOAT 2 re-renders the row on every
-  routine card frame of a running thread (51 renders, local or relayed).
 - Timeline rows still re-render on every log line through row contexts (lifted v1 MessagesTimeline): ~900 renders per
   appended turn even with only the tail loaded; remaining per-line work: `useTallEnoughToFold` measure, LegendList
   measure, `deriveMessagesTimelineRows`, `latestCompletedItems` (a `JSON.stringify` key per item).
 - Scrolling the long thread: style recalculation is half the time.
-- Fleet idle: the graph's flow animations (lifted v1 `FleetGraph.tsx`, paused while the window is hidden:
-  v1 `apps/web/src/components/fleet/FleetGraph.tsx:258-264,558,755` @ 916b5ccc1b2). GOAT 1 parity, not changed.
-- Still to measure: 30 minutes of streaming (memory), desktop renderer idle CPU with no work running.
+- mesh-30, after slice 3 (CPU profile of 5 s of churn, production): the cost is spread over whole-map scans that run on
+  every card publish outside the partition: `sortProjectSnapshots` (sidebar project groups), the palette's
+  `useSortedProjectGroups` (lifted v1, `DraftHeroHeadline` on the empty threads screen), `pendingRemoteReads`
+  (`useRemoteReadSync`), `remoteRepositoryFolderOf` / `remoteCardMatch`, `activeRunThreadIds` and `hasActiveDesktopControl`
+  (`useComputerUseSessions`), `listCardsOf`, the store's `writeCard`, 1-2 ms each per publish at 10,000 cards. Each needs
+  the same per-card incremental treatment; the 10,000-card reset render (one full build) needs the first render cheaper
+  (8,600 renders of which 3,500 are closed lifted v1 tooltips).
 
+Lane closed 2026-12-05 (owner wind-down). The open items above are queued as Q21.
+
+## Q21 measurement roadmap
+
+Use the same production React build mode, fixtures, viewport and phase boundaries on both sides of each change. Run the owner-load, mesh-scale profile and real mesh-30 sequentially on lidge. Compare cold and warm owner mounts, tooltip component counts, and scroll frame p50/p95. On mesh, rank the costs of repeated card publications and epoch reset separately using the CPU profiles. Record the real return/focus interaction latencies, long-task counts by phase and reset time. Profile samples, render counts and elapsed times answer different questions and retain their own units.
+
+Take one measured cause per slice. Check a changed card against a fresh rebuild across inserts, replacements, removals, resets and missed generations. Check that any delta metadata permits older snapshots to be collected. For UI changes exercise the interaction in Chromium and compare the same workload before and after. Run a Terra xhigh light review and land verified slices individually. Re-sort the remaining work after each measurement.
+
+### Q21 baseline on lidge, d80f1702c14
+
+The production owner-load run passed all 14 cases. At 186 cards, the first mount painted the timeline in 333 ms, settled in 853 ms and rendered 7,729 components. The counter recorded 1,006 TooltipTrigger, 503 Tooltip, 503 TooltipRoot, 378 TooltipPopup and 378 TooltipPortal renders. Warm remount painted in 156 ms with 8,035 renders. Over 240 scroll frames, p50 was 17 ms, p95 was 19 ms and the longest was 43 ms, with zero long tasks. Q5's 58 ms scroll median was on cc-08.
+
+The production mesh-scale browser run passed all three cases. During 2,504 changes in five seconds it recorded 302 commits, 4,529 ms of main-thread work and two long tasks (118 ms total, 68 ms maximum). Reset caught up in 255 ms and settled in 556 ms. CPU sampling of churn attributed 213 ms to callers in the project picker's useSortedProjectGroups and 196 ms to sidebar project sorting. Other self-time samples included writeCard (181 ms), threadKey (179 ms), listCardsOf (157 ms), useThreadShells (144 ms), pendingRemoteReads (142 ms) and a computer-use session selector (128 ms). Caller and self-time samples overlap. The closed draft picker consumes thread activity even while its sorted menu is invisible, so it is the first slice. Sidebar group sorting follows subject to a fresh profile.
+
+### Q21 slice 1 — closed draft project picker
+
+The draft hero now requests thread shells for activity sorting when its project picker opens. The closed control still reads projects for its label and available actions. The palette keeps its existing subscription. On opening, the picker reads current activity before it captures its display order. The focused tests exercise opening, closing, reversed order on reopening, and card-map enumeration (one when enabled, zero when disabled). Terra xhigh approved ab1533eab0. The mesh spec now puts its temporary Chromium profile inside the run directory chosen by the caller.
+
+| Production measurement on lidge | d80f1702c14 | Slice 1 |
+|---|---:|---:|
+| Mesh-scale churn, card changes / commits | 2,504 / 302 | 2,500 / 323 |
+| Churn main-thread time | 4,529 ms | 4,703 ms |
+| Mesh-scale reset caught up / settled | 255 / 556 ms | 198 / 499 ms |
+| Real mesh long tasks, return / focus / drop / overflow / epoch | 3 / 4 / 13 / 9 / 27 | 2 / 1 / 4 / 2 / 18 |
+| Real mesh first interaction, return / focus | 57.1 / 21.6 ms | 4.8 / 1.2 ms |
+| Real mesh reset, delivery + apply/paint | 1,748.8 + 106.8 = 1,855.6 ms | 1,349.0 + 142.7 = 1,491.7 ms |
+| Hidden CPU | 7.49% | 9.22% |
+
+One run per side. Churn main-thread time rose as the browser processed more commits. Both real runs completed all phases and failed the aggregate budget. The initial mesh-30 attempt could not launch full Chromium on lidge. Both real results above use the same lane-local Playwright Chromium 1255 and system setuid sandbox helper. The real baseline was replayed after the slice measurement with both production files restored to d80f1702c14.
+
+### Q21 slice 2 — remote project membership
+
+Slice 1 landed as `c2ead3cc0e1`. The header and list now share the same project objects and weak per-card matches while the project feed and grouping settings stay the same. A sort or a filtered view can reorder those groups without resolving each remote card's repository again. Project replacement, grouping mode and grouping overrides invalidate the matches.
+
+With the same two existing cards, replacing one card and reading sorted and filtered views looked up the unchanged card **5 → 1** times and the replacement **2 → 1** times. Across 100 seeded card/project/settings changes, group order and remote matches equaled a fresh build. Forced GC collected the first 25 superseded maps and cards in a sequence of 30. Terra xhigh approved fd8c7915bd.
+
+| Production mesh-scale, consecutive runs on lidge | c2ead3cc0e | fd8c7915bd |
+|---|---:|---:|
+| Card changes / commits during five seconds of churn | 2,507 / 222 | 2,508 / 387 |
+| Remote repository folder self time (CDP samples) | 191 ms | 1 ms |
+| Whole project timestamp sort self time | 210 ms | 209 ms |
+| Main-thread time | 4,615 ms | 4,797 ms |
+| Long tasks / time in long tasks | 36 / 2,795 ms | 1 / 52 ms |
+
+The pair printed the full CPU ranking to measure the folder function below the top-12 cutoff. Absolute long-task counts varied under concurrent machine load. In the independent first pair, the same scenario had 12 → 46 long tasks and 314 → 146 commits. Both comparisons measured 2,500 or more changes per run.
+
+The real mesh gate after this slice still missed every visible long-task budget (return/focus/drop/overflow/epoch: 1/1/2/2/11) and first interaction (31.4/21.2 ms). Of the 1,465 ms reset, 1,253 ms elapsed between the client's reset and caught-up events and 212 ms from caught-up to paint. During that first interval the sidebar committed 12 partial lists, the largest with 9,906 cards. Its 38 store notifications took 203 ms in total and 565 ms of the interval fell inside long tasks. Those durations overlap.

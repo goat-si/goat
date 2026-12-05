@@ -70,6 +70,17 @@ vi.mock("expo-secure-store", () => ({
   deleteItemAsync: async (key: string) => void fixture.secureItems.delete(key),
 }));
 vi.mock("expo-haptics", () => ({ impactAsync: async () => {} }));
+// The phone's Pen bridge (apps/mobile/modules/goat-pen): each test sets how a dial ends.
+const penNative = vi.hoisted(() => ({
+  openSocket: vi.fn(),
+  cancelOpen: vi.fn(async () => {}),
+  sendText: vi.fn(async () => {}),
+  closeSocket: vi.fn(async () => {}),
+  onSocketMessage: vi.fn(() => ({ remove() {} })),
+  onSocketClose: vi.fn(() => ({ remove() {} })),
+  allowedRelays: vi.fn(async () => ["wss://relay.example"]),
+}));
+vi.mock("@goat/mobile-pen-native", () => penNative);
 vi.mock("react-native", () => ({
   AppState: fixture.appState,
   Platform: { OS: "android" },
@@ -269,7 +280,20 @@ import {
 import { cloudAccountService } from "../cloud/cloudAccountService";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { AdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
-import { installKeptSummaryPersistence, refuseConnection } from "./keptPerComputerStore";
+import {
+  installKeptSummaryPersistence,
+  refuseConnection,
+  setReadRefresher,
+} from "./keptPerComputerStore";
+import { followKeptPerComputerCatalog } from "./useKeptPerComputer";
+import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import * as ConnectionDriver from "@goat/client-runtime/connection/driver";
+import * as ConnectionResolver from "@goat/client-runtime/connection/resolver";
+import { ClientCapabilities } from "@goat/client-runtime/platform";
+import * as RpcSession from "@goat/client-runtime/rpc/session";
+import * as HttpClient from "effect/http/HttpClient";
+import { PenSocket } from "../../connection/penSocket";
+import { environmentPresentations } from "../../state/presentation";
 import { createMobileKeptSummaryPersistence } from "./keptSummaryPersistence";
 
 const env = EnvironmentId.make("studio");
@@ -772,4 +796,152 @@ it("sweeps expired rows at startup and foreground without an eligible pairing or
   expect(
     await device.run(Effect.flatMap(MobileDatabase, (db) => db.loadCache(env, "shell", "meta"))),
   ).toEqual(Option.some(shell));
+});
+
+/**
+ * Studio's connection after one Pen dial the bridge refuses with message, as the app makes it: the phone's PenSocket over
+ * the native bridge, the client runtime's driver and GOAT 2 session, then the failure as the presentation carries it
+ * (client-runtime connection/presentation.ts projectConnectionState: a blocked failure is phase "error").
+ */
+async function studioRefusedAtDial(message: string) {
+  penNative.openSocket
+    .mockReset()
+    .mockRejectedValue(Object.assign(new Error(message), { code: "ERR_PEN_REFUSED" }));
+  const target = new Goat2PenConnectionTarget({
+    environmentId: env,
+    label: "Studio",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "pub",
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "ref",
+  });
+  const failure = await Effect.runPromise(
+    Effect.flatMap(ConnectionDriver.make, (driver) =>
+      Effect.flip(
+        Effect.scoped(
+          driver.connect(
+            { enabled: true, target, profile: Option.none() } as never,
+            () => Effect.void,
+          ),
+        ),
+      ),
+    ).pipe(
+      // A Pen dial resolves, checks and authorizes nothing of these.
+      Effect.provideService(ConnectionResolver.ConnectionResolver, {} as never),
+      Effect.provideService(RpcSession.RpcSessionFactory, {} as never),
+      Effect.provideService(HttpClient.HttpClient, {} as never),
+      Effect.provideService(ClientCapabilities.PrimaryEnvironmentAuth, {} as never),
+      Effect.provideService(ClientCapabilities.Goat2PenSocket, {
+        open: (dialed) =>
+          new PenSocket({ ...dialed, relays: [...dialed.relays], loadNoiseKey: async () => "key" }),
+      }),
+    ),
+  );
+  return failure._tag === "ConnectionBlockedError"
+    ? {
+        phase: "error",
+        failure: { kind: "blocked", reason: failure.reason, detail: failure.detail },
+      }
+    : {
+        phase: "reconnecting",
+        failure: { kind: "retrying", reason: failure.reason, detail: failure.detail },
+      };
+}
+
+/** Home with its offline roster, drawn from what this phone kept, in a registry that follows refusals as the app does. */
+async function home(app: { registry: AtomRegistry.AtomRegistry }) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const stop = followKeptPerComputerCatalog(app.registry);
+  // This harness stubs the bot-list and asks reads, so a refusal has none to refresh.
+  setReadRefresher(app.registry, () => {});
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <RegistryContext value={app.registry}>
+        <AdaptiveWorkspaceLayout pathname="/" workspaceRouteKey={undefined}>
+          <HomeRouteScreen />
+        </AdaptiveWorkspaceLayout>
+      </RegistryContext>,
+    ),
+  );
+  return {
+    container,
+    connect: (connection: object) =>
+      act(async () =>
+        app.registry.set(
+          environmentPresentations.presentationsAtom as never,
+          new Map([[env, { connection, serverConfig: null }]]) as never,
+        ),
+      ),
+    async [Symbol.asyncDispose]() {
+      await act(async () => root.unmount());
+      stop();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+const keptRows = (device: ReturnType<typeof phone>) =>
+  device.inspect().filter((row) => String(row.cache_key).startsWith("goat-bot-summary:"));
+
+// GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 tells the phone that GOAT on Studio no longer lists it.
+// That is GOAT 1's refusal: Home stops showing the Bots and open asks the phone kept from Studio at once, and they stay
+// gone after a relaunch with no connection, until Studio accepts the phone again.
+it("a machine whose GOAT no longer lists this phone drops its kept Bots at once and after a relaunch offline", async () => {
+  using device = phone();
+  {
+    await using app = device.open();
+    app.pair("token-a");
+    await app.save("Scout");
+    await app.saveAsk();
+  }
+  {
+    await using app = device.open();
+    await using screen = await home(app);
+    using roster = waitForOfflineRoster(screen.container);
+    await roster.rendered;
+    await screen.connect(
+      await studioRefusedAtDial(
+        "ERR_PEN_REFUSED: ERR_PEN_UNLISTED: the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)",
+      ),
+    );
+    expect(screen.container.textContent).not.toContain("Scout");
+    expect(screen.container.textContent).not.toContain("Needs you · 1");
+    await vi.waitFor(() => expect(keptRows(device)).toEqual([]));
+  }
+  await using app = device.open();
+  expect(await app.restore()).toBeNull();
+  await using screen = await home(app);
+  expect(screen.container.textContent).not.toContain("Scout");
+});
+
+// GOAT 1 #3584 (P1-03.4): a plain 4401 (GOAT on Studio not registered with Pen right now, or a node older than v1.8)
+// is not a refusal: the phone rechecks, and Home keeps showing what it kept, also after a relaunch.
+it("a plain 4401 keeps the Bots Home kept from that machine, also after a relaunch offline", async () => {
+  using device = phone();
+  {
+    await using app = device.open();
+    app.pair("token-a");
+    await app.save("Scout");
+    await app.saveAsk();
+  }
+  {
+    await using app = device.open();
+    await using screen = await home(app);
+    using roster = waitForOfflineRoster(screen.container);
+    await roster.rendered;
+    await screen.connect(
+      await studioRefusedAtDial(
+        "ERR_PEN_REFUSED: the node refused this phone (4401): this phone is not listed",
+      ),
+    );
+    expect(screen.container.textContent).toContain("Scout");
+  }
+  expect(keptRows(device)).not.toEqual([]);
+  await using app = device.open();
+  await using screen = await home(app);
+  using roster = waitForOfflineRoster(screen.container);
+  await roster.rendered;
 });

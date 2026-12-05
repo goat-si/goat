@@ -47,7 +47,7 @@ import { toastManager } from "../../../components/ui/toast.tsx";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
-import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
+import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
@@ -123,8 +123,8 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => 
 const rankCache = new WeakMap<object, ThreadPriorityRank | null>();
 const markableCache = new WeakMap<object, boolean>();
 const clearableCache = new WeakMap<object, { readonly attention: ReturnType<typeof liftedChildAttention>; readonly yes: boolean }>();
-const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null => {
-  if (rankCache.has(thread) && resolveCardWokeAt(thread, new Date().toISOString()) === null) return rankCache.get(thread)!;
+const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null => { // no snooze: never woke (resolveCardWokeAt), no clock read
+  if (rankCache.has(thread) && ((thread.snoozedUntil == null && !(thread as { readonly lastSnoozeWakeAt?: string | null }).lastSnoozeWakeAt) || resolveCardWokeAt(thread, new Date().toISOString()) === null)) return rankCache.get(thread)!;
   const rank = resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   rankCache.set(thread, rank);
   return rank;
@@ -487,8 +487,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const order = arrayMove(pinnedSortable, from, to);
     const keysById = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.pinOrderKey ?? null]));
     const assignments = planPinnedReorder({ orderedIds: order, keysById, movedId: moved });
-    if (assignments.length === 0) return;
-    const threadIdByKey = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.id as string]));
+    if (assignments.length === 0 || !pinnedReorderAllowed(hostClient, assignments.map(({ id }) => cardByKey.get(id)?.machine))) return;
+    // A remote pin is reordered on its machine by its machine-scoped key (host_status remoteMoreThreadCommands).
+    const threadIdByKey = new Map(pinnedRows.map((thread) => [keyOf(thread), threadKey(thread.id, cardByKey.get(keyOf(thread))?.machine)]));
     const drop: PinDrop = { order, assigned: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])) };
     setPinDrop(drop);
     void (async () => {

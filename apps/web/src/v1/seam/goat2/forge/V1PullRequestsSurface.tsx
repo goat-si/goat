@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Requests` tab (`surface.kind === "pull-requests"`).
 // Bound 1:1 to `@goat2/contracts-rs` `thread_pull_request` (`ThreadPullRequestStatus`).
 // Fetches only while `visible` and host forge capability is advertised (`host_status.forge === true`),
@@ -293,7 +294,7 @@ export function V1PullRequestsSurface({
         <div className="space-y-3 p-2">
           {error ? (
             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-              <p className="text-destructive text-xs">{error}</p>
+              <p className="text-destructive text-xs">{localizeHostError(error)}</p>
               <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
                 {webT("status.action.retry")}
               </Button>

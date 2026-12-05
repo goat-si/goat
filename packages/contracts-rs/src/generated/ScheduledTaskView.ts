@@ -3,6 +3,7 @@ import type { ScheduledTaskActiveHours } from "./ScheduledTaskActiveHours.ts";
 import type { ScheduledTaskLastRun } from "./ScheduledTaskLastRun.ts";
 import type { ScheduledTaskLastRunStatus } from "./ScheduledTaskLastRunStatus.ts";
 import type { ScheduledTaskNotificationPolicy } from "./ScheduledTaskNotificationPolicy.ts";
+import type { ScheduledTaskRoutineMode } from "./ScheduledTaskRoutineMode.ts";
 import type { ScheduledTaskSchedule } from "./ScheduledTaskSchedule.ts";
 
 /**
@@ -10,6 +11,6 @@ import type { ScheduledTaskSchedule } from "./ScheduledTaskSchedule.ts";
  */
 export type ScheduledTaskView = {
 /**
- * `check_in` for a bot session; GOAT 2 does not yet produce `work` routines.
+ * `check_in` checks for work; `work` is a work routine. GOAT 2 currently creates only check-ins.
  */
-routineMode: string | null, activeHours?: ScheduledTaskActiveHours, scheduledTaskId: string, title: string, prompt: string, enabled: boolean, projectId: string, boundThreadId: string | null, freshSession: boolean, schedule: ScheduledTaskSchedule, notificationPolicy: ScheduledTaskNotificationPolicy, nextRunAt: string | null, lastRunStatus: ScheduledTaskLastRunStatus, lastRun: ScheduledTaskLastRun | null, recentRuns: Array<ScheduledTaskLastRun>, recentRunsIncomplete: boolean, lastRunError: string | null, runCount: number, lastRunAt: string | null, webhookUrl: string | null, webhookUrlUnavailableReason: string | null, webhookSignature: string | null, webhookSignatureSecretRef: string | null, };
+routineMode: ScheduledTaskRoutineMode | null, activeHours?: ScheduledTaskActiveHours, scheduledTaskId: string, title: string, prompt: string, enabled: boolean, projectId: string, boundThreadId: string | null, freshSession: boolean, schedule: ScheduledTaskSchedule, notificationPolicy: ScheduledTaskNotificationPolicy, nextRunAt: string | null, lastRunStatus: ScheduledTaskLastRunStatus, lastRun: ScheduledTaskLastRun | null, recentRuns: Array<ScheduledTaskLastRun>, recentRunsIncomplete: boolean, lastRunError: string | null, runCount: number, lastRunAt: string | null, webhookUrl: string | null, webhookUrlUnavailableReason: string | null, webhookSignature: string | null, webhookSignatureSecretRef: string | null, };

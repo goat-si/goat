@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Machines: fleet machine list, Home & Relay summary rows with breadcrumb detail subpages,
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
 import { useEffect, useRef, useState } from "react";
@@ -113,7 +114,7 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
     <Row
       title={webT("settings.machines.forgetDevice")}
       last
-      line={error ?? webT("settings.machines.forgetDeviceLine")}
+      line={error ? localizeHostError(error) : webT("settings.machines.forgetDeviceLine")}
       control={
         <button
           type="button"
@@ -491,7 +492,8 @@ function MachineList(props: {
     if (m.status.state !== "online") return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
-    if (m.status.path != null && m.sample != null) {
+    // A remote machine whose route Pen has not named yet has no path; its live sample still counts.
+    if (m.sample != null) {
       return webT("settings.machines.runningCount", { count: m.sample.admission.running });
     }
     return webT("settings.machines.status.online");

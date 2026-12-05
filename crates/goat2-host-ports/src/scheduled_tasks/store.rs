@@ -32,6 +32,16 @@ pub struct MissedFiring {
     pub due_at_ms: i64,
 }
 
+/// A persisted missed-notice outbox entry. The firing id is its idempotency key.
+#[derive(Debug, Clone)]
+pub struct PendingMissedNotice {
+    pub firing_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub thread_id: String,
+    pub due_at_ms: i64,
+}
+
 /// Clamp legacy pre-existing interval schedules below `MIN_INTERVAL_MS` up to the minimum cadence
 /// so tasks saved before the 1-minute floor cannot spin on claim or tick.
 fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
@@ -62,6 +72,14 @@ pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i6
 }
 
 const SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS missed_notice_outbox (
+    firing_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    due_at_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -641,6 +659,12 @@ impl ScheduleStore {
                     notification_suppressed: None,
                     nothing_to_do: None,
                 };
+                if let Some(thread_id) = task.bound_thread_id.as_deref() {
+                    tx.execute(
+                        "INSERT INTO missed_notice_outbox (firing_id, task_id, title, thread_id, due_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![record.firing_id, task.id, task.title, thread_id, due_at_ms],
+                    ).map_err(db_err)?;
+                }
                 task.recent_runs.insert(0, record);
                 task.recent_runs.truncate(MAX_RECENT_RUNS);
                 let json = serde_json::to_string(&task.recent_runs).map_err(ser_err)?;
@@ -654,6 +678,34 @@ impl ScheduleStore {
         }
         tx.commit().map_err(db_err)?;
         Ok((eligible, missed))
+    }
+
+    /// List pending notices, including those committed before a host crash.
+    pub fn pending_missed_notices(&self) -> Result<Vec<PendingMissedNotice>, ScheduleError> {
+        let mut stmt = self.conn.prepare("SELECT firing_id, task_id, title, thread_id, due_at_ms FROM missed_notice_outbox ORDER BY due_at_ms, firing_id").map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PendingMissedNotice {
+                    firing_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    title: r.get(2)?,
+                    thread_id: r.get(3)?,
+                    due_at_ms: r.get(4)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
+    /// Acknowledge only after the notice is durably present in the thread log.
+    pub fn acknowledge_missed_notice(&mut self, firing_id: &str) -> Result<(), ScheduleError> {
+        self.conn
+            .execute(
+                "DELETE FROM missed_notice_outbox WHERE firing_id = ?1",
+                params![firing_id],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     /// Record that a firing was accepted/dispatched into a thread.

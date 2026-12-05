@@ -885,7 +885,11 @@ impl From<LastRunRecord> for goat2_contracts::ScheduledTaskLastRun {
 impl From<TaskView> for goat2_contracts::ScheduledTaskView {
     fn from(value: TaskView) -> Self {
         Self {
-            routine_mode: value.routine_mode,
+            routine_mode: value.routine_mode.map(|mode| match mode.as_str() {
+                "check_in" => goat2_contracts::ScheduledTaskRoutineMode::CheckIn,
+                "work" => goat2_contracts::ScheduledTaskRoutineMode::Work,
+                _ => goat2_contracts::ScheduledTaskRoutineMode::Unknown(mode),
+            }),
             active_hours: value
                 .timing
                 .as_ref()

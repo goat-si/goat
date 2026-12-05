@@ -1158,7 +1158,7 @@ async fn worktree_remove_refusal_releases_and_unknown_retains_key() {
             &url,
             "good",
             "goat_call",
-            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":"/a"}}),
+            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":abs_path("/a")}}),
         )
     };
     host.remove_outcome.store(1, Ordering::SeqCst);
@@ -2225,7 +2225,11 @@ fn registry_schema_fields_match_structs() {
         match e["path"].as_str().unwrap() {
             "thread.fork" => fields::<api::ThreadForkArgs>(e),
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
-            "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
+            "thread.organize" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["host"] = json!("peer-b");
+                fields_of::<goat2_contracts::ThreadOrganizeInput>(e, args);
+            }
             "thread.start" => {
                 // Absent-only optional fields are omitted on the wire when None (C5-41).
                 let mut full = e.clone();
@@ -2346,6 +2350,8 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["answers"] = json!({"question": "answer"});
                 full["examples"][0]["args"]["decision"] = json!("accept");
+                full["examples"][0]["args"]["text"] = json!("In my own words");
+                full["examples"][0]["args"]["host"] = json!("cc-13");
                 fields::<goat2_contracts::DecisionAnswerInput>(&full);
             }
             "decision.escalate" => fields::<goat2_contracts::DecisionEscalateInput>(e),
@@ -2560,6 +2566,36 @@ fn registry_schema_fields_match_structs() {
     }
 }
 
+/// An absolute path on this OS for a Unix-style test path: "/a" on Unix, "C:\\a" on Windows,
+/// where a path without a drive is not absolute and the router refuses it
+/// (worktree_paths_that_are_not_absolute_are_refused).
+fn abs_path(unix: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", unix.replace('/', "\\"))
+    } else {
+        unix.to_owned()
+    }
+}
+
+/// The catalog's worktree and project.clone examples name Unix paths ("/example"). On Windows their
+/// absolute-path fields get a drive so the example is a valid call there too; every other example
+/// is sent as written.
+fn os_example_args(path: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    let fields: &[&str] = match path {
+        "worktree.inventory" | "worktree.cleanup" => &["repo"],
+        "worktree.remove" => &["path"],
+        "project.clone" => &["targetDir"],
+        _ => &[],
+    };
+    for field in fields {
+        if let Some(value) = args.get(*field).and_then(Value::as_str) {
+            args[*field] = json!(abs_path(value));
+        }
+    }
+    args
+}
+
 /// Exercise the real Service admission and dispatcher over HTTP, with effects confined to Fake.
 #[tokio::test]
 async fn every_canonical_example_reaches_a_handler() {
@@ -2590,7 +2626,7 @@ async fn every_canonical_example_reaches_a_handler() {
                     &url,
                     token,
                     "goat_call",
-                    json!({"path": path, "args": example["args"]}),
+                    json!({"path": path, "args": os_example_args(path, &example["args"])}),
                 )
                 .await
             };
@@ -2900,7 +2936,6 @@ async fn discovery_pages_and_method_authentication() {
 /// Lane E item from P5-P's review (v1 ToolAdmission.ts): a keyed call's outcome, a refusal too,
 /// is replayed after a host restart instead of running again; other arguments under the key are
 /// a conflict; a retryable error releases the key durably as well.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn keyed_outcomes_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -2932,9 +2967,45 @@ async fn keyed_outcomes_survive_a_restart() {
     assert_eq!(r["status"], "ok", "{r}");
 }
 
+/// R2 P1: on Windows, a store whose folder permissions changed after a keyed call completed
+/// refuses the retry (storage_failed, nothing runs) instead of running it as new.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_store_whose_permissions_changed_refuses_the_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first host's store is the host's own (router asks it per call), so it can be closed
+    // (pins released) before the restart, as a stopped host's is.
+    let first = Arc::new(Fake {
+        dir: Some(dir.path().to_path_buf()),
+        keys: std::sync::Mutex::new(Some(keys::open_handle(Some(dir.path().to_path_buf())))),
+        ..Fake::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(axum::serve(listener, router(first.clone())).into_future());
+    let refused = json!({"path":"thread.start","args":{"task":"refused","clientRequestId":"k1"}});
+    let r = call(&url, "good", "goat_call", refused.clone()).await;
+    assert_eq!(r["error"]["reason"], "not_empty", "{r}");
+    assert_eq!(first.calls.load(Ordering::SeqCst), 1);
+    first.keys.lock().unwrap().take();
+    let out = std::process::Command::new("icacls")
+        .arg(dir.path().join("mcp-keys"))
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "icacls failed");
+    let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
+    let r = call(&url, "good", "goat_call", refused).await;
+    assert_eq!(r["error"]["reason"], "storage_failed", "{r}");
+    assert_eq!(
+        second.calls.load(Ordering::SeqCst),
+        0,
+        "the retry ran as new"
+    );
+}
+
 /// Review P1: a host with a data dir whose store cannot be opened refuses keyed calls (nothing
 /// runs) instead of running them unrecorded.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn an_unavailable_keyed_store_refuses_keyed_calls() {
     let dir = tempfile::tempdir().unwrap();
@@ -2953,7 +3024,6 @@ async fn an_unavailable_keyed_store_refuses_keyed_calls() {
 /// (the row stays as the domain left it); retries read the store (the admitted answer, then the
 /// domain's final settlement), and a refusal before the domain took the key is settled by the
 /// router.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn a_path_that_settles_its_own_key_is_not_settled_by_the_router() {
     let dir = tempfile::tempdir().unwrap();
@@ -3022,7 +3092,6 @@ async fn a_path_that_settles_its_own_key_is_not_settled_by_the_router() {
 /// P5-M review: when the router cannot confirm the key's state after a self-settling handler
 /// (the store fails), every waiter gets outcome_unknown, never the handler's accepted answer,
 /// and the key is not run again.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn an_unconfirmed_self_settled_key_answers_unknown_to_every_waiter() {
     let dir = tempfile::tempdir().unwrap();
@@ -3060,7 +3129,6 @@ async fn an_unconfirmed_self_settled_key_answers_unknown_to_every_waiter() {
 
 /// Keys-domains review P2: the router asks the host for its store on every keyed call, so a
 /// store that opens after the router was built is used (the host reopens an unavailable one).
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn the_router_uses_the_hosts_store_once_it_opens() {
     let (url, host) = serve().await;
@@ -3083,7 +3151,6 @@ async fn the_router_uses_the_hosts_store_once_it_opens() {
 
 /// Review r2 P1 (v1 settlementOf): an internal failure that may have had effects keeps its key
 /// as unknown, never as a replayable or expiring outcome.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn an_uncertain_failure_keeps_its_key_as_unknown() {
     let dir = tempfile::tempdir().unwrap();
@@ -3161,7 +3228,7 @@ fn settlement_follows_v1_failure_classes() {
     }
 }
 
-/// Final review P2: without a durable store (Windows, or a failed write), an uncertain outcome
+/// Final review P2: without a durable store (no data dir, or a failed write), an uncertain outcome
 /// still answers outcome_unknown to later retries in this start; the first caller hears it.
 #[tokio::test]
 async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
@@ -3950,7 +4017,6 @@ async fn queued_run_start_retries_replay_the_first_outcome() {
     assert_eq!(first.starts.load(Ordering::SeqCst), 1);
     let other = call(&url, "good", "goat_call", start("in-3")).await;
     assert_eq!(other["error"]["reason"], "idempotency_mismatch");
-    #[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
     {
         let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
         assert_eq!(r, call(&url, "good", "goat_call", start("in-2")).await);
@@ -4051,18 +4117,48 @@ async fn worktree_cleanup_validates_and_replays() {
     let result = invoke(removing.clone()).await;
     assert_eq!(result["status"], "ok");
     assert_eq!(invoke(removing).await, result);
-    let args = json!({"clientRequestId":"k", "repo":"/one"});
+    let args = json!({"clientRequestId":"k", "repo":abs_path("/one")});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(invoke(args).await, first);
     assert_eq!(
-        invoke(json!({"clientRequestId":"k", "repo":"/two"})).await["error"]["reason"],
+        invoke(json!({"clientRequestId":"k", "repo":abs_path("/two")})).await["error"]["reason"],
         "idempotency_mismatch"
     );
     assert_eq!(
         host.routes.lock().unwrap().as_slice(),
         &["worktree.cleanup", "worktree.cleanup"]
     );
+}
+
+/// On Windows a path without a drive ("/a") is not absolute: worktree and project.clone calls naming
+/// one are refused before they reach the host, as a relative path is on every OS.
+#[tokio::test]
+async fn worktree_paths_that_are_not_absolute_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let mut not_absolute = vec!["a", "./a"];
+    if cfg!(windows) {
+        not_absolute.extend(["/a", "\\a", "C:a"]);
+    }
+    for p in not_absolute {
+        for (path, args) in [
+            ("worktree.remove", json!({"clientRequestId":"k", "path":p})),
+            ("worktree.cleanup", json!({"clientRequestId":"k", "repo":p})),
+            ("worktree.inventory", json!({"repo":p})),
+            (
+                "project.clone",
+                json!({"repository":"https://github.com/o/r.git", "targetDir":p, "clientRequestId":"k"}),
+            ),
+        ] {
+            let result = call(&url, "good", "goat_call", json!({"path":path, "args":args})).await;
+            assert_eq!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {p:?}: {result}"
+            );
+        }
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -4078,27 +4174,27 @@ async fn worktree_remove_validates_authorizes_and_replays() {
         )
     };
     for bad in [
-        json!({"path":"/a"}),
-        json!({"clientRequestId":"", "path":"/a"}),
+        json!({"path":abs_path("/a")}),
+        json!({"clientRequestId":"", "path":abs_path("/a")}),
         json!({"clientRequestId":"k"}),
-        json!({"clientRequestId":"k", "path":"/a", "threadId":"t"}),
-        json!({"clientRequestId":"k", "path":"/a", "host":"remote"}),
-        json!({"clientRequestId":"k", "path":"/a", "extra":true}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "threadId":"t"}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "host":"remote"}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "extra":true}),
     ] {
         assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
-    let args = json!({"clientRequestId":"k", "path":"/a"});
+    let args = json!({"clientRequestId":"k", "path":abs_path("/a")});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(invoke(args.clone()).await, first);
     assert_eq!(
-        invoke(json!({"clientRequestId":"k", "path":"/b"})).await["error"]["reason"],
+        invoke(json!({"clientRequestId":"k", "path":abs_path("/b")})).await["error"]["reason"],
         "idempotency_mismatch"
     );
     host.deny_workspace_write.store(true, Ordering::SeqCst);
     let used = invoke(args).await;
-    let unused = invoke(json!({"clientRequestId":"new", "path":"/a"})).await;
+    let unused = invoke(json!({"clientRequestId":"new", "path":abs_path("/a")})).await;
     assert_eq!(used, unused);
     assert_eq!(used["error"]["reason"], "not_allowed");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["worktree.remove"]);

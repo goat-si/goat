@@ -103,6 +103,29 @@ async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
     (dir, host, fake)
 }
 
+async fn reopen_host(path: &std::path::Path) -> Host {
+    let (store, _) = LaneAStore::open(path).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            path.to_path_buf(),
+            1,
+            "tok".into(),
+            path.display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(fake),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
 async fn start_user_thread(host: &Host, key: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
         context_records: None,
@@ -177,6 +200,86 @@ fn unread(host: &Host, thread: &ThreadId) -> bool {
 // ① [SILENT] / nothing_to_do ------------------------------------------------------------------
 
 #[tokio::test]
+async fn missed_notice_retries_after_append_failure_and_restart() {
+    let (dir, host, _) = open_host(false).await;
+    let bot = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap();
+    let path = dir.path().join("outbox-test");
+    std::fs::create_dir_all(&path).unwrap();
+    let (_, clock) = clock_at(utc(2026, 12, 1, 9, 0));
+    let svc = ScheduledTaskService::open(&path, Some(clock.clone())).unwrap();
+    let task = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: MIN as u64,
+            },
+            Some(bot.session_thread_id.as_str()),
+        ))
+        .unwrap();
+    let due = svc
+        .get_task(&task.scheduled_task_id)
+        .unwrap()
+        .unwrap()
+        .next_run_at_ms
+        .unwrap();
+    *super::runner::FAIL_MISSED_APPEND.lock().unwrap() = Some(task.scheduled_task_id.clone());
+    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    assert!(notified_texts(&host, &bot.session_thread_id).is_empty());
+    drop(svc);
+    host.shutdown().await;
+    drop(host);
+    let host = reopen_host(dir.path()).await;
+    let svc = ScheduledTaskService::open(&path, Some(clock)).unwrap();
+    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    assert_eq!(notified_texts(&host, &bot.session_thread_id).len(), 1);
+    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    assert_eq!(notified_texts(&host, &bot.session_thread_id).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn missed_notice_does_not_duplicate_after_ack_failure_and_restart() {
+    let (dir, host, _) = open_host(false).await;
+    let bot = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap();
+    let path = dir.path().join("outbox-ack-test");
+    std::fs::create_dir_all(&path).unwrap();
+    let (_, clock) = clock_at(utc(2026, 12, 1, 9, 0));
+    let svc = ScheduledTaskService::open(&path, Some(clock.clone())).unwrap();
+    let task = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: MIN as u64,
+            },
+            Some(bot.session_thread_id.as_str()),
+        ))
+        .unwrap();
+    let due = svc
+        .get_task(&task.scheduled_task_id)
+        .unwrap()
+        .unwrap()
+        .next_run_at_ms
+        .unwrap();
+    *super::runner::FAIL_MISSED_ACK.lock().unwrap() = Some(task.scheduled_task_id.clone());
+    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    assert_eq!(notified_texts(&host, &bot.session_thread_id).len(), 1);
+    drop(svc);
+    host.shutdown().await;
+    drop(host);
+    let host = reopen_host(dir.path()).await;
+    let svc = ScheduledTaskService::open(&path, Some(clock)).unwrap();
+    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    assert_eq!(notified_texts(&host, &bot.session_thread_id).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn missed_bot_routine_records_one_notice_and_serves_its_view() {
     let (_dir, host, fake) = open_host(false).await;
     assert!(WsHost::serves_routine_missed(&host));
@@ -215,7 +318,8 @@ async fn missed_bot_routine_records_one_notice_and_serves_its_view() {
             .find(|t| t.scheduled_task_id == served.scheduled_task_id)
             .unwrap()
             .routine_mode
-            .as_deref(),
+            .as_ref()
+            .map(|mode| mode.as_str()),
         Some("check_in")
     );
     let user = start_user_thread(&host, "missed-user").await;
@@ -615,6 +719,7 @@ async fn a_silent_run_never_marks_news_someone_else_wrote_during_it() {
         &thread,
         vec![LogEvent::UserNotified(UserNotified {
             routine_missed: None,
+            stall: None,
             run_id: None,
             kind: NotifyKind::Result,
             text: "Deploy finished".into(),

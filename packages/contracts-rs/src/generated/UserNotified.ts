@@ -3,8 +3,14 @@ import type { NotificationSource } from "./NotificationSource.ts";
 import type { NotifyKind } from "./NotifyKind.ts";
 import type { RoutineMissed } from "./RoutineMissed.ts";
 import type { RunId } from "./RunId.ts";
+import type { WorkStall } from "./WorkStall.ts";
 
 /**
  * `user.notified`.
  */
-export type UserNotified = { runId: RunId | null, kind: NotifyKind, text: string, source?: NotificationSource, routineMissed?: RoutineMissed, };
+export type UserNotified = { runId: RunId | null, kind: NotifyKind, text: string, source?: NotificationSource, routineMissed?: RoutineMissed,
+/**
+ * A stalled worker this notice is about (`source: "watchdog"`): the UI offers Stop
+ * (`stop_thread`) and Wait (`work_stall_wait`) on it.
+ */
+stall?: WorkStall, };

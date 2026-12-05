@@ -41,6 +41,7 @@ export interface BotInspectorProps {
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
+  readonly focusWorkNonce?: number | undefined;
 }
 
 function suggestionCopy(id: SuggestionId, copy: BotSidebarCopy): { readonly title: string; readonly body: string; readonly action: string } {
@@ -70,10 +71,15 @@ function Section({ title, children, data }: { readonly title: string; readonly c
   );
 }
 
-export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, onOpenTask, onEdit, onOpenMemory, onOpenMachines, onOpenRoutines, onOpenChannels }: BotInspectorProps) {
+export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, onOpenTask, onEdit, onOpenMemory, onOpenMachines, onOpenRoutines, onOpenChannels, focusWorkNonce = 0 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const ids = useId();
   const [tab, setTab] = useState<InspectorTab>("home");
+  const [lastFocusWorkNonce, setLastFocusWorkNonce] = useState(focusWorkNonce);
+  if (focusWorkNonce !== lastFocusWorkNonce) {
+    setLastFocusWorkNonce(focusWorkNonce);
+    if (tab !== "home") setTab("home");
+  }
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({ home: null, library: null });
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   const listState = useHostSelector(
@@ -180,7 +186,9 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
                   })}
                 </Section>
               ) : null}
-              <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+              <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
+                <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+              </div>
               <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />

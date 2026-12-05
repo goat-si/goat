@@ -3,4 +3,8 @@
 /**
  * A scheduled bot routine that did not run while the host was away.
  */
-export type RoutineMissed = { scheduledTaskId: string, title: string, dueAt: string, };
+export type RoutineMissed = {
+/**
+ * Stable firing key used to deduplicate retries after a crash.
+ */
+firingId?: string, scheduledTaskId: string, title: string, dueAt: string, };

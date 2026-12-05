@@ -369,6 +369,13 @@ fn normalized_load(load: Option<f64>) -> f64 {
     load.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.5)
 }
 
+/// The load placement ranks a host by when it reports no load average (Windows has none): its
+/// whole-host CPU busy share, 0 to 1, so a busy Windows PC does not rank as half loaded whatever
+/// it does (lane goat2_fleet_macos_memory_pressure review).
+pub fn cpu_as_load(sample: &goat2_contracts::HostSample) -> f64 {
+    f64::from(sample.cpu_percent.min(100)) / 100.0
+}
+
 fn normalized_memory_free(ratio: Option<f64>) -> f64 {
     ratio
         .filter(|v| v.is_finite())

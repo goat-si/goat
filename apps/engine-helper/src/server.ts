@@ -11,6 +11,7 @@ import {
   type EngineKind,
   type GenerateTextParams,
   type InitializeParams,
+  type Instructions,
   type LogLevel,
   type ProbeParams,
   type SpeechCancelResult,
@@ -18,6 +19,7 @@ import {
   type SpeechFinishResult,
   type SpeechStartResult,
   type SpeechStatusResult,
+  type WithdrawMemoryParams,
 } from "./protocol.ts";
 import { SpeechWorkerBridge, type SpeechWorkerBridgeOptions } from "./speech/index.ts";
 
@@ -52,6 +54,20 @@ type RequestFrame = { readonly id: number; readonly method: string; readonly par
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** session.withdraw_memory params (WithdrawMemoryParams): an object whose instructions are an object of strings or nulls, or null. */
+function withdrawMemoryInstructions(raw: unknown): Instructions | null {
+  if (!isObject(raw)) throw new HelperError("bad_request", "session.withdraw_memory params must be an object");
+  const instructions: unknown = (raw as WithdrawMemoryParams).instructions ?? null;
+  if (instructions === null) return null;
+  if (!isObject(instructions)) throw new HelperError("bad_request", "instructions must be an object or null");
+  const text = (field: keyof Instructions): string | null => {
+    const value = instructions[field];
+    if (value !== undefined && value !== null && typeof value !== "string") throw new HelperError("bad_request", `instructions.${field} must be a string or null`);
+    return value ?? null;
+  };
+  return { appendSystemPrompt: text("appendSystemPrompt"), firstMessagePreamble: text("firstMessagePreamble") };
 }
 
 function validateInitializeSkills(skills: unknown): void {
@@ -361,6 +377,11 @@ export function createServer(options: ServerOptions): HelperServer {
       case "request.answer":
         await requireSession().answerRequest(String(params.key ?? ""), params.answer as never);
         return {};
+      case "session.withdraw_memory": {
+        const current = requireSession();
+        await current.withdrawMemory(withdrawMemoryInstructions(frame.params));
+        return {};
+      }
       case "session.set_config": {
         const current = requireSession();
         if (current.setConfig === undefined) {

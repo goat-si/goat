@@ -12,7 +12,8 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { KeybindingEntry } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -46,6 +47,9 @@ export interface FakeThread {
   /** Files the thread keeps for its frames (the host's asset service), served by create_asset_url as data: URLs. */
   assets?: Record<string, { mime: string; body: string }>;
 }
+/** Where the fake host says the keybindings file lives (goat2-host: <dataDir>/keybindings.json). */
+export const FAKE_KEYBINDINGS_PATH = "~/.goat2/keybindings.json";
+
 export interface FakeWorld {
   forgePullRequests?: { host: string; repository: string; items: PullRequestSummary[]; error?: CommandError };
   epoch: string;
@@ -237,6 +241,8 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     ],
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
+    sidebarAutoSettleOnMerge: true,
+    sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
     showAgentCursor: true,
@@ -316,6 +322,28 @@ export class FakeHost implements Transport {
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   private appearanceSyncSupported = true;
+  /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
+  private keybindings: KeybindingEntry[] = [];
+  /** Whether <dataDir>/keybindings.json exists (any save creates it, even of an empty list). */
+  private keybindingsFileExists = false;
+  private keybindingsServed = true;
+
+  /** The custom keybindings the fake host holds (tests). */
+  getKeybindings(): ReadonlyArray<KeybindingEntry> {
+    return this.keybindings;
+  }
+
+  /** Tests: the host file as another window left it (`null`: no file yet). */
+  setKeybindingsFile(rules: ReadonlyArray<KeybindingEntry> | null): void {
+    this.keybindingsFileExists = rules !== null;
+    this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
+  }
+
+  /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
+  setKeybindingsServed(served: boolean): void {
+    this.keybindingsServed = served;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
 
   /** Read or replace the fake host's persisted client appearance state (tests & demo sync). */
   getAppearance(): ClientAppearanceSettings {
@@ -346,6 +374,9 @@ export class FakeHost implements Transport {
   private stateCbs = new Set<(s: ConnectionState) => void>();
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
+  private browserOwners = new Map<string, Map<string, { generation: number; owner: string; sequence: number }>>();
+  private browserOwnerSequence = 0;
+  private browserOwnerEpoch = "fake-owner-epoch";
   private providerSubs = new Map<string, () => void>(); // subId -> stop
   private providerSubEmitters = new Map<string, (list: ServerProviderEntry[]) => void>();
   private lastProviders: ServerProviderEntry[] = [];
@@ -438,6 +469,12 @@ export class FakeHost implements Transport {
     this.fleetRows = rows;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
   }
+  /** Screen tests and e2e (composer machine picker): serve this exact fleet snapshot from now on. */
+  private fleetOverride: FleetSnapshot | null = null;
+  showFleetSnapshot(snapshot: FleetSnapshot) {
+    this.fleetOverride = snapshot;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
+  }
 
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
@@ -496,8 +533,11 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests ? { forge: true } : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
+      ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
+      ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
+      ...(this.keybindingsServed ? { keybindings: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
@@ -607,7 +647,49 @@ export class FakeHost implements Transport {
     this.fleetAlerts = true;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
   }
+
+  /** Part 10 (PRD part10 index.md done conditions 2-3): this machine's names and Tailscale state as goat2-host answers
+   * identity_read, advertised with host_status.machineIdentity. Off until serveMachineIdentity(), as on a host without
+   * Pen. setTailscale() changes what the next identity_read says, as the host reads Tailscale again on every call. */
+  private machineIdentity: MachineIdentity | null = null;
+  serveMachineIdentity(identity: MachineIdentity) {
+    this.machineIdentity = { ...identity };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setTailscale(tailscale: MachineIdentity["tailscale"]) {
+    if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, tailscale };
+  }
+
+  /** Add a machine over SSH as goat2-host answers it (host_status.sshConnect): the hosts it lists, a host key to review
+   * first, then the machine joins the fleet and the fleet feed shows it. Off until serveSshConnect(). */
+  private sshScene: { hosts: SshHostEntry[]; joins: Record<string, MachineRef>; trusted: Set<string> } | null = null;
+  private joinedMachines: MachineRef[] = [];
+  serveSshConnect(hosts: ReadonlyArray<SshHostEntry>, joins: Readonly<Record<string, MachineRef>>) {
+    this.sshScene = { hosts: [...hosts], joins: { ...joins }, trusted: new Set() };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  private sshConnect(frame: Extract<ClientFrame, { type: "ssh_connect" }>): Omit<CommandResult, "reqId"> {
+    const scene = this.sshScene;
+    if (scene === null) return this.fail("not_available", "Add a machine over SSH needs a real host.");
+    const machine = scene.joins[frame.target];
+    const alias = `goat2-${frame.target}`;
+    if (machine === undefined) {
+      return this.ok({ sshConnect: { target: frame.target, alias, outcome: "failed", step: "reachability", failure: "unreachable", message: `GOAT could not reach ${frame.target}.` } });
+    }
+    const token = `trust-${frame.target}`.padEnd(32, "0");
+    if (!scene.trusted.has(frame.target) && frame.trustToken !== token) {
+      return this.ok({ sshConnect: { target: frame.target, alias, outcome: "needs_trust", step: "host_key", hostKey: { fingerprint: "SHA256:demoDemoDemoDemoDemoDemoDemoDemoDemoDemoDem", algorithm: "ssh-ed25519" }, trustToken: token } });
+    }
+    scene.trusted.add(frame.target);
+    if (!this.joinedMachines.some((m) => m.nodeId === machine.nodeId)) {
+      this.joinedMachines.push(machine);
+      if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines: this.machineIdentity.machines + 1 };
+      for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+    }
+    return this.ok({ sshConnect: { target: frame.target, alias, outcome: "connected", step: "done", machine } });
+  }
   private fleetSnapshot(): FleetSnapshot {
+    if (this.fleetOverride !== null) return this.fleetOverride;
     // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
     const since = this.opts.now();
     const local = { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" as const, version: "0.0.0+demo" },
@@ -624,7 +706,10 @@ export class FakeHost implements Transport {
           pressure: { ...local.sample.pressure, loadPerCore: row.loadPerCore } },
       })) };
     }
-    if (!this.fleetAlerts) return { machines: [local] };
+    if (!this.fleetAlerts) {
+      const joined = this.joinedMachines.map((machine) => ({ status: { machine, state: "online" as const, path: "direct" as const, version: "0.0.0+demo" }, sample: local.sample }));
+      return { machines: [local, ...joined] };
+    }
     const mini = { nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60", name: "Mac mini" };
     const unknown = (penNodeId: string) => ({ nodeId: penNodeId, name: "Unknown machine" });
     return {
@@ -706,6 +791,20 @@ export class FakeHost implements Transport {
     if (this.usageLedgerOverride !== null) return this.usageLedgerOverride;
     return this.buildDemoUsageLedgerSnapshot();
   }
+  /**
+   * The demo history's GOAT-run Codex session: the Usage page joins a CLI session to a GOAT thread only through the
+   * thread's engineRef (goat2_ts_p6_usage_reconcile U2), so the linked demo thread names that session, as a real host
+   * does once the engine starts one. Sets it once, without moving the thread in the list.
+   */
+  private demoLinkedEngineSession(): string {
+    const t = this.world.threads["t-reviewer"] ?? Object.values(this.world.threads)[0];
+    if (!t) return "cli-codex-demo-1";
+    if (t.card.engineRef?.driver === "codex") return t.card.engineRef.id;
+    const id = `019ae0d1-demo-codex-${t.card.id}`;
+    t.card = { ...t.card, engineRef: { driver: "codex", id }, cardSeq: ++cardSeqCounter };
+    for (const sub of this.cardSubs) this.emit({ type: "card_changed", subId: sub, card: t.card });
+    return id;
+  }
   private buildDemoUsageLedgerSnapshot(): UsageLedgerSnapshot {
     const nowIso = this.opts.now();
     const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
@@ -772,7 +871,7 @@ export class FakeHost implements Transport {
         unpricedEventCount: 0,
       };
     };
-    const linkedThreadId = this.world.threads["t-reviewer"] ? "t-reviewer" : Object.keys(this.world.threads)[0] ?? "cli-codex-demo-1";
+    const linkedThreadId = this.demoLinkedEngineSession();
 
     const todayCodex = makeAgg(6, 95_000, 320_000, 0, 48_000, 12_000, 1.42);
     const todayClaude = makeAgg(4, 62_000, 180_000, 44_000, 36_000, 0, 1.85, 1.85);
@@ -953,6 +1052,16 @@ export class FakeHost implements Transport {
     }
   }
 
+  /** Tests/E2E: change a tab's host-owned state and deliver it to every thread subscriber. */
+  emitBrowserTabOwner(threadId: string, tabId: string, owner: string, options: { generation?: number; closed?: boolean } = {}) {
+    const generation = options.generation ?? 1;
+    const sequence = ++this.browserOwnerSequence;
+    const owners = this.browserOwners.get(threadId) ?? new Map();
+    if (options.closed) owners.delete(tabId); else owners.set(tabId, { generation, owner, sequence });
+    this.browserOwners.set(threadId, owners);
+    for (const [subId, watched] of this.threadSubs) if (watched === threadId) this.emit({ type: "browser_tab_owner", subId, threadId, tabId, generation, owner, sequence, ...(options.closed ? { closed: true } : {}) });
+  }
+
   /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
   private dropSubscription(subId: string) {
     this.cleanupSubs.delete(subId);
@@ -1046,6 +1155,8 @@ export class FakeHost implements Transport {
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
           : undefined;
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}) });
+        for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
+        this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
         for (const r of t.running ?? []) {
           const subId = frame.subId;
           this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });
@@ -1175,6 +1286,7 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+      case "subscribe_pull_request_refreshes":
         // As the host: a refused subscription still ends the stream its reused subId named.
         this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
@@ -1492,20 +1604,54 @@ export class FakeHost implements Transport {
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
         return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+      case "keybindings_get":
+        if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
+        return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+      case "keybindings_save": {
+        if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
+        // goat2-host keybindings_bounds_error: at most 256 rules, non-blank key/command up to 64, when up to 256.
+        const bad = frame.rules.length > 256 || frame.rules.some((rule) =>
+          rule.key.trim() === "" || rule.key.length > 64 || rule.command.trim() === "" || rule.command.length > 64 ||
+          (rule.when !== undefined && (rule.when.trim() === "" || rule.when.length > 256)));
+        if (bad) return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_params", message: "keybinding outside the bounds", retryable: false } };
+        if (frame.ifAbsent === true && this.keybindingsFileExists) {
+          return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+        }
+        this.keybindingsFileExists = true;
+        this.keybindings = frame.rules.map((rule) => ({ ...rule }));
+        const rules = [...this.keybindings];
+        // goat2-host pushes keybindings_updated to every local window after the write, after the answer.
+        queueMicrotask(() => this.emit({ type: "keybindings_updated", rules }));
+        return this.ok({ keybindings: rules, keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+      }
       // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
       case "fleet_update_check":
       case "fleet_update_apply":
       case "opencodex_sync":
       case "ssh_host_prepare":
         return this.fail("not_available", "Handled before command dispatch.");
-      // Add a machine over SSH needs a real host (~/.ssh, ssh, Pen); the fake host does not advertise sshConnect.
+      // Add a machine over SSH needs a real host (~/.ssh, ssh, Pen); only the serveSshConnect() scene answers it.
       case "ssh_hosts_list":
+        if (this.sshScene !== null) return this.ok({ sshHosts: { hosts: [...this.sshScene.hosts] } });
+        return this.fail("not_available", "Add a machine over SSH needs a real host.");
       case "ssh_connect":
+        return this.sshConnect(frame);
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
-      // The owner and machine name live in a real Pen node; the fake host does not advertise machineIdentity.
+      // The owner and machine name live in a real Pen node; only the serveMachineIdentity() scene answers them.
       case "identity_read":
+        if (this.machineIdentity !== null) return this.ok({ identity: { ...this.machineIdentity } });
+        return this.fail("not_available", "Owner and machine names need a real host.");
       case "identity_set":
+        if (this.machineIdentity !== null) {
+          this.machineIdentity = {
+            ...this.machineIdentity,
+            ...(frame.ownerName !== undefined ? { ownerName: frame.ownerName } : {}),
+            ...(frame.machineName !== undefined ? { machineName: frame.machineName } : {}),
+            needsConfirmation: false,
+          };
+          return this.ok({ identity: { ...this.machineIdentity } });
+        }
         return this.fail("not_available", "Owner and machine names need a real host.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];
@@ -1665,6 +1811,8 @@ export class FakeHost implements Transport {
           },
         });
       }
+      case "watch_thread_pull_request":
+        return this.fail("not_available", "Pull request watch toggle is not enabled yet.");
       case "thread_pull_request": {
         if (this.linkedPullRequests.has(frame.threadId)) {
           const list = this.linkedPullRequests.get(frame.threadId) ?? [];
@@ -1683,6 +1831,7 @@ export class FakeHost implements Transport {
       case "git_pull":
       case "git_create_branch":
       case "git_checkout_branch":
+      case "git_prepare_pull_request_thread":
       case "git_init":
       case "publish_repository":
       case "git_delete_branch":
@@ -1708,6 +1857,23 @@ export class FakeHost implements Transport {
       }
       case "forge_providers":
       case "thread_pull_request":
+      case "pull_request_run_action":
+      case "pull_request_update":
+      case "pull_request_comment":
+      case "pull_request_update_comment":
+      case "pull_request_submit_review":
+      case "pull_request_reply_thread":
+      case "pull_request_set_thread_resolution":
+      case "pull_request_set_reaction":
+      case "pull_request_request_reviewers":
+      case "pull_request_set_labels":
+      case "pull_request_capabilities":
+      case "pull_request_reviewer_candidates":
+      case "pull_request_label_candidates":
+      case "pull_request_timeline":
+      case "pull_request_diff":
+      case "pull_request_diff_file_contents":
+      case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");
@@ -2426,6 +2592,8 @@ export class FakeHost implements Transport {
         if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
         if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
         if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
+        if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
+        if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
@@ -2607,7 +2775,25 @@ export class FakeHost implements Transport {
       }
       case "retry_thread":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      case "change_thread_workspace":
+      case "change_thread_workspace": {
+        if (frame.machine) return this.unavailable("remote_unsupported", "unavailable", "Changing a remote thread's workspace is not available.");
+        const thread = this.world.threads[frame.threadId];
+        if (!thread) return this.fail("thread_not_found", "No such thread.");
+        if (thread.card.archivedAt || this.activeRun(thread)) return this.fail("not_allowed", "Stop the thread before changing its worktree.");
+        const previous = thread.card.workspace;
+        if ((frame.expectedWorktreePath !== undefined && frame.expectedWorktreePath !== (previous?.worktreePath ?? null)) ||
+            (frame.expectedBranch !== undefined && frame.expectedBranch !== (previous?.branch ?? null))) return this.fail("invalid_request", "thread workspace changed; retry");
+        if (frame.workspaceStrategy.type !== "existing_worktree" && frame.workspaceStrategy.type !== "root") return this.fail("invalid_request", "select an existing worktree");
+        if (frame.workspaceStrategy.type === "existing_worktree") {
+          const { worktreePath, branch } = frame.workspaceStrategy;
+          const refs = this.world.refs?.[previous?.worktreePath ?? previous?.root ?? thread.card.engine.cwd]?.refs ?? [];
+          if (!refs.some((ref) => ref.worktreePath === worktreePath && (!branch || ref.name === branch))) return this.fail("invalid_request", "target is not a registered worktree of this repository");
+        }
+        const workspace = demoWorkspace(previous?.root ?? thread.card.engine.cwd, frame.workspaceStrategy, thread.card.id);
+        this.append(thread, { type: "thread.changed", workspace });
+        this.touch(thread, { workspace, effectiveCwd: workspace.worktreePath ?? workspace.root });
+        return this.ok({});
+      }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
@@ -2664,6 +2850,7 @@ export class FakeHost implements Transport {
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
+      case "work_stall_wait":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "stop_computer_use": {

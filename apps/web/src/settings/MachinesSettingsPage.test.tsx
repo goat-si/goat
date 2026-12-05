@@ -141,6 +141,8 @@ function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
     snoozePresets: [],
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
+    sidebarAutoSettleOnMerge: true,
+    sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     ...overrides,
   };
@@ -431,6 +433,7 @@ describe("Settings › Machines", () => {
       machines: [
         makeMachine("local-0", "Studio Box"),
         makeMachine("remote-mesh", "Mesh Peer", { path: "direct", directRoute: "tailscale" }),
+        makeMachine("remote-guess", "Guess Peer", { path: "direct" }),
         makeMachine("remote-offline", "Unreachable Box", { state: "offline", sample: null }),
       ],
       home: {
@@ -466,12 +469,45 @@ describe("Settings › Machines", () => {
     expect(remotePanel.textContent).not.toContain("tailscale");
     expect(remotePanel.textContent).not.toContain("Now");
 
+    // A peer whose path the host only assumed (path "direct", no route) reads Connected, never Direct.
+    const guessBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Guess Peer"),
+    );
+    act(() => {
+      guessBtn?.click();
+    });
+    const guessPanel = container.querySelector("[data-machine-details-panel]")!;
+    expect(guessPanel.textContent).toContain("Connected");
+    expect(guessPanel.textContent).not.toContain("Direct");
+
     // Offline peer keeps distinct "Offline" copy (not collapsed into "Switched off").
     const offlineBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
       (b) => b.textContent?.includes("Unreachable Box"),
     );
     expect(offlineBtn?.textContent).toContain("Offline");
     expect(offlineBtn?.textContent).not.toContain("Switched off");
+  });
+
+  it("names no route for a connected peer whose route the host did not name (an older Pen), never Direct", () => {
+    const { container } = mountMachines({
+      machines: [
+        makeMachine("local-0", "Studio Box"),
+        makeMachine("remote-old-pen", "Old Pen Peer", { lastSeenAt: "2026-12-05T00:00:00Z" }),
+      ],
+      home: { nodeId: "local-0", name: "Studio Box", voterCount: 1, voterNodeIds: ["local-0"] },
+    });
+    const peerBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Old Pen Peer"),
+    );
+    act(() => {
+      peerBtn?.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-machine-details] button")?.click();
+    });
+    const panel = container.querySelector("[data-machine-details-panel]")?.textContent ?? "";
+    expect(panel).not.toContain("Direct");
+    expect(panel).not.toContain("Connected");
   });
 
   it("formats singular/plural peer counts, shows quiet Connect only for unlinked online peers via coordinator, and reserves Switched off for offline peers", () => {

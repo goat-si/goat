@@ -983,8 +983,16 @@ async fn leave_rejoin_allocates_monotonic_generations_and_fences_stale_card_and_
         .on_link_connected(A, "device-a", link_gen_2, hello("device-a"))
         .expect("incarnation 2 connects");
     assert!(conn_gen_2 > conn_gen_1);
+    pen.on_link_path(
+        A,
+        link_gen_2,
+        conn_gen_2,
+        &PenPath::Direct(DirectClass::Lan),
+    );
 
     // Stale incarnation 1 card & RPC callbacks must be ignored completely.
+    pen.on_link_path(A, link_gen_1, conn_gen_1, &PenPath::Relay(None));
+    assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
     pen.on_link_disconnected(A, link_gen_1, conn_gen_1);
     assert!(pen.is_member_connected(A));
     assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
@@ -2051,5 +2059,259 @@ async fn a_ninth_machine_that_starts_work_while_eight_are_linked_is_linked_by_th
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(linked_of(&remote_links, 20), (1..=9).collect());
+    pen.stop();
+}
+
+/// Answers every dial with a hello and a host status after a fixed delay (a Pen dial plus hello at fleet scale); the
+/// machines in `busy` report a running thread.
+struct FleetStatusTransport {
+    delay: Duration,
+    busy: Arc<Mutex<HashSet<usize>>>,
+    dials: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl PeerTransport for FleetStatusTransport {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let index = (1..=200).find(|i| fleet_node(*i) == target.node_id);
+        let running = index.is_some_and(|i| self.busy.lock().unwrap().contains(&i));
+        let delay = self.delay;
+        self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            let Some(index) = index else {
+                return Err(LinkError::Refused);
+            };
+            let device = fleet_dev(index);
+            let mut status = sample_peer_status(&device, "2026-12-05T00:00:00Z");
+            status.threads.running = u32::from(running);
+            let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                    return;
+                };
+                let h = hello(&device);
+                let hello_frame = HostFrame::MeshHello {
+                    hello: h.hello,
+                    machine: h.machine,
+                };
+                let _ = ws
+                    .send(Message::Text(
+                        serde_json::to_string(&hello_frame).unwrap().into(),
+                    ))
+                    .await;
+                let _ = ws
+                    .send(Message::Text(
+                        serde_json::to_string(&status).unwrap().into(),
+                    ))
+                    .await;
+                let _ = ws.close(None).await;
+            });
+            Ok(Box::pin(client_io) as PeerIo)
+        })
+    }
+}
+
+/// Owner bug report 2026-12-05, measured at 100 machines (virtual time): every dial takes 300 ms, the 15 s unlinked
+/// probe and the 4-slot dial gate as shipped. A machine that starts work right after a sweep began is linked within
+/// one probe interval plus one sweep (100 x 300 ms / 4 = 7.5 s), so at most 22.5 s after its work started.
+#[tokio::test(start_paused = true)]
+async fn at_100_machines_a_machine_that_starts_work_is_linked_within_one_interval_plus_one_sweep() {
+    let busy = Arc::new(Mutex::new(HashSet::new()));
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=100 {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(FleetStatusTransport {
+            delay: Duration::from_millis(300),
+            busy: busy.clone(),
+            dials: Arc::default(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        PenLinksConfig::default(),
+    );
+    pen.sync(
+        &(1..=100)
+            .map(|i| member(&fleet_node(i)))
+            .collect::<Vec<_>>(),
+    );
+    // Let the first sweep (at 15 s) finish: every machine probed idle, none linked.
+    tokio::time::sleep(Duration::from_secs(15) + Duration::from_millis(7_600)).await;
+    assert!((1..=100).all(|i| pen.cached_host_status(&fleet_dev(i)).is_some()));
+    assert!(linked_of(&remote_links, 100).is_empty());
+    // Machine 77 starts work just after its probe in the next sweep would have read it (worst case: a whole interval).
+    let started = tokio::time::Instant::now();
+    busy.lock().unwrap().insert(77);
+    let deadline = started + Duration::from_secs(60);
+    while !remote_links.has_link(&fleet_dev(77)) {
+        assert!(tokio::time::Instant::now() < deadline, "never linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let took = started.elapsed();
+    eprintln!("100 machines, 300 ms dials: linked {took:?} after its work started");
+    assert!(took <= Duration::from_millis(22_600), "{took:?}");
+    assert_eq!(linked_of(&remote_links, 100), HashSet::from([77]));
+    pen.stop();
+}
+
+/// Lane goat2_p6_fleet_usage: every machine's provider limits come from the status the probe and
+/// the status monitor already hold (no new connection); machines without a reading are left out,
+/// and a reading keeps its account key as the machine's host sent it.
+#[tokio::test]
+async fn fleet_usage_machines_project_last_statuses_with_readings_only() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    bindings.check_and_bind("device-b", B, T).unwrap();
+    let pen = links(bindings, alerts);
+    pen.sync(&[member(A), member(B)]);
+    assert!(pen.fleet_usage_machines().is_empty(), "no status read yet");
+
+    let key =
+        goat2_contracts::usage_account_identity("codex", Some("dev@example.com"), Some("acct-1"))
+            .unwrap();
+    let mut with_usage = sample_peer_status("device-a", "2026-12-05T10:00:00Z");
+    with_usage.providers = serde_json::from_value(serde_json::json!([
+        {"instanceId": "codex", "driver": "codex", "enabled": true, "status": "ready", "installed": true,
+         "usage": {"providerInstanceId": "codex", "checkedAt": "2026-12-05T09:59:00Z",
+                   "windows": [{"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 40}],
+                   "accountKey": key.key, "accountLabel": key.label}},
+        {"instanceId": "claude", "driver": "claudeAgent", "enabled": true, "status": "ready", "installed": true}
+    ]))
+    .unwrap();
+    {
+        let mut held = pen.members.lock().unwrap();
+        held.get_mut(A).unwrap().last_status = Some(with_usage);
+        held.get_mut(B).unwrap().last_status =
+            Some(sample_peer_status("device-b", "2026-12-05T10:00:00Z"));
+    }
+
+    let machines = pen.fleet_usage_machines();
+    assert_eq!(machines.len(), 1, "device-b has no reading: {machines:?}");
+    let a = &machines[0];
+    assert_eq!(a.machine.node_id, "device-a");
+    let fleet_state = pen
+        .fleet_machines()
+        .into_iter()
+        .find(|m| m.status.machine.node_id == "device-a")
+        .unwrap()
+        .status
+        .state;
+    assert_eq!(a.state, fleet_state);
+    assert_eq!(a.providers.len(), 1);
+    assert_eq!(a.providers[0].instance_id, "codex");
+    assert_eq!(
+        a.providers[0].usage.account_key.as_deref(),
+        Some(key.key.as_str())
+    );
+    assert_eq!(a.providers[0].usage.windows[0].used_percent, 40.0);
+    pen.stop();
+}
+
+/// A connected card link whose pipe wrote no path line shows no path (never "direct"); the path its pipe names is the
+/// fleet's (relay with its URL, direct with its route), a late line from an older connection changes nothing, and a
+/// disconnect clears it (Part 10 #4b; GOAT 1 "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
+#[tokio::test]
+async fn the_fleet_path_is_what_the_links_pipe_named_and_unknown_without_a_path_line() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        alerts,
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let row = |pen: &PenLinks| {
+        let m = pen
+            .fleet_machines()
+            .into_iter()
+            .find(|m| m.status.machine.node_id == "device-a")
+            .unwrap();
+        (m.status.state, m.status.path, m.status.direct_route)
+    };
+
+    // A relay recorded for an earlier session must not leak into the next one either.
+    pen.record_connection_path(A, true, Some("https://old-relay.example.invalid".into()));
+    let conn_gen = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    assert_eq!(row(&pen), (MachineState::Online, None, None));
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!((c.direct_connections, c.relayed_connections), (0, 0));
+
+    pen.on_link_path(
+        A,
+        link_gen,
+        conn_gen,
+        &PenPath::Relay(Some("https://pen-relay.example.invalid".into())),
+    );
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, Some(MachinePath::Relay), None)
+    );
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!(c.relayed_connections, 1);
+    assert_eq!(
+        c.active_relay_url.as_deref(),
+        Some("https://pen-relay.example.invalid")
+    );
+
+    // The link reconnects (a network change): the new session went direct over Tailscale.
+    pen.on_link_disconnected(A, link_gen, conn_gen);
+    assert_eq!(pen.active_route_for_node(A), (None, None));
+    let conn_gen2 = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    pen.on_link_path(A, link_gen, conn_gen, &PenPath::Relay(None));
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, None, None),
+        "a late path line from the old connection must not count"
+    );
+    pen.on_link_path(
+        A,
+        link_gen,
+        conn_gen2,
+        &PenPath::Direct(DirectClass::Tailscale),
+    );
+    assert_eq!(
+        row(&pen),
+        (
+            MachineState::Online,
+            Some(MachinePath::Direct),
+            Some(DirectRoute::Tailscale)
+        )
+    );
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!((c.direct_connections, c.relayed_connections), (1, 0));
+    assert_eq!(c.active_relay_url, None);
+
+    pen.on_link_path(A, link_gen, conn_gen2, &PenPath::Direct(DirectClass::Other));
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, Some(MachinePath::Direct), None)
+    );
+
+    pen.on_link_disconnected(A, link_gen, conn_gen2);
+    let (_, path, route) = row(&pen);
+    assert_eq!((path, route), (None, None));
     pen.stop();
 }

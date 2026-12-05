@@ -868,6 +868,8 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: item.id.clone(),
+                host: None,
+                text: None,
                 option_id: Some(long_id.clone()),
                 answers: None,
                 decision: None,
@@ -1016,6 +1018,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                             .map(|i| {
                                 LogEvent::UserNotified(UserNotified {
                                     routine_missed: None,
+                                    stall: None,
                                     run_id: None,
                                     kind: NotifyKind::Result,
                                     text: format!("line {i} {}", "x".repeat(200)),

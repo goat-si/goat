@@ -583,9 +583,10 @@
   },
   {
     "path": "thread.organize",
+    "hostRoutable": true,
     "name": "goat_thread_organize",
     "summary": "Organize a thread",
-    "description": "Pin, snooze, settle or archive a thread; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "description": "Pin, snooze, settle or archive a thread, on this machine or with host on another machine; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
@@ -613,6 +614,12 @@
           "type": "string"
         },
         "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 255,
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
@@ -660,16 +667,28 @@
           "snoozedUntil": "2030-01-01T00:00:00Z",
           "clientRequestId": "snooze-1"
         }
+      },
+      {
+        "title": "Archive a thread on another machine",
+        "args": {
+          "action": "archive",
+          "threadId": "<threadId>",
+          "host": "lidge",
+          "clientRequestId": "archive-1"
+        }
       }
     ],
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "thread.read",
-    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
+    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nWith host, threadId names a thread on that machine (the id it returned). Any thread there whose runtime mode is not above yours can be organized (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched. Archiving a failed thread stops its Retry or drop? notices; only a person drops a pending resend.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
     "annotations": {
       "title": "Organize a thread",
       "idempotentHint": false,
       "openWorldHint": true
+    },
+    "parameters": {
+      "host": "The machine that owns the thread (device id, Pen node id or unique name, as for goat_thread_send); omit for this machine."
     }
   },
   {
@@ -1775,7 +1794,7 @@
     "path": "decision.list",
     "name": "goat_decision_list",
     "summary": "List open decisions and questions of this thread and its workers.",
-    "description": "List the decisions and questions asked in this thread and in the worker threads it started, as inbox items with their asking thread (from.threadId) and parent (from.parentThreadId): open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
+    "description": "List the decisions and questions asked in this thread and in the worker threads it started, here or on another machine, as inbox items with their asking thread (from.threadId), parent (from.parentThreadId) and machine: open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -1797,6 +1816,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "host": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -1809,13 +1831,14 @@
         }
       }
     ],
-    "guide": "Listing does not answer an item. Pass limit (default 20, max 100) and nextCursor from a truncated response to paginate. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it. When the answer has unreadable, it names threads whose decisions could not be read (a damaged log): their items are missing, so the list is not complete.",
+    "guide": "Listing does not answer an item. Pass limit (default 20, max 100) and nextCursor from a truncated response to paginate. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it. When the answer has unreadable, it names threads whose decisions could not be read (a damaged log): their items are missing, so the list is not complete. Open items of workers on other machines are read from those machines; unavailableHosts names a machine that could not be read. Pass host to read one machine only.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
     },
     "parameters": {
-      "status": "Only open items are listed."
+      "status": "Only open items are listed.",
+      "host": "Only this machine (a worker's machine, or this one)."
     }
   },
   {
@@ -1829,6 +1852,9 @@
       "type": "object",
       "properties": {
         "id": {
+          "type": "string"
+        },
+        "host": {
           "type": "string"
         }
       },
@@ -1845,20 +1871,21 @@
         }
       }
     ],
-    "guide": "Use the id from goat_decision_list: decision:<threadId>:<requestId> or pending:<threadId>:<requestId>.",
+    "guide": "Use the id from goat_decision_list: decision:<threadId>:<requestId> or pending:<threadId>:<requestId>. A worker you launched on another machine is read there; host names that machine (optional: the launch is found by thread id).",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
     },
     "parameters": {
-      "id": "The item id."
+      "id": "The item id.",
+      "host": "The asking thread's machine, for a worker on another machine."
     }
   },
   {
     "path": "decision.answer",
     "name": "goat_decision_answer",
-    "summary": "Answer a worker's open decision with optionId, or its question with answers, plus reason.",
-    "description": "Answer an open decision or question asked by a worker thread you started. Example: goat_decision_answer {id: \"decision:thr_…:ask_…\", optionId: \"sqlite\", reason: \"The task says no new servers\"}.",
+    "summary": "Answer a worker's open decision with optionId or your own text, or its question with answers, plus reason.",
+    "description": "Answer an open decision or question asked by a worker thread you started, here or on another machine. Example: goat_decision_answer {id: \"decision:thr_…:ask_…\", optionId: \"sqlite\", reason: \"The task says no new servers\"}.",
     "effect": "destructive",
     "requires": "thread",
     "inputSchema": {
@@ -1868,6 +1895,14 @@
           "type": "string"
         },
         "optionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "host": {
           "type": "string"
         },
         "answers": {
@@ -1900,9 +1935,17 @@
           "optionId": "sqlite",
           "reason": "The task says no new servers"
         }
+      },
+      {
+        "title": "Answer in your own words",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "text": "Use DuckDB: it is embedded and the task says no new servers",
+          "reason": "None of the options fits the task"
+        }
       }
     ],
-    "guide": "Use optionId for a durable decision; for a projected question send answers {questionId: label}. A reason is required. Approvals and sign-ins need the person and are refused here. Silence never approves. The answer goes to the asking thread as a new message.",
+    "guide": "Use optionId for a durable decision, or text to answer it in your own words when no option fits (not both); for a projected question send answers {questionId: label}. A reason is required. Approvals and sign-ins need the person and are refused here. Silence never approves. The answer goes to the asking thread as a new message. A worker you launched on another machine is answered there (host names that machine, optional).",
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
@@ -1910,6 +1953,8 @@
     "parameters": {
       "id": "The item id.",
       "optionId": "A decision's chosen option id.",
+      "text": "A decision's answer in your own words, instead of optionId (1 to 4000 characters).",
+      "host": "The asking thread's machine, for a worker on another machine.",
       "answers": "A question's answers by question id.",
       "decision": "Not accepted from agents (approvals need the person).",
       "reason": "Why, 1 to 2000 characters."

@@ -64,11 +64,28 @@ others / to the right / all, the "+" launcher with v1's disabled reasons, scroll
 |---|---|---|---|
 | S1 | Browser tab address row: "mac-studio" pill (full "in GOAT browser · mac-studio" in a wide panel / tooltip); agent browser cards: "in GOAT browser · mac-studio" line | `V1BrowserTab.browser.test.tsx` "says in the address row…" and "names only the engine…", `PreviewSessionStack.test.tsx` "says on a browser card…": failed before (no pill), pass after | LANDED `a887543b48e` (light check gpt-6.1-terra xhigh APPROVE @ `996e6a48e`) |
 | S2 | Cmd+Shift+T reopens the last closed right-panel tab (a Browser tab at its page) and shows its thread; Cmd+Shift+J opens / closes the Browser tab | `rightPanel/panelKeyboard.browser.test.tsx`: 3 of 4 failed before (nothing came back / no Browser tab), 4/4 after; the 4th (agent close not offered back) guards S2's own recording | LANDED `f738f65120e` (light check gpt-6.1-terra xhigh APPROVE @ `eb4e392c8`) |
-| S3 | Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+B, Cmd+Alt+U and (when a closed tab can come back) Cmd+Shift+T work while a web page has focus; after Close all, Cmd+Shift+T brings back the tab that was showing first (S2 P2) | `panelKeyboard.browser.test.tsx` "Cmd+W and Cmd+Shift+T work while the web page itself has focus" and "after closing every tab…": both failed before, pass after | in review |
+| S3 | Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+B, Cmd+Alt+U and (when a closed tab can come back) Cmd+Shift+T work while a web page has focus; after Close all, Cmd+Shift+T brings back the tab that was showing first (S2 P2) | `panelKeyboard.browser.test.tsx` "Cmd+W and Cmd+Shift+T work while the web page itself has focus" and "after closing every tab…": both failed before, pass after | LANDED `9b277a26eaf` from lidge (light check gpt-6.1-terra xhigh APPROVE @ `0d581ade8`) |
+| S4 | A chord forwarded from a focused page no longer acts behind an open dialog, menu or the command palette (S3 P2): it goes through the same resolver and guards as a key pressed in the app | `panelKeyboard.browser.test.tsx` "a chord forwarded from the page does not act behind an open dialog": failed on S3, passes after | fix-forward slice, no review (AGENTS.md review rules); red-first test proves it |
 
 NOT RUN in this lane: the packaged desktop app, full CI.
 
 ## Open fix-forward
+
+- P2 (S3 light check), fixed in S4: forwarded chords skipped the dialog / palette guard.
+- P2 (S3 light check), open: the forwarded list is computed with `terminalOpen: false`, where v1 passes the live value
+  (`ReopenClosedViewShortcut.tsx:233-242`). No default binding depends on it, and GOAT 2's in-app key resolution
+  (`keybindingsStore.resolveKeybindingCommand`) does not pass it either; a custom binding with a `terminalOpen` clause is
+  read the same way in both places.
+- P2 (S3 light check), open: GOAT 2's fixed preview chords (find, URL, zoom) are listed before the layout chords, so a
+  layout action rebound to one of those chords stays the preview action while a page has focus.
+- Open (5f, 5g): `rightPanel.toggleMaximized` and `workspace.focusNext/Previous` have no GOAT 2 handler, so they are
+  neither bound in the app nor forwarded from a page.
+
+## Landing note
+
+On this lane's host (cursor, 15 GB) Node's default heap limit is 2,144 MB and `tsc -p apps/web/tsconfig.v1.json`
+needs 2,133 MB (`--extendedDiagnostics`), so `lane-merge.sh`'s `pnpm -r typecheck` died with "JavaScript heap out of
+memory" twice on S3. S3 and later slices land from lidge.
 
 - P2 (S2 light check), fixed in S3: Close all remembered Browser tabs after the other tabs and in strip order, so
   Cmd+Shift+T brought a Browser tab back before the tab that was showing.

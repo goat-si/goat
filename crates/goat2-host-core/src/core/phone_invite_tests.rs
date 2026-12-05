@@ -47,6 +47,15 @@ async fn node(
                 return;
             }
             let v: serde_json::Value = serde_json::from_str(&op).unwrap();
+            if v["op"] == "service.clients.vouch" {
+                // Pen v1.8's vouch after each list: taken, kept out of what the tests read
+                let answer = goat2_mesh::pen::taken_list_answer(&v);
+                r.get_mut()
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+                continue;
+            }
             let _ = seen.send(v.clone());
             let answer = if v["op"] == "service.invite" {
                 release.recv().await;

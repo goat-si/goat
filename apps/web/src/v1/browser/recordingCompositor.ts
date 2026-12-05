@@ -4,13 +4,13 @@
 // recording cursor, no key-press labels in 2b):
 // - the click ring (:157-185) is gone: the agent cursor is painted with @goat2/agent-cursor/canvas paintAgentCursor,
 //   and a plain human arrow follows the person's pointer ("pointer-move" in video pixels, v1 "pointer" presses in
-//   guest CSS pixels); a press shows the cursor spec's ripple under the human arrow when showMousePresses is on;
+//   guest CSS pixels); a press shows the cursor spec's click ring (v1's ring, :157-183) under the human arrow when
+//   showMousePresses is on;
 // - v1 "key" inputs draw nothing (key labels come with 2c, gated in main);
 // - "private" (window.goat2Desktop.preview.recording.onPrivate, folded into onInput by the previewBridge seam): while
 //   the tab is private every frame is a solid neutral frame reading "Private"; no page pixel or cursor is drawn.
 import type { DesktopPreviewRecordingInput } from "@goat/contracts";
-import { cursorSpec } from "@goat2/agent-cursor";
-import { type CanvasCursorFrame, paintAgentCursor, rippleProgress } from "@goat2/agent-cursor/canvas";
+import { type CanvasCursorFrame, paintAgentCursor, paintClickRing, rippleProgress } from "@goat2/agent-cursor/canvas";
 
 /** The agent cursor as the compositor draws it: video pixels, CSS-to-video scale; `acting` starts the ripple. */
 export type RecordingAgentCursor = Omit<CanvasCursorFrame, "rippleAgeMs"> & { readonly acting?: boolean };
@@ -51,6 +51,7 @@ export async function createRecordingCompositor(
   let sized = false;
   let frameId: number | undefined;
   let timer: number | undefined;
+  let lastActivity = performance.now();
   const draw = () => {
     if (disposed || video.readyState < 2) return;
     // The encoded size stays at the first frame's: avc1 MP4 stores one set of decoder
@@ -83,11 +84,12 @@ export async function createRecordingCompositor(
     }
     window.clearTimeout(timer);
     // captureStream only emits on a draw; repainting an idle frame lets the encoder sharpen it.
-    const idle = 1000 / options.frameRate;
-    timer = window.setTimeout(draw, Math.min(decorations.nextRedraw(now) ?? idle, idle));
+    const idle = decorations.isPrivate || now - lastActivity >= 2000 ? 500 : 1000 / options.frameRate;
+    timer = window.setTimeout(draw, decorations.isPrivate ? idle : Math.min(decorations.nextRedraw(now) ?? idle, idle));
   };
   const frame = () => {
     if (disposed) return;
+    lastActivity = performance.now();
     draw();
     frameId = video.requestVideoFrameCallback(frame);
   };
@@ -102,9 +104,12 @@ export async function createRecordingCompositor(
     video.pause();
     video.srcObject = null;
     for (const track of output.getTracks()) track.stop();
+    canvas.width = 0;
+    canvas.height = 0;
   };
   try {
     unsubscribe = subscribe((input) => {
+      lastActivity = performance.now();
       decorations.apply(input, performance.now());
       draw();
     });
@@ -144,7 +149,6 @@ const HUMAN_ARROW: readonly (readonly [number, number])[] = [
   [6.5, 11.6],
   [11.6, 11.6],
 ];
-const ripple = cursorSpec.phases.acting.ripple;
 
 class RecordingDecorations {
   /** Where the person's pointer is: video pixels (pointer-move) or guest CSS pixels (v1 presses). */
@@ -207,18 +211,7 @@ class RecordingDecorations {
       const x = human.x * toVideo * fit;
       const y = human.y * toVideo * fit;
       const scale = cssScale * fit;
-      const progress = rippleProgress(human.pressedAt === null ? null : now - human.pressedAt);
-      if (progress !== null) {
-        const radius =
-          (ripple.diameterPx / 2) * (ripple.fromScale + (ripple.toScale - ripple.fromScale) * progress) * scale;
-        context.save();
-        context.globalAlpha = 1 - progress;
-        context.fillStyle = ripple.color;
-        context.beginPath();
-        context.arc(x, y, radius, 0, Math.PI * 2);
-        context.fill();
-        context.restore();
-      }
+      paintClickRing(context, { x, y, scale, ageMs: human.pressedAt === null ? null : now - human.pressedAt });
       context.save();
       context.translate(x, y);
       context.scale(scale, scale);

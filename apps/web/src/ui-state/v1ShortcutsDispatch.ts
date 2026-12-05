@@ -6,6 +6,8 @@ import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import {
   closeThreadRightPanelTab,
+  moveWorkspaceFocus,
+  toggleThreadRightPanelMaximized,
   confirmDialog,
   copyThreadReferenceMarkdown,
   getThreadConfirmations,
@@ -34,7 +36,6 @@ import {
   resolveDailyShortcut,
   topOfPinnedRunOrderKey,
   visibleSidebarThreadIds,
-  type DailyShortcutAction,
   type DailyShortcutLookup,
   type ShortcutKeyEventLike,
 } from "./shortcuts.ts";
@@ -192,7 +193,6 @@ export function resolveFavoriteEditorTarget(
 export function dispatchDailyShortcut(
   event: DispatchableKeyboardEvent,
   deps: DailyShortcutDispatchDeps,
-  forwardedAction?: DailyShortcutAction,
 ): boolean {
   const cur = deps.state;
   const activeThreadId =
@@ -210,7 +210,7 @@ export function dispatchDailyShortcut(
     ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
     doc,
   });
-  const action = forwardedAction ?? resolveDailyShortcut(event, ctx, deps.lookup ?? liveDailyShortcutLookup);
+  const action = resolveDailyShortcut(event, ctx, deps.lookup ?? liveDailyShortcutLookup);
   if (!action) return false;
 
   const notifyError =
@@ -245,6 +245,16 @@ export function dispatchDailyShortcut(
       if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(cur.ui.threadId);
       else if (deps.toggleBotRightPanel) deps.toggleBotRightPanel();
       else deps.setUi((s) => ({ panelOpen: !s.panelOpen }));
+      return true;
+
+    case "maximize_right_panel":
+      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(cur.ui.threadId)) return false;
+      event.preventDefault();
+      return true;
+
+    case "workspace_focus":
+      if (!moveWorkspaceFocus(action.direction, event === FORWARDED_EVENT ? "panel" : undefined)) return false;
+      event.preventDefault();
       return true;
 
     case "toggle_diff":
@@ -426,6 +436,15 @@ export function dispatchDailyShortcut(
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
       return true;
 
+    case "cycle_composer_host": {
+      if (cur.ui.mode !== "threads" || cur.ui.threadId !== null) return false;
+      const trigger = findVisibleButton(doc, 'button[data-composer-shortcut~="composer.host"]:not(:disabled)', '[data-slot="composer-shell"]');
+      if (!trigger || !trigger.closest('[data-new-thread-machine-picker]')) return false;
+      event.preventDefault();
+      trigger.dispatchEvent(new Event("goat2:cycle-composer-host", { bubbles: true }));
+      return true;
+    }
+
     case "open_composer_control": {
       // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
       // the person is in (else the first composer showing it) gets focus and a click.
@@ -492,14 +511,18 @@ export function dispatchDailyShortcut(
   }
 }
 
-/** v1 forwarded layout commands (browser/forwardedShortcuts.ts) and the daily action each one runs here. */
-const FORWARDED_COMMAND_ACTIONS: Readonly<Record<string, DailyShortcutAction>> = {
-  "sidebar.toggle": { type: "toggle_sidebar" },
-  "sidebar.toggleActivity": { type: "toggle_sidebar_activity" },
-  "rightPanel.toggle": { type: "toggle_right_panel" },
-  "rightPanel.close": { type: "close_active" },
-  "view.reopenClosed": { type: "reopen_closed_view" },
-};
+/** v1 forwarded layout commands this dispatcher runs (browser/forwardedShortcuts.ts; rightPanel.new has its own
+ * listener, useRightPanelNewShortcut.ts). */
+const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
+  "sidebar.toggle",
+  "sidebar.toggleActivity",
+  "rightPanel.toggle",
+  "rightPanel.close",
+  "rightPanel.toggleMaximized",
+  "workspace.focusNext",
+  "workspace.focusPrevious",
+  "view.reopenClosed",
+]);
 
 const FORWARDED_EVENT: DispatchableKeyboardEvent = {
   key: "",
@@ -512,11 +535,12 @@ const FORWARDED_EVENT: DispatchableKeyboardEvent = {
 
 /**
  * Runs a chord the desktop forwarded out of a focused web page (a menu action named by its keybinding command, GOAT 1
- * ReopenClosedViewShortcut.tsx:218-222 and the chat route's menu actions @ 916b5ccc1b2) as if it had been pressed in
- * the app. Other menu actions (rightPanel.new, preview.*) have their own listeners; returns false for them.
+ * ReopenClosedViewShortcut.tsx:218-222 and the chat route's menu actions @ 916b5ccc1b2) as if that command had been
+ * pressed in the app: it goes through the same resolver, so the same guards hold (nothing acts behind an open dialog,
+ * menu or the command palette; v1 drops a forwarded reopen while the palette is open). Other menu actions
+ * (rightPanel.new, preview.*) have their own listeners; returns false for them.
  */
 export function dispatchForwardedCommand(command: string, deps: DailyShortcutDispatchDeps): boolean {
-  const action = FORWARDED_COMMAND_ACTIONS[command];
-  if (!action) return false;
-  return dispatchDailyShortcut(FORWARDED_EVENT, deps, action);
+  if (!FORWARDED_COMMANDS.has(command)) return false;
+  return dispatchDailyShortcut(FORWARDED_EVENT, { ...deps, lookup: { resolveCommand: () => command } });
 }

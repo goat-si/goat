@@ -12,6 +12,7 @@ import {
   CuaHostStatus,
   EnvironmentId,
   GLOBAL_SKILLS_WS_METHODS,
+  GitPreparePullRequestThreadInput,
   GlobalSkillsRpcError,
   MESSAGE_NAMED_BUILTIN_SKILLS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -64,6 +65,9 @@ import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
+import { registerGoat2PrReadMethods } from "./prMethods.reads.ts";
+import { prepareGoat2PullRequestThread } from "./prCheckout.ts";
+import { registerGoat2PrWriteMethods } from "./prMethods.writes.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
@@ -144,6 +148,21 @@ const isRefusedSocketFailure = (
     if (isRefusedMessage((failure as { readonly message?: unknown }).message)) return true;
   }
   return false;
+};
+
+// GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 tells a phone that asks that GOAT there no longer lists it
+// (its registration's applied list does not name the phone). The native bridge keeps ERR_PEN_REFUSED as the code, so a
+// JS bundle older than the bridge reads it as any 4401, and names ERR_PEN_UNLISTED right after it
+// (apps/mobile/modules/goat-pen/go/refused.go). Only that answer is definite: the phone treats it as GOAT 1's refusal
+// (useKeptPerComputer hides what it kept from the machine until it connects again). A plain 4401 stays the recheck
+// above, and a node older than v1.8 never sends the marker.
+const PEN_UNLISTED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNLISTED:`;
+
+const isUnlistedSocketFailure = (socket: Goat2PenSocketLike): boolean => {
+  const failure = socket.failure;
+  if (typeof failure !== "object" || failure === null) return false;
+  const message = (failure as { readonly message?: unknown }).message;
+  return typeof message === "string" && message.startsWith(PEN_UNLISTED_PREFIX);
 };
 
 const resolveRetryAfterMillis = (
@@ -718,6 +737,9 @@ export const goat2Methods: Record<
   registerGoat2MemoryMethods(),
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),
+  registerGoat2PrReadMethods(),
+  { [WS_METHODS.gitPreparePullRequestThread]: (wire: Wire, input: unknown) => prepareGoat2PullRequestThread(wire, Schema.decodeUnknownSync(GitPreparePullRequestThreadInput)(input)) },
+  registerGoat2PrWriteMethods(),
   registerGoat2ProjectMethods(),
   registerGoat2ScheduledTaskMethods(),
 );
@@ -752,6 +774,13 @@ export const makeGoat2RpcSession = (
         return new ConnectionBlockedError({
           reason: "unsupported",
           detail: error.message,
+        });
+      }
+      if (isUnlistedSocketFailure(penSocket)) {
+        return new ConnectionBlockedError({
+          reason: "permission",
+          hop: "server",
+          detail: `${connection.label} no longer lists this phone (it was removed or replaced there). Pair this phone with ${connection.label} again.`,
         });
       }
       if (isRefusedSocketFailure(penSocket, error)) {
@@ -836,6 +865,11 @@ export const makeGoat2RpcSession = (
         Effect.forkIn(sessionScope),
       );
     }
+    yield* getHello.pipe(
+      Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+      Effect.catch(() => Effect.void),
+      Effect.forkIn(sessionScope),
+    );
     const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
@@ -1049,7 +1083,8 @@ export const makeGoat2RpcSession = (
           return (input: unknown) => {
             if (key === WS_METHODS.serverGetConfig) return initialConfig;
             const handler = goat2Methods[key];
-            if (handler) return handler(wire, input);
+            const readCommand = ({ "pullRequests.activity": "pull_request_timeline", "pullRequests.diff": "pull_request_diff", "pullRequests.diffFileContents": "pull_request_diff_file_contents", "pullRequests.linkedThreads": "pull_request_linked_threads", "git.preparePullRequestThread": "git_prepare_pull_request_thread", "pullRequests.runAction": "pull_request_run_action", "pullRequests.update": "pull_request_update", "pullRequests.comment": "pull_request_comment", "pullRequests.updateComment": "pull_request_update_comment", "pullRequests.submitReview": "pull_request_submit_review", "pullRequests.replyToThread": "pull_request_reply_thread", "pullRequests.setThreadResolution": "pull_request_set_thread_resolution", "pullRequests.setReaction": "pull_request_set_reaction", "pullRequests.requestReviewers": "pull_request_request_reviewers", "pullRequests.setLabels": "pull_request_set_labels", "pullRequests.reviewerCandidates": "pull_request_reviewer_candidates", "pullRequests.labelCandidates": "pull_request_label_candidates" } as Record<string, string>)[key];
+            if (handler && !readCommand) return handler(wire, input);
             // The unknown-tag cause makes durable subscriptions wait for a new session instead of retrying.
             const reason = new Socket.SocketReadError({ cause: new Error(`Unknown request tag: ${key}`) });
             Object.defineProperty(reason, "message", {
@@ -1058,6 +1093,13 @@ export const makeGoat2RpcSession = (
             const error = new RpcClientError.RpcClientError({
               reason,
             });
+            if (handler && readCommand) {
+              return wire.awaitPullRequestMethod(readCommand).pipe(
+                Effect.flatMap((supported) => supported
+                  ? handler(wire, input) as Effect.Effect<unknown, unknown>
+                  : Effect.fail(error)),
+              );
+            }
             const rpc = WsRpcGroup.requests.get(key as never);
             return rpc && RpcSchema.isStreamSchema(rpc.successSchema)
               ? Stream.fail(error)
