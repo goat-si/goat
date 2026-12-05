@@ -302,6 +302,10 @@ botWorkLedger?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * This host records missed routine firings and emits their notices.
+ */
+routineMissed?: boolean,
+/**
  * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
  * work when they narrow). The bot Tools editor shows only then: an older host drops the
  * field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,

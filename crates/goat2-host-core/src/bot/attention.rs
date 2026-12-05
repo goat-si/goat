@@ -531,6 +531,7 @@ mod tests {
                     kind: goat2_contracts::NotifyKind::Result,
                     text: "ready".into(),
                     source: None,
+                    routine_missed: None,
                 })],
             )
             .unwrap();
