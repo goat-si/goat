@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useWebT, webT } from "../../../../i18n/index";
 import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
@@ -63,6 +64,7 @@ import {
   toScopedThreadRef,
 } from "./V1GitActionControlsParts.tsx";
 import {
+  ForgeReadError,
   isRetryableForgeReadError,
   notifyWorkspaceMutation,
   useForgePort,
@@ -158,6 +160,7 @@ function LocalGitActionsControl({
   const draftWriteReason = t("forge.draftWriteReason");
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
   const scopeMachine = client && resolvedThreadId ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine : undefined;
+  const remoteMachineName = scopeMachine ? scopeMachine.name.trim() || scopeMachine.nodeId : null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -166,6 +169,7 @@ function LocalGitActionsControl({
     readonly scope: string;
     readonly status: GitStatusResult | null;
     readonly error: string | null;
+    readonly remoteTimeout?: boolean;
   }>({ scope: currentScope, status: null, error: null });
   const [prLoadingState, setPrLoadingState] = useState<{
     readonly scope: string;
@@ -192,6 +196,7 @@ function LocalGitActionsControl({
   const scopeMatches = statusEntry.scope === currentScope;
   const gitStatus = scopeMatches ? statusEntry.status : null;
   const statusError = scopeMatches ? statusEntry.error : null;
+  const remoteTimeoutContext = scopeMatches && statusEntry.remoteTimeout && remoteMachineName ? { remoteMachineName } : undefined;
   const prLoading = prLoadingState.scope === currentScope && prLoadingState.loading;
   const visibleDialog = scopeMatches ? activeDialog : null;
   const visiblePendingDefaultBranch = scopeMatches ? pendingDefaultBranch : null;
@@ -325,6 +330,7 @@ function LocalGitActionsControl({
             scope: currentScope,
             status: prev.scope === currentScope ? prev.status : null,
             error: error instanceof Error ? error.message : webT("forge.statusFailed"),
+            remoteTimeout: error instanceof ForgeReadError && error.code === "unavailable" && error.reason === "remote_unreachable",
           }));
         });
     };
@@ -357,7 +363,7 @@ function LocalGitActionsControl({
     <div className="flex flex-wrap gap-2"><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={onOpenProjectSettings}>{t("sidebar.projects.menuProjectSettings")}</ThreadDetailsControl><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl></div>
   </div>;
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
-    <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
+    <span className="min-w-0 flex-1 break-words">{localizeHostError(statusError, undefined, remoteTimeoutContext)}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
   </div>;
   if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
     <Spinner aria-hidden className="size-3.5 shrink-0" />
@@ -733,7 +739,7 @@ function LocalGitActionsControl({
                   </p>
                 ) : null}
                 {statusError ? (
-                  <p className="px-2 py-1.5 text-xs text-destructive">{statusError}</p>
+                  <p className="px-2 py-1.5 text-xs text-destructive">{localizeHostError(statusError, undefined, remoteTimeoutContext)}</p>
                 ) : null}
               </MenuPopup>
             </Menu>

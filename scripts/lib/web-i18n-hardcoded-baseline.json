@@ -32,16 +32,6 @@
   "apps/web/src/threads/ThreadMode.tsx": [
     "Working for {}"
   ],
-  "apps/web/src/v1/seam/components/chat/ChartJsonCard.tsx": [
-    "Rendering",
-    "chart",
-    "Streaming…",
-    "Copied chart JSON",
-    "Copy chart JSON",
-    "Hover or click data points to inspect values",
-    "Chart legend",
-    "{} chart"
-  ],
   "apps/web/src/v1/seam/components/pullRequest/PullRequestGhosts.tsx": [
     "Loading people"
   ],
@@ -56,10 +46,12 @@
     "Auto-merge ({})",
     "Confirm merge?",
     "Merge pull request",
+    "Merge unavailable until mergeability, checks, head and merge methods are known and ready.",
     "Working...",
     "Confirm merge?",
     "Merge pull request",
     "Merge pull request",
+    "Merge unavailable until mergeability, checks, head and merge methods are known and ready.",
     "Auto-merge",
     "workflow",
     "workflows",

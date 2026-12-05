@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, FONT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
@@ -516,7 +517,7 @@ export function SlackSettingsPage({
         ) : loadError && config === null ? (
           <section role="alert" aria-label={t("settings.slack.loadError.aria")} data-slack-load-error="" style={{ ...cardStyle, borderColor: DANGER_BORDER, backgroundColor: SURFACE }}>
             <div style={text(14, INK, 600)}>{t("settings.slack.loadError.title")}</div>
-            <p style={{ ...text(13, MUTED), margin: 0 }}>{loadError}</p>
+            <p style={{ ...text(13, MUTED), margin: 0 }}><HostErrorText message={loadError} /></p>
             {onRetryLoad ? <div><Button onClick={onRetryLoad} label={t("settings.slack.loadError.retryAria")}>{t("settings.slack.loadError.retry")}</Button></div> : null}
           </section>
         ) : (
@@ -561,7 +562,7 @@ export function SlackSettingsPage({
 
                 {connectionError ? (
                   <div role="alert" data-slack-connection-error="" style={{ ...rowBetween, ...boxStyle(DANGER_BORDER) }}>
-                    <span style={text(12, DANGER)}>{connectionError}</span>
+                    <span style={text(12, DANGER)}><HostErrorText message={connectionError} /></span>
                     {config && onReconnect ? (
                       <Button onClick={() => void runAction("reconnect")} disabled={busy} label={t("settings.slack.action.reconnectAfterErrorAria")}>{t("settings.slack.action.reconnect")}</Button>
                     ) : null}
