@@ -92,10 +92,18 @@ fn bad_peers_are_refused_by_serde_and_the_schema() {
         );
         assert!(!validator.is_valid(&bad), "schema took {bad}");
     }
-    // A non-canonical address is refused by serde (the schema only checks the characters).
-    assert!(
-        serde_json::from_value::<TailnetPeerList>(peer(json!("a"), json!("100.064.0.1"))).is_err()
-    );
+    // Serde takes only canonical IP literals; the schema checks only length and characters (documented on the field).
+    for loose in ["100.064.0.1", ":::", "1.2.3", "FD7A::1"] {
+        let frame = peer(json!("a"), json!(loose));
+        assert!(
+            validator.is_valid(&frame),
+            "schema is looser on purpose: {loose}"
+        );
+        assert!(
+            serde_json::from_value::<TailnetPeerList>(frame).is_err(),
+            "serde took {loose}"
+        );
+    }
 }
 
 #[test]
