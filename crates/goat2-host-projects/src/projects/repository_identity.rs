@@ -38,6 +38,26 @@ pub const POSITIVE_TTL: Duration = Duration::from_secs(15 * 60);
 pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
 /// v1 ProjectEnrichmentService `DEFAULT_CONCURRENCY` (:20).
 pub const CONCURRENCY: usize = 4;
+/// How long the folder existence check of a read may take before the read fails.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Test-only: a folder whose existence check blocks, as on a volume that waits for a permission
+/// prompt, until the test lets it go.
+#[cfg(test)]
+pub(crate) mod stuck_probe {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    pub(crate) static STUCK: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    pub(crate) fn wait(path: &Path) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while STUCK.lock().unwrap().as_deref() == Some(path) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid pattern")
@@ -613,7 +633,22 @@ pub async fn resolve_repository_identity(
     git: &Git,
     cwd: &Path,
 ) -> Result<Option<RepositoryIdentity>, ResolveFailed> {
-    if !cwd.is_dir() {
+    // The existence check is a filesystem call: on the blocking pool and bounded, never on an async
+    // worker, so a folder on a volume that does not answer (P0 2026-12-05, a macOS permission
+    // prompt nobody answers) fails this read instead of holding the host.
+    let probe = cwd.to_path_buf();
+    let is_dir = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            stuck_probe::wait(&probe);
+            probe.is_dir()
+        }),
+    )
+    .await
+    .map_err(|_| ResolveFailed)?
+    .map_err(|_| ResolveFailed)?;
+    if !is_dir {
         return Ok(None);
     }
     let run = |operation: &'static str, dir: &Path, args: &'static [&'static str]| {

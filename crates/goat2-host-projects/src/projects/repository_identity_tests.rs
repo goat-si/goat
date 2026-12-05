@@ -390,3 +390,37 @@ fn unicode_remotes_never_panic() {
         let _ = strip_remote_credentials(url);
     }
 }
+
+/// P1 (review of goat2_remote_repo_key): a folder whose existence check never returns fails the read
+/// within PROBE_TIMEOUT, and the check never holds the async worker (one worker here: other tasks
+/// keep running while it is stuck).
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_that_does_not_answer_fails_the_read_without_holding_the_runtime() {
+    use super::repository_identity::{PROBE_TIMEOUT, resolve_repository_identity, stuck_probe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    *stuck_probe::STUCK.lock().unwrap() = Some(dir.path().to_path_buf());
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticking = ticks.clone();
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ticking.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let started = Instant::now();
+    let read =
+        resolve_repository_identity(&goat2_host_worktree::git::Git::default(), dir.path()).await;
+    let took = started.elapsed();
+    *stuck_probe::STUCK.lock().unwrap() = None;
+    ticker.abort();
+    assert!(read.is_err(), "a stuck folder fails the read");
+    assert!(
+        took >= PROBE_TIMEOUT && took < PROBE_TIMEOUT + Duration::from_secs(3),
+        "took {took:?}"
+    );
+    assert!(
+        ticks.load(Ordering::SeqCst) >= 20,
+        "the worker kept running other tasks"
+    );
+}
