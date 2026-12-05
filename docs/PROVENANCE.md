@@ -4270,3 +4270,12 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
 |---|---|---|
 | `apps/web/src/app.css` ("Overlay scrollbars" block, `--goat2-scrollbar-thumb-shown`), `apps/web/src/shell/overlayScrollbars.ts` | `apps/web/src/index.css:115,170` (thumb colours), `:2168-2191` (global webkit scrollbar), `:2193-2203` (`scrollbar-on-hover`) | written new: GOAT 1 paints an always-on thumb; GOAT 2 hides every thumb until hover or scroll (owner 2026-12-05), with GOAT 1's colours and the standard properties GOAT 1's `scrollbar-on-hover` uses |
+## Thread-scoped cards hold a running child's streaming tick (2026-12-05, goat2_ts_p3_many_agents_perf)
+
+`apps/web/src/threads/threadScopedCards.ts` (`sameApartFromStreaming`) ports GOAT 1's quiet shell rule,
+`packages/client-runtime/src/state/threadShell.ts:120-147,302-316` @ `916b5ccc1b2` (read by the relationships view,
+`apps/web/src/state/entities.ts:508-536`): a running child's or launched thread's card change that moves only
+`updatedAt`, `appliedSeq`, `cardSeq` and `latestAnswerExcerpt` does not change the open thread's scoped cards; the first
+answer (GOAT 1: item count 0 -> >0) and every other field still do. Ported over GOAT 2 cards; GOAT 1 also applies it to
+the open thread itself, which GOAT 2 reads through its own card selector and leaves unchanged. Nested fields compare by
+value (each host frame is decoded on its own).
