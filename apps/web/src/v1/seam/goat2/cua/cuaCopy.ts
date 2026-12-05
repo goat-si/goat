@@ -1,7 +1,8 @@
 // Bilingual EN/KO copy catalog for GOAT 2 Computer Use surfaces.
 // Plain, verb-first product microcopy with zero em-dashes and max one middot per metadata line.
+import { normalizeWebLocale, type WebLocale } from "../../../../i18n/index.ts";
 
-export type CuaLocale = "en" | "ko";
+export type CuaLocale = WebLocale;
 
 export type ComputerUseSessionStatus =
   | "agent_controlling"
@@ -331,21 +332,18 @@ const KO_COPY: CuaCopyCatalog = {
   },
 };
 
-export const CUA_COPY: Readonly<Record<CuaLocale, CuaCopyCatalog>> = {
+// The other 7 languages still show English here; goat2_p6_i18n_web cycle 2 moves this copy into the web catalogs.
+export const CUA_COPY: Readonly<Partial<Record<CuaLocale, CuaCopyCatalog>>> = {
   en: EN_COPY,
   ko: KO_COPY,
 };
 
 function normalizeLocaleTag(raw: string | null | undefined): CuaLocale | null {
   if (typeof raw !== "string") return null;
-  const lowered = raw.trim().toLowerCase();
-  if (lowered === "ko" || lowered.startsWith("ko-") || lowered.startsWith("ko_")) {
-    return "ko";
-  }
-  if (lowered === "en" || lowered.startsWith("en-") || lowered.startsWith("en_")) {
-    return "en";
-  }
-  return null;
+  const locale = normalizeWebLocale(raw);
+  // normalizeWebLocale falls back to English; only a tag that names English counts as English here.
+  if (locale === "en" && !/^en(?:$|[-_])/i.test(raw.trim())) return null;
+  return locale;
 }
 
 export function resolveCuaLocale(explicit?: CuaLocale | string | null): CuaLocale {
@@ -363,5 +361,5 @@ export function resolveCuaLocale(explicit?: CuaLocale | string | null): CuaLocal
 }
 
 export function getCuaCopy(locale?: CuaLocale | string | null): CuaCopyCatalog {
-  return CUA_COPY[resolveCuaLocale(locale)];
+  return CUA_COPY[resolveCuaLocale(locale)] ?? EN_COPY;
 }

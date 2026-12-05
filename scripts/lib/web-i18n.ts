@@ -1,0 +1,156 @@
+// GOAT 2 web i18n completeness (PRD part6 complete condition 4): every language GOAT 1 ships
+// (apps/web/src/gt.config.json, lifted from v1 apps/web/gt.config.json:2-3 @916b5ccc) has a GOAT 2 web catalog
+// (apps/web/src/i18n/translations/<locale>.json) with exactly English's keys, no empty value and the same {placeholders},
+// the runtime lists the same languages, and every key a source file names exists in English.
+// Run by scripts/check-web-i18n.ts (pnpm check:i18n) and, through web-i18n.test.ts, by pnpm check:ratchets.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+export const WEB_SRC = "apps/web/src";
+export const WEB_I18N_CONFIG = WEB_SRC + "/gt.config.json";
+export const WEB_I18N_RUNTIME = WEB_SRC + "/i18n/index.ts";
+export const WEB_I18N_CATALOGS = WEB_SRC + "/i18n/translations";
+
+export type WebCatalog = Readonly<Record<string, unknown>>;
+
+export interface WebI18nReport {
+  readonly locales: readonly string[];
+  readonly keyCount: number;
+  /** One line per problem; empty when complete. Missing keys are the "missing <locale> <key>" lines. */
+  readonly problems: readonly string[];
+}
+
+const PLACEHOLDER = /\{([A-Za-z0-9_]+)\}/g;
+
+function placeholders(value: string): string {
+  return [...value.matchAll(PLACEHOLDER)].map((match) => match[1]).sort().join(",");
+}
+
+/** Compares one language's catalog with English. */
+export function compareCatalog(locale: string, english: WebCatalog, catalog: WebCatalog | null): string[] {
+  if (catalog === null) return ["no catalog for " + locale + " (" + WEB_I18N_CATALOGS + "/" + locale + ".json)"];
+  const problems: string[] = [];
+  for (const [key, source] of Object.entries(english)) {
+    if (!Object.hasOwn(catalog, key)) {
+      problems.push("missing " + locale + " " + key);
+      continue;
+    }
+    const value = catalog[key];
+    if (typeof value !== "string" || value.trim() === "") {
+      problems.push("empty " + locale + " " + key);
+      continue;
+    }
+    if (typeof source === "string" && placeholders(value) !== placeholders(source)) {
+      problems.push(
+        "placeholders " + locale + " " + key + ": {" + placeholders(source) + "} in en, {" + placeholders(value) + "} here",
+      );
+    }
+  }
+  for (const key of Object.keys(catalog)) {
+    if (!Object.hasOwn(english, key)) problems.push("extra " + locale + " " + key + " (not in en.json)");
+  }
+  return problems;
+}
+
+/** The locales the runtime declares in SUPPORTED_WEB_LOCALES. */
+export function runtimeLocales(runtimeSource: string): string[] | null {
+  const match = runtimeSource.match(/SUPPORTED_WEB_LOCALES[^=]*=\s*\[([^\]]*)\]/);
+  if (!match) return null;
+  return [...(match[1] ?? "").matchAll(/"([^"]+)"/g)].map((entry) => entry[1] ?? "");
+}
+
+const KEY_SHAPE = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)+$/;
+const CALL = /(?<![.\w])(?:webT|webTForLocale|tr|t)\(\s*"([^"]+)"/g;
+const LABEL_KEY = /labelKey:\s*"([^"]+)"/g;
+const RELATIVE_IMPORT = /from\s+"(\.{1,2}\/[^"]+)"/g;
+
+/** Whether a file (path relative to the repo) imports the GOAT 2 web runtime (apps/web/src/i18n/index.ts). */
+export function importsWebRuntime(file: string, source: string): boolean {
+  const runtime = NodePath.posix.join(WEB_SRC, "i18n");
+  for (const match of source.matchAll(RELATIVE_IMPORT)) {
+    const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), match[1] ?? ""));
+    if (target === runtime || target === runtime + "/index" || target === runtime + "/index.ts") return true;
+  }
+  return false;
+}
+
+/** Keys a GOAT 2 source file (path relative to the repo) passes to the GOAT 2 runtime as string literals. */
+export function referencedKeys(file: string, source: string): string[] {
+  if (!importsWebRuntime(file, source)) return [];
+  const keys: string[] = [];
+  for (const pattern of [CALL, LABEL_KEY]) {
+    for (const match of source.matchAll(pattern)) {
+      const key = match[1] ?? "";
+      if (KEY_SHAPE.test(key)) keys.push(key);
+    }
+  }
+  return keys;
+}
+
+function sourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    const full = NodePath.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== "node_modules") out.push(...sourceFiles(full));
+    } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$|\.d\.ts$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function readJson(file: string): WebCatalog | null {
+  if (!NodeFS.existsSync(file)) return null;
+  return JSON.parse(NodeFS.readFileSync(file, "utf8")) as WebCatalog;
+}
+
+export function checkWebI18n(repoRoot: string): WebI18nReport {
+  const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, WEB_I18N_CONFIG), "utf8")) as {
+    defaultLocale: string;
+    locales: string[];
+  };
+  const locales = [config.defaultLocale, ...config.locales];
+  const catalogs = NodePath.join(repoRoot, WEB_I18N_CATALOGS);
+  const english = readJson(NodePath.join(catalogs, config.defaultLocale + ".json"));
+  if (english === null) return { locales, keyCount: 0, problems: ["no English catalog"] };
+  const problems: string[] = [];
+
+  for (const locale of config.locales) {
+    problems.push(...compareCatalog(locale, english, readJson(NodePath.join(catalogs, locale + ".json"))));
+  }
+  for (const file of NodeFS.readdirSync(catalogs)) {
+    const locale = file.replace(/\.json$/, "");
+    if (file.endsWith(".json") && !locales.includes(locale)) {
+      problems.push("catalog " + file + " is for a language GOAT 1 does not ship (" + WEB_I18N_CONFIG + ")");
+    }
+  }
+
+  const declared = runtimeLocales(NodeFS.readFileSync(NodePath.join(repoRoot, WEB_I18N_RUNTIME), "utf8"));
+  if (declared === null) {
+    problems.push("SUPPORTED_WEB_LOCALES not found in " + WEB_I18N_RUNTIME);
+  } else if (declared.join(",") !== locales.join(",")) {
+    problems.push(
+      WEB_I18N_RUNTIME + " SUPPORTED_WEB_LOCALES is [" + declared.join(", ") + "], GOAT 1 ships [" + locales.join(", ") + "]",
+    );
+  }
+
+  const srcRoot = NodePath.join(repoRoot, WEB_SRC);
+  for (const file of sourceFiles(srcRoot)) {
+    const relative = NodePath.relative(repoRoot, file);
+    if (relative.startsWith(WEB_SRC + "/i18n/")) continue;
+    for (const key of referencedKeys(relative.split(NodePath.sep).join("/"), NodeFS.readFileSync(file, "utf8"))) {
+      if (!Object.hasOwn(english, key)) problems.push("missing en " + key + " (used in " + relative + ")");
+    }
+  }
+
+  return { locales, keyCount: Object.keys(english).length, problems };
+}
+
+export function formatWebI18nReport(report: WebI18nReport): string {
+  const missing = report.problems.filter((line) => line.startsWith("missing ")).length;
+  const head =
+    "web i18n: " + report.locales.length + " languages (" + report.locales.join(", ") + "), " + report.keyCount +
+    " keys, " + missing + " missing keys, " + report.problems.length + " problems";
+  return report.problems.length === 0 ? head : head + "\n" + report.problems.slice(0, 200).map((line) => "  " + line).join("\n");
+}

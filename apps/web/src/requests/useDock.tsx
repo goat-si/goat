@@ -4,7 +4,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "@v1/surfaces";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
@@ -45,8 +45,8 @@ export function useComposerDock(input: {
   botName?: string;
   /** Opens Settings > Computer use from a permission-needed dock card. */
   onOpenComputerUseSettings?: () => void;
-  /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
-  locale?: "en" | "ko";
+  /** Optional locale override for Computer Use dock copy. */
+  locale?: WebLocale;
   /** Optional handler to implement a proposed plan in a new thread (defaults to forking the active thread). */
   onImplementPlanInNewThread?: () => void;
 }): ComposerDock {

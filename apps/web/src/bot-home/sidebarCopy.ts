@@ -194,10 +194,11 @@ const ko: BotSidebarCopy = {
   returnDismiss: "닫기",
 };
 
-const COPY: Readonly<Record<WebLocale, BotSidebarCopy>> = { en, ko };
+// The other 7 languages still show English here; goat2_p6_i18n_web cycle 2 moves this copy into the web catalogs.
+const COPY: Readonly<Partial<Record<WebLocale, BotSidebarCopy>>> = { en, ko };
 
 export function botSidebarCopy(locale: WebLocale): BotSidebarCopy {
-  return COPY[locale];
+  return COPY[locale] ?? en;
 }
 
 export function useBotSidebarCopy(): BotSidebarCopy {

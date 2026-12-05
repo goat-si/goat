@@ -5,7 +5,7 @@
 // directly into the thread and its browser tab.
 import { useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n";
 import { GlobeIcon } from "../../../components/solar";
 import { ThreadHoverCard } from "../../../components/ThreadHoverCard";
 import { v1PortalRoot } from "../../base-ui/portalRoot";
@@ -66,7 +66,7 @@ export function formatSpacePreviewAge(
 function localizedSpaceStatusLabel(
   space: ThreadSpacePreview,
   t: TranslateFn,
-  locale: "en" | "ko",
+  locale: WebLocale,
 ): string {
   switch (space.statusKind) {
     case "waiting":

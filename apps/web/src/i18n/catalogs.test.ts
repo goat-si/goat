@@ -6,11 +6,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "./translations/en.json";
 import koCatalog from "./translations/ko.json";
+import gtConfig from "../gt.config.json";
 import {
   DEFAULT_WEB_LOCALE,
   getWebLocale,
   normalizeWebLocale,
   setWebLocaleForTest,
+  SUPPORTED_WEB_LOCALES,
   t,
 } from "./index.ts";
 import { SettingsNav } from "../settings/SettingsNav.tsx";
@@ -95,7 +97,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function readCatalog(locale: string): Record<string, string> {
+  return JSON.parse(fs.readFileSync(path.join(__dirname, "translations", locale + ".json"), "utf8")) as Record<
+    string,
+    string
+  >;
+}
+
 describe("web i18n catalogs and copy quality", () => {
+  it("ships GOAT 1's 9 languages (v1 apps/web/gt.config.json:2-3 @916b5ccc), each with every English key", () => {
+    expect(SUPPORTED_WEB_LOCALES).toEqual([gtConfig.defaultLocale, ...gtConfig.locales]);
+    expect(SUPPORTED_WEB_LOCALES).toHaveLength(9);
+    const en = enCatalog as Record<string, string>;
+    for (const locale of gtConfig.locales) {
+      const catalog = readCatalog(locale);
+      expect(Object.keys(catalog).sort(), locale + " keys").toEqual(Object.keys(en).sort());
+      for (const [key, source] of Object.entries(en)) {
+        const value = catalog[key] ?? "";
+        expect(value.trim().length, locale + "[" + key + "] must be non-empty").toBeGreaterThan(0);
+        expect(extractPlaceholders(value), locale + " placeholder mismatch on " + key).toEqual(extractPlaceholders(source));
+      }
+    }
+  });
+
   it("maintains 100% key parity between en.json and ko.json", () => {
     const enKeys = Object.keys(enCatalog).sort();
     const koKeys = Object.keys(koCatalog).sort();
@@ -174,6 +198,15 @@ describe("web i18n catalogs and copy quality", () => {
     expect(normalizeWebLocale("ko-KR")).toBe("ko");
     expect(normalizeWebLocale("KO_KR")).toBe("ko");
     expect(normalizeWebLocale("en-US")).toBe("en");
+    expect(normalizeWebLocale("de")).toBe("de");
+    expect(normalizeWebLocale("de-AT")).toBe("de");
+    expect(normalizeWebLocale("pt-BR")).toBe("pt-BR");
+    expect(normalizeWebLocale("pt_br")).toBe("pt-BR");
+    expect(normalizeWebLocale("zh")).toBe("zh");
+    expect(normalizeWebLocale("zh-CN")).toBe("zh");
+    expect(normalizeWebLocale("zh-TW")).toBe("en");
+    expect(normalizeWebLocale("fr-CA")).toBe("fr");
+    expect(normalizeWebLocale("it")).toBe("en");
     expect(normalizeWebLocale("")).toBe("en");
     expect(normalizeWebLocale(undefined)).toBe("en");
 

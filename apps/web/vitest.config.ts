@@ -33,7 +33,7 @@ export default defineConfig({
           exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
           environment: "node",
           // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
-          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts"],
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts"],
         },
       },
       {
