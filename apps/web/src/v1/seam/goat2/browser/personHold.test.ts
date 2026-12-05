@@ -24,6 +24,17 @@ it("retains an in-flight human takeover across same-epoch replay", () => {
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
+it("waits for a fresh agent record after input goes idle", () => {
+  owner("agent", 1); ready("host-1");
+  notePersonInput(threadId, tabId, "human");
+  owner("person", 2);
+  owner("agent", 3);
+  notePersonInput(threadId, tabId, "none");
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("agent", 4);
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
 it("accepts ordered host ownership only after replay completes", () => {
   owner("agent", 1);
   expect(usePersonHeldBrowserTabs.getState().ready.has(threadId)).toBe(false);
