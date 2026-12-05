@@ -40,6 +40,15 @@ test = false
 doc = false
 bench = false
 
+# goat2-engine-claude's fake claude CLI, built here for the same reason: tests/claude_skill_wire.rs
+# drives a real Claude session through it. Never bundled.
+[[bin]]
+name = "goat2-host-fake-claude"
+path = "../goat2-engine-claude/src/bin/fake_claude.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 goat2-secret-redaction.workspace = true
 goat2-control.workspace = true
