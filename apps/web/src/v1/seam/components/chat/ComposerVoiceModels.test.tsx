@@ -104,3 +104,26 @@ describe("voice model download from the microphone", () => {
     expect(dialog()).toBeNull();
   });
 });
+
+describe("a download that finishes while the dialog is closed", () => {
+  it("still turns the microphone ready", async () => {
+    act(() => root.render(createElement(V1I18n, null, createElement(ComposerVoiceButton, { onClick: vi.fn() }))));
+    await tick();
+    act(() => mic().click()); await tick();
+    const row = dialog()!.querySelector<HTMLElement>('[data-voice-model="' + PARAKEET.id + '"]')!;
+    const downloading = { modelId: PARAKEET.id, state: "downloading", downloadedBytes: 1_000_000, totalBytes: PARAKEET.size };
+    catalog = { ...catalog, download: downloading };
+    status = { ...status, download: downloading };
+    act(() => button("Download", row).click()); await tick();
+    // The person closes the dialog while the model downloads.
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await tick();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); await tick();
+    expect(dialog()).toBeNull();
+    expect(mic().dataset["voiceState"]).toBe("needs-model");
+
+    status = { ...status, backendAttached: true, state: "ready", reason: undefined, download: null };
+    catalog = { models: [{ ...PARAKEET, installed: true, selected: true }], selectedModelId: PARAKEET.id, download: null };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); }); await tick();
+    expect(mic().dataset["voiceState"]).toBe("ready");
+  });
+});

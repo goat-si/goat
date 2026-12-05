@@ -42,7 +42,11 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
   const [installedOnly, setInstalledOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const generation = useRef(0);
+  // One session per opening; polls and mutations of a closed dialog are dropped.
+  const session = useRef(0);
+  // Catalog answers apply in request order, so a slow poll cannot undo a newer mutation's answer.
+  const requested = useRef(0);
+  const applied = useRef(0);
   const wasActive = useRef(false);
   const changed = useRef(onModelsChanged);
   changed.current = onModelsChanged;
@@ -50,8 +54,10 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
   const active = download !== null && download.state !== "failed";
 
   const load = async (current: number) => {
+    const order = ++requested.current;
     const next = await fetchSpeechCatalog(t("voice.models.loadFailed"));
-    if (generation.current !== current) return;
+    if (session.current !== current || order < applied.current) return;
+    applied.current = order;
     const isActive = next.download !== null && next.download.state !== "failed";
     // A download that just finished (or was cancelled) changes what the microphone can do.
     if (wasActive.current && !isActive) changed.current();
@@ -59,31 +65,46 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
     setCatalog(next);
   };
 
-  // ratchet-allow react-effect-hooks -- Load the host catalog when the dialog opens and poll it while a download runs.
+  // ratchet-allow react-effect-hooks -- Load the host catalog when the dialog opens; closing drops late answers.
   useEffect(() => {
     if (!open) return;
-    const current = ++generation.current;
+    const current = ++session.current;
+    load(current).catch((cause: unknown) => {
+      if (session.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.loadFailed"));
+    });
+    return () => {
+      session.current++;
+    };
+  }, [open]);
+
+  // ratchet-allow react-effect-hooks -- Poll the host catalog every second while a download runs.
+  useEffect(() => {
+    if (!open || !active) return;
+    const current = session.current;
+    let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = () => {
       load(current)
-        .then(() => setError(null))
+        .then(() => {
+          if (!stopped) setError(null);
+        })
         .catch((cause: unknown) => {
-          if (generation.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.loadFailed"));
+          if (!stopped && session.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.loadFailed"));
         })
         .finally(() => {
-          if (generation.current === current && active) timer = setTimeout(poll, POLL_MS);
+          if (!stopped && session.current === current) timer = setTimeout(poll, POLL_MS);
         });
     };
-    poll();
+    timer = setTimeout(poll, POLL_MS);
     return () => {
-      generation.current++;
+      stopped = true;
       if (timer !== null) clearTimeout(timer);
     };
   }, [open, active]);
 
   const mutate = async (action: SpeechModelAction, modelId: string) => {
     if (busy) return;
-    const current = generation.current;
+    const current = session.current;
     setBusy(true);
     setError(null);
     try {
@@ -91,9 +112,9 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
       await load(current);
       if (action !== "download") changed.current();
     } catch (cause) {
-      if (generation.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.updateFailed"));
+      if (session.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.updateFailed"));
     } finally {
-      if (generation.current === current) setBusy(false);
+      if (session.current === current) setBusy(false);
     }
   };
 
