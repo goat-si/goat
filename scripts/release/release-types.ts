@@ -315,6 +315,18 @@ export function desktopPackageFileName(channel: ReleaseChannel, version: string,
   throw new Error(`Unsupported desktop platform: ${String(platform)}`);
 }
 
+export function linuxDebFileName(channel: ReleaseChannel, version: string, shortSha: string, arch: CrossArch): string {
+  return desktopPackageFileName(channel, version, shortSha, "linux", arch).replace(/\.tar\.gz$/u, ".deb");
+}
+
+export function linuxDebPackageName(channel: ReleaseChannel): string {
+  return channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
+}
+
+export function linuxDebVersion(version: string): string {
+  return version.replace("-nightly.", "~nightly.");
+}
+
 export function macDmgFileName(channel: ReleaseChannel, version: string, shortSha: string): string {
   return desktopPackageFileName(channel, version, shortSha, "darwin", "arm64");
 }
