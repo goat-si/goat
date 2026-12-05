@@ -32,7 +32,7 @@ use goat2_host::forge::protocol::{
 };
 use goat2_host::forge::{
     DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeOperation, ForgeRead,
-    ForgeService, PullRequestRef, ScopedForgeBackend,
+    ForgeService, PrReadParams, PullRequestRef, ScopedForgeBackend,
 };
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
@@ -141,6 +141,17 @@ impl MockForgeBackend {
 
 #[async_trait]
 impl ForgeBackend for MockForgeBackend {
+    async fn read_pr(
+        &self,
+        _: &PullRequestRef,
+        params: &PrReadParams,
+    ) -> Result<ForgeRead, ForgeBackendError> {
+        Ok(match params {
+            PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
+            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
+            PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
+        })
+    }
     async fn read_pull_request(
         &self,
         _request: &PullRequestRef,
@@ -2165,6 +2176,173 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
 }
 
 #[tokio::test]
+async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, workspace.path()).await;
+    for (kind, field) in [
+        ("pull_request_timeline", "pullRequestTimeline"),
+        ("pull_request_diff", "pullRequestDiff"),
+        (
+            "pull_request_diff_file_contents",
+            "pullRequestDiffFileContents",
+        ),
+        ("pull_request_linked_threads", "pullRequestLinkedThreads"),
+    ] {
+        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}});
+        if kind == "pull_request_diff_file_contents" {
+            frame["changeType"] = "change".into();
+            frame["oldPath"] = "a".into();
+            frame["newPath"] = "a".into();
+        }
+        send_json(&mut ws, frame.clone()).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(response["value"].get(field).is_some(), "{response}");
+        frame["reqId"] = format!("{kind}-replay").into();
+        send_json(&mut ws, frame.clone()).await;
+        let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;
+        assert_eq!(replay["ok"], true, "{replay}");
+        frame["reqId"] = format!("{kind}-outside").into();
+        frame["clientRequestId"] = format!("{kind}-outside").into();
+        frame["cwd"] = json!(outside.path());
+        send_json(&mut ws, frame).await;
+        let denied = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-outside")).await;
+        assert_eq!(denied["ok"], false, "{denied}");
+    }
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn linked_pr_threads_include_store_metadata_over_websocket() {
+    let workspace = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let project = host
+        .command(ClientFrame::CreateProject {
+            req_id: "project".into(),
+            client_request_id: "project".into(),
+            title: goat2_contracts::ProjectText::parse("Project").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&workspace.path().to_string_lossy()).unwrap(),
+            ),
+            create_workspace_root_if_missing: None,
+            default_model_selection: None,
+            scripts: None,
+        })
+        .await
+        .unwrap()
+        .project_created
+        .unwrap()
+        .project
+        .id;
+    let thread_id = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "linked-start".into(),
+            client_request_id: "linked-start".into(),
+            kind: ThreadKind::User,
+            title: Some("Linked thread".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(workspace.path().to_string_lossy().into_owned()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: Some(project.clone()),
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    host.forge().link_thread_pr(
+        thread_id.clone(),
+        workspace.path().to_path_buf(),
+        sample_detail(PullRequestChecksState::Passing, "success").summary,
+    );
+    host.store()
+        .append(
+            &thread_id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    settled_override: Some(Some(goat2_contracts::SettledOverride::Settled)),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    assert!(host.store().card(&thread_id).unwrap().settled_at.is_none());
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "links").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        reply["value"]["pullRequestLinkedThreads"]["threads"],
+        json!([{"id":thread_id,"projectId":project,"title":"Linked thread","archivedAt":null,"settled":true}])
+    );
+    let projectless = goat2_contracts::ThreadId::new(
+        start_thread_keyed(&host, "projectless", workspace.path()).await,
+    );
+    host.forge().link_thread_pr(
+        projectless.clone(),
+        workspace.path().to_path_buf(),
+        sample_detail(PullRequestChecksState::Passing, "success").summary,
+    );
+    let newest = std::cmp::max(thread_id.clone(), projectless.clone());
+    host.store()
+        .append(
+            &newest,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    title: Some("Newest".into()),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let older = if newest == thread_id {
+        &projectless
+    } else {
+        &thread_id
+    };
+    assert!(
+        host.store().card(&newest).unwrap().updated_at
+            > host.store().card(older).unwrap().updated_at
+    );
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links-order","clientRequestId":"links-order","cwd":workspace.path(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let ordered = recv_until(&mut ws, |v| v["reqId"] == "links-order").await;
+    let rows = ordered["value"]["pullRequestLinkedThreads"]["threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{ordered}");
+    assert_eq!(rows[0]["id"], newest.as_str());
+    assert_eq!(
+        rows.iter()
+            .find(|row| row["id"] == projectless.as_str())
+            .unwrap()["projectId"],
+        Value::Null
+    );
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn local_git_action_edge_cases_match_v1() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let plain = tempfile::tempdir().unwrap();
@@ -2858,7 +3036,7 @@ async fn repository_list_uses_origin_without_project_identity() {
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend)),
+            service: Some(ForgeService::with_credentials(backend.clone())),
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
@@ -2877,6 +3055,11 @@ async fn repository_list_uses_origin_without_project_identity() {
         "owner/repo"
     );
     assert_eq!(reply["value"]["pullRequestList"]["scopeId"], "scope");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-refresh","clientRequestId":"list-refresh","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"refresh":true})).await;
+    let refreshed = recv_until(&mut ws, |v| v["reqId"] == "list-refresh").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     for (index, remote) in [
         "https://github.com/Owner/Repo.GIT",
         "ssh://git@github.com/Owner/Repo.git",
@@ -2933,6 +3116,7 @@ impl ScopedForgeBackend for MockScopedBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(
             value.map(SecretValue::expose),
@@ -2987,7 +3171,10 @@ impl ScopedForgeBackend for MockScopedBackend {
             match op {
                 ForgeOperation::PullRequestSummary => Ok(ForgeRead::Summary(detail.summary)),
                 ForgeOperation::PullRequestDetail => Ok(ForgeRead::Detail(detail)),
-                ForgeOperation::PullRequestActivity => {
+                ForgeOperation::PullRequestActivity
+                | ForgeOperation::PullRequestTimeline
+                | ForgeOperation::PullRequestDiff
+                | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
                 }
                 ForgeOperation::PullRequestList => {
@@ -3160,6 +3347,12 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         hs_off.get("forge").is_none(),
         "forge flag should be omitted when unconfigured: {hs_off}"
     );
+    assert!(hs_off.get("pullRequestMethods").is_none(), "{hs_off}");
+    let off_workspace = tempfile::tempdir().unwrap();
+    let _off_thread = start_thread(&host_off, off_workspace.path()).await;
+    send_json(&mut ws_off, json!({"type":"pull_request_list","reqId":"off-list","clientRequestId":"off-list","cwd":off_workspace.path(),"host":"github.com","repository":"owner/repo","state":"all","involvement":"all","limit":20})).await;
+    let off_list = recv_until(&mut ws_off, |v| v["reqId"] == "off-list").await;
+    assert_eq!(off_list["error"]["reason"], "forge_disabled", "{off_list}");
     host_off.shutdown().await;
     server_off.abort();
 
@@ -3188,6 +3381,32 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     })
     .await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
+    for method in [
+        "pull_request_capabilities",
+        "pull_request_run_action",
+        "pull_request_update",
+        "pull_request_comment",
+        "pull_request_update_comment",
+        "pull_request_submit_review",
+        "pull_request_reply_thread",
+        "pull_request_set_thread_resolution",
+        "pull_request_set_reaction",
+        "pull_request_reviewer_candidates",
+        "pull_request_request_reviewers",
+        "pull_request_label_candidates",
+        "pull_request_set_labels",
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_diff_file_contents",
+        "pull_request_linked_threads",
+    ] {
+        assert!(
+            hs_on["pullRequestMethods"]
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|value| value == method)),
+            "{hs_on}"
+        );
+    }
     assert_eq!(hs_on["gitPull"], true, "{hs_on}");
 
     std::fs::write(work.join("dirty.txt"), "change\n").unwrap();
@@ -4566,3 +4785,6 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     host.shutdown().await;
     server.abort();
 }
+
+#[path = "forge_wiring/pr_writes.rs"]
+mod pr_write_wiring;

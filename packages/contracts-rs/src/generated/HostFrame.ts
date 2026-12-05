@@ -250,6 +250,10 @@ machineIdentity?: boolean,
  */
 devImport?: DevImportStatus,
 /**
+ * PR wire commands served by this host; omitted when forge is disabled.
+ */
+pullRequestMethods?: Array<string>,
+/**
  * Route health of this host's provider instances: whether each reaches the model endpoint it routes
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.

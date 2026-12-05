@@ -2704,6 +2704,125 @@ async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
 }
 
 #[tokio::test]
+async fn peer_linked_pr_read_only_discloses_authorized_thread() {
+    let mesh = Mesh::new(false).await;
+    let project_a = tempfile::tempdir().unwrap();
+    let project_b = tempfile::tempdir().unwrap();
+    for path in [project_a.path(), project_b.path()] {
+        git(path, &["init", "-q"]);
+    }
+    let mut threads: Vec<(ThreadId, goat2_contracts::ProjectId)> = Vec::new();
+    for (index, cwd) in [project_a.path(), project_b.path(), project_b.path()]
+        .into_iter()
+        .enumerate()
+    {
+        let project_id = if index == 2 {
+            threads[1].1.clone()
+        } else {
+            mesh.b
+                .host
+                .command(ClientFrame::CreateProject {
+                    req_id: format!("project-{index}"),
+                    client_request_id: format!("project-{index}"),
+                    title: goat2_contracts::ProjectText::parse(&format!("Project {index}"))
+                        .unwrap(),
+                    workspace_root: Some(
+                        goat2_contracts::ProjectText::parse(&cwd.to_string_lossy()).unwrap(),
+                    ),
+                    create_workspace_root_if_missing: None,
+                    default_model_selection: None,
+                    scripts: None,
+                })
+                .await
+                .unwrap()
+                .project_created
+                .unwrap()
+                .project
+                .id
+        };
+        let thread_id = mesh
+            .b
+            .host
+            .command(ClientFrame::StartThread {
+                req_id: format!("start-{index}"),
+                client_request_id: format!("start-{index}"),
+                kind: ThreadKind::User,
+                title: Some(format!("Thread {index}")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some(cwd.to_string_lossy().into_owned()),
+                project_id: Some(project_id.clone()),
+                workspace_strategy: None,
+                text: None,
+                mode: None,
+                attachments: None,
+                context_records: None,
+                machine: None,
+                interaction_mode: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        let summary = serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/pull/42","state":"open","title":"PR","headBranch":"head","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"2026-12-01T08:00:00Z"})).unwrap();
+        mesh.b
+            .host
+            .forge()
+            .link_thread_pr(thread_id.clone(), cwd.to_path_buf(), summary);
+        threads.push((thread_id, project_id));
+    }
+    mesh.b
+        .host
+        .command(ClientFrame::ArchiveThread {
+            machine: None,
+            req_id: "archive".into(),
+            client_request_id: "archive".into(),
+            thread_id: threads[2].0.clone(),
+            archived: true,
+        })
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let local_app = router(Arc::new(mesh.b.host.clone()));
+    let local_server = tokio::spawn(async move {
+        axum::serve(listener, local_app).await.unwrap();
+    });
+    let (mut local, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=ui-token"))
+            .await
+            .unwrap();
+    send_json(&mut local, json!({"type":"pull_request_linked_threads","reqId":"local-links","clientRequestId":"local-links","cwd":project_a.path(),"threadId":threads[0].0,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let local_reply = read_until(&mut local, |v| v["reqId"] == "local-links").await;
+    assert_eq!(
+        local_reply["value"]["pullRequestLinkedThreads"]["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{local_reply}"
+    );
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":project_a.path(),"threadId":threads[0].0,"machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let reply = read_until(&mut ws, |v| v["reqId"] == "links").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let rows = reply["value"]["pullRequestLinkedThreads"]["threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{reply}");
+    assert_eq!(rows[0]["id"], threads[0].0.as_str());
+    local_server.abort();
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_publish_repository_reaches_owner() {
     let mesh = Mesh::new(false).await;
     let work = tempfile::tempdir().unwrap();
@@ -2985,4 +3104,174 @@ async fn revoking_control_threads_tears_down_active_vcs_subscriptions_while_keep
     assert_eq!(retry_err["code"], "not_allowed", "{retry_err}");
 
     mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_pr_write_refuses_another_threads_workspace() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"pull_request_comment","reqId":"remote-pr", "clientRequestId":"remote-pr", "cwd":outside.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine(), "pullRequest":{"host":"github.com","repository":"owner/repo","number":1}, "input":{"body":"hello"}})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-pr"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    mesh.close().await;
+}
+
+#[derive(Clone, Copy)]
+enum BrokenPanelReply {
+    Lost,
+    Malformed,
+    MissingError,
+    MalformedInner,
+    Contradictory,
+}
+struct BrokenPanelDialer(BrokenPanelReply);
+#[async_trait]
+impl PeerDialer for BrokenPanelDialer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let mode = self.0;
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        "cards".into(),
+                        "remote_dispatch/1".into(),
+                        "ui_remote_panels/1".into(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            let Some(Ok(Message::Text(request))) = ws.next().await else {
+                return;
+            };
+            let request: Value = serde_json::from_str(&request).unwrap();
+            match mode {
+                BrokenPanelReply::Lost => {}
+                BrokenPanelReply::Malformed => {
+                    let response = PeerRpcResponse::ok(
+                        request["reqId"].as_str().unwrap().into(),
+                        json!({"unexpected":true}),
+                    );
+                    ws.send(Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                BrokenPanelReply::MalformedInner => {
+                    let response = PeerRpcResponse::ok(
+                        request["reqId"].as_str().unwrap().into(),
+                        json!({"Ok":"invalid"}),
+                    );
+                    ws.send(Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                BrokenPanelReply::Contradictory => {
+                    let response = json!({"reqId":request["reqId"],"ok":true,"value":{"Ok":{}},"error":{"code":"internal","reason":"internal","message":"bad","retryable":false}});
+                    ws.send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                BrokenPanelReply::MissingError => {
+                    let response = json!({"reqId":request["reqId"],"ok":false});
+                    ws.send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_remote_pr_write_replies_are_nonretryable_unknown() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for mode in [
+        BrokenPanelReply::Lost,
+        BrokenPanelReply::Malformed,
+        BrokenPanelReply::MissingError,
+        BrokenPanelReply::MalformedInner,
+        BrokenPanelReply::Contradictory,
+    ] {
+        a.host.set_peer_dialer(Arc::new(BrokenPanelDialer(mode)));
+        let frame:ClientFrame=serde_json::from_value(json!({"type":"pull_request_comment","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"hello"}})).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "unknown_outcome", "{err:?}");
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("pull request"), "{err:?}");
+    }
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_read_remains_retryable() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame:ClientFrame=serde_json::from_value(json!({"type":"pull_request_capabilities","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":1}})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "remote_unreachable");
+    assert!(err.retryable);
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_nonforge_mutation_keeps_existing_retry_policy() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame: ClientFrame = serde_json::from_value(json!({"type":"git_init","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine()})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "unknown_outcome");
+    assert!(err.retryable);
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_git_action_and_publish_are_nonretryable_unknown() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for value in [
+        json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"action":"commit"}),
+        json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine()}),
+        json!({"type":"publish_repository","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"provider":"github","repository":"owner/repo","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"ssh"}),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(value).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "unknown_outcome", "{err:?}");
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("repository"), "{err:?}");
+    }
+    a.host.shutdown().await;
 }

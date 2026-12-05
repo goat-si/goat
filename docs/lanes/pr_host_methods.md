@@ -33,3 +33,9 @@ Gate per slice: `scripts/disk-preflight.sh`; `cargo fmt --check`; `cargo check -
 clippy `-D warnings` on touched crates; `cargo test -p goat2-host-forge -p goat2-contracts`; forge-helper tests +
 typecheck; client-runtime tests; `pnpm -r typecheck`; `pnpm check:ratchets`; red-first evidence per behaviour.
 Review: independent terra xhigh per slice (forge writes and contracts are C4).
+
+The forge-enabled host advertises `host_status.pullRequestMethods`: `pull_request_list`,
+`pull_request_get`, `thread_pull_request`, `link_thread_pull_request`, `unlink_thread_pull_request`,
+`subscribe_pull_request`, `pull_request_timeline`, `pull_request_diff`,
+`pull_request_diff_file_contents`, and `pull_request_linked_threads`. It omits the list when the
+forge service is not configured. Clients enable each new read only when its command is listed.

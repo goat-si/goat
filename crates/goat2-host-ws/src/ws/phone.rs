@@ -841,6 +841,13 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestCapabilities { .. }
+        | ClientFrame::PullRequestReviewerCandidates { .. }
+        | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestDiff { .. }
+        | ClientFrame::PullRequestDiffFileContents { .. }
+        | ClientFrame::PullRequestLinkedThreads { .. }
         | ClientFrame::ThreadPullRequest { .. }
         | ClientFrame::SubscribePullRequest { .. }
         | ClientFrame::SubscribeVcsStatus { .. }
@@ -965,7 +972,20 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } | ClientFrame::GitPull { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. }
+        | ClientFrame::GitPull { .. }
+        | ClientFrame::GitInit { .. }
+        | ClientFrame::PublishRepository { .. }
+        | ClientFrame::PullRequestRunAction { .. }
+        | ClientFrame::PullRequestUpdate { .. }
+        | ClientFrame::PullRequestComment { .. }
+        | ClientFrame::PullRequestUpdateComment { .. }
+        | ClientFrame::PullRequestSubmitReview { .. }
+        | ClientFrame::PullRequestReplyThread { .. }
+        | ClientFrame::PullRequestSetThreadResolution { .. }
+        | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1224,6 +1244,90 @@ mod tests {
 
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        for kind in [
+            "pull_request_timeline",
+            "pull_request_diff",
+            "pull_request_diff_file_contents",
+            "pull_request_linked_threads",
+        ] {
+            let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_diff_file_contents" {
+                value["changeType"] = "change".into();
+                value["oldPath"] = "a".into();
+                value["newPath"] = "a".into();
+            }
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert!(phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:read"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:operate"]
+            ));
+        }
+        for (kind, input) in [
+            ("pull_request_run_action", json!({"action":"close"})),
+            ("pull_request_update", json!({"title":"new"})),
+            ("pull_request_comment", json!({"body":"hello"})),
+            (
+                "pull_request_update_comment",
+                json!({"commentId":"c","kind":"issue-comment","body":"hello"}),
+            ),
+            (
+                "pull_request_submit_review",
+                json!({"verdict":"comment","body":"hello","comments":[]}),
+            ),
+            (
+                "pull_request_reply_thread",
+                json!({"threadId":"t","body":"hello"}),
+            ),
+            (
+                "pull_request_set_thread_resolution",
+                json!({"threadId":"t","resolved":true}),
+            ),
+            (
+                "pull_request_set_reaction",
+                json!({"content":"thumbs-up","reacted":true}),
+            ),
+            (
+                "pull_request_request_reviewers",
+                json!({"reviewers":[],"requested":true}),
+            ),
+            (
+                "pull_request_set_labels",
+                json!({"labels":[],"applied":true}),
+            ),
+        ] {
+            let frame:ClientFrame=serde_json::from_value(json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input})).unwrap();
+            assert!(
+                phone_frame_allowed_for_scopes(&frame, &["source-control:write"]),
+                "{kind}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&frame, &["orchestration:read"]),
+                "{kind}"
+            );
+        }
+        for (kind, input) in [
+            ("pull_request_reviewer_candidates", Some(json!({}))),
+            ("pull_request_label_candidates", Some(json!({}))),
+            ("pull_request_capabilities", None),
+        ] {
+            let mut raw = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if let Some(input) = input {
+                raw["input"] = input;
+            }
+            let frame: ClientFrame = serde_json::from_value(raw).unwrap();
+            assert!(
+                phone_frame_allowed_for_scopes(&frame, &["orchestration:read"]),
+                "{kind}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&frame, &["source-control:write"]),
+                "{kind}"
+            );
+        }
         let pull: ClientFrame = serde_json::from_value(json!({
             "type": "git_pull", "reqId": "pull", "clientRequestId": "pull",
             "cwd": "/repo", "cwdOnlyIntent": "project"

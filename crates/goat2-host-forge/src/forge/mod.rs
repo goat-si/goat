@@ -82,9 +82,11 @@ pub enum PrReadParams {
 }
 impl PrReadParams {
     fn operation(&self) -> ForgeOperation {
-        // The existing enum is exhaustively matched by W2 host tests. PrReadParams is the
-        // operation discriminator in RequestKey until the host wiring can change that enum.
-        ForgeOperation::PullRequestActivity
+        match self {
+            Self::Timeline => ForgeOperation::PullRequestTimeline,
+            Self::Diff { .. } => ForgeOperation::PullRequestDiff,
+            Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
+        }
     }
 }
 
@@ -147,6 +149,19 @@ pub trait ForgeBackend: Send + Sync + 'static {
 /// any bytes leave the process. Rotation after that write is an in-flight request; the service
 /// fences its completion. Never reread ambient credentials or substitute another account.
 pub trait ScopedForgeBackend: Send + Sync + 'static {
+    /// Prepare a single PR operation under the admitted credential; mutations are never retried.
+    fn dispatch_pr_write(
+        &self,
+        _request: &PullRequestRef,
+        _method: &str,
+        _input: &serde_json::Value,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<serde_json::Value, ForgeBackendError>>, ForgeBackendError>
+    {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     fn dispatch_pr_read(
         &self,
         _request: &PullRequestRef,
@@ -248,6 +263,9 @@ pub enum ForgeOperation {
     PullRequestSummary,
     PullRequestDetail,
     PullRequestActivity,
+    PullRequestTimeline,
+    PullRequestDiff,
+    PullRequestDiffFileContents,
     ProviderStatus,
     PullRequestList,
 }
@@ -267,6 +285,8 @@ pub enum ForgeError {
     Unauthenticated,
     #[error("forge access forbidden")]
     Forbidden,
+    #[error("pull request write precondition failed")]
+    WritePrecondition,
     #[error("invalid forge request")]
     BadRequest,
     #[error("no repository origin found")]
@@ -913,7 +933,10 @@ impl ForgeService {
                             .read_providers(request)
                             .await
                             .map(ForgeRead::Providers),
-                        ForgeOperation::PullRequestList => {
+                        ForgeOperation::PullRequestList
+                        | ForgeOperation::PullRequestTimeline
+                        | ForgeOperation::PullRequestDiff
+                        | ForgeOperation::PullRequestDiffFileContents => {
                             Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
                         }
                     }

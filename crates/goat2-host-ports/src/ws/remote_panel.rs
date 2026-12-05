@@ -41,6 +41,23 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::PullRequestRunAction { machine, .. }
+        | ClientFrame::PullRequestUpdate { machine, .. }
+        | ClientFrame::PullRequestComment { machine, .. }
+        | ClientFrame::PullRequestUpdateComment { machine, .. }
+        | ClientFrame::PullRequestSubmitReview { machine, .. }
+        | ClientFrame::PullRequestReplyThread { machine, .. }
+        | ClientFrame::PullRequestSetThreadResolution { machine, .. }
+        | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestRequestReviewers { machine, .. }
+        | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestCapabilities { machine, .. }
+        | ClientFrame::PullRequestReviewerCandidates { machine, .. }
+        | ClientFrame::PullRequestLabelCandidates { machine, .. }
+        | ClientFrame::PullRequestTimeline { machine, .. }
+        | ClientFrame::PullRequestDiff { machine, .. }
+        | ClientFrame::PullRequestDiffFileContents { machine, .. }
+        | ClientFrame::PullRequestLinkedThreads { machine, .. }
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
@@ -66,6 +83,16 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::TerminalRestart { .. }
             | ClientFrame::TerminalInput { .. }
             | ClientFrame::TerminalResize { .. }
+            | ClientFrame::PullRequestRunAction { .. }
+            | ClientFrame::PullRequestUpdate { .. }
+            | ClientFrame::PullRequestComment { .. }
+            | ClientFrame::PullRequestUpdateComment { .. }
+            | ClientFrame::PullRequestSubmitReview { .. }
+            | ClientFrame::PullRequestReplyThread { .. }
+            | ClientFrame::PullRequestSetThreadResolution { .. }
+            | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestRequestReviewers { .. }
+            | ClientFrame::PullRequestSetLabels { .. }
             | ClientFrame::GitPull { .. }
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
@@ -76,4 +103,35 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::LinkThreadPullRequest { .. }
             | ClientFrame::UnlinkThreadPullRequest { .. }
     )
+}
+
+/// Forge mutations must never be automatically retried after an ambiguous peer reply.
+pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::GitRunAction { .. }
+            | ClientFrame::GitPull { .. }
+            | ClientFrame::PublishRepository { .. }
+            | ClientFrame::PullRequestRunAction { .. }
+            | ClientFrame::PullRequestUpdate { .. }
+            | ClientFrame::PullRequestComment { .. }
+            | ClientFrame::PullRequestUpdateComment { .. }
+            | ClientFrame::PullRequestSubmitReview { .. }
+            | ClientFrame::PullRequestReplyThread { .. }
+            | ClientFrame::PullRequestSetThreadResolution { .. }
+            | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestRequestReviewers { .. }
+            | ClientFrame::PullRequestSetLabels { .. }
+    )
+}
+
+#[cfg(test)]
+mod forge_write_tests {
+    use super::*;
+    #[test]
+    fn git_pull_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
 }

@@ -18,7 +18,7 @@ impl ForgeHost {
             ));
         }
         let service = self.service.as_ref().ok_or_else(|| {
-            ForgeHostError::Unavailable("forge service is not configured on this host".into())
+            ForgeHostError::Disabled("forge service is not configured on this host".into())
         })?;
         let request = PullRequestRef {
             cwd,

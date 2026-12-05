@@ -152,6 +152,27 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",
         crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
+        crate::api::Command::PullRequestRunAction { .. } => "PullRequestRunAction",
+        crate::api::Command::PullRequestUpdate { .. } => "PullRequestUpdate",
+        crate::api::Command::PullRequestComment { .. } => "PullRequestComment",
+        crate::api::Command::PullRequestUpdateComment { .. } => "PullRequestUpdateComment",
+        crate::api::Command::PullRequestSubmitReview { .. } => "PullRequestSubmitReview",
+        crate::api::Command::PullRequestReplyThread { .. } => "PullRequestReplyThread",
+        crate::api::Command::PullRequestSetThreadResolution { .. } => {
+            "PullRequestSetThreadResolution"
+        }
+        crate::api::Command::PullRequestSetReaction { .. } => "PullRequestSetReaction",
+        crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
+        crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
+        crate::api::Command::PullRequestReviewerCandidates { .. } => {
+            "PullRequestReviewerCandidates"
+        }
+        crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
+        crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
+        crate::api::Command::PullRequestTimeline { .. } => "PullRequestTimeline",
+        crate::api::Command::PullRequestDiff { .. } => "PullRequestDiff",
+        crate::api::Command::PullRequestDiffFileContents { .. } => "PullRequestDiffFileContents",
+        crate::api::Command::PullRequestLinkedThreads { .. } => "PullRequestLinkedThreads",
         crate::api::Command::ThreadPullRequest { .. } => "ThreadPullRequest",
         crate::api::Command::LinkThreadPullRequest { .. } => "LinkThreadPullRequest",
         crate::api::Command::UnlinkThreadPullRequest { .. } => "UnlinkThreadPullRequest",

@@ -23,6 +23,9 @@ use crate::worktree::fs_gate::{self, FsGateError};
 use crate::worktree::wiring::WorktreeCwdError;
 use crate::ws::remote_panel::validate::{fs_gate_error, thread_cwd_error};
 
+mod pr_reads;
+pub mod pr_writes;
+
 /// Map [`ForgeHostError`] to a wire [`CommandError`] (v1 `AgentSurfaceError` shape).
 pub fn map_forge_error(err: ForgeHostError) -> CommandError {
     match err {
@@ -43,6 +46,11 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
         },
         ForgeHostError::NotAllowed(msg) => command_error(Reason::NotAllowed, msg),
         ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
+        ForgeHostError::Disabled(msg) => {
+            let mut error = command_error(Reason::NotAvailable, msg);
+            error.reason = "forge_disabled".into();
+            error
+        }
         ForgeHostError::RateLimited { retry_at } => CommandError {
             code: AgentSurfaceErrorCode::ResourceExhausted,
             reason: "rate_limited".into(),
@@ -390,6 +398,12 @@ pub async fn validate_cwd_and_thread(
 }
 
 pub enum ForgeReadRequest {
+    PrWriteRead(pr_writes::PrWriteRequest),
+    PrRead {
+        cwd: PathBuf,
+        thread_id: Option<ThreadId>,
+        read: pr_reads::PrRead,
+    },
     PullRequestList {
         cwd: PathBuf,
         host: Option<String>,
@@ -399,6 +413,7 @@ pub enum ForgeReadRequest {
         involvement: goat2_contracts::PullRequestInvolvement,
         limit: u8,
         cursor: Option<goat2_contracts::PullRequestListCursor>,
+        refresh: bool,
     },
     GitStatus {
         cwd: PathBuf,
@@ -456,6 +471,13 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::ForgeProviders { .. }
             | ClientFrame::PullRequestList { .. }
             | ClientFrame::PullRequestGet { .. }
+            | ClientFrame::PullRequestCapabilities { .. }
+            | ClientFrame::PullRequestReviewerCandidates { .. }
+            | ClientFrame::PullRequestLabelCandidates { .. }
+            | ClientFrame::PullRequestTimeline { .. }
+            | ClientFrame::PullRequestDiff { .. }
+            | ClientFrame::PullRequestDiffFileContents { .. }
+            | ClientFrame::PullRequestLinkedThreads { .. }
             | ClientFrame::ThreadPullRequest { .. }
     ) {
         return Err(frame);
@@ -464,6 +486,10 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
     if let Some(obj) = args.as_object_mut() {
         obj.remove("reqId");
     }
+    let frame = match pr_writes::take_read(frame, args.clone()) {
+        Ok(taken) => return Ok(taken),
+        Err(frame) => frame,
+    };
     match frame {
         ClientFrame::GitStatus {
             req_id,
@@ -529,6 +555,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             involvement,
             limit,
             cursor,
+            refresh,
             ..
         } => Ok(TakenRead {
             req_id,
@@ -543,6 +570,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 involvement,
                 limit,
                 cursor,
+                refresh: refresh == Some(true),
             },
         }),
         ClientFrame::PullRequestGet {
@@ -579,7 +607,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 refresh: refresh == Some(true),
             },
         }),
-        other => Err(other),
+        other => pr_reads::take(other, args),
     }
 }
 
@@ -589,14 +617,29 @@ pub async fn serve_read(host: &dyn WsHost, taken: TakenRead) -> HostFrame {
         return HostFrame::command_err(taken.req_id, error);
     }
     let Some(forge) = host.forge() else {
-        return HostFrame::command_err(
-            taken.req_id,
-            command_error(Reason::NotAvailable, "forge is not available on this host"),
-        );
+        return HostFrame::command_err(taken.req_id, missing_forge_error(&taken.request));
     };
     match execute_read(host, &forge, taken.request).await {
         Ok(value) => HostFrame::command_ok(taken.req_id, value),
         Err(error) => HostFrame::command_err(taken.req_id, error),
+    }
+}
+
+/// Shared local and peer mapping when no forge coordinator is available.
+pub fn missing_forge_error(request: &ForgeReadRequest) -> CommandError {
+    if matches!(
+        request,
+        ForgeReadRequest::PullRequestList { .. }
+            | ForgeReadRequest::PullRequestGet { .. }
+            | ForgeReadRequest::PrRead { .. }
+            | ForgeReadRequest::PrWriteRead(..)
+            | ForgeReadRequest::ThreadPullRequest { .. }
+    ) {
+        map_forge_error(ForgeHostError::Disabled(
+            "forge service is not configured on this host".into(),
+        ))
+    } else {
+        command_error(Reason::NotAvailable, "forge is not available on this host")
     }
 }
 
@@ -605,7 +648,23 @@ pub async fn execute_read(
     forge: &ForgeHost,
     request: ForgeReadRequest,
 ) -> Result<CommandValue, CommandError> {
+    execute_read_scoped(host, forge, request, None).await
+}
+
+/// A peer panel read is scoped to the thread authorized by the receiving host.
+pub async fn execute_read_scoped(
+    host: &dyn WsHost,
+    forge: &ForgeHost,
+    request: ForgeReadRequest,
+    visible_thread: Option<&ThreadId>,
+) -> Result<CommandValue, CommandError> {
     match request {
+        ForgeReadRequest::PrWriteRead(request) => pr_writes::execute(host, forge, request).await,
+        ForgeReadRequest::PrRead {
+            cwd,
+            thread_id,
+            read,
+        } => pr_reads::execute(host, forge, cwd, thread_id, read, visible_thread).await,
         ForgeReadRequest::PullRequestList {
             cwd,
             host: requested_host,
@@ -615,21 +674,30 @@ pub async fn execute_read(
             involvement,
             limit,
             cursor,
+            refresh,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), None).await?;
-            let page = forge
-                .pull_request_list(PullRequestListInput {
-                    cwd,
-                    host: requested_host,
-                    repository,
-                    query,
-                    state,
-                    involvement,
-                    limit,
-                    cursor,
-                })
-                .await
-                .map_err(map_list_error)?;
+            if !forge.serves_forge() {
+                return Err(map_forge_error(ForgeHostError::Disabled(
+                    "forge service is not configured on this host".into(),
+                )));
+            }
+            let input = PullRequestListInput {
+                cwd,
+                host: requested_host,
+                repository,
+                query,
+                state,
+                involvement,
+                limit,
+                cursor,
+            };
+            let page = if refresh {
+                forge.pull_request_list_refresh(input).await
+            } else {
+                forge.pull_request_list(input).await
+            }
+            .map_err(map_list_error)?;
             Ok(CommandValue {
                 pull_request_list: Some(page),
                 ..Default::default()
@@ -989,3 +1057,6 @@ pub async fn serve_vcs_branch_subscription(
         });
     }
 }
+
+#[cfg(test)]
+mod tests;
