@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
@@ -588,7 +589,7 @@ export function V1ThreadPrChip({
                     </div>
                   </div>
                 ) : detailError ? (
-                  <p className="text-destructive text-xs">{detailError}</p>
+                  <p className="text-destructive text-xs">{localizeHostError(detailError)}</p>
                 ) : matchingDetail?.checks ? (
                   <PullRequestChecksList checks={matchingDetail.checks} />
                 ) : (

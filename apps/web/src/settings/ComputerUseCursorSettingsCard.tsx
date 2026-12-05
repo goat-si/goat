@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Settings > Computer use > Cursor card (4 controls):
 // - Show agent cursor (Toggle, default ON, persists showAgentCursor)
 // - Name label (Segmented control: Minimal / Always, default Minimal, persists cursorNameLabel)
@@ -420,7 +421,7 @@ export function ComputerUseCursorSettingsCard({
 
       {saveError ? (
         <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-          {saveError}
+          <HostErrorText message={saveError} />
         </p>
       ) : null}
     </section>

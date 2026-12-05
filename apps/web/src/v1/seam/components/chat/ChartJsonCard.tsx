@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 // Native Tier-1 SVG renderer for ```chart-json fences (0 iframe, 0 LRU slot, <1ms render).
 import {
   CHART_DEFAULT_PALETTE_DARK,
@@ -30,6 +31,7 @@ function resolveSeriesColor(color: string | undefined, colorIndex: number): stri
 }
 
 export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardProps) {
+  const t = useWebT();
   const containerRef = useRef<HTMLDivElement>(null);
   const [measuredWidth, setMeasuredWidth] = useState(DEFAULT_SVG_WIDTH);
   const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<number>>(() => new Set());
@@ -85,7 +87,7 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
         className="my-2 flex w-full items-center justify-center rounded-[var(--radius)] border border-border bg-muted/30 text-xs text-muted-foreground"
         style={{ contain: "layout style", height: SKELETON_HEIGHT_PX }}
       >
-        Rendering {title?.trim() || "chart"}…
+        {title?.trim() ? t("chart.renderingNamed", { title: title.trim() }) : t("chart.renderingDefault")}
       </div>
     );
   }
@@ -140,13 +142,13 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {!isFinal ? (
-            <span className="text-[11px] text-muted-foreground">Streaming…</span>
+            <span className="text-[11px] text-muted-foreground">{t("chart.streaming")}</span>
           ) : (
             <Button
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label={copied ? "Copied chart JSON" : "Copy chart JSON"}
+              aria-label={copied ? t("chart.copiedJson") : t("chart.copyJson")}
               onClick={handleCopyJson}
             >
               {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
@@ -179,13 +181,13 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
           <span>
             {activeSpec.yLabel || activeSpec.xLabel
               ? [activeSpec.yLabel, activeSpec.xLabel].filter(Boolean).join(" · ")
-              : "Hover or click data points to inspect values"}
+              : t("chart.inspect")}
           </span>
         )}
       </div>
 
       {activeSpec.showLegend && layout.legend.length > 0 ? (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Chart legend">
+        <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("chart.legend")}>
           {layout.legend.map((entry) => {
             const isHidden = hiddenSeries.has(entry.index);
             return (
@@ -214,7 +216,7 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
 
       <svg
         role="img"
-        aria-label={displayTitle || `${activeSpec.type} chart`}
+        aria-label={displayTitle || t(({ bar: "chart.bar", "grouped-bar": "chart.groupedBar", "stacked-bar": "chart.stackedBar", line: "chart.line", area: "chart.area", pie: "chart.pie", donut: "chart.donut", scatter: "chart.scatter" } as const)[activeSpec.type])}
         viewBox={layout.viewBox}
         width="100%"
         height={layout.height}

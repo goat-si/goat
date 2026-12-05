@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // Floating composer trigger popover (@ / # / $ / /, W5-S2 + Web-S3).
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored
 // cleanly above [data-chat-composer-form="true"].
@@ -565,14 +566,23 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                     item.kind === "skill" && item.shadowed && item.shadowed.length > 0
                       ? t("composer.alsoIn", { sources: item.shadowed.map((s) => skillSourceLabel(s, t)).join(", ") })
                       : "";
+                  const categoryKeys = {
+                    "@skill:": ["composer.groupSkills", "composer.categorySkillsDescription"],
+                    "@app:": ["composer.groupApps", "composer.categoryAppsDescription"],
+                    "@file:": ["botSidebar.libraryFiles", "composer.categoryFilesDescription"],
+                    "@thread:": ["nav.threads", "composer.categoryThreadsDescription"],
+                    "@tab:": ["composer.categoryTabs", "composer.categoryTabsDescription"],
+                  } as const;
+                  const itemLabel = item.kind === "category" ? t(categoryKeys[item.prefix][0]) : item.label;
                   const secondaryText =
+                    item.kind === "category" ? t(categoryKeys[item.prefix][1]) :
                     item.kind === "capability" ? t(item.capability === "browser" ? "composer.browserDescription" : "composer.computerDescription") :
                     item.kind === "skill" && shadowedHint
                       ? item.description
                         ? `${item.description} · ${shadowedHint}`
                         : shadowedHint
                       : item.description;
-                  const showDescription = Boolean(secondaryText && secondaryText !== item.label);
+                  const showDescription = Boolean(secondaryText && secondaryText !== itemLabel);
                   return (
                     <button
                       key={item.id}
@@ -625,7 +635,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                             {item.name}
                           </>
                         ) : (
-                          item.kind === "capability" ? t(item.capability === "browser" ? "settings.skillsMcp.builtin.browser.label" : "composer.computer") : item.kind === "cua-notice" ? t("composer.computerUnavailable") : item.label
+                          item.kind === "capability" ? t(item.capability === "browser" ? "settings.skillsMcp.builtin.browser.label" : "composer.computer") : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel
                         )}
                       </span>
                       {showDescription ? (
@@ -700,7 +710,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
             items.length > 0 && "border-t border-border/60",
           )}
         >
-          <span role="status" className="min-w-0 truncate">{errorText}</span>
+          <span role="status" className="min-w-0 truncate">{localizeHostError(errorText)}</span>
           {onRetrySearch ? (
             <button
               id={retryOptionId}

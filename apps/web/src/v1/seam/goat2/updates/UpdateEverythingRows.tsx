@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // Row components for the Fleet Update modal (`App & servers` and `Runtimes` tabs).
 import { Children, useId, useState, type ReactNode } from "react";
 import type {
@@ -56,11 +57,11 @@ function RowNote({
     return <p className="mt-1 text-xs text-muted-foreground">{text}</p>;
   }
   if (quiet && note.message !== null) {
-    return <p className="mt-0.5 text-xs text-muted-foreground">{note.message}</p>;
+    return <p className="mt-0.5 text-xs text-muted-foreground">{localizeHostError(note.message)}</p>;
   }
   return (
     <p className="mt-1 text-xs text-error-foreground" role="alert">
-      {note.message ?? t(applyFailed ? "fleetUpdates.dialog.applyError" : "fleetUpdates.dialog.checkError")}
+      {note.message ? localizeHostError(note.message) : t(applyFailed ? "fleetUpdates.dialog.applyError" : "fleetUpdates.dialog.checkError")}
     </p>
   );
 }

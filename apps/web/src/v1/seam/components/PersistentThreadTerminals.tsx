@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../i18n/HostErrorText";
 import { useWebT } from "../../../i18n/index.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
@@ -176,7 +177,7 @@ export function PersistentThreadTerminalDrawer({
   const moveId = drawerIds.includes(layout.activeTerminalId) ? layout.activeTerminalId : null;
   return (
     <div hidden={!visible} ref={setRoot}>
-      {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{error}</div>}
+      {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive"><HostErrorText message={error} /></div>}
       {visible && !error && (opening || !summaries) && (
         <div role="status" className="px-3 py-1 text-xs text-muted-foreground">
           {t(opening ? "terminal.opening" : connection === "open" ? "terminal.loading" : "terminal.waitingHost")}
@@ -290,7 +291,7 @@ export function PersistentThreadTerminalPanel({
   const launchLocations = new Map(terminals.summaries?.map((summary) => [summary.terminalId, { cwd: summary.cwd }]));
   return (
     <div ref={setRoot} data-panel-terminal={surface.id} className="flex min-h-0 flex-1 flex-col">
-      {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{error}</div>}
+      {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive"><HostErrorText message={error} /></div>}
       {terminals.summaries && (
         <ThreadTerminalDrawer
           mode="panel"

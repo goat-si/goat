@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Thread context window usage ring (Wave 2C): visualizes live `ThreadView.usage` (`thread_usage` frames from
 // store.ts) with fallback to `ThreadCard.contextUsage`. Modeled on GOAT v1 `ContextWindowMeter.tsx` &
 // `ContextWindowMeter.logic.ts` (@916b5ccc1b2), styled with neutral Paper design tokens so it renders cleanly in
@@ -264,7 +265,7 @@ export function ContextUsageRing(props: {
               {props.compactBusy ? t("context.compacting") : t("context.compact")}
             </button>
             {props.compactDisabled && props.compactDisabledReason ? <div style={{ color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>{props.compactDisabledReason}</div> : null}
-            {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>{props.compactError}</div> : null}
+            {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}><HostErrorText message={props.compactError} /></div> : null}
           </div> : null}
         </div>
         </AnchoredPopup>

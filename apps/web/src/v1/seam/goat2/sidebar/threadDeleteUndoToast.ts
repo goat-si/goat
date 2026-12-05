@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // 5s Undo toast for soft-deleted threads (Verdict #36, UX-P5-SAFETY-DOCK) + lightweight change
 // notification so Settings › Archived threads refreshes its Recently deleted list immediately.
 import type { HostClient } from "../../../../host/client.ts";
@@ -61,7 +62,7 @@ export function showThreadDeletedUndoToast({
                   type: "error",
                   title: webT("threadDelete.toast.restoreFailedTitle"),
                   description:
-                    result.error?.message ?? webT("threadDelete.toast.restoreFailedGeneric"),
+                    (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("threadDelete.toast.restoreFailedGeneric"),
                 }),
               );
             },

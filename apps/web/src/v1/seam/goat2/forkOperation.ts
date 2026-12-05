@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../i18n/hostErrors";
 import { webT } from "../../../i18n/index.ts";
 import type { ForkWorktreeOptions } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client";
@@ -50,7 +51,7 @@ export async function forkOperation(input: {
       return false;
     }
     if (!result.ok || !result.value?.threadId) {
-      toastManager.add({ type: "error", title: webT("fork.failed"), description: result.error?.message ?? webT("fork.noResult") });
+      toastManager.add({ type: "error", title: webT("fork.failed"), description: (result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("fork.noResult") });
       return false;
     }
     const id = result.value.threadId;
@@ -59,7 +60,7 @@ export async function forkOperation(input: {
     else toastManager.add({ type: "success", title: webT("fork.created"), timeout: 0, actionProps: { children: webT("fork.open"), onClick: () => input.open(id) } });
     return true;
   } catch (error) {
-    toastManager.add({ type: "error", title: webT("fork.failed"), description: error instanceof Error ? error.message : String(error) });
+    toastManager.add({ type: "error", title: webT("fork.failed"), description: error instanceof Error ? localizeHostError(error.message) : String(error) });
     return false;
   } finally {
     clearTimeout(timer);

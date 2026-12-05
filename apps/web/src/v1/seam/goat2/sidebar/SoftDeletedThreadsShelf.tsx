@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 // Collapsible 7-day soft-deleted threads restore list for Settings › Archived threads (Verdict #36).
 // Matches the host ThreadDeleteReceipt wire contract, computes retention countdowns cleanly,
 // and protects permanent deletion with a keyboard-accessible two-step confirmation.
@@ -240,7 +241,7 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                     width: 6,
                   }}
                 />
-                <span>{error}</span>
+                <span><HostErrorText message={error} /></span>
               </span>
               {onRetry || onDismissError ? (
                 <span style={{ alignItems: "center", display: "inline-flex", gap: 6, flexShrink: 0 }}>

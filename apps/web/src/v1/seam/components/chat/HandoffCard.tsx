@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 // Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/HandoffCard.tsx @916b5cc.
 // Renders human handoff cards in the timeline or dock with status badges, inherited-thread provenance,
 // offline notices, and keyboard-accessible resolve/dismiss/withdraw controls.
@@ -251,7 +252,7 @@ function HandoffCardContent({
 
           {error !== null ? (
             <p role="alert" className="text-xs text-destructive">
-              {error}
+              <HostErrorText message={error} />
             </p>
           ) : null}
 

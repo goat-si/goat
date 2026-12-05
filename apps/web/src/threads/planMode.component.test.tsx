@@ -516,3 +516,24 @@ describe("production plan switch (owner 2026-12-05: Plan mode is off everywhere)
     expect(transport.sent.find((f) => f.type === "send_input")).toHaveProperty("text", "/plan");
   });
 });
+
+it("updates a displayed command failure when the language changes", async () => {
+  const { loadWebLocale, setWebLocaleForTest } = await import("../i18n/index");
+  const ko = (await import("../i18n/translations/ko.json")).default;
+  await loadWebLocale("ko");
+  setWebLocaleForTest("ko");
+  try {
+    const { host, transport, changeCommands } = mountThreadColumn({});
+    await act(async () => { modeButton(host)!.click(); await Promise.resolve(); });
+    const cmd = changeCommands()[0]!;
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: cmd.reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain(ko["context.offline"]);
+    act(() => setWebLocaleForTest("en"));
+    expect(host.textContent).toContain("Not connected to the host.");
+  } finally {
+    act(() => setWebLocaleForTest(null));
+  }
+});

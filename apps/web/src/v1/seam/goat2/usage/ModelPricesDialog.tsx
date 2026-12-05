@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useState, type FormEvent } from "react";
 import type { UsageModelPriceOverride } from "@goat/contracts";
@@ -226,7 +227,7 @@ function ModelPricesDialogBody({
 
           {formError ? (
             <p role="alert" className="text-xs text-destructive-foreground">
-              {formError}
+              <HostErrorText message={formError} />
             </p>
           ) : null}
         </div>

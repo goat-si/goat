@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../i18n/HostErrorText";
 // GOAT 2 seam: Accessible modal dialog for renaming a thread from the Command Palette.
 // Mounted once in V1AppRootOverlay alongside ConfirmDialogHost; callers await requestThreadRename(currentTitle).
 import { useEffect, useId, useState } from "react";
@@ -92,7 +93,7 @@ function RenameThreadDialog({ initialTitle }: { readonly initialTitle: string })
               />
               {error ? (
                 <p role="alert" className="text-xs text-destructive">
-                  {error}
+                  <HostErrorText message={error} />
                 </p>
               ) : null}
             </div>

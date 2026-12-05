@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
@@ -143,7 +144,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
   }, [client]);
-  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error ? localizeHostError(error) : error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
 }
 
 const REMOTE_CARD_WAIT_MS = 10_000;
@@ -556,7 +557,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);
-    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + (r.error?.message ?? "the host did not take this.")); });
+    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); });
   };
   // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
   // is recorded and writes the outcome on the card later, so each request remembers the card's last outcome and
@@ -568,7 +569,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
       if (r.ok) return;
       titleWatch.current.delete(threadId);
-      setSidebarError("Failed to regenerate thread title: " + (r.error?.message ?? "the host did not take this."));
+      setSidebarError("Failed to regenerate thread title: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
     });
   };
   // A store listener (no render): any thread's card may carry the outcome, and most card frames carry none.
@@ -619,7 +620,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         setSidebarError(null);
         void client.command({ type: "archive_thread", threadId, archived: true, ...scope }).then((r) => {
           if (!r.ok) {
-            setSidebarError("Could not archive: " + (r.error?.message ?? "the host did not take this."));
+            setSidebarError("Could not archive: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
             return;
           }
           pushSidebarUndo({
@@ -628,7 +629,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             onUndo: async () => {
               const restored = await client.command({ type: "archive_thread", threadId, archived: false, ...scope });
               if (!restored.ok) {
-                setSidebarError("Could not restore: " + (restored.error?.message ?? "the host did not take this."));
+                setSidebarError("Could not restore: " + ((restored.error?.message ? localizeHostError(restored.error.message) : null) ?? "the host did not take this."));
               }
             },
           });
@@ -652,7 +653,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       onConfirmed: () => {
         setSidebarError(null);
         void client.deleteThread(threadId, machine).then((r) => {
-          if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
+          if (!r.ok) { setSidebarError("Failed to delete thread: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
           notifyDeleteReceiptsChanged();
@@ -696,7 +697,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             setSidebarError(null);
             // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
             return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
-              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + (r.error?.message ?? "the host did not take this."));
+              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
               return r.ok;
             });
           }}
@@ -844,7 +845,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
@@ -986,7 +987,7 @@ export async function executeReturnToBotAction(args: {
     if (result.ok && args.cardId) {
       args.clearThreadAgentCursor(args.cardId);
     } else if (!result.ok) {
-      args.setError(result.error?.message ?? args.translate("cua.returnToBot.failed"));
+      args.setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? args.translate("cua.returnToBot.failed"));
     }
     return;
   }
@@ -1207,7 +1208,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const skipSetup = async (expectedRunId: string) => {
     if (!card || card.machine) throw new Error(webT("worktree.setupRefusal.unavailable"));
     const retry = await run(setupSkipCommand(card.id, expectedRunId));
-    if (!retry.ok) throw new Error(retry.error?.message ?? webT("worktree.setupRefusal.failed"));
+    if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
@@ -1872,7 +1873,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
@@ -1894,9 +1895,9 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
-        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
+        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ?? <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
+          {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
         <V1ThreadComposer
           variant="thread"

@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
@@ -398,7 +399,7 @@ export function RoutineRowCard({
 
       {actionError ? (
         <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-          {actionError}
+          <HostErrorText message={actionError} />
         </div>
       ) : null}
 

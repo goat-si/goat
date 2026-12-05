@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useEffect, useRef, useState } from "react";
 import type { Project, WorktreeInventoryRow } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
@@ -120,7 +121,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
 
       {error ? (
         <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-          {error}
+          <HostErrorText message={error} />
         </p>
       ) : notGitRepo ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>

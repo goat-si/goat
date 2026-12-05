@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 // Settings › Devices screen (lane goat2_device_settings_page). Ported from GOAT 1's Settings › Integrations › Devices
 // section, apps/web/src/components/settings/IntegrationsSettings.tsx:674-948 @ 916b5ccc1b2 (DeviceIntegrationSettings +
 // DeviceIntegrationControls): the device hub switch (sends onboardingCompleted when turned on, turns agent access off
@@ -99,7 +100,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
           description={m(deviceHubDescription)}
           status={
             loadError !== null && !loaded ? (
-              <p role="alert" className="text-destructive">{loadError}</p>
+              <p role="alert" className="text-destructive"><HostErrorText message={loadError} /></p>
             ) : failedDetail !== null ? (
               <p role="alert" className="whitespace-pre-line break-words text-destructive">{failedDetail}</p>
             ) : enabled ? (

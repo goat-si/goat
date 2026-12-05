@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Fleet mode (lane R-E, Paper M7): the rail's Machines button opens it; the Machines sidebar and the Fleet screen are
 // v1-boundary surfaces over the host's fleet feed.
 import type { ReactNode } from "react";
@@ -62,7 +63,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
             <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
               <div aria-hidden style={{ backgroundColor: SECURITY_RED, borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
               <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px" }}>
-                {webT("fleet.openError", { name: selectedRemoteMachine.name, error: openErrorMessage })}
+                {webT("fleet.openError", { name: selectedRemoteMachine.name, error: localizeHostError(openErrorMessage) })}
               </span>
             </div>
             <button

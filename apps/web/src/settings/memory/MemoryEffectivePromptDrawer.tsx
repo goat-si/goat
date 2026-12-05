@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useEffect, useId, useRef, useState } from "react";
 import type { MemoryEffectivePromptPreview, MemoryEffectivePromptSlot } from "../../host/memory.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
@@ -230,7 +231,7 @@ export function MemoryEffectivePromptDrawer({
 
           {error ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-              {error}
+              <HostErrorText message={error} />
             </div>
           ) : null}
 

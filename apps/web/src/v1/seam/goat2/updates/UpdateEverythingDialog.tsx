@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
@@ -496,7 +497,7 @@ export function UpdateEverythingDialog({
     if (!answer.ok) {
       setSyncState({
         status: "failed",
-        message: answer.error?.message || t("fleetUpdates.dialog.syncError"),
+        message: (answer.error?.message ? localizeHostError(answer.error.message) : null) || t("fleetUpdates.dialog.syncError"),
       });
       return;
     }

@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../i18n/hostErrors";
 // GOAT 2 seam (lane goat2_ts_composer_machine_picker): the new thread's Run on control at the bottom of the composer. It is
 // GOAT 1's composer machine picker (BranchToolbarEnvironmentSelector.tsx @ 916b5ccc1b2): a composer control with the
 // machine's icon and name (:124-147), aria-label "Run on", the composer.host shortcut (Mod+Shift+H, packages/shared/src/
@@ -90,7 +91,7 @@ export function NewThreadMachinePicker() {
     void client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
       if (!active) return;
       const options = result.value?.machineNewThreadOptions;
-      if (!result.ok || !options) { setError(result.error?.message ?? t("newThread.machineOptionsError")); return; }
+      if (!result.ok || !options) { setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError")); return; }
       setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds);
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
     return () => { active = false; };

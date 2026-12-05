@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 // Remote-machine and "All environments" support for Settings > Memory (P1 machine-scoped settings).
 // Keeps MemorySettingsPage.tsx well under the 1000-line ratchet while letting people configure all six
 // HostSettings memory fields on a remote machine or across "All environments".
@@ -347,7 +348,7 @@ export function MemoryRemoteScopeView() {
 
               {saveError ? (
                 <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-                  {saveError}
+                  <HostErrorText message={saveError} />
                 </p>
               ) : null}
             </section>

@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 // Identity alerts and machine pairing actions (lane R-E over R-D's contract, goat2 980f163058d + 3a9b73bc40e): the host
 // raises an identity alert when a Pen node's mesh hello is refused (FleetSnapshot.alerts, kind "identity"). The alert
 // carries no peer strings: machine.nodeId is the refused Pen node id, the name is always "Unknown machine", label and
@@ -151,7 +152,7 @@ export function IdentityAlertCard(props: {
             ? translate("fleet.security.trustExplanation", { name: holder.name })
             : translate("fleet.security.forgetExplanation")}
         </div>
-        {error === undefined ? null : <div role="alert" style={t(12, 16, SECURITY_RED)}>{error}</div>}
+        {error === undefined ? null : <div role="alert" style={t(12, 16, SECURITY_RED)}><HostErrorText message={error} /></div>}
       </div>
       {holder !== undefined
         ? <button type="button" disabled={busy} onClick={() => actions.trust(alert)} style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}>{translate("fleet.security.trust")}</button>

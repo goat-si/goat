@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../i18n/hostErrors";
 import { webT } from "../../../i18n/index";
 // v1 projectScripts.ts builds scripts and releases the roles claimed by a new action.
 // GOAT 2 saves the resulting project script array through update_project.
@@ -16,9 +17,9 @@ export function projectScriptActions(client: HostClient | null, project: Project
     if (!client || !project) return fail(unavailable ?? webT("rightPanel.actionsUnavailable"));
     try {
       const result = await client.command({ type: "update_project", projectId: project.id, scripts });
-      return result.ok ? AsyncResult.success(undefined) : fail(result.error?.message ?? webT("rightPanel.actionSaveFailed"));
+      return result.ok ? AsyncResult.success(undefined) : fail((result.error?.message ? localizeHostError(result.error.message) : null) ?? webT("rightPanel.actionSaveFailed"));
     } catch (error) {
-      return fail(error instanceof Error ? error.message : webT("rightPanel.actionSaveFailed"));
+      return fail(error instanceof Error ? localizeHostError(error.message) : webT("rightPanel.actionSaveFailed"));
     }
   }
   function changed(id: string | null, input: NewProjectScriptInput) {
@@ -55,7 +56,7 @@ export function projectScriptActions(client: HostClient | null, project: Project
       const result = await save((project?.scripts ?? []).filter((s) => s.id !== id));
       if (result._tag === "Failure") {
         const error = squashAtomCommandFailure(result);
-        toastManager.add({ type: "error", title: webT("rightPanel.actionDeleteFailed"), description: error instanceof Error ? error.message : String(error) });
+        toastManager.add({ type: "error", title: webT("rightPanel.actionDeleteFailed"), description: error instanceof Error ? localizeHostError(error.message) : String(error) });
       }
       return result;
     },
