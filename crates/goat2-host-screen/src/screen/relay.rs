@@ -1352,17 +1352,68 @@ mod tests {
     #[tokio::test]
     async fn a_failed_sink_fences_owners_before_reattachment() {
         let relay = relay();
+        let seq = relay.attach(
+            ScreenRelayEpoch::new(EPOCH).unwrap(),
+            Arc::new(|_, _| false),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab_ref = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Agent
+        ));
+        let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
+        assert!(matches!(
+            relay.send(&ThreadId::new("t"), open(), soon()).await,
+            TabSend::Unavailable
+        ));
+        let replay = relay.watch_owners(&ThreadId::new("t")).0;
+        assert_eq!(replay[0].owner, BrowserTabOwner::Indeterminate);
+        assert_eq!(
+            changes.try_recv().unwrap().owner,
+            BrowserTabOwner::Indeterminate
+        );
+        relay.detach(seq);
+        let (_next, _) = holding(&relay);
+        assert_eq!(
+            relay.watch_owners(&ThreadId::new("t")).0[0].owner,
+            BrowserTabOwner::Indeterminate
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_cancel_sink_fences_owners() {
+        let relay = relay();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = sent.clone();
+        let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), Arc::new(move |frame, gate| {
+            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { tx.send((frame, gate)).is_ok() } else { false }
+        }));
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab_ref = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
+        let task = { let relay = relay.clone(); tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), soon()).await }) };
+        let (mut frame, gate) = rx.recv().await.unwrap();
+        assert!(gate.admit(&mut frame).is_some());
+        task.abort();
+        let _ = task.await;
+        assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Indeterminate);
+    }
+
+    #[test]
+    fn failed_guide_close_sink_fences_owners() {
+        let relay = relay();
         let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), Arc::new(|_, _| false));
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
         let tab_ref = tab("env:t", "tab", 1);
         assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
-        let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
-        assert!(matches!(relay.send(&ThreadId::new("t"), open(), soon()).await, TabSend::Unavailable));
-        let replay = relay.watch_owners(&ThreadId::new("t")).0;
-        assert_eq!(replay[0].owner, BrowserTabOwner::Indeterminate);
-        assert_eq!(changes.try_recv().unwrap().owner, BrowserTabOwner::Indeterminate);
-        relay.detach(seq);
-        let (_next, _) = holding(&relay);
+        let guide_id = format!("{EPOCH}.host0123456789abcdef-1:1");
+        relay.state.lock().unwrap().current.as_mut().unwrap().open_guides.push_back(guide_id.clone());
+        relay.close_permission_guide(&guide_id);
         assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Indeterminate);
     }
 
