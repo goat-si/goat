@@ -274,6 +274,12 @@ slackChannel?: boolean,
  */
 remoteThreadContext?: boolean,
 /**
+ * True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet
+ * for 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`
+ * is answered. The Stop/Wait line shows only then. Omitted when false.
+ */
+botStallAlerts?: boolean,
+/**
  * True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
  * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
  */

@@ -14,6 +14,14 @@ For example, `apps/mobile/src/features/goat-bot/MobileRequiredResults.tsx` match
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
 
+## P7 stall watchdog surfaced to the person (lane goat2_p7_host_events S2, 2026-12-05)
+
+| GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |
+| --- | --- | --- |
+| `crates/goat2-host-core/src/bot/work_ledger.rs` `DEFAULT_STALL_MS` | `apps/server/src/channels/channelWorkerStall.ts:10` (`STALLED_AFTER_MS`) | verbatim value: 20 minutes (was 15) |
+| `bot/watchdog.rs` `WatchdogAlert::id` for a started run | `channelWorkerStall.ts:19-26` (`stall:<taskId>:<runId>:<activityAt>`) | adapted: the work id is the worker thread id; one notice per quiet stretch |
+| `bot/watchdog.rs` `notify_stall`, `stall_text`; `goat2-contracts` `UserNotified.stall`, `NotifyKind::Notice`, `NotificationSource::Watchdog` | `channelWorkerStall.ts:12-17,27-42` (`stallNotice`, a receipt to the task's origin) | adapted: the origin surface is the bot's thread, as a `user.notified` notice (no inbox item, the bot is not woken); the copy offers Stop and Wait buttons instead of 'say "stop"' |
+| `work_stall_wait`, `WorkEntry.stall_waited`, `host_status.botStallAlerts` | `channelWorkerStall.ts:17` ("or keep waiting") | written new: GOAT 1's keep waiting is doing nothing; GOAT 2 records it so the work row leaves "no progress" for that stretch |
 | GOAT 2 adaptation | GOAT 1 source | Behavior |
 | --- | --- | --- |
 | `apps/web/src/desktop/newerHostUpdateCheck.ts` | `apps/web/src/components/sidebar/newerHostUpdateCheck.logic.ts:9-18` @ `916b5ccc1b2` | Check once per newer host or local feed version, using normalized GOAT 2 release tags. |

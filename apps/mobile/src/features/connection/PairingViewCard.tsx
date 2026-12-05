@@ -435,8 +435,13 @@ function formatMachineSubtitle(machine: PenMachine): {
       isRefused: false,
     };
   }
+  // A machine paired from a QR with no relay (no GOAT account) is dialled on its direct addresses only.
   const relaySuffix =
-    machine.relays.length === 1 ? "1 relay" : `${machine.relays.length} relays`;
+    machine.relays.length === 0
+      ? "Tailscale or same network"
+      : machine.relays.length === 1
+        ? "1 relay"
+        : `${machine.relays.length} relays`;
   return {
     text: `Paired · ${relaySuffix}`,
     needsIdentityRetry: false,
