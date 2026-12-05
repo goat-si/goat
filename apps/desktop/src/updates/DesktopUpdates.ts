@@ -1,4 +1,4 @@
-import { desktopText, DESKTOP_TEXT_EN, subscribeDesktopUiStrings } from "../i18n/desktopText.ts";
+import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText, subscribeDesktopUiStrings } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/DesktopUpdates.ts:291-510,750-930,970-1219,1298-1456 @ 916b5ccc1b2.
 import { compareSemverVersions } from "./semver.ts";
 import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
@@ -78,10 +78,17 @@ export class DesktopUpdates {
       ...options.runtimeInfo,
       ...(options.installationNotice ? { installationNotice: noticeId ? desktopText(noticeId) : options.installationNotice } : {}),
     };
-    this.stopLocale = noticeId ? subscribeDesktopUiStrings(() => {
-      const installationNotice = desktopText(noticeId);
-      if (!this.disposed && this.state.installationNotice !== installationNotice) this.set({ ...this.state, installationNotice });
-    }) : undefined;
+    this.stopLocale = subscribeDesktopUiStrings((previous) => {
+      if (this.disposed) return;
+      const installationNotice = noticeId ? desktopText(noticeId) : this.state.installationNotice;
+      const message = this.state.message === null ? null : relocalizeDesktopText(this.state.message, [
+        "updateArtifactSwap", "updateBackgroundError", "updateRestoreFailed", "updateRefreshFailed", "updateConfirmFailed",
+        "updateCheckReason", "updateAccessDenied", "updateReadOnly", "updateDownloadStopped", "updateDownloadFailed",
+      ], previous);
+      if (this.state.installationNotice !== installationNotice || this.state.message !== message) {
+        this.set({ ...this.state, ...(installationNotice === undefined ? {} : { installationNotice }), message });
+      }
+    });
   }
   getState(): DesktopUpdateState { return this.state; }
   subscribe(listener: (state: DesktopUpdateState) => void): () => void {

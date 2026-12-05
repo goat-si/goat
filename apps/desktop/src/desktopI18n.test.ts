@@ -123,3 +123,15 @@ test("host startup diagnostics retain their PID and follow the active language",
     assert.equal(localizeHostBlocked("unrecognized host error"), "unrecognized host error");
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
+
+test("relocalizing retained diagnostics preserves dynamic error details", async () => {
+  const { desktopText, relocalizeDesktopText, setDesktopUiStrings, subscribeDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  let retained = desktopText("updateCheckReason", { reason: "Error [EACCES]: /tmp/a.b" });
+  const unsubscribe = subscribeDesktopUiStrings((previous) => { retained = relocalizeDesktopText(retained, ["updateCheckReason"], previous); });
+  try {
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateCheckReason: "업데이트를 확인하지 못했어요: {reason}" } }), true);
+    assert.equal(retained, "업데이트를 확인하지 못했어요: Error [EACCES]: /tmp/a.b");
+    assert.equal(setDesktopUiStrings({ locale: "ja", strings: { updateCheckReason: "更新を確認できませんでした: {reason}" } }), true);
+    assert.equal(retained, "更新を確認できませんでした: Error [EACCES]: /tmp/a.b");
+  } finally { unsubscribe(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+});

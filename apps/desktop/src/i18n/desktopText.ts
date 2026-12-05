@@ -227,8 +227,9 @@ export type DesktopTranslator = (id: DesktopTextId, vars?: DesktopTextVars) => s
 const locales = new Set(["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]);
 let current: Partial<Record<DesktopTextId, string>> = {};
 let currentLocale = "en";
-const listeners = new Set<() => void>();
-export function subscribeDesktopUiStrings(listener: () => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
+export type DesktopUiStringsSnapshot = Readonly<Partial<Record<DesktopTextId, string>>>;
+const listeners = new Set<(previous: DesktopUiStringsSnapshot) => void>();
+export function subscribeDesktopUiStrings(listener: (previous: DesktopUiStringsSnapshot) => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
 
 /** Reject untrusted renderer data, unknown ids, oversized values and malformed placeholders. */
 export function setDesktopUiStrings(value: unknown): boolean {
@@ -243,9 +244,10 @@ export function setDesktopUiStrings(value: unknown): boolean {
     if (placeholders(translated) !== placeholders(source)) return false;
     next[id as DesktopTextId] = translated;
   }
+  const previous = current;
   current = next;
   currentLocale = data.locale;
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(previous);
   return true;
 }
 export function getDesktopLocale(): string { return currentLocale; }
@@ -262,4 +264,28 @@ export function localizeHostBlocked(reason: string): string {
   if (match) return desktopText("hostBlockedHolder", { pid: match[1] ?? "" });
   if (reason === DESKTOP_TEXT_EN.hostBlockedOther) return desktopText("hostBlockedOther");
   return reason;
+}
+
+/** Reformat a retained message from its previous template without losing its dynamic diagnostic. */
+export function relocalizeDesktopText(value: string, ids: readonly DesktopTextId[], previous: DesktopUiStringsSnapshot): string {
+  for (const id of ids) {
+    const template = previous[id] ?? DESKTOP_TEXT_EN[id];
+    const vars: string[] = [];
+    let pattern = "^";
+    let cursor = 0;
+    for (const match of template.matchAll(/\{([A-Za-z0-9_]+)\}/g)) {
+      const index = match.index ?? 0;
+      pattern += template.slice(cursor, index).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      pattern += "([\\s\\S]*?)";
+      vars.push(match[1] ?? "");
+      cursor = index + match[0].length;
+    }
+    pattern += template.slice(cursor).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$";
+    const found = new RegExp(pattern).exec(value);
+    if (!found) continue;
+    const values: Record<string, string> = {};
+    for (let i = 0; i < vars.length; i += 1) values[vars[i] ?? ""] = found[i + 1] ?? "";
+    return desktopText(id, values);
+  }
+  return value;
 }
