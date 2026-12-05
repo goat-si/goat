@@ -59,13 +59,13 @@ impl Recorded {
         }
     }
 
-    /// Take the oldest reference of this run with this title and height (already normalised).
+    /// Take the oldest reference of this run with this title and optional height (already normalised).
     fn take(
         &self,
         thread: &ThreadId,
         run: &RunId,
         title: &str,
-        height: i64,
+        height: Option<i64>,
     ) -> Option<super::HtmlRenderReference> {
         let mut map = self.by_thread.lock().expect("html renders");
         let list = map.get_mut(thread)?;
@@ -102,15 +102,18 @@ impl Recorded {
         {
             return;
         }
-        let (Some(title), Some(height)) = (
-            input.get("title").and_then(|t| t.as_str()),
-            input.get("height").and_then(|h| h.as_f64()),
-        ) else {
+        let Some(title) = input.get("title").and_then(|t| t.as_str()) else {
             return;
         };
+        let height = match input.get("height") {
+            Some(raw) => match raw.as_f64() {
+                Some(h) => Some(clamp_height(h)),
+                None => return,
+            },
+            None => None,
+        };
         let is_error = output_meta.as_ref().and_then(|m| m.is_error) == Some(true);
-        let Some(reference) = self.take(thread, run, &page_title(title), clamp_height(height))
-        else {
+        let Some(reference) = self.take(thread, run, &page_title(title), height) else {
             return;
         };
         if failed || is_error || !matches!(item.status, TurnItemStatus::Completed) {
@@ -120,8 +123,8 @@ impl Recorded {
         meta.html_render = Some(HtmlRenderReference {
             attachment_id: reference.attachment_id,
             title: reference.title,
-            height: reference.height.into(),
-            heights: None,
+            height: reference.height.map(Into::into),
+            mode: reference.mode,
             extra: Default::default(),
         });
         // The driver sized its metadata to the contract bound; a page must never push the line past
@@ -143,7 +146,8 @@ mod tests {
         super::super::HtmlRenderReference {
             attachment_id: id.into(),
             title: title.into(),
-            height,
+            height: Some(height),
+            mode: goat2_contracts::WidgetDisplayMode::Inline,
         }
     }
 
@@ -300,8 +304,8 @@ mod tests {
                 html_render: Some(HtmlRenderReference {
                     attachment_id: "html-own".into(),
                     title: "Report".into(),
-                    height: 300.into(),
-                    heights: None,
+                    height: Some(300.into()),
+                    mode: goat2_contracts::WidgetDisplayMode::Inline,
                     extra: Default::default(),
                 }),
                 ..Default::default()

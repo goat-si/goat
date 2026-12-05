@@ -249,6 +249,11 @@ import { nextSettleAnchorId } from "./turn-settle";
 import { hasActiveStreamingFeedRow, useStreamingSettlingGuard } from "./threadStreamingPerf";
 import { htmlRenderFrameHeight } from "@goat/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
+import {
+  getCachedWidgetHeight,
+  ThreadWidgetVisibilityContext,
+  type MobileWidgetVisibility,
+} from "./widgetWebViewLru";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment } from "../../state/assets";
 import { MessageAttachmentImage } from "./MessageAttachmentImage";
@@ -607,12 +612,27 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
   );
 }
 
+const INITIAL_WIDGET_VISIBILITY: MobileWidgetVisibility = { visible: false, sizeVisible: 0 };
+
 function ThreadMediaVisibility(props: { readonly children: ReactNode }) {
-  const [visible, setVisible] = useState(false);
+  const [visibility, setVisibility] = useState<MobileWidgetVisibility>(INITIAL_WIDGET_VISIBILITY);
   useViewabilityAmount<ThreadFeedEntry>(
-    useCallback((token) => setVisible(token.sizeVisible > 0), []),
+    useCallback((token) => {
+      const nextVisible = token.sizeVisible > 0;
+      setVisibility((prev) =>
+        prev.visible === nextVisible && prev.sizeVisible === token.sizeVisible
+          ? prev
+          : { visible: nextVisible, sizeVisible: token.sizeVisible },
+      );
+    }, []),
   );
-  return <ThreadMediaVisibleContext value={visible}>{props.children}</ThreadMediaVisibleContext>;
+  return (
+    <ThreadMediaVisibleContext value={visibility.visible}>
+      <ThreadWidgetVisibilityContext value={visibility}>
+        {props.children}
+      </ThreadWidgetVisibilityContext>
+    </ThreadMediaVisibleContext>
+  );
 }
 
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
@@ -949,6 +969,7 @@ function renderFeedEntry(
   if (entry.type === "html-render") {
     return (
       <ThreadHtmlRender
+        slotId={entry.id}
         environmentId={props.environmentId}
         threadId={props.threadId}
         render={entry.render}
@@ -3149,7 +3170,10 @@ export const ThreadFeed = memo(function ThreadFeed({
     if (entry.type === "guest-pending") return undefined;
     if (entry.type === "pending-fold") return resolveThreadFeedFixedItemSize("run-fold");
     if (entry.type === "html-render") {
-      return htmlRenderRowHeight(htmlRenderFrameHeight(entry.render, contentWidth));
+      const cachedHeight = getCachedWidgetHeight(entry.id);
+      return htmlRenderRowHeight(
+        cachedHeight ?? htmlRenderFrameHeight(entry.render, contentWidth),
+      );
     }
     if (workRowSizing.fixedRowHeight === undefined || entry.checkpointSummary) {
       return undefined;

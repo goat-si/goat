@@ -102,4 +102,6 @@ export const PREVIEW_FRAME_MAX_WIDTH = 480;
 export const PREVIEW_FRAME_MIN_INTERVAL_MS = 500;
 export const PREVIEW_FRAME_MAX_BYTES = 262144;
 export const PREVIEW_FRAME_STALE_MS = 3000;
+export const WIDGET_STREAM_MAX_BYTES = 262144;
+export const WIDGET_STATE_MAX_BYTES = 16384;
 export const LOG_EVENT_TYPES = ["goal.updated", "thread.created", "thread.changed", "input.accepted", "input.changed", "input.delivered", "input.steering", "run.started", "run.accepted", "item.completed", "request.opened", "request.resolved", "run.finished", "child.started", "child.reported", "user.notified", "checkpoint", "provider.switched"] as const;

@@ -26,7 +26,7 @@ pub const RENDERS_AT_ONCE: usize = 2;
 /// How long a call waits for its page to be read and prepared before it gives up.
 pub const RENDER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
-use goat2_contracts::ThreadId;
+use goat2_contracts::{ThreadId, WidgetDisplayMode};
 use serde::Serialize;
 
 use crate::api::{ErrorCode, SurfaceResult};
@@ -37,8 +37,8 @@ const MIB: usize = 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 10 * MIB;
 /// v1 HtmlRender.ts:49.
 pub const MAX_PAGE_BYTES: usize = 25 * MIB;
-/// v1 tools.ts:18 (inline html, in UTF-16 units as v1's Schema counts).
-pub const MAX_HTML_LENGTH: usize = 512_000;
+/// Inline HTML fragment byte cap (aligned with `WIDGET_STREAM_MAX_BYTES` = 256 KiB).
+pub const MAX_HTML_LENGTH: usize = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
 /// v1 packages/shared/src/htmlRender.ts:19-21.
 pub const MIN_HEIGHT: i64 = 80;
 pub const MAX_HEIGHT: i64 = 2000;
@@ -46,9 +46,14 @@ pub const MAX_TITLE_LENGTH: usize = 200;
 /// Longest path argument (GOAT 2 cap; v1 had none).
 pub const MAX_PATH_LENGTH: usize = 4096;
 
-/// v1's bootstrap markup (style and script), produced by v1's injectHtmlRenderBootstrap; the web
-/// test apps/web/src/v1/seam/goat2/timeline/htmlRenderBootstrap.test.ts fails when they drift.
+/// Canonical GOAT 2 Visualize bootstrap markup (tokens, mobile-first UI kit, incremental DOM
+/// patcher, hardened MessageChannel/RN bridge, vh-loop clamp, and oscillation breaker).
 pub const BOOTSTRAP: &str = include_str!("../assets/html_bootstrap.html");
+
+/// Build a 1-time empty streaming shell document around [BOOTSTRAP] for Web `srcdoc` / Mobile WebView.
+pub fn bootstrap_shell() -> String {
+    scan::inject_bootstrap("", BOOTSTRAP)
+}
 
 /// v1 apps/server/src/mcp/toolkits/html/handlers.ts:91-92.
 pub const MESSAGE: &str = "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.";
@@ -62,21 +67,22 @@ fn format_mib(bytes: usize) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HtmlRenderError {
     #[error(
-        "{path} is not a readable HTML document. Pass an absolute path to a regular .html file that starts with <!doctype html> or <html>, or pass html instead."
+        "{path} is not a readable HTML file. Pass an absolute path to a regular .html file containing HTML markup, or pass html instead."
     )]
     File { path: String },
     #[error("{path} is {}; a page must be at most {}.", format_mib(*.size), format_mib(MAX_PAGE_BYTES))]
     FileTooLarge { path: String, size: usize },
+    #[error(
+        "Inline HTML fragment is {size} bytes; the limit is {} bytes (256 KiB).",
+        MAX_HTML_LENGTH
+    )]
+    TooLarge { size: usize },
     #[error("These local images could not be read: {}. Use absolute paths to existing image files, or remove them.", .paths.join(", "))]
     ImagesNotFound { paths: Vec<String> },
     #[error("{path} is {}; each local image must be at most {}.", format_mib(*.size), format_mib(MAX_IMAGE_BYTES))]
     ImageTooLarge { path: String, size: usize },
     #[error("With its images inlined the page is {}; the limit is {}. Use smaller images.", format_mib(*.size), format_mib(MAX_PAGE_BYTES))]
     PageTooLarge { size: usize },
-    #[error(
-        "The page uses a viewport height unit ({found}). The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights."
-    )]
-    ViewportHeight { found: String },
     #[error("The HTML render could not be saved.")]
     Store,
 }
@@ -109,13 +115,20 @@ pub enum Source {
     Path(String),
 }
 
-/// v1 HtmlRenderReference (no measured heights).
+fn is_default_mode(mode: &WidgetDisplayMode) -> bool {
+    *mode == WidgetDisplayMode::Inline
+}
+
+/// Clean-slate `HtmlRenderReference` emitted by `html.render`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HtmlRenderReference {
     pub attachment_id: String,
     pub title: String,
-    pub height: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_default_mode")]
+    pub mode: WidgetDisplayMode,
 }
 
 /// v1 clampHtmlRenderHeight (packages/shared/src/htmlRender.ts:142-144).
@@ -148,12 +161,10 @@ pub fn page_title(title: &str) -> String {
     }
 }
 
-/// v1 HtmlRender.ts:484-496 inline and prepare (internal is the host's data folder, never inlined): refuse viewport heights, place the bootstrap first (so its
-/// head scan never runs over inlined image data), inline local images, refuse missing ones.
+/// Normalize a raw HTML fragment or document, inject [BOOTSTRAP] v2, and inline local images
+/// (`internal` is the host's data folder and is never inlined). Viewport-height units are handled
+/// at runtime by `tracksViewportHeight` rather than hard-failing the turn.
 pub fn prepare(html: &str, internal: Option<&Path>) -> Result<String, HtmlRenderError> {
-    if let Some(found) = scan::find_viewport_height(html) {
-        return Err(HtmlRenderError::ViewportHeight { found });
-    }
     let (page, missing) = inline_local_images(&scan::inject_bootstrap(html, BOOTSTRAP), internal)?;
     if !missing.is_empty() {
         return Err(HtmlRenderError::ImagesNotFound { paths: missing });
@@ -533,33 +544,39 @@ pub fn read_page_file(file_path: &str, internal: Option<&Path>) -> Result<String
         }
     }
     let html = String::from_utf8_lossy(&buffer[..filled]).into_owned();
-    // Like the image check, judge the bytes: a renamed .env or key does not start like a page.
-    if scan::starts_like_html_document(&html) {
+    // Like the image check, judge the bytes: accept both HTML fragments and full documents, while
+    // still refusing renamed .env or key files.
+    if scan::starts_like_html_fragment(&html) {
         Ok(html)
     } else {
         Err(unreadable())
     }
 }
 
-/// v1 HtmlRender.ts:558-617 publish, first half (no measuring): read the source and prepare the
-/// page. Runs before the caller's run lock is taken, so a slow or hung read never blocks the run's
-/// end. internal is the host's data folder.
+/// First half of `html.render`: validate/read the source and prepare the normalized page.
+/// Enforces [MAX_HTML_LENGTH] (256 KiB) on inline fragments while keeping [MAX_PAGE_BYTES]
+/// (25 MiB) for local files and post-image-inlining output.
 pub fn render(source: Source, internal: Option<&Path>) -> Result<String, HtmlRenderError> {
     let html = match source {
-        Source::Html(html) => html,
+        Source::Html(html) => {
+            if html.len() > MAX_HTML_LENGTH {
+                return Err(HtmlRenderError::TooLarge { size: html.len() });
+            }
+            html
+        }
         Source::Path(path) => read_page_file(&path, internal)?,
     };
     prepare(&html, internal)
 }
 
-/// v1 HtmlRender.ts:558-617 publish, second half: keep the prepared page with the thread under a
-/// fresh attachment id. The host calls it holding the run lock, after checking the run is active.
+/// Second half of `html.render`: persist the prepared page under a fresh attachment id.
 pub fn keep(
     assets: &AssetService,
     thread: &ThreadId,
     page: &str,
     title: &str,
-    height: f64,
+    height: Option<f64>,
+    mode: WidgetDisplayMode,
 ) -> Result<HtmlRenderReference, HtmlRenderError> {
     let attachment_id = format!("html-{:016x}", rand::random::<u64>());
     assets
@@ -571,7 +588,8 @@ pub fn keep(
     Ok(HtmlRenderReference {
         attachment_id,
         title: page_title(title),
-        height: clamp_height(height),
+        height: height.map(clamp_height),
+        mode,
     })
 }
 

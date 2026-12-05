@@ -3,4 +3,4 @@
 /**
  * Kind of content streamed for an unfinished item (v1 RuntimeContentStreamKind).
  */
-export type ContentStreamKind = "assistant_text" | "reasoning_text" | "reasoning_summary_text" | "plan_text" | "command_output" | "file_change_output" | "unknown";
+export type ContentStreamKind = "assistant_text" | "reasoning_text" | "reasoning_summary_text" | "plan_text" | "command_output" | "file_change_output" | "widget_html" | "unknown";

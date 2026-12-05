@@ -29,25 +29,38 @@ crate::open_enum! {
     }
 }
 
-/// v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.
+/// Display width mode for an inline HTML widget (`inline` <= 728px desktop / mobile,
+/// `wide` 1024px desktop).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetDisplayMode {
+    #[default]
+    Inline,
+    Wide,
+}
+
+fn is_default_widget_display_mode(mode: &WidgetDisplayMode) -> bool {
+    *mode == WidgetDisplayMode::Inline
+}
+
+/// Clean-slate `HtmlRenderReference`: an html-render widget stored as a thread attachment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HtmlRenderReference {
     /// The id `create_asset_url` takes.
     pub attachment_id: String,
     pub title: String,
-    #[ts(type = "number")]
-    #[schemars(with = "f64")]
-    pub height: serde_json::Number,
-    /// Measured heights as `[width, height]` pairs.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nonnull"
     )]
-    #[ts(optional, type = "Array<[number, number]>")]
-    #[schemars(with = "Vec<(f64, f64)>")]
-    pub heights: Option<Vec<(serde_json::Number, serde_json::Number)>>,
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub height: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "is_default_widget_display_mode")]
+    #[ts(optional, as = "Option<WidgetDisplayMode>")]
+    pub mode: WidgetDisplayMode,
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -696,7 +709,7 @@ mod keys {
         "innerCallsTotal",
         "screenRun",
     ];
-    pub const HTML: &[&str] = &["attachmentId", "title", "height", "heights"];
+    pub const HTML: &[&str] = &["attachmentId", "title", "height", "mode"];
     pub const APP: &[&str] = &[
         "attachmentId",
         "server",
@@ -912,8 +925,8 @@ mod tests {
         let html = HtmlRenderReference {
             attachment_id: "a".into(),
             title: "t".into(),
-            height: 1.into(),
-            heights: Some(vec![]),
+            height: Some(1.into()),
+            mode: WidgetDisplayMode::Wide,
             extra: BTreeMap::new(),
         };
         let thread = CompactThreadRef {

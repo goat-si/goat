@@ -7,11 +7,15 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@goat/contracts";
 import {
+  type GoatVizErrorMessage,
   type HtmlRenderShortcut,
+  goatVizThemeMessage,
   htmlRenderShortcutsMessages,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   htmlRenderResult,
+  readGoatVizError,
+  readGoatVizOpenLink,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
@@ -36,6 +40,7 @@ import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
+import { useWindowFileDragActive } from "~/components/chat/LiveVisualFrame";
 import { toastManager } from "~/components/ui/toast";
 import {
   isEnvironmentUrlUnreachableError,
@@ -147,16 +152,21 @@ export function HtmlRenderDocument(props: {
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onContentHeight?: (height: number) => void;
+  readonly onRuntimeError?: ((error: GoatVizErrorMessage) => void) | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
+  const isDraggingFiles = useWindowFileDragActive();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [src] = useState(() => `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}`);
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   const postTheme = () => {
-    frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
+    const win = frameRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(htmlRenderThemeMessage(theme), "*");
+    win.postMessage(goatVizThemeMessage(theme), "*");
   };
   useEffect(postTheme, [theme]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -252,7 +262,17 @@ export function HtmlRenderDocument(props: {
       props.onContentHeight?.(height);
       return;
     }
+    const runtimeError = readGoatVizError(event.data);
+    if (runtimeError !== undefined) {
+      props.onRuntimeError?.(runtimeError);
+      return;
+    }
     if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;
+    const goatLink = readGoatVizOpenLink(event.data);
+    if (goatLink !== undefined) {
+      open(goatLink.href, goatLink);
+      return;
+    }
     const linkRequest = readHtmlRenderLinkRequest(event.data);
     if (linkRequest !== undefined) {
       open(linkRequest.url, linkRequest);
@@ -289,8 +309,9 @@ export function HtmlRenderDocument(props: {
         ref={frameRef}
         src={src}
         title={props.title}
-        // Never allow-same-origin: the opaque origin keeps the page out of the app's session.
+        // Opaque origin keeps the page out of the app's session.
         sandbox="allow-scripts allow-forms"
+        referrerPolicy="no-referrer"
         // Lets a page's video or image viewer take the screen.
         allow="fullscreen"
         loading="lazy"
@@ -302,7 +323,10 @@ export function HtmlRenderDocument(props: {
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
         className={cn("border-0 scheme-light", props.className)}
-        style={loaded ? { colorScheme: theme.appearance } : undefined}
+        style={{
+          ...(loaded ? { colorScheme: theme.appearance } : {}),
+          pointerEvents: isDraggingFiles ? "none" : "auto",
+        }}
       />
       {expandedImage !== null ? (
         <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />

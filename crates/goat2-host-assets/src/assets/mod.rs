@@ -93,8 +93,9 @@ impl Drop for OwnedWorkspaceRead {
 
 /// Claims kept at once; the oldest go first when full.
 const MAX_CLAIMS: usize = 4096;
-/// v1 http.ts:80-81: scripts run, but the document gets an opaque origin and no modals.
-pub const HTML_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+/// Strict opaque-origin CSP for served HTML widgets (Part 12 Visualize): zero external network
+/// egress, no `allow-same-origin`, no popups/downloads/frames/objects/workers.
+pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
 /// v1 http.ts:75.
 pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const INDEX_FILE: &str = "assets.json";

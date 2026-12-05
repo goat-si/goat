@@ -334,3 +334,9 @@ pub const MEMORY_SEMANTIC_IDLE_UNLOAD_SECS: u64 = 180;
 pub const MEMORY_DREAM_INTERVAL_SECS: u64 = 24 * 3_600;
 pub const MEMORY_DREAM_MIN_SESSIONS: u32 = 5;
 pub const MEMORY_DREAM_MAX_ENTRIES_PER_RUN: usize = 200;
+
+/// Maximum UTF-8 byte budget for a single inline or streaming HTML widget fragment
+/// (aligned with [TOOL_OUTPUT_BLOB_MAX_BYTES]).
+pub const WIDGET_STREAM_MAX_BYTES: usize = 256 * 1024;
+/// Maximum JSON byte budget for widget state persistence (`goat/state-write`).
+pub const WIDGET_STATE_MAX_BYTES: usize = 16 * 1024;

@@ -1,0 +1,558 @@
+// Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
+// Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
+// reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
+// exact snap on isFinal, enforces MAX_ACTIVE_WEB_WIDGETS=4 via widgetViewportLru, passes file drags
+// through via pointerEvents="none", and isolates runtime errors behind a 1-click "Fix visual" bar.
+import type { ScopedThreadRef } from "@goat/contracts";
+import {
+  GOAT_VIZ_HANDSHAKE_TYPE,
+  HTML_RENDER_DEFAULT_HEIGHT,
+  HTML_RENDER_WIDE_WIDTH,
+  LIVE_VISUAL_HEIGHT_DEBOUNCE_MS,
+  LIVE_VISUAL_PATCH_THROTTLE_MS,
+  LIVE_VISUAL_READY_MIN_HEIGHT_PX,
+  WIDGET_STREAM_MAX_BYTES,
+  buildLiveVisualShellHtml,
+  goatVizPatchMessage,
+  goatVizThemeMessage,
+  readGoatVizError,
+  readGoatVizFollowUp,
+  readGoatVizOpenLink,
+  readGoatVizReady,
+  readGoatVizResize,
+  stepLiveVisualHeight,
+  truncateWidgetHtmlToBudget,
+  type GoatVizErrorKind,
+  type WidgetDisplayMode,
+} from "@goat/shared/htmlRender";
+import {
+  MaximizeIcon as Maximize2Icon,
+  TriangleAlertIcon,
+  WrenchIcon,
+  XIcon,
+} from "~/components/solar";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import {
+  isEnvironmentUrlUnreachableError,
+  openEnvironmentUrlExternally,
+} from "~/browser/openEnvironmentUrl";
+import { useOpenLink } from "~/browser/useOpenLink";
+import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
+import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { cn } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
+import { getSharedWidgetViewportLru } from "../../seam/goat2/timeline/widgetViewportLru.ts";
+import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { HtmlRenderDialog } from "./HtmlRenderDialog";
+
+export interface LiveVisualFixRequest {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: GoatVizErrorKind;
+  readonly message: string;
+  readonly line?: number | undefined;
+  readonly html: string;
+}
+
+export interface LiveVisualFollowUpRequest {
+  readonly prompt: string;
+  readonly title?: string | undefined;
+}
+
+export interface LiveVisualFrameProps {
+  readonly id: string;
+  readonly html: string;
+  readonly isFinal: boolean;
+  readonly mode?: WidgetDisplayMode | undefined;
+  readonly title?: string | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onFixVisual?: ((request: LiveVisualFixRequest) => void) | undefined;
+  readonly onFollowUp?: ((request: LiveVisualFollowUpRequest) => void) | undefined;
+  readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
+}
+
+// Shared window file-drag tracker (Aside v2 pattern): disables iframe pointer-events while a file
+// is dragged across the window so dropping attachments onto the chat composer is never intercepted.
+let fileDragDepth = 0;
+let fileDragActive = false;
+let fileDragBound = false;
+const fileDragListeners = new Set<() => void>();
+
+function setFileDragActive(next: boolean): void {
+  if (fileDragActive === next) return;
+  fileDragActive = next;
+  for (const listener of fileDragListeners) listener();
+}
+
+function onWindowDragEnter(): void {
+  fileDragDepth += 1;
+  setFileDragActive(true);
+}
+
+function onWindowDragLeave(): void {
+  fileDragDepth = Math.max(0, fileDragDepth - 1);
+  if (fileDragDepth === 0) setFileDragActive(false);
+}
+
+function onWindowDragEndOrDrop(): void {
+  fileDragDepth = 0;
+  setFileDragActive(false);
+}
+
+function subscribeFileDrag(listener: () => void): () => void {
+  fileDragListeners.add(listener);
+  if (!fileDragBound && typeof window !== "undefined") {
+    window.addEventListener("dragenter", onWindowDragEnter, true);
+    window.addEventListener("dragleave", onWindowDragLeave, true);
+    window.addEventListener("drop", onWindowDragEndOrDrop, true);
+    window.addEventListener("dragend", onWindowDragEndOrDrop, true);
+    fileDragBound = true;
+  }
+  return () => {
+    fileDragListeners.delete(listener);
+    if (fileDragListeners.size === 0 && fileDragBound && typeof window !== "undefined") {
+      window.removeEventListener("dragenter", onWindowDragEnter, true);
+      window.removeEventListener("dragleave", onWindowDragLeave, true);
+      window.removeEventListener("drop", onWindowDragEndOrDrop, true);
+      window.removeEventListener("dragend", onWindowDragEndOrDrop, true);
+      fileDragBound = false;
+      fileDragDepth = 0;
+      fileDragActive = false;
+    }
+  };
+}
+
+export function useWindowFileDragActive(): boolean {
+  return useSyncExternalStore(
+    subscribeFileDrag,
+    () => fileDragActive,
+    () => false,
+  );
+}
+
+interface VisualRuntimeError {
+  readonly kind: GoatVizErrorKind;
+  readonly message: string;
+  readonly line?: number | undefined;
+}
+
+export function LiveVisualFrame(props: LiveVisualFrameProps) {
+  const mode: WidgetDisplayMode = props.mode === "wide" ? "wide" : "inline";
+  const displayTitle = props.title?.trim() || "Live visual";
+  const theme = useHtmlRenderTheme();
+  const isDraggingFiles = useWindowFileDragActive();
+
+  // 1-time opaque-origin srcdoc shell: MUST NEVER change across streaming chunks.
+  const [shellHtml] = useState(() => buildLiveVisualShellHtml(theme));
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const portRef = useRef<MessagePort | null>(null);
+  const loadCountRef = useRef(0);
+  const patchSeqRef = useRef(0);
+  const lastPatchAtRef = useRef(0);
+  const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
+  latestPropsRef.current = { html: props.html, isFinal: props.isFinal };
+
+  const lru = getSharedWidgetViewportLru();
+  const cachedHeight = lru.getCachedHeight(props.id);
+  const [isActive, setIsActive] = useState<boolean>(() => !props.isFinal || lru.isActive(props.id));
+  const [ready, setReady] = useState<boolean>(() => cachedHeight !== undefined);
+  const [height, setHeight] = useState<number>(() => cachedHeight ?? HTML_RENDER_DEFAULT_HEIGHT);
+  const heightRef = useRef(height);
+  heightRef.current = height;
+  const [runtimeError, setRuntimeError] = useState<VisualRuntimeError | null>(null);
+  const [errorDismissed, setErrorDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const bounded = truncateWidgetHtmlToBudget(props.html, WIDGET_STREAM_MAX_BYTES);
+
+  // Register with shared Viewport LRU (MAX_ACTIVE_WEB_WIDGETS = 4). Streaming widgets stay pinned.
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes DOM node to shared IntersectionObserver LRU pool.
+  useEffect(() => {
+    const unsubscribe = lru.register({
+      id: props.id,
+      element: containerEl,
+      pinned: !props.isFinal,
+      onActiveChange: (nextActive) => {
+        setIsActive(nextActive);
+      },
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [lru, props.id, containerEl]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Syncs streaming pin priority with shared Viewport LRU.
+  useEffect(() => {
+    lru.setPinned(props.id, !props.isFinal);
+  }, [lru, props.id, props.isFinal]);
+
+  const commitHeight = useEffectEvent((nextHeight: number) => {
+    heightRef.current = nextHeight;
+    setHeight(nextHeight);
+    lru.setCachedHeight(props.id, nextHeight);
+  });
+
+  const scheduleHeightUpdate = useEffectEvent((reportedHeight: number, finalSnap: boolean) => {
+    const isFinalNow = finalSnap || latestPropsRef.current.isFinal;
+    const next = stepLiveVisualHeight(heightRef.current, reportedHeight, isFinalNow);
+    if (isFinalNow) {
+      if (heightDebounceTimerRef.current !== null) {
+        clearTimeout(heightDebounceTimerRef.current);
+        heightDebounceTimerRef.current = null;
+      }
+      if (next !== heightRef.current) commitHeight(next);
+      return;
+    }
+    if (next <= heightRef.current) return;
+    if (heightDebounceTimerRef.current !== null) {
+      clearTimeout(heightDebounceTimerRef.current);
+    }
+    heightDebounceTimerRef.current = setTimeout(() => {
+      heightDebounceTimerRef.current = null;
+      commitHeight(next);
+    }, LIVE_VISUAL_HEIGHT_DEBOUNCE_MS);
+  });
+
+  const openChangeRequestLink = useOpenChangeRequestLink(props.threadRef);
+  const openLink = useOpenLink(props.threadRef);
+  const openExternal = useEffectEvent(
+    (href: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
+      const reportFailure = (cause: unknown) => {
+        if (isEnvironmentUrlUnreachableError(cause)) {
+          toastManager.add({
+            type: "error",
+            title: "Unable to open link",
+            description: cause.message,
+          });
+        } else {
+          console.error(cause);
+        }
+      };
+      if (modifiers.metaKey || modifiers.ctrlKey) {
+        void (
+          props.threadRef
+            ? openEnvironmentUrlExternally(props.threadRef.environmentId, href)
+            : readLocalApi()?.shell.openExternal(href)
+        )?.catch(reportFailure);
+        return;
+      }
+      if (
+        props.threadRef !== undefined &&
+        openChangeRequestLink(
+          { ...modifiers, preventDefault: () => undefined, stopPropagation: () => undefined },
+          href,
+          undefined,
+          props.threadRef.environmentId,
+        )
+      ) {
+        return;
+      }
+      void openLink(href, { event: modifiers }).catch(reportFailure);
+    },
+  );
+
+  const handlePortMessage = useEffectEvent((event: MessageEvent) => {
+    const readyMsg = readGoatVizReady(event.data);
+    if (readyMsg !== undefined) {
+      setReady(true);
+      const initialH = Math.max(LIVE_VISUAL_READY_MIN_HEIGHT_PX, Math.ceil(readyMsg.height));
+      if (initialH > heightRef.current || heightRef.current === HTML_RENDER_DEFAULT_HEIGHT) {
+        scheduleHeightUpdate(initialH, latestPropsRef.current.isFinal);
+      }
+      return;
+    }
+    const resizeMsg = readGoatVizResize(event.data);
+    if (resizeMsg !== undefined) {
+      setReady(true);
+      scheduleHeightUpdate(resizeMsg.height, resizeMsg.isFinal);
+      return;
+    }
+    const errMsg = readGoatVizError(event.data);
+    if (errMsg !== undefined) {
+      setRuntimeError({ kind: errMsg.kind, message: errMsg.message, line: errMsg.line });
+      setErrorDismissed(false);
+      return;
+    }
+
+    const frame = frameRef.current;
+    const userActive =
+      frame !== null &&
+      document.activeElement === frame &&
+      navigator.userActivation?.isActive !== false;
+    if (!userActive) return;
+
+    const linkMsg = readGoatVizOpenLink(event.data);
+    if (linkMsg !== undefined) {
+      openExternal(linkMsg.href, linkMsg);
+      return;
+    }
+    const followUpMsg = readGoatVizFollowUp(event.data);
+    if (followUpMsg !== undefined) {
+      props.onFollowUp?.({ prompt: followUpMsg.prompt, title: followUpMsg.title });
+    }
+  });
+
+  const flushPatch = useEffectEvent(() => {
+    const port = portRef.current;
+    if (port === null) return;
+    const latest = latestPropsRef.current;
+    const clipped = truncateWidgetHtmlToBudget(latest.html, WIDGET_STREAM_MAX_BYTES);
+    patchSeqRef.current += 1;
+    lastPatchAtRef.current = Date.now();
+    port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, patchSeqRef.current));
+  });
+
+  // Throttled 120ms goat/patch delivery during streaming; immediate flush on isFinal.
+  // oxlint-disable-next-line goat/react-effect-budget -- Throttles MessageChannel goat/patch updates to 100-150ms.
+  useEffect(() => {
+    if (!isActive || portRef.current === null) return;
+    if (props.isFinal) {
+      if (pendingPatchTimerRef.current !== null) {
+        clearTimeout(pendingPatchTimerRef.current);
+        pendingPatchTimerRef.current = null;
+      }
+      flushPatch();
+      return;
+    }
+    const elapsed = Date.now() - lastPatchAtRef.current;
+    if (elapsed >= LIVE_VISUAL_PATCH_THROTTLE_MS) {
+      if (pendingPatchTimerRef.current !== null) {
+        clearTimeout(pendingPatchTimerRef.current);
+        pendingPatchTimerRef.current = null;
+      }
+      flushPatch();
+      return;
+    }
+    if (pendingPatchTimerRef.current === null) {
+      pendingPatchTimerRef.current = setTimeout(() => {
+        pendingPatchTimerRef.current = null;
+        flushPatch();
+      }, LIVE_VISUAL_PATCH_THROTTLE_MS - elapsed);
+    }
+  }, [isActive, props.html, props.isFinal]);
+
+  // Live theme sync over MessageChannel whenever appearance, palette, high-contrast, or motion changes.
+  // oxlint-disable-next-line goat/react-effect-budget -- Pushes live goat/theme updates into active iframe port.
+  useEffect(() => {
+    if (!isActive || portRef.current === null) return;
+    portRef.current.postMessage(goatVizThemeMessage(theme));
+  }, [isActive, theme]);
+
+  // Clean up MessagePort and timers on dehydration or unmount.
+  // oxlint-disable-next-line goat/react-effect-budget -- Releases MessagePort and debounce timers on dehydration/unmount.
+  useEffect(() => {
+    if (isActive) return;
+    if (pendingPatchTimerRef.current !== null) {
+      clearTimeout(pendingPatchTimerRef.current);
+      pendingPatchTimerRef.current = null;
+    }
+    if (heightDebounceTimerRef.current !== null) {
+      clearTimeout(heightDebounceTimerRef.current);
+      heightDebounceTimerRef.current = null;
+    }
+    if (portRef.current !== null) {
+      portRef.current.close();
+      portRef.current = null;
+    }
+    loadCountRef.current = 0;
+  }, [isActive]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Releases MessagePort and timers when LiveVisualFrame unmounts.
+  useEffect(() => {
+    return () => {
+      if (pendingPatchTimerRef.current !== null) clearTimeout(pendingPatchTimerRef.current);
+      if (heightDebounceTimerRef.current !== null) clearTimeout(heightDebounceTimerRef.current);
+      portRef.current?.close();
+      portRef.current = null;
+    };
+  }, []);
+
+  const { onFullscreenChange } = props;
+  // oxlint-disable-next-line goat/react-effect-budget -- Notifies virtualized timeline when fullscreen dialog opens/closes.
+  useEffect(() => {
+    if (!expanded) return;
+    onFullscreenChange?.(true);
+    return () => onFullscreenChange?.(false);
+  }, [expanded, onFullscreenChange]);
+
+  const handleFrameLoad = () => {
+    const frame = frameRef.current;
+    if (!frame || typeof MessageChannel === "undefined") return;
+    // Security (#81 Item 3): revoke MessagePort on any 2nd+ load event (self-navigation attempt).
+    if (loadCountRef.current >= 1) {
+      portRef.current?.close();
+      portRef.current = null;
+      setRuntimeError({
+        kind: "runtime",
+        message: "Blocked unexpected frame navigation; bridge revoked.",
+      });
+      setErrorDismissed(false);
+      return;
+    }
+    loadCountRef.current = 1;
+    portRef.current?.close();
+    const channel = new MessageChannel();
+    const port1 = channel.port1;
+    port1.addEventListener("message", handlePortMessage);
+    port1.start();
+    portRef.current = port1;
+    try {
+      frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*", [channel.port2]);
+    } catch {
+      // Fallback in jsdom environments where transferable MessagePort is stubbed.
+      frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*");
+    }
+    port1.postMessage(goatVizThemeMessage(theme));
+    flushPatch();
+  };
+
+  const triggerFixVisual = () => {
+    if (!runtimeError) return;
+    const payload: LiveVisualFixRequest = {
+      id: props.id,
+      title: displayTitle,
+      kind: runtimeError.kind,
+      message: runtimeError.message,
+      ...(runtimeError.line !== undefined ? { line: runtimeError.line } : {}),
+      html: bounded.html,
+    };
+    if (props.onFixVisual) {
+      props.onFixVisual(payload);
+      return;
+    }
+    containerEl?.dispatchEvent(
+      new CustomEvent("goat:fix-visual", { bubbles: true, detail: payload }),
+    );
+  };
+
+  const containerStyle =
+    mode === "wide"
+      ? { contain: "layout style" as const, maxWidth: `${HTML_RENDER_WIDE_WIDTH}px` }
+      : { contain: "layout style" as const };
+
+  return (
+    <div
+      ref={setContainerEl}
+      data-live-visual="true"
+      data-visual-id={props.id}
+      data-visual-mode={mode}
+      data-visual-active={isActive ? "true" : "false"}
+      className={cn("group/live-visual relative my-2 w-full min-w-0")}
+      style={containerStyle}
+    >
+      {isActive ? (
+        <div
+          className="relative w-full overflow-hidden rounded-[var(--radius)]"
+          style={{ height }}
+        >
+          {!ready ? (
+            <div
+              data-visual-skeleton="true"
+              className="absolute inset-0 flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 text-xs text-muted-foreground"
+            >
+              Rendering {displayTitle}…
+            </div>
+          ) : null}
+          <iframe
+            ref={frameRef}
+            srcDoc={shellHtml}
+            title={displayTitle}
+            // Opaque-origin sandbox: strictly NO allow-same-origin.
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
+            scrolling="no"
+            onLoad={handleFrameLoad}
+            className={cn(
+              "block size-full border-0 bg-transparent",
+              ready ? "opacity-100" : "opacity-0",
+            )}
+            style={{
+              colorScheme: theme.appearance,
+              pointerEvents: isDraggingFiles ? "none" : "auto",
+            }}
+          />
+          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/live-visual:opacity-100 pointer-coarse:opacity-100">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    aria-label="Open full screen"
+                    size="icon-xs"
+                    variant="outline"
+                    className="bg-card/95"
+                    onClick={() => setExpanded(true)}
+                  />
+                }
+              >
+                <Maximize2Icon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="left">Open full screen</TooltipPopup>
+            </Tooltip>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-visual-dehydrated="true"
+          onClick={() => lru.touch(props.id)}
+          className="flex w-full flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-border bg-muted/30 px-4 text-center text-xs text-muted-foreground hover:bg-muted/50"
+          style={{ height }}
+        >
+          <span className="font-medium text-foreground">{displayTitle}</span>
+          <span>Click or scroll back to restore visual</span>
+        </button>
+      )}
+
+      {bounded.truncated ? (
+        <div className="mt-1 text-[11px] text-muted-foreground">
+          Visual truncated at 256 KiB stream budget.
+        </div>
+      ) : null}
+
+      {runtimeError !== null && !errorDismissed ? (
+        <div
+          role="status"
+          data-visual-error-banner="true"
+          className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+            <span className="truncate text-muted-foreground">
+              Visual error: {runtimeError.message}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button type="button" size="xs" variant="outline" onClick={triggerFixVisual}>
+              <WrenchIcon className="size-3" />
+              <span>Fix visual</span>
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Dismiss visual error"
+              onClick={() => setErrorDismissed(true)}
+            >
+              <XIcon className="size-3" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {expanded ? (
+        <HtmlRenderDialog
+          liveHtml={{ html: bounded.html, isFinal: props.isFinal, mode }}
+          htmlRender={{ attachmentId: props.id, title: displayTitle, height, mode }}
+          threadRef={props.threadRef}
+          onClose={() => setExpanded(false)}
+        />
+      ) : null}
+    </div>
+  );
+}
