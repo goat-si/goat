@@ -11,6 +11,7 @@ import { BotPicker } from "../settings/bot/BotPicker.tsx";
 import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
 import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkCards.tsx";
+import { BackupModelsCard } from "../settings/bot/BackupModelsCard.tsx";
 import { BORDER, BotCard, CardCommandsProvider, SUBTLE } from "../settings/bot/ui.tsx";
 import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
 import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
@@ -43,7 +44,10 @@ function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable:
   const cardSelection = useHostSelector((s) => s.state.cards[bot.sessionThreadId]?.engine.modelSelection, Object.is);
   const { change, error, selection, applying } = useBotModelChange(bot.botId, bot.sessionThreadId, cardSelection ?? bot.defaultModelSelection);
   const lockedNote = !online ? tr("settings.bot.model.connectToChange", { name: bot.name }) : tr("settings.bot.model.restoreToChange", { name: bot.name });
-  return <BotModelCard name={bot.name} selection={selection ?? DEFAULT_SELECTION} onChange={editable ? change : null} error={error} applying={applying} lockedNote={lockedNote} />;
+  return <>
+    <BotModelCard name={bot.name} selection={selection ?? DEFAULT_SELECTION} onChange={editable ? change : null} error={error} applying={applying} lockedNote={lockedNote} />
+    <BackupModelsCard bot={bot} selection={cardSelection ?? bot.defaultModelSelection} editable={editable} />
+  </>;
 }
 
 function Skeleton() {

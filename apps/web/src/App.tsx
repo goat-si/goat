@@ -78,6 +78,7 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
+import { useBotModelDock } from "./bot-home/BotModelDock.tsx";
 
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
@@ -748,7 +749,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   ) : botRightPanelContent;
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
+      onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useRef(projectsUnavailable);
@@ -1000,7 +1002,7 @@ const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
 
-export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurnDiff }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void }) {
+export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const snap = useHostSelector((s) => ({
@@ -1210,6 +1212,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status, locale],
   );
   const followUpBehavior = useFollowUpBehavior();
+  // S5c-C2: the model/offline dock above the composer and the reply captions (bot-home/BotModelDock.tsx).
+  const modelDock = useBotModelDock({ bot, lines: view?.lines, outbox, locale, mode: followUpModeOf(bot.card, { followUpBehavior, running }), onOpenModelPicker: () => setModelPickerNonce((n) => n + 1), onOpenBotSettings, onOpenProviderSettings });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
@@ -1227,6 +1231,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       if (r.ok) { setEditing(null); setEditingDraft(""); }
       return;
     }
+    // B2: while the dock checks the model or the bot's machine is offline, the draft stays in the box (never queued).
+    if (modelDock.holdsDraft) return;
     const snapshot = composer.snapshotForSend();
     const unsupportedRemote = remoteThreadContextUnsupportedError(
       snapshot.contextRecords,
@@ -1326,6 +1332,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           threadId={botThreadId}
           variant="bot"
           onShowTurnDiff={onShowTurnDiff}
+          replyCaptions={modelDock.captions}
           lines={view.lines}
           streaming={fenced ? BOT_NO_STREAMING : view.streaming}
           streamKinds={view.streamKinds}
@@ -1373,7 +1380,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     ) : null;
 
   const activeDraft = editing !== null ? editingDraft : draft;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !fenced;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !modelDock.holdsDraft) && !fenced;
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
   const sendLabels = followUpSendButtonLabels({
     editing: editing !== null,
@@ -1508,6 +1515,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        {modelDock.element}
         {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
         {(error || editing) && (
           <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>

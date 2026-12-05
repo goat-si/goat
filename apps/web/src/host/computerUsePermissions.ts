@@ -1,7 +1,7 @@
 // GOAT 1 CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2: refresh only while visible and mounted.
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
-import type { ComputerUseHelperSource, ComputerUsePermissions } from "@goat2/contracts-rs";
+import { hostStatusBotModelPolicy, type ComputerUseHelperSource, type ComputerUsePermissions } from "@goat2/contracts-rs";
 
 // Lane C's generated contract (C5-38, goat2 80285478915) plus CUA helper additive fields (562d6fb8fc6).
 // Its enums are open, so the reply is still checked field by field below: a malformed or newer host
@@ -54,11 +54,12 @@ export type HostCapabilityField =
   | "remoteThreadContext"
   | "sshConnect"
   | "machineIdentity"
+  | "botModelPolicy"
   | "hostStatus";
 
 type HostCapabilityFrame = Pick<
   Extract<HostFrame, { type: "host_status" }>,
-  Exclude<HostCapabilityField, "hostStatus">
+  Exclude<HostCapabilityField, "hostStatus" | "botModelPolicy">
 >;
 
 const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
@@ -72,6 +73,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteThreadContext: null,
   sshConnect: null,
   machineIdentity: null,
+  botModelPolicy: null,
   hostStatus: null,
 };
 
@@ -175,6 +177,8 @@ export class HostCapabilityFeed {
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       sshConnect: value === null ? null : value.sshConnect === true,
       machineIdentity: value === null ? null : value.machineIdentity === true,
+      // S5c-C1b: read without the generated field so this builds before and after it lands.
+      botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

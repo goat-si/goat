@@ -70,6 +70,7 @@ import {
   type Goat2ThreadState,
 } from "./threadProjection.ts";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
+import { recordGoat2BotModelPolicyLines } from "./botModelPolicyMethods.ts";
 import {
   createIncrementalThreadStreamCache,
   findProjectedItem,
@@ -674,6 +675,8 @@ export function subscribeGoat2Thread(
         const syncThreadRegistry = (nextState: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => {
           const lastSeq = nextState.lines[nextState.lines.length - 1]?.seq ?? nextState.cursor?.seq;
           if (lastSeq !== undefined && lastSeq > 0) recordGoat2ThreadSeq(wire, input.threadId, lastSeq);
+          // S5c-C2: a refused bot run and what each reply ran on, for the phone's model dock and reply captions.
+          recordGoat2BotModelPolicyLines(wire, input.threadId, nextState.lines);
           const queuedIds = deriveGoat2PendingQueueIds(nextState);
           if (nextState.checkpointFold) {
             for (const req of nextState.checkpointFold.openRequests) {

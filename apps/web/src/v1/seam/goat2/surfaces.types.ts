@@ -752,6 +752,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
+  /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
+  replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;

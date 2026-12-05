@@ -29,16 +29,7 @@
         "attachmentId": "att-html-1",
         "title": "Report",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ]
+        "mode": "wide"
       },
       "goatMcpApp": {
         "attachmentId": "att-app-1",

@@ -7046,6 +7046,25 @@ impl McpHost for Host {
                 "the calling run has ended, so nothing was written",
             );
         }
+        // Path B live widget delta: stream inline fragment to connected subscribers under
+        // `ContentStreamKind::WidgetHtml` so clients can paint while asset persistence finishes.
+        let widget_stream_id = if let crate::html_render::Source::Html(ref html) = source {
+            let stream_item_id = ItemId::new(format!("widget-{:016x}", rand::random::<u64>()));
+            let limit = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
+            let mut end = html.len().min(limit);
+            while end > 0 && !html.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.stream_text(
+                &caller.thread_id,
+                &stream_item_id,
+                goat2_contracts::ContentStreamKind::WidgetHtml,
+                &html[..end],
+            );
+            Some(stream_item_id)
+        } else {
+            None
+        };
         // Read and prepare outside the run lock: a slow or hung read must never hold up the
         // run's end (finish_run, Stop). Only the commit below holds it. At most
         // RENDERS_AT_ONCE pages are prepared at once (each can hold ~80 MiB while inlining),
@@ -7067,9 +7086,22 @@ impl McpHost for Host {
         .await;
         let page = match prepared {
             Ok(Ok(Ok(page))) => page,
-            Ok(Ok(Err(e))) => return e.into_result(),
-            Ok(Err(e)) => return internal(e),
+            Ok(Ok(Err(e))) => {
+                if let Some(stream_item_id) = widget_stream_id {
+                    self.stream_done(&caller.thread_id, &stream_item_id);
+                }
+                return e.into_result();
+            }
+            Ok(Err(e)) => {
+                if let Some(stream_item_id) = widget_stream_id {
+                    self.stream_done(&caller.thread_id, &stream_item_id);
+                }
+                return internal(e);
+            }
             Err(_) => {
+                if let Some(stream_item_id) = widget_stream_id {
+                    self.stream_done(&caller.thread_id, &stream_item_id);
+                }
                 tracing::warn!(
                     "html.render gave up after {:?}: pages being prepared are slow or stuck",
                     crate::html_render::RENDER_DEADLINE
@@ -7087,19 +7119,28 @@ impl McpHost for Host {
         // dropped before it never writes.
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
-            Err(e) => return *e,
+            Err(e) => {
+                if let Some(stream_item_id) = widget_stream_id {
+                    self.stream_done(&caller.thread_id, &stream_item_id);
+                }
+                return *e;
+            }
         };
         let assets = self.inner.assets.clone();
         let thread = caller.thread_id.clone();
+        let mode = args.mode.unwrap_or_default();
         let published = tokio::task::spawn_blocking(move || {
             let _fenced = fenced;
-            crate::html_render::keep(&assets, &thread, &page, &args.title, args.height)
+            crate::html_render::keep(&assets, &thread, &page, &args.title, args.height, mode)
         })
         .await;
+        if let Some(stream_item_id) = widget_stream_id {
+            self.stream_done(&caller.thread_id, &stream_item_id);
+        }
         match published {
             Ok(Ok(reference)) => {
                 // Kept for an engine that replaces the result with a summary (Antigravity): its
-                // row takes the page back by title and height (html_render/recover.rs).
+                // row takes the page back by title and optional height (html_render/recover.rs).
                 self.inner.html_renders.record(
                     &caller.thread_id,
                     &caller.run_id,

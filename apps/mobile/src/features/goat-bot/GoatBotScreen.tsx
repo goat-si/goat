@@ -17,6 +17,7 @@ import {
 import {
   ChannelQuestionId,
   ChannelTaskId,
+  ProviderInstanceId,
   type EnvironmentId,
   type GoatBotEventSubject,
 } from "@goat/contracts";
@@ -108,6 +109,8 @@ import { botApprovalRenderer } from "./botApprovalRenderer";
 import { MobileDeletedBotBanner } from "./MobileDeletedBotBanner";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
 import { availabilityCopy } from "./goatBotAvailabilityCopy";
+import { GoatBotReplyExecutionCaption } from "./GoatBotModelDock";
+import { useGoatBotScreenModelPolicy } from "./useGoatBotScreenModelPolicy";
 import type { GoatBotScreenProps, ThreadSelection } from "./goatBotScreenProps";
 
 const rowKey = (item: GoatBotChatItem) => item.id;
@@ -141,6 +144,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly accent?: GoatBotAccent | null | undefined;
   /** The reply is still arriving; it reads as a document only once it has finished. */
   readonly streaming?: boolean | undefined;
+  /** S5c-C2: what this reply ran on (confirmed facts only) and the caption's locale. */
+  readonly execution?: { readonly text: string; readonly locale: "en" | "ko" } | undefined;
 }) {
   const { row } = props;
   const botName = props.botName ?? "GOAT Bot";
@@ -300,6 +305,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         </>
       )}
       <GoatBotReplyFiles text={row.text} />
+      {props.execution ? <GoatBotReplyExecutionCaption text={props.execution.text} locale={props.execution.locale} /> : null}
       <GoatBotBotCaption at={row.createdAt} groupPosition={row.groupPosition} />
     </View>
   );
@@ -344,6 +350,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [selectDetail, navigation],
   );
   const onSelectThread = props.onSelectThread ?? selectThread;
+  const modelPolicy = useGoatBotScreenModelPolicy({ visible: props.visible, session, member,
+    onOpenProviderSettings: (environmentId, instanceId) => navigation.navigate("SettingsProviderAccounts", { environmentId, instanceId: ProviderInstanceId.make(instanceId) }),
+    onOpenBotSettings: () => navigation.dispatch(StackActions.push("SettingsGoatBot")) });
   const onSelectTask = useCallback(
     (taskId: ChannelTaskId, taskTitle?: string) =>
       navigation.dispatch(
@@ -373,7 +382,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // scroll-edge effect covers the rows. Anything pinned above the list starts below that header.
   // An opaque header already sits above the content.
   const headerHeight = useContext(HeaderHeightContext) ?? insets.top + IOS_NAV_BAR_HEIGHT;
-  const hasBanner = session.availability !== "ready";
+  const hasBanner = session.availability !== "ready" && !modelPolicy.replacesBanner;
   const homeError = homeSettings.error;
   const topInset = Platform.OS === "ios" && NATIVE_LIQUID_GLASS_SUPPORTED ? headerHeight : 0;
   // Android hides the native header and draws edge to edge, so the Home chip starts below the status bar.
@@ -524,6 +533,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             botEmoji={botEmoji}
             accent={accent}
             streaming={streaming.has(item.id)}
+            execution={modelPolicy.captions.has(item.id) ? { text: modelPolicy.captions.get(item.id) ?? "", locale: modelPolicy.locale } : undefined}
           />
         </GoatBotStepsAbove>
       );
@@ -547,6 +557,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       botEmoji,
       accent,
       streaming,
+      modelPolicy.captions, modelPolicy.locale,
     ],
   );
   // Where the caret goes once the home sheet has gone, after a request filled the box from it.
@@ -620,7 +631,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     : undefined;
   const hasDraft = text.trim().length > 0 || attachments.length > 0;
   const canSubmit =
-    session.canSend &&
+    session.canSend && !modelPolicy.holdsDraft &&
     (answering.target === null ? hasDraft : text.trim().length > 0 && !answerBlockedByFiles);
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const chatTasks = useMemo(
@@ -905,6 +916,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           />
           {editing.nameRow}
           {props.templateRetry}
+          {modelPolicy.dock}
           {answering.target !== null ? (
             <GoatBotAnsweringChip
               target={answering.target}

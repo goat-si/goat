@@ -801,6 +801,10 @@
       "types": "./src/modelTraits.ts",
       "default": "./src/modelTraits.ts"
     },
+    "./goat2/bot-model-policy": {
+      "types": "./src/goat2/botModelPolicy.ts",
+      "default": "./src/goat2/botModelPolicy.ts"
+    },
     "./goat2/fleet-interest": {
       "types": "./src/goat2/fleetInterest.ts",
       "default": "./src/goat2/fleetInterest.ts"

@@ -193,7 +193,7 @@ fn repeated_keys_and_typed_names_in_extra_are_refused() {
 #[test]
 fn any_float_writes_and_reads() {
     let value = body(json!({"htmlRender": {"attachmentId": "a", "title": "T",
-        "height": 51.248178375505404, "heights": [[320.5, 51.248178375505404]]},
+        "height": 51.248178375505404, "mode": "wide"},
         "linkedCount": 0.1, "futureKey": 1e-7}));
     let parsed: TurnItemBody = serde_json::from_value(value).unwrap();
     let written = serde_json::to_string(&parsed).unwrap();

@@ -6,7 +6,7 @@ import {
   type PreviewFrameEvent,
   type PreviewFrameNoPicture,
 } from "@goat2/contracts-rs";
-import { GlobeIcon, LockIcon, MonitorIcon } from "../../../components/solar/index.tsx";
+import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon } from "../../../components/solar/index.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
@@ -59,12 +59,13 @@ function useFrameStale(frame: LiveFrame | null): boolean {
   return frame !== null && (alreadyStale || staleFrame === frame);
 }
 
-function FittedScreen({ aspect, children }: { readonly aspect: number; readonly children: ReactNode }) {
+/** A screen floating in its card's well at its own aspect; `lifted` false leaves only the box, for a screen not drawn yet. */
+export function FittedScreen({ aspect, lifted = true, children }: { readonly aspect: number; readonly lifted?: boolean; readonly children: ReactNode }) {
   return (
     <div className="flex size-full items-center justify-center [container-type:size]">
       <div
         data-fitted-screen="true"
-        className="relative shrink-0 overflow-hidden rounded-lg shadow-sm ring-1 ring-black/10 dark:ring-white/10"
+        className={`relative shrink-0 overflow-hidden rounded-lg ${lifted ? "shadow-sm ring-1 ring-black/10 dark:ring-white/10" : ""}`}
         style={{
           aspectRatio: aspect,
           width: `min(100cqw, ${aspect} * 100cqh)`,
@@ -80,9 +81,10 @@ const PLACEHOLDER_ICON = {
   lock: LockIcon,
   monitor: MonitorIcon,
   globe: GlobeIcon,
+  person: MousePointerClickIcon,
 } as const;
 
-function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeof PLACEHOLDER_ICON; readonly text?: string | undefined; readonly dimmed?: boolean }) {
+export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeof PLACEHOLDER_ICON; readonly text?: string | undefined; readonly dimmed?: boolean }) {
   const Icon = PLACEHOLDER_ICON[icon];
   return (
     <div className={`flex size-full flex-col items-center justify-center gap-1.5 px-3 text-center text-muted-foreground text-xs ${dimmed ? "opacity-50" : ""}`}>
