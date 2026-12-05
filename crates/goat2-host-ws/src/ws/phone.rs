@@ -1063,6 +1063,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UpdateSettings { .. }
         // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
         | ClientFrame::KeybindingsGet { .. }
+        | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }

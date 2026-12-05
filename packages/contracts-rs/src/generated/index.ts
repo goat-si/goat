@@ -875,6 +875,8 @@ export type * from "./StorageCleanupReportEntry.ts";
 export type * from "./StorageCleanupSettings.ts";
 export type * from "./StorageCleanupSettingsPatch.ts";
 export type * from "./StorageCleanupTrigger.ts";
+export type * from "./StorageMeasurement.ts";
+export type * from "./StorageMeasurementStatus.ts";
 export type * from "./StreamingCapabilities.ts";
 export type * from "./SubagentActivity.ts";
 export type * from "./SubagentCapabilities.ts";

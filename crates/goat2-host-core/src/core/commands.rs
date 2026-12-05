@@ -4400,6 +4400,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::KeybindingsGet { .. }
+        | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -9893,6 +9894,9 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update

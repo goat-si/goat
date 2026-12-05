@@ -12,6 +12,7 @@ pub mod host_diagnostics;
 pub mod host_log;
 pub mod mcp_telemetry;
 pub mod storage;
+pub mod storage_measure;
 pub mod strays;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -84,6 +84,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribePreviewFrames { .. } => "SubscribePreviewFrames",
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::KeybindingsGet { .. } => "KeybindingsGet",
+        crate::api::Command::MeasureStorage { .. } => "MeasureStorage",
         crate::api::Command::KeybindingsSave { .. } => "KeybindingsSave",
         crate::api::Command::SubscribeProjects { .. } => "SubscribeProjects",
         crate::api::Command::SubscribeProjectClones { .. } => "SubscribeProjectClones",

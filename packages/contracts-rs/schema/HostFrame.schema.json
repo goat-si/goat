@@ -2286,6 +2286,9 @@
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
         },
+        "storageMeasurement": {
+          "$ref": "#/$defs/StorageMeasurement"
+        },
         "subagentActivity": {
           "$ref": "#/$defs/SubagentActivity",
           "description": "Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live."
@@ -19401,6 +19404,66 @@
         }
       ]
     },
+    "StorageMeasurement": {
+      "additionalProperties": false,
+      "properties": {
+        "categories": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "recoverableBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StorageMeasurementStatus"
+        },
+        "threads": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "categories",
+        "threads",
+        "totalBytes",
+        "recoverableBytes"
+      ],
+      "type": "object"
+    },
+    "StorageMeasurementStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "unsupported"
+      ],
+      "type": "string"
+    },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",
       "properties": {
@@ -24845,6 +24908,10 @@
         },
         "sshConnect": {
           "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "storageMeasure": {
+          "description": "This host accepts `measure_storage`. Omitted on older hosts.",
           "type": "boolean"
         },
         "subId": {

@@ -3223,6 +3223,12 @@ export class HostClient {
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
   watchKeybindingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keybindings"); }
+  /** Whether this host advertises storage measurement. */
+  watchStorageMeasureCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "storageMeasure"); }
+  /** Measures this host's storage without changing it. */
+  measureStorage(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "measure_storage" }, clientRequestId, { readOnly: true });
+  }
   /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
   getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
     return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });

@@ -88,6 +88,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         soft_delete_receipts: None,
         remote_settings: false,
         keybindings: false,
+        storage_measure: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,

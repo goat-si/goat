@@ -962,6 +962,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    /// Measure logical storage usage on this host when `storageMeasure` is advertised.
+    #[serde(deserialize_with = "closed_measure_storage")]
+    #[schemars(extend("additionalProperties" = false))]
+    MeasureStorage {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
     /// Replace this machine's custom keyboard shortcuts with `rules`, in order (GOAT 1
     /// `server.upsertKeybinding` / `removeKeybinding` both end in one whole-file write). The host
     /// writes the file atomically, answers `command_result` with the saved `value.keybindings` and
@@ -7068,9 +7079,39 @@ pub enum StopHeldTurnOutcome {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageMeasurementStatus {
+    Complete,
+    Partial,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageMeasurement {
+    pub status: StorageMeasurementStatus,
+    pub categories: std::collections::BTreeMap<String, u64>,
+    pub threads: std::collections::BTreeMap<String, u64>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub total_bytes: Option<u64>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub recoverable_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StorageMeasurement")]
+    pub storage_measurement: Option<StorageMeasurement>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -8184,6 +8225,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keybindings: bool,
+        /// This host accepts `measure_storage`. Omitted on older hosts.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        storage_measure: bool,
         /// This host sends a person's answer to a secret request of a thread on another machine
         /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
         /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
@@ -10031,6 +10076,10 @@ closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with =
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_project_clones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_keybindings_get, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_measure_storage, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
