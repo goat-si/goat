@@ -4291,17 +4291,43 @@ export class HostClient {
   }
 }
 
+const USAGE_LEDGER_AGGREGATE_NUMBERS = [
+  "eventCount", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens", "totalTokens",
+  "cacheHitRate", "estimatedCostUsd", "effectiveCostUsd", "pricedEventCount", "unpricedEventCount",
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUsageLedgerAggregateLike(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (!USAGE_LEDGER_AGGREGATE_NUMBERS.every((key) => typeof value[key] === "number" && Number.isFinite(value[key]))) return false;
+  return value.reportedCostUsd === undefined || (typeof value.reportedCostUsd === "number" && Number.isFinite(value.reportedCostUsd));
+}
+
+function isUsageLedgerRowList(value: unknown, row: (rec: Record<string, unknown>) => boolean): boolean {
+  return Array.isArray(value) && value.every((item) => isPlainRecord(item) && typeof item.provider === "string" && isUsageLedgerAggregateLike(item.aggregate) && row(item));
+}
+
+/** Every row the Usage page reads is checked, so a malformed frame reads as "could not report usage", never a crash. */
 function isUsageLedgerBucketLike(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
+  if (!isPlainRecord(value)) return false;
   return (
-    typeof rec.window === "string" &&
-    rec.totals !== null &&
-    typeof rec.totals === "object" &&
-    Array.isArray(rec.byProvider) &&
-    Array.isArray(rec.byModel) &&
-    Array.isArray(rec.byDay) &&
-    Array.isArray(rec.bySession)
+    typeof value.window === "string" &&
+    isUsageLedgerAggregateLike(value.totals) &&
+    isUsageLedgerRowList(value.byProvider, () => true) &&
+    isUsageLedgerRowList(value.byModel, (rec) => typeof rec.model === "string") &&
+    isUsageLedgerRowList(value.byDay, (rec) => typeof rec.day === "string") &&
+    isUsageLedgerRowList(
+      value.bySession,
+      (rec) =>
+        typeof rec.sessionId === "string" &&
+        Array.isArray(rec.models) &&
+        rec.models.every((model) => typeof model === "string") &&
+        (rec.firstSeen === undefined || typeof rec.firstSeen === "string") &&
+        (rec.lastSeen === undefined || typeof rec.lastSeen === "string"),
+    )
   );
 }
 

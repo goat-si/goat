@@ -62,7 +62,7 @@ function QuotaProviderSection({
                 </Badge>
               ) : section.status === "stale" ? (
                 <Badge variant="warning" size="sm">
-                  {t("providers.usage.stale")}
+                  {t("usage.remaining.noCurrentReading")}
                 </Badge>
               ) : null}
             </div>
@@ -77,6 +77,11 @@ function QuotaProviderSection({
                     hideTooltip={t("usage.remaining.emailHide")}
                   />
                 ) : null}
+              </div>
+            ) : null}
+            {section.alsoVia.length > 0 ? (
+              <div data-usage-also-via="" className="mt-0.5 text-xs text-muted-foreground">
+                {t("usage.remaining.alsoVia", { names: section.alsoVia.join(", ") })}
               </div>
             ) : null}
           </div>

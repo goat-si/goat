@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "Скоро сброс",
   "usage.quota.resetIn": "сброс через {duration}",
   "usage.remaining.limitReached": "Лимит достигнут",
+  "usage.remaining.alsoVia": "Также через {names}",
+  "usage.remaining.noCurrentReading": "Нет актуальных данных",
   "usage.remaining.loading": "Загрузка текущих лимитов провайдеров…",
   "usage.remaining.filtered": "Все провайдеры сейчас исключены фильтром.",
   "usage.remaining.empty": "Провайдеры, сообщающие лимиты, ещё не включены. Подключите провайдера в настройках, чтобы отслеживать оставшуюся квоту.",

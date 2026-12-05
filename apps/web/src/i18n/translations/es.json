@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "Se restablece en breve",
   "usage.quota.resetIn": "se restablece en {duration}",
   "usage.remaining.limitReached": "Límite alcanzado",
+  "usage.remaining.alsoVia": "También mediante {names}",
+  "usage.remaining.noCurrentReading": "Sin lectura actual",
   "usage.remaining.loading": "Cargando los límites actuales de los proveedores…",
   "usage.remaining.filtered": "Todos los proveedores están excluidos por el filtro.",
   "usage.remaining.empty": "Aún no hay proveedores habilitados que informen de límites. Conecta uno en Ajustes para consultar la cuota disponible.",

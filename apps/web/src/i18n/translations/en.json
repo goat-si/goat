@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "Resets momentarily",
   "usage.quota.resetIn": "resets in {duration}",
   "usage.remaining.limitReached": "Limit reached",
+  "usage.remaining.alsoVia": "Also via {names}",
+  "usage.remaining.noCurrentReading": "No current reading",
   "usage.remaining.loading": "Loading live provider rate limits…",
   "usage.remaining.filtered": "All providers are currently filtered out.",
   "usage.remaining.empty": "No rate-limit reporting providers enabled yet. Connect a provider in Settings to track live quota headroom.",

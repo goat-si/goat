@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "Wird gleich zurückgesetzt",
   "usage.quota.resetIn": "wird in {duration} zurückgesetzt",
   "usage.remaining.limitReached": "Limit erreicht",
+  "usage.remaining.alsoVia": "Auch über {names}",
+  "usage.remaining.noCurrentReading": "Kein aktueller Messwert",
   "usage.remaining.loading": "Aktuelle Anbieterlimits werden geladen…",
   "usage.remaining.filtered": "Alle Anbieter sind derzeit ausgefiltert.",
   "usage.remaining.empty": "Noch sind keine Anbieter aktiviert, die Limits melden. Verbinden Sie in den Einstellungen einen Anbieter, um die verfügbare Quote zu verfolgen.",

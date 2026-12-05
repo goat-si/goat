@@ -437,7 +437,9 @@ describe("@goat2/usage-model ledger helpers", () => {
 
   it("aggregates a ledger bucket, matches live cards, and filters hidden providers consistently", () => {
     const snap = sampleSnapshot();
-    const cards = { "t-live": makeCard("t-live", "Active Codex thread") };
+    const cards = {
+      "t-live": { ...makeCard("t-live", "Active Codex thread"), engineRef: { driver: "codex" as const, id: "t-live" } },
+    };
 
     const full = aggregateLedgerBucket({ bucket: snap.week7d, cards });
     expect(full.source).toBe("ledger");
@@ -481,6 +483,30 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(filtered.providers.map((p) => p.driver)).toEqual(["codex"]);
     expect(filtered.models.map((m) => m.model)).toEqual(["gpt-6.1-sol"]);
     expect(filtered.topThreads.map((t) => t.threadId)).toEqual(["t-live"]);
+  });
+
+  it("joins a CLI session to a GOAT thread only through that thread's own engine session on this machine", () => {
+    const snap = sampleSnapshot();
+    const rowFor = (cards: Record<string, ThreadCard>) =>
+      aggregateLedgerBucket({ bucket: snap.week7d, cards }).topThreads.find((row) => row.model === "gpt-6.1-sol");
+
+    // A card whose key equals the session id but whose engine never ran it proves nothing.
+    expect(rowFor({ "t-live": makeCard("t-live", "Unrelated") })).toMatchObject({ isCliSession: true, title: "t-live" });
+    // Wrong provider: a Claude session id that happens to match is not the Codex session.
+    expect(
+      rowFor({ a: { ...makeCard("a", "Claude thread"), engineRef: { driver: "claudeAgent", id: "t-live" } } }),
+    ).toMatchObject({ isCliSession: true });
+    // A card relayed from another machine never joins this machine's history.
+    expect(
+      rowFor({
+        r: { ...makeCard("r", "Remote thread"), engineRef: { driver: "codex", id: "t-live" }, machine: { nodeId: "n2", name: "mini" } },
+      }),
+    ).toMatchObject({ isCliSession: true });
+    // Two threads claiming the same engine session stay ambiguous (v1 CodexUsageHistory.ts:91-95 @ 916b5ccc1b2).
+    const claimed = { ...makeCard("b", "B"), engineRef: { driver: "codex" as const, id: "t-live" } };
+    expect(rowFor({ b: claimed, c: { ...claimed, id: "c", title: "C" } })).toMatchObject({ isCliSession: true });
+    // The thread's own session joins under its id and title.
+    expect(rowFor({ b: claimed })).toMatchObject({ isCliSession: false, threadId: "b", title: "B" });
   });
 
   it("applies custom priceOverrides per model and propagates updated cost to provider shares and totals", () => {

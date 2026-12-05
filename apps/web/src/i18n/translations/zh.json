@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "即将重置",
   "usage.quota.resetIn": "{duration}后重置",
   "usage.remaining.limitReached": "已达到限额",
+  "usage.remaining.alsoVia": "也通过 {names}",
+  "usage.remaining.noCurrentReading": "暂无当前读数",
   "usage.remaining.loading": "正在加载提供商的实时速率限制…",
   "usage.remaining.filtered": "当前所有提供商都被筛选掉了。",
   "usage.remaining.empty": "尚未启用报告速率限制的提供商。请在设置中连接提供商，以查看实时剩余额度。",

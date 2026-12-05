@@ -40,9 +40,9 @@ choice follows v1 (file:line) or a written GOAT 2 decision, named in the row.
 | U2 | A GOAT thread's own turns show under its title in Top threads, counted once | Ledger sessions are keyed by the provider's session id; the join looked the id up as a GOAT thread id (`packages/usage-model/src/ledger.ts:246`), so every GOAT-run session showed as "CLI session" with a raw id | TS: join through the card's `engineRef` (last engine session: Codex thread id, Claude session id; driver must match); an id two cards claim stays unjoined (v1 `CodexUsageHistory.ts:91-95`). PRD `part6/usage.md:54` (v1 has no Top threads) | DONE (S1) |
 | U3 | The same turn in two transcript files counts once | Already in the host: Claude `message.id`+`requestId` key and Codex fork-copy suppression, ported from v1 (`usage_ledger/scanner.rs:1870-1980`, `:2173`; tests `usage_ledger/tests.rs` `resumed_claude_transcript_deduplicates_across_files_and_survives_original_deletion`, `forked_and_subagent_codex_rollouts_suppress_copied_burst_and_keep_child_session_id`) | none | DONE (host) |
 | U4 | Remaining = what the provider reports; its `exhausted` verdict wins | `limits.ts` `isWindowExhaustedNow` and the lifted `remainingPercent` already match v1 | none | DONE |
-| U5 | One row per account, naming the other logins | One section per provider instance: the same account under two instances showed twice | TS: merge by driver + e-mail, fresher reading wins, "Also via <instance>" | OPEN |
-| U6 | A reading older than 5 minutes is no reading | Any age showed as live unless the host said stale or every reset had passed | TS: v1 freshness rule; such a section shows "No current reading" | OPEN |
-| U7 | Opening Remaining refreshes limits, at most every 5 minutes | Only the Refresh button refreshed | TS: lifted `refreshUsageLimits(…, automatic)` (`packages/v1/client-runtime/src/state/usage.ts:79`) | OPEN |
+| U5 | One row per account, naming the other logins | One section per provider instance: the same account under two instances showed twice | TS: merge by driver + e-mail, fresher reading wins, "Also via <instance>" | DONE (S2) |
+| U6 | A reading older than 5 minutes is no reading | Any age showed as live unless the host said stale or every reset had passed | TS: v1 freshness rule; such a section shows "No current reading" | DONE (S2) |
+| U7 | Opening Remaining refreshes limits, at most every 5 minutes | Only the Refresh button refreshed | TS: lifted `refreshUsageLimits(…, automatic)` (`packages/v1/client-runtime/src/state/usage.ts:79`), ported to `usage/limitsRefresh.ts` | DONE (S2) |
 | U8 | Pi, OMO and Muse history counted | v1 reads them (`apps/server/src/usage/usageTestFormats.ts:11-20`, `packages/provider-pi/src/server/usage.ts`, `packages/provider-muse/src/server/usage.ts`); the GOAT 2 ledger has no scanner for them (`UsageLedgerProvider` in `crates/goat2-contracts/src/usage.rs`) | Rust: missing sources | OPEN (host) |
 | U9 | Composer quota ring shows the same number | Owner removed the composer quota ring (`docs/DECISIONS.md:178-180`, 2026-11-30); the Settings › Providers usage section reads the same `ProviderWireUsage` | none | N/A |
 | U10 | Other machines' usage merged | v1 merges every connected environment by default; GOAT 2 PRD `part6/usage.md:52` decides "this machine by default" (other machines later, from summaries their hosts compute) | not in this condition's sources | OUT OF SCOPE |
@@ -53,3 +53,11 @@ choice follows v1 (file:line) or a written GOAT 2 decision, named in the row.
   arrive both as card `contextUsage` and as CLI history sessions, plus one terminal-only CLI session. Totals must equal
   the history alone.
 - Screen tests of what a person sees (header totals, Top threads rows, loading and failure text, limits rows).
+
+## Slices
+
+| Slice | What | Landed |
+|---|---|---|
+| S0 | this gap list | `0ac48ac7581` |
+| S1 | U1, U2, reconcile fixture | `dffb53ec57c` (light check gpt-6.1-terra xhigh APPROVE @ `7268da7c37c`) |
+| S2 | U5, U6, U7; S1 review P2s fixed forward: the join uses only the validated engine-session index (a session id that equals a card key proves nothing), a feed failure after an answer keeps the last totals and says they are not current (v1 `state/usage.ts:73-80`), the client checks every ledger row before accepting a snapshot | pending |

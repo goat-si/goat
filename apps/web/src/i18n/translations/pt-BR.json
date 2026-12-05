@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "Redefine em instantes",
   "usage.quota.resetIn": "redefine em {duration}",
   "usage.remaining.limitReached": "Limite atingido",
+  "usage.remaining.alsoVia": "Também via {names}",
+  "usage.remaining.noCurrentReading": "Sem leitura atual",
   "usage.remaining.loading": "Carregando os limites atuais dos provedores…",
   "usage.remaining.filtered": "Todos os provedores estão excluídos pelo filtro.",
   "usage.remaining.empty": "Nenhum provedor que informa limites está ativado. Conecte um nas Configurações para acompanhar a cota disponível.",

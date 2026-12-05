@@ -468,10 +468,8 @@ export function aggregateLedgerBucket(input: AggregateLedgerBucketInput): Ledger
         : undefined;
     const priced = priceLedgerAggregate(session.aggregate, sessionOverride);
 
-    const card =
-      (Object.hasOwn(cards, session.sessionId) ? cards[session.sessionId] : undefined) ??
-      cardsByEngineSession.get(engineSessionKey(driver, session.sessionId)) ??
-      undefined;
+    // Only the validated engine-session index joins: a session id that merely equals a card key proves nothing.
+    const card = cardsByEngineSession.get(engineSessionKey(driver, session.sessionId)) ?? undefined;
     const usedTokens =
       card?.contextUsage && isFiniteNonNegative(card.contextUsage.usedTokens)
         ? card.contextUsage.usedTokens

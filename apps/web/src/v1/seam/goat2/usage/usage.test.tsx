@@ -27,6 +27,7 @@ import {
   type UsageLedgerSnapshot,
 } from "./usageData.ts";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
+import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,7 +49,7 @@ function makeProvider(
       installed: true,
       version: "1.0.0",
       status: "ready",
-      auth: { status: "authenticated", label: `${driver} Pro`, email: `${driver}@example.com` },
+      auth: { status: "authenticated", label: `${driver} Pro`, email: `${instanceId}@example.com` },
       models: [],
       checkedAt: CHECKED_AT,
     },
@@ -214,6 +215,7 @@ function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
 }
 
 beforeEach(() => {
+  resetUsageLimitsRefreshForTests();
   localStorage.clear();
   disposeSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -411,7 +413,7 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     const badges = [...host.querySelectorAll('[data-slot="badge"]')].map((el) => el.textContent?.trim());
     expect(badges).not.toContain("Live");
     expect(badges).toContain("Limit reached");
-    expect(badges).toContain("Stale");
+    expect(badges).toContain("No current reading");
 
     // Exhausted Grok appears first, followed by Codex, OpenCode, Antigravity
     const sectionIds = [...host.querySelectorAll("[data-usage-provider-section]")].map((el) =>
@@ -459,7 +461,7 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     await act(async () => {
       quietRefresh?.click();
     });
-    expect(onRefreshProviders).toHaveBeenCalledTimes(1);
+    expect(onRefreshProviders).toHaveBeenCalledTimes(2); // once automatically on opening Remaining (v1 UsagePage.tsx:324-331), once by the link
 
     // Inline Sign-in provider button navigates to provider settings
     const cursorSettingsBtn = [...(quiet?.querySelectorAll("button") ?? [])].find(
@@ -675,6 +677,10 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
       "t-5": makeCard("t-5", "codex", "gpt-6.1-sol", { usedTokens: 10_000, totalProcessedTokens: 70_000 }),
       "t-6": makeCard("t-6", "codex", "gpt-6.1-sol", { usedTokens: 10_000, totalProcessedTokens: 60_000 }, { title: "Sixth thread" }),
     };
+    // Each GOAT thread ran the CLI session of the same id (card engineRef), so its history rows show under it.
+    for (const card of Object.values(cards)) {
+      cards[card.id] = { ...card, engineRef: { driver: card.engine.providerInstanceId === "claudeAgent" ? "claudeAgent" : "codex", id: card.id } };
+    }
 
     const screen = mountScreen({
       entries,

@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "間もなくリセット",
   "usage.quota.resetIn": "{duration}後にリセット",
   "usage.remaining.limitReached": "上限に到達",
+  "usage.remaining.alsoVia": "{names} からも利用",
+  "usage.remaining.noCurrentReading": "現在の値がありません",
   "usage.remaining.loading": "プロバイダーの現在の制限を読み込み中…",
   "usage.remaining.filtered": "現在、すべてのプロバイダーがフィルターで除外されています。",
   "usage.remaining.empty": "制限を報告するプロバイダーはまだ有効になっていません。設定でプロバイダーを接続すると、残りの割り当てを確認できます。",

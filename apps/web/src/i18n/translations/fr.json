@@ -4545,6 +4545,8 @@
   "usage.quota.resetMomentarily": "Réinitialisation imminente",
   "usage.quota.resetIn": "réinitialisation dans {duration}",
   "usage.remaining.limitReached": "Limite atteinte",
+  "usage.remaining.alsoVia": "Aussi via {names}",
+  "usage.remaining.noCurrentReading": "Aucune mesure récente",
   "usage.remaining.loading": "Chargement des limites actuelles des fournisseurs…",
   "usage.remaining.filtered": "Tous les fournisseurs sont actuellement masqués par le filtre.",
   "usage.remaining.empty": "Aucun fournisseur signalant ses limites n’est encore activé. Connectez-en un dans les paramètres pour suivre le quota disponible.",
