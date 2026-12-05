@@ -202,6 +202,7 @@ vi.mock("../../state/goat2PhoneCapabilities", () => ({
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES: "browser_preview_frames",
   GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES: "preview_frames",
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL: "live_view_control",
+  GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL: "desktop_live_view_control",
   hasGoat2PhoneCapability: (caps: ReadonlyArray<string>, cap: string) => caps.includes(cap),
   useGoat2PhoneCapabilities: () => mocks.phoneCaps,
 }));
@@ -482,7 +483,7 @@ describe("BrowserPreviewRouteScreen (GOAT 2 live view)", () => {
     expect(takeBtn?.hasAttribute("disabled")).toBe(true);
   });
 
-  it("keeps Take control disabled on surface=desktop until S3+S4-CUA lands", () => {
+  it("keeps Take control disabled on surface=desktop when host lacks desktop_live_view_control", () => {
     mocks.phoneCaps = {
       loaded: true,
       capabilities: ["preview_frames", "browser_preview_frames", "live_view_control"],
@@ -503,6 +504,52 @@ describe("BrowserPreviewRouteScreen (GOAT 2 live view)", () => {
 
     const latest = mocks.bridgeCalls[mocks.bridgeCalls.length - 1];
     expect(latest?.canOperate).toBe(false);
+    expect(mocks.lastWebViewAllowsPiP).toBe(false);
     expect(container.textContent).not.toContain("Take control");
+  });
+
+  it("enables S3+S4-CUA desktop takeover with Keyboard + Paste bar (no browser nav, no PiP) when desktop_live_view_control is advertised", () => {
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: ["preview_frames", "desktop_live_view_control"],
+    };
+    mocks.bridgeState.controller = "you";
+    act(() => {
+      root.render(
+        createElement(BrowserPreviewRouteScreen, {
+          route: {
+            params: {
+              environmentId: "env-local",
+              threadId: "thr_desktop_cua_live",
+              surface: "desktop",
+            },
+          },
+        } as never),
+      );
+    });
+
+    const latest = mocks.bridgeCalls[mocks.bridgeCalls.length - 1];
+    expect(latest?.surface).toBe("desktop");
+    expect(latest?.canOperate).toBe(true);
+    expect(mocks.lastWebViewAllowsPiP).toBe(false);
+    expect(container.textContent).toContain("Desktop");
+    expect(container.textContent).toContain("Admitted app live view");
+    expect(container.textContent).toContain("You are controlling");
+
+    // >= 44px Give back + Keyboard + Paste; ZERO browser Back/Forward/Reload controls
+    const giveBack = container.querySelector('button[aria-label="Give back"]');
+    expect(giveBack?.className).toContain("min-h-[44px]");
+    expect(container.querySelector('button[aria-label="Back"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Forward"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Reload page"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Paste"]')).not.toBeNull();
+
+    const kbBtn = container.querySelector('button[aria-label="Keyboard"]');
+    expect(kbBtn).not.toBeNull();
+    expect(kbBtn?.className).toContain("min-h-[44px]");
+    act(() => {
+      kbBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(mocks.injectedScripts).toContain("window.GoatPreviewStream?.focusKeyboard?.(); true;");
   });
 });

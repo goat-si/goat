@@ -52,6 +52,7 @@ interface Viewer {
   readonly command: (input: PreviewStreamInput) => void;
   readonly receive: (packet: PreviewStreamBridgePacket) => void;
   readonly togglePictureInPicture: () => void;
+  readonly focusKeyboard: () => void;
 }
 
 let activeViewer: Viewer | null = null;
@@ -71,6 +72,10 @@ export function receive(packet: PreviewStreamBridgePacket) {
 
 export function pictureInPicture() {
   activeViewer?.togglePictureInPicture();
+}
+
+export function focusKeyboard() {
+  activeViewer?.focusKeyboard();
 }
 
 function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer | null {
@@ -854,6 +859,17 @@ export function start(configuration: PreviewStreamConfiguration) {
     },
     receive: receiveBridgePacket,
     togglePictureInPicture,
+    focusKeyboard: () => {
+      if (
+        !stopped &&
+        interactive &&
+        !suppressed &&
+        control?.controller === "you" &&
+        !input.disabled
+      ) {
+        input.focus({ preventScroll: true });
+      }
+    },
   };
   if (isGoat2Bridge) connect();
   window.addEventListener("pagehide", stop, { once: true });

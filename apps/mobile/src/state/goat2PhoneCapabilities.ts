@@ -18,6 +18,8 @@ export const GOAT2_PHONE_CAPABILITY_USAGE_LEDGER = "usage_ledger" as const;
 export const GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES = "preview_frames" as const;
 export const GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES = "browser_preview_frames" as const;
 export const GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL = "live_view_control" as const;
+export const GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL =
+  "desktop_live_view_control" as const;
 
 export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP
@@ -25,7 +27,8 @@ export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER
   | typeof GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES
   | typeof GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES
-  | typeof GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL;
+  | typeof GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL
+  | typeof GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL;
 
 type DynamicClient = Record<
   string,

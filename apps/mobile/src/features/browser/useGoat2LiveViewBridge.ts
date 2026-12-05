@@ -141,6 +141,7 @@ function sanitizeKeyToken(value: string): string {
  */
 export function mapPreviewInputToLiveViewEvent(
   input: PreviewStreamInput,
+  surface: PreviewFrameSurface = "browser",
 ): LiveViewInputEvent | null {
   switch (input.type) {
     case "mouse":
@@ -193,11 +194,13 @@ export function mapPreviewInputToLiveViewEvent(
         y: clampInt(input.y, 0, COORD_MAX),
       };
     case "history":
+      if (surface === "desktop") return null;
       return {
         type: "history",
         direction: input.delta < 0 ? "back" : "forward",
       };
     case "reload":
+      if (surface === "desktop") return null;
       return { type: "reload" };
     default:
       return null;
@@ -486,7 +489,10 @@ export function useGoat2LiveViewBridge(
     takeEpochRef.current += 1;
     const wasControlling = controlRef.current.controller === "you";
     publishControl("unclaimed", canOperateRef.current);
-    if (!wasControlling) return;
+    if (!wasControlling) {
+      setControlPending(false);
+      return;
+    }
     setControlPending(true);
     void releaseCmdRef
       .current({
@@ -591,7 +597,7 @@ export function useGoat2LiveViewBridge(
       if (controlRef.current.controller !== "you" || !activeRef.current || !canOperateRef.current) {
         return;
       }
-      const event = mapPreviewInputToLiveViewEvent(input);
+      const event = mapPreviewInputToLiveViewEvent(input, surface);
       if (!event) return;
       void inputCmdRef
         .current({
@@ -626,6 +632,7 @@ export function useGoat2LiveViewBridge(
               msg.includes("not_in_control")
             ) {
               takeEpochRef.current += 1;
+              setControlPending(false);
               publishControl("unclaimed", canOperateRef.current);
             }
           }
@@ -672,6 +679,7 @@ export function useGoat2LiveViewBridge(
       if (controlRef.current.controller === "you") {
         releaseControl();
       } else {
+        setControlPending(false);
         publishControl("unclaimed", canOperateRef.current);
       }
       setOverlay("connecting");
@@ -748,6 +756,7 @@ export function useGoat2LiveViewBridge(
       }
       if (item.kind === "disconnected") {
         takeEpochRef.current += 1;
+        setControlPending(false);
         lastFrameRef.current = null;
         publishControl("unclaimed", false);
         setOverlay("disconnected");
@@ -757,6 +766,7 @@ export function useGoat2LiveViewBridge(
       }
       if (item.kind === "error") {
         takeEpochRef.current += 1;
+        setControlPending(false);
         lastFrameRef.current = null;
         publishControl("unclaimed", canOperateRef.current);
         setErrorDetail(item.message);
@@ -789,6 +799,8 @@ export function useGoat2LiveViewBridge(
         lastFrameRef.current = null;
         if (controlRef.current.controller === "you") {
           releaseControl();
+        } else {
+          setControlPending(false);
         }
         const mapped = mapUnavailableReason(ev.reason);
         setOverlay(mapped);
@@ -824,6 +836,7 @@ export function useGoat2LiveViewBridge(
       };
       controlRef.current = cleared;
       if (mountedRef.current) {
+        setControlPending(false);
         setControl(cleared);
         onPacketRef.current({
           type: "control",
@@ -857,8 +870,11 @@ export function useGoat2LiveViewBridge(
       takeEpochRef.current += 1;
       if (controlRef.current.controller === "you") {
         releaseControl();
-      } else if (controlRef.current.canOperate !== canOperate) {
-        publishControl(controlRef.current.controller, canOperate);
+      } else {
+        setControlPending(false);
+        if (controlRef.current.canOperate !== canOperate) {
+          publishControl(controlRef.current.controller, canOperate);
+        }
       }
       return;
     }

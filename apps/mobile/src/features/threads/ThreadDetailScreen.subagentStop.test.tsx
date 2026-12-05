@@ -160,6 +160,7 @@ vi.mock("../../state/goat2PhoneCapabilities", () => ({
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES: "browser_preview_frames",
   GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES: "preview_frames",
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL: "live_view_control",
+  GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL: "desktop_live_view_control",
   hasGoat2PhoneCapability: () => false,
   useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: [] }),
 }));

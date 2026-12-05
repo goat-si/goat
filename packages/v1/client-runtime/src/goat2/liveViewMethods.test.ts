@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   GOAT2_LIVE_VIEW_METHODS,
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL,
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
   GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
   isRemoteGoat2ThreadId,
@@ -372,6 +373,103 @@ describe("goat2 live-view methods (phone Pen bridge)", () => {
     expect(newHost.sent.find((f) => f.type === "live_view_input")).toMatchObject({
       threadId: "t-remote-1",
       machine: { nodeId: "node-studio", name: "Mac Studio" },
+    });
+  });
+
+  it("gates desktop takeover & input strictly behind desktop_live_view_control (S3+S4-CUA)", async () => {
+    // 1. Host with only browser live_view_control sends ZERO desktop control wire frames.
+    const browserOnly = makeHostDouble({
+      hello: hello([
+        GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
+        GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+        GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+      ]),
+    });
+    const blocked = await run(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(browserOnly.socket);
+        yield* wire.hello;
+        return yield* takeGoat2LiveViewControl(wire, {
+          threadId: "t-desktop",
+          surface: "desktop",
+        }).pipe(Effect.flip);
+      }),
+    );
+    expect(blocked).toMatchObject({ reason: "not_available" });
+    expect(browserOnly.sent.some((f) => f.type === "live_view_take_control")).toBe(false);
+
+    // 2. Host advertising desktop_live_view_control sends desktop take/input/release cleanly.
+    const desktopHost = makeHostDouble({
+      hello: hello([
+        GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
+        GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL,
+      ]),
+      liveViewInput: () => ({
+        type: "command_result",
+        ok: true,
+        value: { liveViewInput: { editable: true } },
+      }),
+      command: (frame: Record<string, unknown>) => {
+        if (frame.type === "live_view_take_control") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              liveViewControl: {
+                threadId: "t-desktop",
+                surface: "desktop",
+                controller: "you",
+                canOperate: true,
+                generation: 2,
+                viewportWidth: 800,
+                viewportHeight: 600,
+              },
+            },
+          };
+        }
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            liveViewControl: {
+              threadId: "t-desktop",
+              surface: "desktop",
+              controller: "none",
+              canOperate: true,
+              generation: 3,
+            },
+          },
+        };
+      },
+    } as Parameters<typeof makeHostDouble>[0]);
+
+    const res = await run(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(desktopHost.socket);
+        yield* wire.hello;
+        const taken = yield* takeGoat2LiveViewControl(wire, {
+          threadId: "t-desktop",
+          surface: "desktop",
+        });
+        const ack = yield* sendGoat2LiveViewInput(wire, {
+          threadId: "t-desktop",
+          surface: "desktop",
+          event: { type: "probe", x: 100, y: 200 },
+        });
+        const released = yield* releaseGoat2LiveViewControl(wire, {
+          threadId: "t-desktop",
+          surface: "desktop",
+        });
+        return { taken, ack, released };
+      }),
+    );
+
+    expect(res.taken).toMatchObject({ surface: "desktop", controller: "you", viewportWidth: 800 });
+    expect(res.ack).toEqual({ editable: true });
+    expect(res.released).toMatchObject({ surface: "desktop", controller: "none" });
+    expect(desktopHost.sent.find((f) => f.type === "live_view_take_control")).toMatchObject({
+      threadId: "t-desktop",
+      surface: "desktop",
     });
   });
 });

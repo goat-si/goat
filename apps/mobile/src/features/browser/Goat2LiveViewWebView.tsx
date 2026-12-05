@@ -239,6 +239,10 @@ export function Goat2LiveViewWebView({
     bridgeRef.current.handleBridgeInput(input);
   }, []);
 
+  const focusDesktopKeyboard = useCallback(() => {
+    webViewRef.current?.injectJavaScript("window.GoatPreviewStream?.focusKeyboard?.(); true;");
+  }, []);
+
   const pasteClipboard = useCallback(() => {
     void Clipboard.getStringAsync().then(
       (text) => {
@@ -379,6 +383,42 @@ export function Goat2LiveViewWebView({
               />
             </Pressable>
           </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={String(gt("Paste"))}
+            onPress={pasteClipboard}
+            className="min-h-[44px] flex-row items-center gap-1.5 rounded-lg border border-secondary-border bg-card px-3 py-2 active:opacity-75"
+          >
+            <SymbolView
+              name="doc.on.doc"
+              size={14}
+              tintColorClassName="accent-foreground"
+              type="monochrome"
+            />
+            <AppText className="font-goat-medium text-xs text-foreground">{gt("Paste")}</AppText>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Desktop admitted-app controlling bar: manual keyboard toggle (for custom editors without AX editable) + Paste; ZERO browser nav */}
+      {surface === "desktop" && controlling ? (
+        <View className="flex-row items-center justify-end gap-2 border-b border-secondary-border bg-subtle px-2 py-1.5">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={String(gt("Keyboard"))}
+            onPress={focusDesktopKeyboard}
+            className="min-h-[44px] flex-row items-center gap-1.5 rounded-lg border border-secondary-border bg-card px-3 py-2 active:opacity-75"
+          >
+            <SymbolView
+              name="keyboard"
+              size={14}
+              tintColorClassName="accent-foreground"
+              type="monochrome"
+            />
+            <AppText className="font-goat-medium text-xs text-foreground">
+              {gt("Keyboard")}
+            </AppText>
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={String(gt("Paste"))}

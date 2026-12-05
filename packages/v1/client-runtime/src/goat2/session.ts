@@ -72,6 +72,7 @@ import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import {
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL,
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
   GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
   registerGoat2LiveViewMethods,
@@ -209,6 +210,7 @@ export {
   GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
+  GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL,
 };
 
 export type Goat2PhoneCapability =
@@ -217,7 +219,8 @@ export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER
   | typeof GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES
   | typeof GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES
-  | typeof GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL;
+  | typeof GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL
+  | typeof GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL;
 
 export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
 /** The paired host's `host_status.softDeleteReceipts` (true, false, or null before a status / from an older host). */

@@ -980,26 +980,32 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const screenCell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
   const isBrowserScreenCell =
     screenCell !== null && (screenCell.targetKind === "site" || screenCell.targetKind === "browser");
-  const browserLiveTriggerActive =
-    isBrowserScreenCell &&
-    liveViewCtx.browserLiveEnabled &&
+  const isDesktopScreenCell =
+    screenCell !== null && (screenCell.targetKind === "app" || screenCell.targetKind === "desktop");
+  const liveSurfaceKind: "browser" | "desktop" | null =
+    isBrowserScreenCell && liveViewCtx.browserLiveEnabled
+      ? "browser"
+      : isDesktopScreenCell && liveViewCtx.desktopLiveEnabled
+        ? "desktop"
+        : null;
+  const liveTriggerActive =
+    liveSurfaceKind !== null &&
     liveViewCtx.onOpenLiveView !== undefined &&
     (row.workEntry.toolLifecycleStatus === "inProgress" ||
-      screenCell.status === "running" ||
-      screenCell.status === "blocked");
+      screenCell?.status === "running" ||
+      screenCell?.status === "blocked");
   const screenCellLiveView =
-    isBrowserScreenCell &&
-    liveViewCtx.browserLiveEnabled &&
+    liveSurfaceKind !== null &&
     liveViewCtx.onOpenLiveView !== undefined &&
-    (browserLiveTriggerActive || expanded)
+    (liveTriggerActive || expanded)
       ? {
           active: true,
-          kind: "browser" as const,
-          onOpenLiveView: () => liveViewCtx.onOpenLiveView?.("browser"),
+          kind: liveSurfaceKind,
+          onOpenLiveView: () => liveViewCtx.onOpenLiveView?.(liveSurfaceKind),
         }
       : undefined;
   const inlineScreenCell =
-    screenCell !== null && (screenCell.images.length > 0 || browserLiveTriggerActive);
+    screenCell !== null && (screenCell.images.length > 0 || liveTriggerActive);
   const canExpand =
     (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
     notifiedSubagentThreadId === undefined;

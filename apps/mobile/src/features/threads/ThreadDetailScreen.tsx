@@ -112,6 +112,7 @@ import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
 import { ThreadLiveViewContext } from "../browser/ThreadLiveViewContext";
 import {
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
+  GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES,
   hasGoat2PhoneCapability,
   useGoat2PhoneCapabilities,
 } from "../../state/goat2PhoneCapabilities";
@@ -294,8 +295,9 @@ function ThreadDetailBody(
   const goat2BrowserLiveEnabled =
     !props.draftMode &&
     hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES);
-  // Desktop admitted-app live view enables in S3+S4-CUA once host CUA takeover/input lands.
-  const goat2DesktopLiveEnabled = false;
+  const goat2DesktopLiveEnabled =
+    !props.draftMode &&
+    hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES);
   const browserTabCount = useThreadServerBrowserTabCount({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
@@ -312,6 +314,19 @@ function ThreadDetailBody(
             activity.workEntry.toolLifecycleStatus,
           );
           return cell !== null && (cell.targetKind === "site" || cell.targetKind === "browser");
+        }),
+    );
+  const hasGoat2DesktopScreenCell =
+    goat2DesktopLiveEnabled &&
+    props.selectedThreadFeed.some(
+      (entry) =>
+        entry.type === "activity-group" &&
+        entry.activities.some((activity) => {
+          const cell = parseScreenCellEntry(
+            activity.projectedItem.item,
+            activity.workEntry.toolLifecycleStatus,
+          );
+          return cell !== null && (cell.targetKind === "app" || cell.targetKind === "desktop");
         }),
     );
   const openBrowserPreview = useCallback(
@@ -1575,7 +1590,9 @@ function ThreadDetailBody(
                       ? { count: browserTabCount, onPress: () => openBrowserPreview() }
                       : hasGoat2BrowserScreenCell
                         ? { count: 1, onPress: () => openBrowserPreview(undefined, "browser") }
-                        : null
+                        : hasGoat2DesktopScreenCell
+                          ? { count: 1, onPress: () => openBrowserPreview(undefined, "desktop") }
+                          : null
                   }
                   showScrollToEnd={showScrollToEndButton}
                   onScrollToEnd={handleScrollToEnd}

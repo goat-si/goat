@@ -33,8 +33,11 @@ export type {
 export const GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES = "preview_frames" as const;
 /** `phone_hello` capability gating browser `subscribe_preview_frames` on paired phones. */
 export const GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES = "browser_preview_frames" as const;
-/** `phone_hello` capability gating paired-person interactive takeover & input (`live_view_*`). */
+/** `phone_hello` capability gating paired-person browser interactive takeover & input (`live_view_*`). */
 export const GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL = "live_view_control" as const;
+/** `phone_hello` capability gating paired-person admitted desktop app takeover & input (S3+S4-CUA). */
+export const GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL =
+  "desktop_live_view_control" as const;
 
 export const GOAT2_LIVE_VIEW_METHODS = {
   subscribePreviewFrames: "goat2.liveView.subscribePreviewFrames",
@@ -128,6 +131,12 @@ function requiredPreviewCapability(surface: PreviewFrameSurface): string {
     : GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES;
 }
 
+function requiredControlCapability(surface: PreviewFrameSurface): string {
+  return surface === "desktop"
+    ? GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL
+    : GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL;
+}
+
 export function subscribeGoat2PreviewFrames(
   wire: Goat2Wire,
   input: SubscribeGoat2PreviewFramesInput,
@@ -191,7 +200,7 @@ export function takeGoat2LiveViewControl(
   const fullWire = wire as unknown as LiveViewWire;
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    if (!hasCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL)) {
+    if (!hasCapability(hello.hello.capabilities, requiredControlCapability(input.surface))) {
       return yield* Effect.fail(
         new Goat2CommandError({
           code: "failed_precondition",
@@ -233,7 +242,7 @@ export function releaseGoat2LiveViewControl(
   const fullWire = wire as unknown as LiveViewWire;
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    if (!hasCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL)) {
+    if (!hasCapability(hello.hello.capabilities, requiredControlCapability(input.surface))) {
       return {
         threadId: decodeRemoteMachineThreadId(input.threadId)?.threadId ?? input.threadId,
         surface: input.surface,
@@ -273,7 +282,7 @@ export function sendGoat2LiveViewInput(
   const fullWire = wire as unknown as LiveViewWire;
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    if (!hasCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL)) {
+    if (!hasCapability(hello.hello.capabilities, requiredControlCapability(input.surface))) {
       return yield* Effect.fail(
         new Goat2CommandError({
           code: "failed_precondition",
@@ -306,7 +315,15 @@ export function subscribeGoat2LiveViewControlChanged(
   return Stream.unwrap(
     Effect.gen(function* () {
       const hello = yield* wire.hello;
-      if (!hasCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL)) {
+      const canWatchControl =
+        filter?.surface !== undefined
+          ? hasCapability(hello.hello.capabilities, requiredControlCapability(filter.surface))
+          : hasCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL) ||
+            hasCapability(
+              hello.hello.capabilities,
+              GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL,
+            );
+      if (!canWatchControl) {
         return Stream.empty;
       }
       return fullWire.liveViewControlChanges.pipe(

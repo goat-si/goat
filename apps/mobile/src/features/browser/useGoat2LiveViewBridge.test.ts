@@ -143,6 +143,13 @@ describe("useGoat2LiveViewBridge pure mappers", () => {
     });
 
     expect(mapPreviewInputToLiveViewEvent({ type: "reload" })).toEqual({ type: "reload" });
+    // Desktop surface blocks browser-only history/reload actions client-side as well
+    expect(mapPreviewInputToLiveViewEvent({ type: "history", delta: -1 }, "desktop")).toBeNull();
+    expect(mapPreviewInputToLiveViewEvent({ type: "reload" }, "desktop")).toBeNull();
+    expect(mapPreviewInputToLiveViewEvent({ type: "text", text: "hi" }, "desktop")).toEqual({
+      type: "text",
+      text: "hi",
+    });
   });
 
   it("structurally blocks navigate, resize, stopLoading, and dialog inputs (Rule 6)", () => {
