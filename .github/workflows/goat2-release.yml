@@ -1035,6 +1035,16 @@ jobs:
               "${srv_dir}/goat2-screen-cell" --help >/dev/null
               "${srv_dir}/hc" --version
 
+              deb="/assets/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-linux-${ARCH}.deb"
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$deb"
+              pkg=goat2-desktop
+              if [ "$CHANNEL" = nightly ]; then pkg=goat2-desktop-nightly; fi
+              test "$(stat -c %u:%g:%a "/opt/$pkg/chrome-sandbox")" = 0:0:4755
+              test -x "/opt/$pkg/install-update"
+              test -f "/usr/share/applications/$pkg.desktop"
+              "/opt/$pkg/resources/bin/goat2-host" version | grep -F -- "$TAG" >/dev/null
+
               tar -xzf "/assets/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-linux-${ARCH}.tar.gz" -C /tmp/desk
               desk_bin="/tmp/desk/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-linux-${ARCH}/resources/bin"
               desk_ver="$("${desk_bin}/goat2-host" version)"

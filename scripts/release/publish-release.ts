@@ -230,6 +230,8 @@ export function requiredAssetNames(
     `GOAT-2-${channel}-${version}-${shortSha}-darwin-arm64.zip`,
     `GOAT-2-${channel}-${version}-${shortSha}-linux-x64.tar.gz`,
     `GOAT-2-${channel}-${version}-${shortSha}-linux-arm64.tar.gz`,
+    `GOAT-2-${channel}-${version}-${shortSha}-linux-x64.deb`,
+    `GOAT-2-${channel}-${version}-${shortSha}-linux-arm64.deb`,
     `GOAT-2-${channel}-${version}-${shortSha}-win-x64-setup.exe`,
     `GOAT-2-${channel}-${version}-${shortSha}-win-arm64-setup.exe`,
     "goat2-host-darwin-arm64.tar.gz",

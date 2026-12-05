@@ -37,12 +37,14 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 - **GitHub Release Titles & Flags**:
   - Nightly (`prerelease: true`, `make_latest: "false"`): `GOAT 2 Nightly <version> (<shortSha>)`
   - Stable (`prerelease: false`, `make_latest: "true"`): `GOAT 2 <version> (<shortSha>)`
-- **Required Release Assets** (all 17 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig` = 19 assets on production releases):
+- **Required Release Assets** (all 19 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig` = 21 assets on production releases):
   - **Desktop**:
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg`
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.zip`
     - `GOAT-2-<channel>-<version>-<shortSha>-linux-x64.tar.gz`
     - `GOAT-2-<channel>-<version>-<shortSha>-linux-arm64.tar.gz`
+    - `GOAT-2-<channel>-<version>-<shortSha>-linux-x64.deb`
+    - `GOAT-2-<channel>-<version>-<shortSha>-linux-arm64.deb`
     - `GOAT-2-<channel>-<version>-<shortSha>-win-x64-setup.exe`
     - `GOAT-2-<channel>-<version>-<shortSha>-win-arm64-setup.exe`
     - Every desktop bundle carries the Pen 2 node `goat2-pen` (`goat2-pen.exe` on Windows, Release Pen channel, stamped with the release version) in the same folder as the `goat2-host` the app launches: `Contents/Resources/bin/` in the macOS app (copied by `scripts/build-dev-app.sh` before signing, so it is signed with the app's Developer ID, hardened runtime and timestamp, sealed and notarized with the app), `resources/bin/` in the Linux tarball and the Windows NSIS install (removed again by the uninstaller). `apps/desktop/src/main.ts` starts `<resources>/bin/goat2-host`, and goat2-host looks for `goat2-pen` in its own folder first. It is built by `scripts/release/build-pen.sh`; `desktop_mac` builds it with Go from `pen/go.mod` and hands it to `build-dev-app.sh` as `GOAT2_PEN_BIN`. `package-mac-release.ts` refuses an app whose `goat2-pen` is missing or not Developer ID signed with hardened runtime, `package-platform-release.ts` refuses a missing or wrong-architecture one, and `verify-release-artifacts.ts` requires it (macOS: codesign and Mach-O arm64; Linux: executable ELF of the target arch and `goat2-pen version` printing `pen <version>`; Windows: PE of the target arch in the installed app). The Dev app (`--channel dev`) runs the Dev Pen channel (`goat2-dev-pen`) and bundles no Pen node.
@@ -62,7 +64,9 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 
 ### Start the Linux desktop
 
-Extract the desktop tarball as your normal user. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable.
+On Debian or Ubuntu, download the release’s `.deb` for your architecture and install it with `sudo apt install ./<downloaded-file>.deb`. Launch GOAT 2 from the applications menu. Stable and Nightly install alongside each other under `/opt/goat2-desktop` and `/opt/goat2-desktop-nightly`. The package installs Chromium’s sandbox helper with root ownership and mode 4755. Desktop updates prompt for authorization through polkit and verify the downloaded package against the installed release key before upgrading.
+
+For a portable installation, extract the desktop tarball as your normal user. To update a portable installation, download the next tarball or install the Debian package. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable.
 
 The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
 

@@ -27,8 +27,8 @@ const TEST_SHA = "d23021ae6611223344556677889900aabbccddee";
 const TEST_SHORT_SHA = TEST_SHA.slice(0, 12);
 const NIGHTLY_VERSION = "0.1.0-nightly.20261203.1";
 const STABLE_VERSION = "0.1.0";
-const EXPECTED_BASE_ASSETS = 18; // 17 required files + SHA256SUMS
-const EXPECTED_TOTAL_ASSETS = 19; // 17 required files + SHA256SUMS + SHA256SUMS.sig
+const EXPECTED_BASE_ASSETS = 20; // 19 required files + SHA256SUMS
+const EXPECTED_TOTAL_ASSETS = 21; // 19 required files + SHA256SUMS + SHA256SUMS.sig
 
 function makeTempReleaseDir(
   t: NodeTest.TestContext,
@@ -245,6 +245,8 @@ NodeTest.test("readAndVerifyLocalReleaseAssets validates all 5 platform desktop+
     `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-darwin-arm64.zip`,
     `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-linux-x64.tar.gz`,
     `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-linux-arm64.tar.gz`,
+    `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-linux-arm64.deb`,
+    `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-linux-x64.deb`,
     `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-win-x64-setup.exe`,
     `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-win-arm64-setup.exe`,
     "goat2-host-darwin-arm64.tar.gz",

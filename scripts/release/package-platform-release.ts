@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
 import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
+import { buildLinuxDeb } from "./linux-deb.ts";
 import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
 
 export interface PackagePlatformReleaseOptions {
@@ -670,6 +671,11 @@ export async function packagePlatformRelease(
       await rt.requireCommand(runner, "tar", ["-czf", desktopPackagePath, "-C", join(workDir, "stage"), desktopStem], {
         env: { COPYFILE_DISABLE: "1" },
       });
+      await buildLinuxDeb({
+        root: join(workDir, "debian"), appDir, channel: options.channel, arch, version,
+        debPath: join(outputDir, rt.linuxDebFileName(options.channel, version, shortSha, arch)),
+        helperPath: join(repoRoot, "scripts/release/linux-install-update"),
+      }, runner);
     } else {
       const winExe = `${appName}.exe`;
       const electronExe = join(appDir, "electron.exe");
