@@ -97,6 +97,7 @@ Loss columns assume each machine has at least one running or waiting thread. "Hi
 | F4 phone: visible holds and cold start by work, counts from FleetMachineWork | M1, M2, M7 | this lane (handed over by goat2_mobile_dispatched_threads_vis) | TS, light checks APPROVE | LANDED a431f966dc5, 77afa5318bd |
 | F5 host.status fan-out by priority, every host listed, byte budget at the MCP edge | H10 | this lane | Rust host-core/ports/mcp, review 2 rounds, both P1 rounds fixed | LANDED 371096d004 |
 | F6 desktop cache prefers running (W5, LANDED 77afa5318bd); card eviction by work (H5, only past 5,000 cards on one machine), usage.status fleet rollup (crates/goat2-host-core/src/core/mcp_ops.rs:8307, 32 hosts, omittedHosts reported) | W5, H5 | this lane | mixed, low | W5 LANDED 77afa5318bd; H5 LANDED 2eadb4d0d7 (running/waiting cards never give way to newer idle ones); usage.status rollup later |
+| F7 probe latency at 100 machines (test only, 4-slot gate kept by owner decision) and the two-host pen_links tests moved out of the goat2-host facade (crates/goat2-host/tests/pen_links_two_hosts.rs, goat2-host-src-lines ratchet 17529 -> 14730) | H3, H16 | this lane | test-only, light check APPROVE | LANDED 0e791dcf8ae (probes), 1f83df65ffa (test move), train 35 |
 
 Each slice: a red-first test with 100 synthetic machines (fake mesh / fake hosts) and a before/after number, recorded
 below.
@@ -110,6 +111,7 @@ below.
 | F3 inbox | InboxBridge.test.tsx 205 local + 100 remote waiting | 200 listed, 105 missing | 305 counted / listed; first render 13.8 ms (before 14.9 ms) |
 | F4 phone | fleetInterest.test.ts 12 busy machines past the 8th | 8 idle machines held | the 12 busy ones held; counts 0 -> host counts |
 | F5 host.status | host_status/outbound tests | 32 queried, 68 dropped | 32 queried + 68 listed; 97,397 B -> 30,941 B at 32 KiB, 7,979 B at 8 KiB |
+| F7 probes | pen_links_tests.rs at_100_machines_a_machine_that_starts_work_is_linked_within_one_interval_plus_one_sweep (virtual time, 300 ms dials, 15 s probe, 4 slots) | not measured | linked 8.4-13.8 s after its work starts; bound one interval plus one sweep = 22.6 s |
 
 ## NOT RUN
 

@@ -2054,6 +2054,105 @@ async fn a_ninth_machine_that_starts_work_while_eight_are_linked_is_linked_by_th
     pen.stop();
 }
 
+/// Answers every dial with a hello and a host status after a fixed delay (a Pen dial plus hello at fleet scale); the
+/// machines in `busy` report a running thread.
+struct FleetStatusTransport {
+    delay: Duration,
+    busy: Arc<Mutex<HashSet<usize>>>,
+    dials: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl PeerTransport for FleetStatusTransport {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let index = (1..=200).find(|i| fleet_node(*i) == target.node_id);
+        let running = index.is_some_and(|i| self.busy.lock().unwrap().contains(&i));
+        let delay = self.delay;
+        self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            let Some(index) = index else {
+                return Err(LinkError::Refused);
+            };
+            let device = fleet_dev(index);
+            let mut status = sample_peer_status(&device, "2026-12-05T00:00:00Z");
+            status.threads.running = u32::from(running);
+            let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                    return;
+                };
+                let h = hello(&device);
+                let hello_frame = HostFrame::MeshHello {
+                    hello: h.hello,
+                    machine: h.machine,
+                };
+                let _ = ws
+                    .send(Message::Text(
+                        serde_json::to_string(&hello_frame).unwrap().into(),
+                    ))
+                    .await;
+                let _ = ws
+                    .send(Message::Text(
+                        serde_json::to_string(&status).unwrap().into(),
+                    ))
+                    .await;
+                let _ = ws.close(None).await;
+            });
+            Ok(Box::pin(client_io) as PeerIo)
+        })
+    }
+}
+
+/// Owner bug report 2026-12-05, measured at 100 machines (virtual time): every dial takes 300 ms, the 15 s unlinked
+/// probe and the 4-slot dial gate as shipped. A machine that starts work right after a sweep began is linked within
+/// one probe interval plus one sweep (100 x 300 ms / 4 = 7.5 s), so at most 22.5 s after its work started.
+#[tokio::test(start_paused = true)]
+async fn at_100_machines_a_machine_that_starts_work_is_linked_within_one_interval_plus_one_sweep() {
+    let busy = Arc::new(Mutex::new(HashSet::new()));
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=100 {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(FleetStatusTransport {
+            delay: Duration::from_millis(300),
+            busy: busy.clone(),
+            dials: Arc::default(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        PenLinksConfig::default(),
+    );
+    pen.sync(
+        &(1..=100)
+            .map(|i| member(&fleet_node(i)))
+            .collect::<Vec<_>>(),
+    );
+    // Let the first sweep (at 15 s) finish: every machine probed idle, none linked.
+    tokio::time::sleep(Duration::from_secs(15) + Duration::from_millis(7_600)).await;
+    assert!((1..=100).all(|i| pen.cached_host_status(&fleet_dev(i)).is_some()));
+    assert!(linked_of(&remote_links, 100).is_empty());
+    // Machine 77 starts work just after its probe in the next sweep would have read it (worst case: a whole interval).
+    let started = tokio::time::Instant::now();
+    busy.lock().unwrap().insert(77);
+    let deadline = started + Duration::from_secs(60);
+    while !remote_links.has_link(&fleet_dev(77)) {
+        assert!(tokio::time::Instant::now() < deadline, "never linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let took = started.elapsed();
+    eprintln!("100 machines, 300 ms dials: linked {took:?} after its work started");
+    assert!(took <= Duration::from_millis(22_600), "{took:?}");
+    assert_eq!(linked_of(&remote_links, 100), HashSet::from([77]));
+    pen.stop();
+}
+
 /// Lane goat2_p6_fleet_usage: every machine's provider limits come from the status the probe and
 /// the status monitor already hold (no new connection); machines without a reading are left out,
 /// and a reading keeps its account key as the machine's host sent it.

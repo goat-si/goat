@@ -600,77 +600,6 @@
       ],
       "type": "object"
     },
-    "BotProposal": {
-      "description": "A proposed member bot awaiting a person's decision.",
-      "properties": {
-        "botId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BotId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "expiresAt": {
-          "type": "string"
-        },
-        "face": {
-          "$ref": "#/$defs/BotFace"
-        },
-        "instructions": {
-          "maxLength": 16384,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "name": {
-          "type": "string"
-        },
-        "proposalId": {
-          "type": "string"
-        },
-        "purpose": {
-          "type": "string"
-        },
-        "reason": {
-          "maxLength": 1000,
-          "minLength": 1,
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/BotProposalStatus"
-        }
-      },
-      "required": [
-        "proposalId",
-        "name",
-        "face",
-        "purpose",
-        "reason",
-        "expiresAt",
-        "status"
-      ],
-      "type": "object"
-    },
-    "BotProposalStatus": {
-      "anyOf": [
-        {
-          "enum": [
-            "pending",
-            "accepted",
-            "dismissed",
-            "expired"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
     "BotRole": {
       "description": "`main` is the GOAT bot; every other bot is a `member`.",
       "enum": [
@@ -1663,15 +1592,6 @@
             {
               "type": "null"
             }
-          ]
-        },
-        "botProposals": {
-          "items": {
-            "$ref": "#/$defs/BotProposal"
-          },
-          "type": [
-            "array",
-            "null"
           ]
         },
         "checkpointRevert": {
@@ -10255,7 +10175,8 @@
           "enum": [
             "session",
             "fallback",
-            "fixed"
+            "fixed",
+            "watchdog"
           ],
           "type": "string"
         },
@@ -10269,7 +10190,8 @@
         {
           "enum": [
             "ack",
-            "result"
+            "result",
+            "notice"
           ],
           "type": "string"
         },
@@ -22813,6 +22735,17 @@
             }
           ]
         },
+        "stall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkStall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A stalled worker this notice is about (`source: \"watchdog\"`): the UI offers Stop\n(`stop_thread`) and Wait (`work_stall_wait`) on it."
+        },
         "text": {
           "type": "string"
         }
@@ -22949,6 +22882,27 @@
         "wide"
       ],
       "type": "string"
+    },
+    "WorkStall": {
+      "description": "[UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1\n`channelWorkerStall.ts:6-43` @ 916b5ccc1b2). One notice per quiet stretch: its key is\n`stall:<threadId>:<runId>:<lastActivityAt>`.",
+      "properties": {
+        "lastActivityAt": {
+          "description": "The worker's last progress (RFC 3339): where the quiet stretch began.",
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "lastActivityAt"
+      ],
+      "type": "object"
     },
     "WorkspaceEntry": {
       "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
@@ -24363,8 +24317,8 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
-        "botProposals": {
-          "description": "This host supports listing and resolving bot proposals.",
+        "botStallAlerts": {
+          "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
           "type": "boolean"
         },
         "checkpointRevertMarkers": {
@@ -24473,6 +24427,10 @@
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
         },
+        "remoteMoreThreadCommands": {
+          "description": "This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to\nthat machine (a host before this field refuses the `machine` field). Omitted when false.",
+          "type": "boolean"
+        },
         "remotePanels": {
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
           "type": "boolean"
@@ -24487,6 +24445,10 @@
         },
         "remoteSettings": {
           "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "type": "boolean"
+        },
+        "remoteSideChatFork": {
+          "description": "This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and\n`fork_thread` with `machine` to the machine that owns the thread, which creates the side\nchat or fork there. A host before this field refuses both. Omitted when false.",
           "type": "boolean"
         },
         "remoteSkills": {
@@ -25696,27 +25658,6 @@
         "type",
         "subId",
         "bot"
-      ],
-      "type": "object"
-    },
-    {
-      "description": "A proposed bot changed state (on the `subscribe_cards` stream).",
-      "properties": {
-        "proposal": {
-          "$ref": "#/$defs/BotProposal"
-        },
-        "subId": {
-          "type": "string"
-        },
-        "type": {
-          "const": "bot_proposal_changed",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "subId",
-        "proposal"
       ],
       "type": "object"
     },

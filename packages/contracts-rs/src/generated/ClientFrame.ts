@@ -333,7 +333,12 @@ instructions?: string,
  * Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the
  * bot reads and writes only `bots/<botId>/` memory.
  */
-excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_proposals", reqId: string, clientRequestId: string, } | { "type": "resolve_bot_proposal", reqId: string, clientRequestId: string, proposalId: string, accept: boolean, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId,
+excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
+/**
+ * The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
+ * answers `not_found` instead of quieting a newer stall.
+ */
+lastActivityAt: string, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.
@@ -555,10 +560,18 @@ attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy,
 /**
  * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
  */
-title?: string, worktree?: ForkWorktreeOptions, } | { "type": "merge_back", reqId: string, clientRequestId: string, threadId: ThreadId, targetThreadId: ThreadId, runId?: RunId, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+title?: string, worktree?: ForkWorktreeOptions,
+/**
+ * The source thread's machine when it runs on another one: this host forwards the fork there
+ * and the fork is created on that machine (host status `remoteSideChatFork`; a host before it
+ * refuses the field).
+ */
+machine?: MachineRef, } | { "type": "merge_back", reqId: string, clientRequestId: string, threadId: ThreadId, targetThreadId: ThreadId, runId?: RunId, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Destination machine; omitted for the local host. If offline, the UI keeps the send
  * queued. It never automatically resends; `clientRequestId` makes execution at most once.
+ * With `sideChatOf`, the parent's machine: the side chat starts there (host status
+ * `remoteSideChatFork`).
  */
 machine?: MachineRef,
 /**
@@ -583,7 +596,12 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * `not_available` (passing: a resend with the same `clientRequestId` runs again),
  * never by starting a thread without its project.
  */
-projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId,
+projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
+ */
+machine?: MachineRef, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -646,7 +664,12 @@ machine?: MachineRef, orderKey?: string, } | { "type": "unpin_thread", reqId: st
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string, } | { "type": "delete_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
+ */
+machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * Machine that owns the thread; omitted for this host.
  */
