@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "Preview annotations to send",
   "browser.removeAnnotation": "Remove preview annotation {label}",
   "browser.annotationOne": "{count} annotation",
-  "browser.annotationOther": "{count} annotations"
+  "browser.annotationOther": "{count} annotations",
+  "rightPanel.actionsUnavailable": "This connection cannot change project actions.",
+  "rightPanel.actionSaveFailed": "Failed to save action.",
+  "rightPanel.shortcutsUnavailable": "This connection cannot change keyboard shortcuts.",
+  "rightPanel.actionMissing": "Action no longer exists.",
+  "rightPanel.actionDeleteFailed": "Failed to delete action"
 }

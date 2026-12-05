@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "보낼 미리보기 주석",
   "browser.removeAnnotation": "미리보기 주석 {label} 삭제",
   "browser.annotationOne": "주석 {count}개",
-  "browser.annotationOther": "주석 {count}개"
+  "browser.annotationOther": "주석 {count}개",
+  "rightPanel.actionsUnavailable": "이 연결에서는 프로젝트 작업을 변경할 수 없습니다.",
+  "rightPanel.actionSaveFailed": "작업을 저장하지 못했습니다.",
+  "rightPanel.shortcutsUnavailable": "이 연결에서는 키보드 단축키를 변경할 수 없습니다.",
+  "rightPanel.actionMissing": "작업이 더 이상 존재하지 않아요.",
+  "rightPanel.actionDeleteFailed": "작업을 삭제하지 못했어요"
 }

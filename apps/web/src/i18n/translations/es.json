@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "Anotaciones de vista previa para enviar",
   "browser.removeAnnotation": "Eliminar anotación de vista previa {label}",
   "browser.annotationOne": "{count} anotación",
-  "browser.annotationOther": "{count} anotaciones"
+  "browser.annotationOther": "{count} anotaciones",
+  "rightPanel.actionsUnavailable": "Esta conexión no puede modificar las acciones del proyecto.",
+  "rightPanel.actionSaveFailed": "No se pudo guardar la acción.",
+  "rightPanel.shortcutsUnavailable": "Esta conexión no puede modificar los atajos de teclado.",
+  "rightPanel.actionMissing": "La acción ya no existe.",
+  "rightPanel.actionDeleteFailed": "No se pudo eliminar la acción"
 }

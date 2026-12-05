@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "Annotations d’aperçu à envoyer",
   "browser.removeAnnotation": "Supprimer l’annotation d’aperçu {label}",
   "browser.annotationOne": "{count} annotation",
-  "browser.annotationOther": "{count} annotations"
+  "browser.annotationOther": "{count} annotations",
+  "rightPanel.actionsUnavailable": "Cette connexion ne permet pas de modifier les actions du projet.",
+  "rightPanel.actionSaveFailed": "Impossible d’enregistrer l’action.",
+  "rightPanel.shortcutsUnavailable": "Cette connexion ne permet pas de modifier les raccourcis clavier.",
+  "rightPanel.actionMissing": "L’action n’existe plus.",
+  "rightPanel.actionDeleteFailed": "Impossible de supprimer l’action"
 }

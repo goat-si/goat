@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "送信するプレビュー注釈",
   "browser.removeAnnotation": "プレビュー注釈 {label} を削除",
   "browser.annotationOne": "注釈 {count} 件",
-  "browser.annotationOther": "注釈 {count} 件"
+  "browser.annotationOther": "注釈 {count} 件",
+  "rightPanel.actionsUnavailable": "この接続ではプロジェクトのアクションを変更できません。",
+  "rightPanel.actionSaveFailed": "アクションを保存できませんでした。",
+  "rightPanel.shortcutsUnavailable": "この接続ではキーボードショートカットを変更できません。",
+  "rightPanel.actionMissing": "アクションはもう存在しません。",
+  "rightPanel.actionDeleteFailed": "アクションを削除できませんでした"
 }

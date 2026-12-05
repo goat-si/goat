@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "Zu sendende Vorschau-Anmerkungen",
   "browser.removeAnnotation": "Vorschau-Anmerkung {label} entfernen",
   "browser.annotationOne": "{count} Anmerkung",
-  "browser.annotationOther": "{count} Anmerkungen"
+  "browser.annotationOther": "{count} Anmerkungen",
+  "rightPanel.actionsUnavailable": "Diese Verbindung kann Projektaktionen nicht ändern.",
+  "rightPanel.actionSaveFailed": "Aktion konnte nicht gespeichert werden.",
+  "rightPanel.shortcutsUnavailable": "Diese Verbindung kann Tastenkürzel nicht ändern.",
+  "rightPanel.actionMissing": "Aktion existiert nicht mehr.",
+  "rightPanel.actionDeleteFailed": "Aktion konnte nicht gelöscht werden"
 }

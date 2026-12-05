@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "待发送的预览批注",
   "browser.removeAnnotation": "删除预览批注 {label}",
   "browser.annotationOne": "{count} 条批注",
-  "browser.annotationOther": "{count} 条批注"
+  "browser.annotationOther": "{count} 条批注",
+  "rightPanel.actionsUnavailable": "当前连接无权修改项目操作。",
+  "rightPanel.actionSaveFailed": "未能保存操作。",
+  "rightPanel.shortcutsUnavailable": "当前连接无权修改快捷键。",
+  "rightPanel.actionMissing": "操作已不存在。",
+  "rightPanel.actionDeleteFailed": "无法删除操作"
 }

@@ -4630,5 +4630,10 @@
   "browser.annotationsToSend": "Аннотации предпросмотра для отправки",
   "browser.removeAnnotation": "Удалить аннотацию предпросмотра {label}",
   "browser.annotationOne": "{count} аннотация",
-  "browser.annotationOther": "{count} аннотаций"
+  "browser.annotationOther": "{count} аннотаций",
+  "rightPanel.actionsUnavailable": "Через это подключение нельзя менять действия проекта.",
+  "rightPanel.actionSaveFailed": "Не удалось сохранить действие.",
+  "rightPanel.shortcutsUnavailable": "Через это подключение нельзя менять сочетания клавиш.",
+  "rightPanel.actionMissing": "Действие больше не существует.",
+  "rightPanel.actionDeleteFailed": "Не удалось удалить действие"
 }
