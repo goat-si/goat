@@ -71,7 +71,7 @@ describe("phone wire", () => {
   it("correlates commit reads and reports host errors", async () => {
     const list = { commits: [], truncated: false };
     const host = makeHostDouble({ read: (frame) => frame.type === "vcs_commits"
-      ? { type: "vcs_commits", threadId: frame.threadId, list }
+      ? { type: "vcs_commits", reqId: frame.reqId, threadId: frame.threadId, list }
       : undefined });
     const answer = await run(scoped((_h, w) => w.read({ type: "vcs_commits", threadId: "t", runId: "r" }), host));
     expect(answer).toMatchObject({ type: "vcs_commits", threadId: "t", list });

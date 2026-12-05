@@ -3493,3 +3493,47 @@ mod deleted_thread {
         );
     }
 }
+
+#[tokio::test]
+async fn local_commits_lists_turn_commit_and_issues_its_patch() {
+    let f = Fixture::new();
+    f.run_turn("commit-run", |repo| {
+        write(repo, "a.txt", "committed change\n");
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "turn change"]);
+    })
+    .await;
+    let sha = git(&f.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let commits = f
+        .svc
+        .local_commits(&f.thread, f.cwd(), Some(&RunId::new("commit-run")))
+        .await
+        .unwrap();
+    assert_eq!(commits.commits.len(), 1);
+    assert_eq!(commits.commits[0].sha, sha);
+    assert_eq!(commits.commits[0].subject, "turn change");
+    let list = f
+        .svc
+        .commit_diff(
+            &f.thread,
+            f.cwd(),
+            Some(&RunId::new("commit-run")),
+            &sha,
+            false,
+        )
+        .await
+        .unwrap();
+    let patch = f
+        .svc
+        .patch(
+            &f.thread,
+            f.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["a.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+committed change"));
+}
