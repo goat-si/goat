@@ -1363,10 +1363,19 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
-                        let Some(mut frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
+                        // A phone's panel and settings writes run in tasks of their own: they carry the phone's live
+                        // authority, read again right before each request leaves this host (GOAT 1 #3148).
+                        let phone_authority = phone.as_ref().map(phone::PhoneSession::authority);
+                        let with_authority = |f: &mut dyn FnMut() -> Option<ClientFrame>| match phone_authority.clone() {
+                            Some(authority) => authority.sync_scope(f),
+                            None => f(),
+                        };
+                        let mut taken = Some(frame);
+                        let Some(mut frame) = with_authority(&mut || remote_panel::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_panel_conn, &mut subs)) else { continue };
                         // Machine-scoped settings and provider frames route to the named peer over Pen 2.
                         if remote_settings::is_settings_frame(&frame) {
-                            let Some(next) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
+                            let mut taken = Some(frame);
+                            let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs)) else { continue };
                             frame = next;
                         }
                         // Several filesystem/process frames bypass core command dispatch below.
@@ -1556,6 +1565,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => None,
                                 };
                             let conn_alive = conn_alive.clone();
+                            let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     if let Some(trace) = send_trace {
@@ -1564,6 +1574,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                             .await
                                     } else {
                                         Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await
+                                    }
+                                };
+                                // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to
+                                // another machine reads it again right before it leaves this host.
+                                let run_cmd = async move {
+                                    match authority {
+                                        Some(authority) => authority.scope(run_cmd).await,
+                                        None => run_cmd.await,
                                     }
                                 };
                                 let reply = if let Some(sink) = git_progress {
