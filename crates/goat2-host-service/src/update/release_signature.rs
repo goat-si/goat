@@ -280,7 +280,15 @@ pub const UPDATE_LOCK_FILE: &str = ".update.lock";
 /// pinned the prefix. Released on drop.
 #[derive(Debug)]
 pub struct PrefixLock {
-    _file: fs::File,
+    file: fs::File,
+}
+
+impl Drop for PrefixLock {
+    fn drop(&mut self) {
+        // A fork can keep the open file description alive past this close. Release the
+        // lock as soon as the update finishes, even while that child is waiting to exec.
+        let _ = self.file.unlock();
+    }
 }
 
 /// Takes the update lock of `prefix` without waiting: an update that is already running keeps it.
@@ -296,7 +304,7 @@ pub fn lock_prefix(prefix: &Path) -> Result<PrefixLock, String> {
         .open(&path)
         .map_err(|e| format!("could not open {}: {e}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(PrefixLock { _file: file }),
+        Ok(()) => Ok(PrefixLock { file }),
         Err(fs::TryLockError::WouldBlock) => Err(format!(
             "another goat2-host update is running for {}; try again when it finishes",
             prefix.display()

@@ -373,6 +373,9 @@ fn the_prefix_lock_admits_one_update_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let prefix = dir.path().join("prefix");
     let first = lock_prefix(&prefix).unwrap();
+    // A concurrent fork can retain this open file description until exec.
+    #[cfg(unix)]
+    let _inherited = first.file.try_clone().unwrap();
     let err = lock_prefix(&prefix).unwrap_err();
     assert!(
         err.contains("another goat2-host update is running"),
