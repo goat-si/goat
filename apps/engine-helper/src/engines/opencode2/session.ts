@@ -17,7 +17,7 @@ import { cuaMcpServerName, formatOpenCode2Approval, goatMcpServerName, permissio
 import { projectToolCompletion } from "./project.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
 import { bounded, delay, type OpenCode2Delay } from "./timing.ts";
-import { GoatInstructionsEntry } from "./goatEntry.ts";
+import { GoatInstructionsEntry, isMissingEntryEndpoint } from "./goatEntry.ts";
 export { formatOpenCode2Approval } from "./permissions.ts";
 
 // reported: steer_updated completed already went out when the stream showed the delivery.
@@ -136,7 +136,9 @@ export class OpenCode2Session implements EngineSession {
       }
       const result = new OpenCode2Session(runtime, params, host, native.id, native.model ?? selected, catalog, wait);
       // P0-01.8 (review R1 P2-1): overwrite what an earlier session may have left in the "goat" entry ("" without instructions).
-      await bounded(10_000, undefined, (signal) => result.goatEntry.write(result.instructions?.appendSystemPrompt ?? "", signal)).catch(() => { throw new HelperError("start_failed", "OpenCode 2 could not write GOAT's instructions"); });
+      // Without instructions there is nothing to withdraw on a server without the entry endpoint: start anyway.
+      const goat = result.instructions?.appendSystemPrompt ?? "";
+      await bounded(10_000, undefined, (signal) => result.goatEntry.write(goat, signal)).catch((error: unknown) => { if (goat === "" && isMissingEntryEndpoint(error)) return; throw new HelperError("start_failed", "OpenCode 2 could not write GOAT's instructions"); });
       if (cancelledRequest) result.waitForCancelledForm(cancelledRequest, cancelledRequestIds);
       void runtime.failure.then((error) => { if (error && !result.closed) result.broken("OpenCode 2 server exited"); });
       void result.consume();
