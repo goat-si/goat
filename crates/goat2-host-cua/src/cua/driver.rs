@@ -1274,8 +1274,8 @@ mod win_process {
         pub(super) fn is_alive(&self) -> bool {
             let mut exit_code: u32 = 0;
             // SAFETY: `self.process.0` is an open owned process handle.
-            unsafe { GetExitCodeProcess(self.process.0, &mut exit_code) != 0 }
-            &&exit_code == STILL_ACTIVE
+            let queried = unsafe { GetExitCodeProcess(self.process.0, &mut exit_code) } != 0;
+            queried && exit_code == STILL_ACTIVE
         }
 
         pub(super) fn close_liveness_stdin(&self) {
@@ -1421,6 +1421,7 @@ fn signal_child(pid: u32, is_process_group: bool, sig: libc::c_int) {
 }
 
 /// Defense-in-depth check for the driver's `GOATCUA1` synthetic event user-data tag.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn is_driver_tagged_user_data(val: Option<&Value>) -> bool {
     match val {
         Some(Value::Number(n)) => {
@@ -1436,6 +1437,7 @@ fn is_driver_tagged_user_data(val: Option<&Value>) -> bool {
 
 /// Parses an fd 3 `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
 /// `GOATCUA1` events and malformed/negative/non-finite ages.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_human_input_event(
     msg: &Value,
     now_ms: i64,
@@ -2668,7 +2670,10 @@ fn now_wall_ms() -> i64 {
 /// without waiting on any call deadline.
 pub struct DriverKillHandle {
     cancel_token: Option<rmcp::service::RunningServiceCancellationToken>,
+    // Windows kills through `win_lifecycle`; the pid, group flag and endpoint drive the Unix path.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pid: Option<u32>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     is_process_group: bool,
     #[cfg(target_os = "macos")]
     lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
@@ -2676,6 +2681,7 @@ pub struct DriverKillHandle {
     win_lifecycle: Option<std::sync::Arc<win_process::WinChildLifecycle>>,
     daemon_liveness_stdin:
         Option<std::sync::Arc<std::sync::Mutex<Option<tokio::process::ChildStdin>>>>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     daemon_endpoint: Option<String>,
     abort_tx: tokio::sync::watch::Sender<bool>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -2749,6 +2755,8 @@ impl DriverKillHandle {
     }
 
     /// Like [DriverKillHandle::kill_now], with a configurable graceful-to-forceful grace window.
+    // On Windows the early return after `kill_with_grace` is the last statement.
+    #[cfg_attr(windows, allow(clippy::needless_return))]
     pub fn kill_now_with_grace(&mut self, grace: Duration) {
         if let Some(tx) = self.overlay_tx.take() {
             let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
@@ -3719,6 +3727,11 @@ impl CuaDriver {
         #[cfg(unix)]
         {
             self.pid.is_some_and(is_child_pid_running)
+        }
+        // Without a Job Object lifecycle there is no handle to poll; report not running, as `is_alive` does.
+        #[cfg(windows)]
+        {
+            false
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -4830,12 +4843,15 @@ mod tests {
         assert_eq!(get("CUA_DRIVER_DISABLE_UNRESTRICTED"), Some("1"));
         assert_eq!(get("CUA_DRIVER_RS_TELEMETRY_ENABLED"), Some("false"));
         assert_eq!(get("CUA_DRIVER_RS_UPDATE_CHECK"), Some("false"));
+        // The manifest path is joined with the platform separator (a backslash on Windows).
+        let manifest = std::path::Path::new("/data/cua").join(MANIFEST_FILE);
         assert_eq!(
             get("CUA_DRIVER_CAPABILITY_MANIFEST_FILE"),
-            Some("/data/cua/capability-manifest.yaml")
+            manifest.to_str()
         );
         assert_eq!(get("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"), Some("1"));
-        assert_eq!(get("CUA_DRIVER_RS_HOME"), Some("/data/cua/home"));
+        let driver_home = std::path::Path::new("/data/cua").join("home");
+        assert_eq!(get("CUA_DRIVER_RS_HOME"), driver_home.to_str());
     }
 
     #[test]
