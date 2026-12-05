@@ -121,7 +121,7 @@ function toWireSchedule(schedule: RoutineSchedule): ScheduledTaskSchedule {
   };
 }
 
-function parseRoutineEntry(raw: unknown): RoutineEntry | null {
+function parseRoutineEntry(raw: unknown, hostTimeZone?: string | null): RoutineEntry | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.scheduledTaskId) ?? asString(raw.id);
   const prompt = asString(raw.prompt);
@@ -154,11 +154,22 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
   const end = asString(hours?.end);
   const timezone = asString(hours?.timezone);
   const lastIsMissed = lastRunRecord?.status === "missed" || lastRunRecord?.dispatchStatus === "missed";
-  const missed = [lastRunRecord, ...(Array.isArray(raw.recentRuns) ? raw.recentRuns : [])].find((run) => isRecord(run) && (run.status === "missed" || run.dispatchStatus === "missed"));
+  const latestDispatch = lastIsMissed ? 0 : Date.parse(asString(lastRunRecord?.requestedAt) ?? asString(raw.lastRunAt) ?? "") || 0;
+  const missed = schedule.type === "fixed_time" && Array.isArray(raw.recentRuns)
+    ? raw.recentRuns.flatMap((run) => {
+        if (!isRecord(run) || (run.status !== "missed" && run.dispatchStatus !== "missed")) return [];
+        const at = asString(run.requestedAt);
+        const timestamp = at ? Date.parse(at) : NaN;
+        return at && Number.isFinite(timestamp) && timestamp > latestDispatch ? [{ at, timestamp }] : [];
+      }).sort((a, b) => b.timestamp - a.timestamp)
+    : [];
+  const scheduleRaw = isRecord(raw.schedule) ? raw.schedule : null;
   return {
     routineMode: asString(raw.routineMode),
     ...(start && end ? { activeHours: { start, end, ...(timezone ? { timezone } : {}) } } : {}),
-    missedAt: schedule.type === "fixed_time" && isRecord(missed) ? asString(missed.requestedAt) : null,
+    missedAt: missed[0]?.at ?? null,
+    missedCount: missed.length,
+    timeZone: timezone ?? asString(scheduleRaw?.timeZone) ?? asString(scheduleRaw?.timezone) ?? hostTimeZone ?? null,
     id,
     title,
     prompt,
@@ -298,12 +309,12 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!rawTasks) {
         return { ok: false, kind: "unavailable" };
       }
+      const timeZone = valueRecord ? asString(valueRecord.timeZone) : null;
       const routines: RoutineEntry[] = [];
       for (const item of rawTasks) {
-        const parsed = parseRoutineEntry(item);
+        const parsed = parseRoutineEntry(item, timeZone);
         if (parsed) routines.push(parsed);
       }
-      const timeZone = valueRecord ? asString(valueRecord.timeZone) : null;
       return { ok: true, routines, ...(timeZone ? { timeZone } : {}) };
     },
 

@@ -308,7 +308,7 @@ export function BotOverviewRoutines({ showMissed, store, botThreadId, connection
                       </span>
                       {routineDetails(routine, locale).map((detail) => <span key={detail} style={noteStyle}>{detail}</span>)}
                       <span style={noteStyle}>{t("settings.routines.nextRunLabel", undefined, locale)}: {formatRoutineTimestamp(routine.nextRunAt, locale)}</span>
-                      {showMissed && routine.missedAt ? <span data-routine-missed="" style={noteStyle}>{missedRoutineText(routine.missedAt, locale)}</span> : null}
+                      {showMissed && routine.missedAt ? <span data-routine-missed="" style={noteStyle}>{missedRoutineText(routine.missedAt, locale, routine.missedCount, routine.timeZone, nowDate)}</span> : null}
                       <span
                         data-routine-status=""
                         style={{

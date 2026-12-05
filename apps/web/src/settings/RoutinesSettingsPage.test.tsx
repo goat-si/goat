@@ -204,12 +204,41 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement | 
 }
 
 describe("RoutinesSettingsPage", () => {
+  it("shows only missed firings newer than the last dispatch in the routine time zone", async () => {
+    setWebLocaleForTest("en");
+    const miss = (at: string) => ({ status: "missed", dispatchStatus: "missed", requestedAt: at });
+    const base = { prompt: "Check", enabled: true, schedule: { type: "fixed_time", timeOfDay: "09:00" }, routineMode: "future_mode", lastRunStatus: "succeeded", lastRun: { status: "succeeded", requestedAt: "2000-01-01T12:00:00Z" }, recentRuns: [miss("2000-01-04T14:00:00Z"), miss("2000-01-03T14:00:00Z"), miss("1999-12-31T14:00:00Z")] };
+    const tasks = [
+      { ...base, scheduledTaskId: "multiple", title: "Multiple", activeHours: { start: "09:00", end: "17:00", timezone: "America/New_York" } },
+      { ...base, scheduledTaskId: "old", title: "Old", lastRun: { status: "succeeded", requestedAt: "2000-01-05T12:00:00Z" } },
+      { ...base, scheduledTaskId: "interval", title: "Interval", schedule: { type: "interval", everyMs: 60000 } },
+      { ...base, scheduledTaskId: "fallback", title: "Fallback", recentRuns: [miss("2000-01-04T14:00:00Z")] },
+    ];
+    const client = { getSnapshot: () => ({ connection: "open" }), command: async () => ({ ok: true, value: { scheduledTasks: tasks, timeZone: "Asia/Tokyo" } }) };
+    const { container } = await renderRoutinesPage({ store: createHostRoutinesStore(client as never), showMissed: true });
+    await flush();
+    const row = container.querySelector('[data-routine-row="multiple"]');
+    const line = row?.querySelector<HTMLElement>('[data-routine-missed]');
+    expect(line?.textContent).toContain("Missed 2 runs");
+    expect(line?.textContent).toContain("9:00 AM");
+    expect(line?.textContent).toContain("Tue");
+    expect(line?.style.color).toBe("var(--goat2-muted, #5D5D5D)");
+    expect(row?.textContent).not.toContain("Check-in");
+    expect(row?.textContent).not.toContain("Work routine");
+    expect(container.querySelector('[data-routine-row="old"] [data-routine-missed]')).toBeNull();
+    expect(container.querySelector('[data-routine-row="interval"] [data-routine-missed]')).toBeNull();
+    expect(container.querySelector('[data-routine-row="fallback"] [data-routine-missed]')?.textContent).toContain("11:00 PM");
+    const failed = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((button) => button.textContent?.startsWith("Failed"));
+    expect(failed).toBeDefined();
+    await act(async () => { failed?.click(); });
+    expect(container.querySelector('[data-routine-row="multiple"]')).toBeNull();
+  });
   it("maps missed host records without treating them as failed", async () => {
-    const task = { scheduledTaskId: "one", title: "Morning", prompt: "Check", enabled: true, schedule: { type: "fixed_time", timeOfDay: "09:00" }, routineMode: "check_in", activeHours: { start: "09:00", end: "17:00", timezone: "UTC" }, lastRunStatus: "failed", lastRun: { status: "missed", requestedAt: "2026-12-01T09:00:00Z" } };
+    const task = { scheduledTaskId: "one", title: "Morning", prompt: "Check", enabled: true, schedule: { type: "fixed_time", timeOfDay: "09:00" }, routineMode: "check_in", activeHours: { start: "09:00", end: "17:00", timezone: "UTC" }, lastRunStatus: "never", lastRun: null, recentRuns: [{ status: "missed", requestedAt: "2026-12-01T09:00:00Z" }] };
     const client = { getSnapshot: () => ({ connection: "open" }), command: async () => ({ ok: true, value: { scheduledTasks: [task] } }) };
     const result = await createHostRoutinesStore(client as never).listRoutines();
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.routines[0]).toMatchObject({ routineMode: "check_in", activeHours: task.activeHours, missedAt: task.lastRun.requestedAt, lastRunStatus: "never" });
+    if (result.ok) expect(result.routines[0]).toMatchObject({ routineMode: "check_in", activeHours: task.activeHours, missedAt: task.recentRuns[0]?.requestedAt, lastRunStatus: "never" });
   });
   it("shows routine mode, active hours and a neutral missed firing", async () => {
     setWebLocaleForTest("en");
@@ -220,7 +249,7 @@ describe("RoutinesSettingsPage", () => {
     const row = container.querySelector('[data-routine-row="missed"]');
     expect(row?.textContent).toContain("Check-in");
     expect(row?.textContent).toContain("09:00–17:00");
-    expect(row?.textContent).toContain(`Missed ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-01T09:00:00Z"))} run`);
+    expect(row?.textContent).toContain("Missed");
     expect((row?.querySelector("[data-routine-missed]") as HTMLElement)?.style.color).not.toContain("danger");
     const hidden = await renderRoutinesPage({ store });
     await flush();

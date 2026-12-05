@@ -88,11 +88,23 @@ describe("BotOverviewRoutines", () => {
     await flush();
     expect(host.textContent).toContain("Work routine");
     expect(host.textContent).toContain("09:00–17:00");
-    expect(host.textContent).toContain(`Missed ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-01T09:00:00Z"))} run`);
+    expect(host.textContent).toContain("Missed");
     expect((host.querySelector("[data-routine-missed]") as HTMLElement)?.style.color).not.toContain("danger");
     expect(host.textContent).not.toContain("Failed");
     rerender({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
     expect(host.querySelector("[data-routine-missed]")).toBeNull();
+  });
+
+  it("shows the count and the latest missed day in the routine time zone", async () => {
+    setWebLocaleForTest("en");
+    const item = routine("missed", { schedule: { type: "fixed_time", timeOfDay: "09:00" }, missedAt: "2000-01-04T14:00:00Z", missedCount: 2, timeZone: "America/New_York" });
+    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [item] }));
+    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), showMissed: true });
+    await flush();
+    const line = host.querySelector<HTMLElement>("[data-routine-missed]");
+    expect(line?.textContent).toContain("Missed 2 runs");
+    expect(line?.textContent).toContain("Tue 9:00 AM");
+    expect(line?.style.color).toBe("var(--goat2-muted, #5D5D5D)");
   });
   it("lists five routines with a schedule switch and last-run text, and Show more reveals the rest", async () => {
     setWebLocaleForTest("en");

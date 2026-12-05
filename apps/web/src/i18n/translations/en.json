@@ -3015,6 +3015,7 @@
   "settings.routines.modeWork": "Work routine",
   "settings.routines.activeHours": "Active hours: {hours}",
   "settings.routines.missedRun": "Missed {time} run (GOAT was off)",
+  "settings.routines.missedRuns": "Missed {count} runs, last {time} (GOAT was off)",
   "settings.routines.schedule.everyDay": "Every day",
   "settings.routines.schedule.everyDays": "Every {count} days",
   "settings.routines.schedule.everyHour": "Every hour",

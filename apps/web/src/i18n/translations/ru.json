@@ -3015,6 +3015,7 @@
   "settings.routines.modeWork": "Рабочая рутина",
   "settings.routines.activeHours": "Активные часы: {hours}",
   "settings.routines.missedRun": "Запуск в {time} пропущен (GOAT был выключен)",
+  "settings.routines.missedRuns": "Пропущено запусков: {count}, последний — {time} (GOAT был выключен)",
   "settings.routines.schedule.everyDay": "Каждый день",
   "settings.routines.schedule.everyDays": "Каждые {count} дн.",
   "settings.routines.schedule.everyHour": "Каждый час",

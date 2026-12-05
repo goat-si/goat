@@ -38,6 +38,8 @@ export interface RoutineEntry {
   readonly routineMode?: string | null;
   readonly activeHours?: { readonly start: string; readonly end: string; readonly timezone?: string };
   readonly missedAt?: string | null;
+  readonly missedCount?: number;
+  readonly timeZone?: string | null;
   readonly id: string;
   readonly title: string;
   readonly prompt: string;
@@ -277,8 +279,16 @@ export function routineDetails(routine: RoutineEntry, locale: WebLocale): string
   return [mode, hours ? t("settings.routines.activeHours", { hours: `${hours.start}–${hours.end}${hours.timezone ? ` (${hours.timezone})` : ""}` }, locale) : null].filter((v): v is string => v !== null);
 }
 
-export function missedRoutineText(iso: string, locale: WebLocale): string {
+export function missedRoutineText(iso: string, locale: WebLocale, count = 1, timeZone?: string | null, now = new Date()): string {
   const date = new Date(iso);
-  const time = Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
-  return t("settings.routines.missedRun", { time }, locale);
+  let time = iso;
+  if (!Number.isNaN(date.getTime())) {
+    const zone = timeZone || undefined;
+    const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
+    const isToday = dayFormat.format(date) === dayFormat.format(now);
+    time = new Intl.DateTimeFormat(locale, { timeZone: zone, hour: "numeric", minute: "2-digit", ...(!isToday ? { weekday: "short" } : {}) }).format(date);
+  }
+  return count > 1
+    ? t("settings.routines.missedRuns", { count, time }, locale)
+    : t("settings.routines.missedRun", { time }, locale);
 }

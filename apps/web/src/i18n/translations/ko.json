@@ -3015,6 +3015,7 @@
   "settings.routines.modeWork": "작업 루틴",
   "settings.routines.activeHours": "활성 시간: {hours}",
   "settings.routines.missedRun": "{time} 실행을 놓쳤습니다 (GOAT가 꺼져 있었음)",
+  "settings.routines.missedRuns": "실행 {count}회를 놓쳤습니다 (마지막: {time}, GOAT가 꺼져 있었음)",
   "settings.routines.schedule.everyDay": "1일마다",
   "settings.routines.schedule.everyDays": "{count}일마다",
   "settings.routines.schedule.everyHour": "1시간마다",

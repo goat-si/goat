@@ -224,7 +224,7 @@ export function RoutineRowCard({
           </div>
 
           {routineDetails(routine, locale).map((detail) => <span key={detail} style={text(12, MUTED)}>{detail}</span>)}
-          {showMissed && routine.missedAt ? <span data-routine-missed="" style={text(12, MUTED)}>{missedRoutineText(routine.missedAt, locale)}</span> : null}
+          {showMissed && routine.missedAt ? <span data-routine-missed="" style={text(12, MUTED)}>{missedRoutineText(routine.missedAt, locale, routine.missedCount, routine.timeZone)}</span> : null}
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{routine.prompt}</p>
 
           {routine.createdBy === "agent" ? (

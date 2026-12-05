@@ -3015,6 +3015,7 @@
   "settings.routines.modeWork": "作業ルーチン",
   "settings.routines.activeHours": "稼働時間: {hours}",
   "settings.routines.missedRun": "{time} の実行を逃しました（GOAT は停止中でした）",
+  "settings.routines.missedRuns": "{count} 回の実行を逃しました（直近: {time}、GOAT は停止中でした）",
   "settings.routines.schedule.everyDay": "毎日",
   "settings.routines.schedule.everyDays": "{count} 日ごと",
   "settings.routines.schedule.everyHour": "1 時間ごと",
