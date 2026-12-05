@@ -82,7 +82,11 @@ Root causes, in one line each:
    Privacy: the hash is unsalted, so someone who holds a key and guesses the email and scope can confirm the guess.
    The key travels only to the owner's own machines and phones (providers frame, mesh status, fleet_usage); a salt
    would have to be one secret every machine of the owner shares, or keys would split. The owner brief asked for a
-   hashed login email; a shared owner salt is a possible `acct2_`.
+   hashed login email. Coordinator decision (2026-12-05, mbp-hub thr_bade9072): keep the unsalted `acct1_` key while
+   it only travels between the owner's own machines (which hold the login emails anyway).
+   **Follow-up before a key ever leaves the mesh** (goat-cloud sync, telemetry, sharing with another person): switch
+   to `acct2_` = HMAC-SHA256 with a per-mesh owner secret, with a migration that maps `acct1_` keys to `acct2_` so
+   merged rows and totals do not split.
 4. **No key when identity is unknown**: no email, not authenticated, or a custom endpoint (the limits are not the
    login's own). The UI then shows that reading as its own row, "Account unknown", under the machine's name, and never
    merges it with anything (GOAT 1 also fell back to a per-environment row).
