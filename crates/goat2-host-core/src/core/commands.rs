@@ -9754,6 +9754,22 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    async fn storage_cleanup_request(
+        &self,
+        client_request_id: String,
+        item_ids: Vec<String>,
+        thread_id: Option<ThreadId>,
+    ) -> Result<goat2_contracts::StorageCleanupApproval, Box<goat2_contracts::CommandError>> {
+        crate::diagnostics::storage_cleanup::request(
+            self,
+            &client_request_id,
+            &item_ids,
+            thread_id.as_ref(),
+        )
+        .await
+        .map_err(Box::new)
+    }
+
     async fn storage_cleanup_candidates(
         &self,
         client_request_id: String,
