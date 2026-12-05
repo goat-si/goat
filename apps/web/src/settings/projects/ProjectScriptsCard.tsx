@@ -151,7 +151,7 @@ export function ProjectScriptsCard({
         <input
           type="checkbox"
           aria-label={webT("settings.projects.scripts.disableRepositoryActions")}
-          checked={(project as Project & { repositoryActionsEnabled?: boolean }).repositoryActionsEnabled === false}
+          checked={project.repositoryActionsEnabled === false}
           disabled={busy}
           onChange={(event) => { void onSaveRepositoryActions(!event.currentTarget.checked); }}
         />
