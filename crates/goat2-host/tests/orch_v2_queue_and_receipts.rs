@@ -877,6 +877,15 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     assert!(fake.calls().iter().any(|call| {
         matches!(call, FakeCall::Steer { thread_id, input_ids, .. } if thread_id == &parent_id && input_ids == &vec![steer_id.to_string()])
     }));
+    let turn_id = fake.active_turn(&parent_id).unwrap();
+    fake.emit(
+        &parent_id,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id,
+            input_ids: vec![steer_id.clone()],
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    );
 
     // Finish turn 1 -> turn 2 MUST coalesce BOTH child wakes into 1 wake run ahead of human_2.
     assert!(fake.finish_turn(&parent_id, "parent turn 1 done"));

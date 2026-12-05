@@ -87,6 +87,8 @@ pub enum LogEvent {
     InputDelivered(InputDelivered),
     #[serde(rename = "input.steering")]
     InputSteering(InputSteering),
+    #[serde(rename = "input.steer_read")]
+    InputSteerRead(InputSteerRead),
     #[serde(rename = "run.started")]
     RunStarted(RunStarted),
     #[serde(rename = "run.accepted")]
@@ -113,7 +115,7 @@ pub enum LogEvent {
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 18] = [
+    pub const TYPE_TAGS: [&'static str; 19] = [
         "goal.updated",
         "thread.created",
         "thread.changed",
@@ -121,6 +123,7 @@ impl LogEvent {
         "input.changed",
         "input.delivered",
         "input.steering",
+        "input.steer_read",
         "run.started",
         "run.accepted",
         "item.completed",
@@ -144,6 +147,7 @@ impl LogEvent {
             Self::InputChanged(_) => "input.changed",
             Self::InputDelivered(_) => "input.delivered",
             Self::InputSteering(_) => "input.steering",
+            Self::InputSteerRead(_) => "input.steer_read",
             Self::RunStarted(_) => "run.started",
             Self::RunAccepted(_) => "run.accepted",
             Self::ItemCompleted(_) => "item.completed",
@@ -178,6 +182,7 @@ impl LogEvent {
         match self {
             Self::InputDelivered(e) => Some(&e.run_id),
             Self::InputSteering(e) => Some(&e.run_id),
+            Self::InputSteerRead(e) => Some(&e.run_id),
             Self::RunStarted(e) => Some(&e.run_id),
             Self::RunAccepted(e) => Some(&e.run_id),
             Self::ItemCompleted(e) => Some(&e.run_id),
@@ -752,6 +757,24 @@ pub struct InputDelivered {
 pub struct InputSteering {
     pub input_id: InputId,
     /// The active run the steer goes into.
+    pub run_id: RunId,
+}
+
+/// `input.steer_read`: the engine confirmed it consumed an accepted steer during the active run
+/// (`EngineEvent::SteerUpdated` `Completed`). Removing the input from `Fold.steeredInputs`
+/// durably distinguishes steers the engine already read from accepted-but-unread steers that
+/// must still be held for resend on a host crash/restart.
+///
+/// Downgrade / rollback behavior: because `input.steer_read` is an additive format-v1 event, an
+/// older build that does not know this tag skips the line as [ParsedLine::Unknown] without parse
+/// error (see [parse_log_line]). Before compaction, that older build conservatively leaves the
+/// steer in `Fold.steeredInputs` until the next `run.started` (or restart hold) rather than
+/// dropping it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSteerRead {
+    pub input_id: InputId,
+    /// The active run whose engine consumed the steer.
     pub run_id: RunId,
 }
 

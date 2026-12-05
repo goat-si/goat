@@ -2035,6 +2035,23 @@
         }
       ]
     },
+    "InputSteerRead": {
+      "description": "`input.steer_read`: the engine confirmed it consumed an accepted steer during the active run\n(`EngineEvent::SteerUpdated` `Completed`). Removing the input from `Fold.steeredInputs`\ndurably distinguishes steers the engine already read from accepted-but-unread steers that\nmust still be held for resend on a host crash/restart.\n\nDowngrade / rollback behavior: because `input.steer_read` is an additive format-v1 event, an\nolder build that does not know this tag skips the line as [ParsedLine::Unknown] without parse\nerror (see [parse_log_line]). Before compaction, that older build conservatively leaves the\nsteer in `Fold.steeredInputs` until the next `run.started` (or restart hold) rather than\ndropping it.",
+      "properties": {
+        "inputId": {
+          "$ref": "#/$defs/InputId"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The active run whose engine consumed the steer."
+        }
+      },
+      "required": [
+        "inputId",
+        "runId"
+      ],
+      "type": "object"
+    },
     "InputSteering": {
       "description": "`input.steering`: a steer's send boundary, written to disk before the host calls\n`session.steer` with this queued input (as `run.started` is before a turn start). The input\nmoves from `Fold.queuedInputs` to `Fold.pendingSteers` until `input.delivered {as: steer}`\nsettles it; a run that ends first (including restart settlement) holds it for resend or drop,\nso a crash in the send window never leads to a second automatic delivery. GOAT 2-only (v1 has\nno durable steer boundary).",
       "properties": {
@@ -6679,6 +6696,19 @@
       "properties": {
         "type": {
           "const": "input.steering",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/InputSteerRead",
+      "properties": {
+        "type": {
+          "const": "input.steer_read",
           "type": "string"
         }
       },

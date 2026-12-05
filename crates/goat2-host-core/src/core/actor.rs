@@ -21,11 +21,11 @@ use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, ContentStreamKind,
     CreationSource, DeliveredAs, DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted,
-    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering,
-    ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId,
-    RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
-    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, ThreadKind, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteerRead,
+    InputSteering, ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId,
+    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
+    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
+    ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -4277,12 +4277,32 @@ impl Actor {
         }
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
+                // If an early `SteerUpdated(Completed)` already recorded this input as read while
+                // the steer call was in flight, append `input.steer_read` in the same validated
+                // and published store batch as `input.delivered(accepted)`. On disk,
+                // `append_locked` writes newline-delimited records and tail recovery truncates an
+                // incomplete trailing line (`log.rs:263-325`), so a torn trailing
+                // `input.steer_read` conservatively leaves the steer accepted-but-unread to be
+                // held rather than lost.
+                let already_read = matches!(
+                    &self.phase,
+                    Phase::Running(run) if run.run_id == run_id && run.steers.read.contains(&q.input_id)
+                );
+                let mut accepted_events = vec![delivered(DeliveryOutcome::Accepted)];
+                if already_read {
+                    accepted_events.push(LogEvent::InputSteerRead(InputSteerRead {
+                        input_id: q.input_id.clone(),
+                        run_id: run_id.clone(),
+                    }));
+                }
                 // Persisted before the input is acknowledged as steered.
-                self.write_durable(vec![delivered(DeliveryOutcome::Accepted)])?;
+                self.write_durable(accepted_events)?;
                 if let Phase::Running(run) = &mut self.phase
                     && run.run_id == run_id
                 {
-                    run.steered.push(q.input_id.clone());
+                    if !already_read {
+                        run.steered.push(q.input_id.clone());
+                    }
                     run.steers.accepted += 1;
                     if q.source.is_human() {
                         self.host.runtime_update(&self.id, |rt| {
@@ -9062,17 +9082,42 @@ impl Actor {
                 status,
             } => match status {
                 crate::engine::SteerStatus::Completed => {
-                    // The engine read these steers: a later cancel for them is not honoured.
-                    if let Phase::Running(run) = &mut self.phase
+                    // The engine read these steers: persist that durably so a later crash/restart
+                    // does not treat already-consumed steers as unread, and ignore any later
+                    // cancel. Record early completions in `run.steers.read` so a concurrent
+                    // `SteerResult::Accepted` appends `input.steer_read` in the same batch.
+                    let durable_read = if let Phase::Running(run) = &mut self.phase
                         && run.turn_id == turn_id
                     {
-                        let read: Vec<InputId> = input_ids
-                            .iter()
-                            .filter(|i| run.steered.contains(i))
-                            .cloned()
+                        let mut seen = std::collections::HashSet::new();
+                        let mut read_now = Vec::new();
+                        for id in &input_ids {
+                            if !seen.insert(id.clone()) {
+                                continue;
+                            }
+                            if !run.steers.read.contains(id) {
+                                run.steers.read.push(id.clone());
+                            }
+                            if let Some(pos) = run.steered.iter().position(|s| s == id) {
+                                run.steered.remove(pos);
+                                read_now.push(id.clone());
+                            }
+                        }
+                        (!read_now.is_empty()).then(|| (run.run_id.clone(), read_now))
+                    } else {
+                        None
+                    };
+                    if let Some((run_id, read_now)) = durable_read {
+                        let events: Vec<LogEvent> = read_now
+                            .into_iter()
+                            .map(|input_id| {
+                                LogEvent::InputSteerRead(InputSteerRead {
+                                    input_id,
+                                    run_id: run_id.clone(),
+                                })
+                            })
                             .collect();
-                        run.steers.read.extend(read);
-                        run.steered.retain(|s| !input_ids.contains(s));
+                        let _ = self.write_durable(events);
                     }
                 }
                 crate::engine::SteerStatus::Cancelled { reason } => {
@@ -9636,6 +9681,65 @@ impl Actor {
                         text: Some("the run ended".to_owned()),
                         answers: None,
                     }));
+                }
+            }
+            // Never mark unconfirmed steers read on TurnFinished without consumption evidence.
+            // Any accepted steer that received neither `SteerUpdated(Completed)` nor
+            // `SteerUpdated(Cancelled)` before the run ended is held behind one grouped resend
+            // request for this run so it is preserved across restarts for the person to resend or
+            // drop.
+            if !run.steered.is_empty() {
+                let mut seen = std::collections::HashSet::new();
+                let unconfirmed: Vec<InputId> = run
+                    .steered
+                    .iter()
+                    .filter(|input_id| {
+                        seen.insert((*input_id).clone())
+                            && fold.steered_inputs.iter().any(|q| &q.input_id == *input_id)
+                    })
+                    .cloned()
+                    .collect();
+                if !unconfirmed.is_empty() {
+                    let resend_id = crate::store::resend_request_id(&run.run_id);
+                    if !fold.open_requests.iter().any(|r| r.request_id == resend_id) {
+                        let total = unconfirmed.len() + fold.pending_steers.len();
+                        let summary = if total > 1 {
+                            format!(
+                                "{total} earlier messages may not have been read. Resend unread or drop all?"
+                            )
+                        } else {
+                            "Not sure a message reached the agent. Resend or drop it?".to_owned()
+                        };
+                        events.push(LogEvent::RequestOpened(RequestOpened {
+                            response_mode: None,
+                            restart_questions: None,
+                            resumed_after_restart: None,
+                            computer_use_app: None,
+                            opened_at: None,
+                            request_id: resend_id,
+                            run_id: Some(run.run_id.clone()),
+                            item_id: None,
+                            kind: RequestKind::Resend,
+                            summary,
+                            context: None,
+                            options: None,
+                            recommended: None,
+                            item: None,
+                            origin: None,
+                            expires_at: None,
+                            secret: None,
+                            handoff: None,
+                            code_cell_approval: None,
+                        }));
+                    }
+                    for input_id in unconfirmed {
+                        events.push(LogEvent::InputDelivered(InputDelivered {
+                            input_id,
+                            run_id: run.run_id.clone(),
+                            delivered_as: DeliveredAs::Steer,
+                            outcome: DeliveryOutcome::KnownUnknown,
+                        }));
+                    }
                 }
             }
         }
@@ -14752,13 +14856,20 @@ kind: project
         ))
         .await
         .unwrap();
-        let steer = tokio::time::timeout(Duration::from_secs(10), async {
+        let (steer_turn, steer_ids, steer) = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(texts) = fake.calls().into_iter().find_map(|c| match c {
-                    FakeCall::Steer { texts, .. } => Some(texts),
-                    _ => None,
-                }) {
-                    return texts.join("\n");
+                if let Some((turn_id, input_ids, texts)) =
+                    fake.calls().into_iter().find_map(|c| match c {
+                        FakeCall::Steer {
+                            turn_id,
+                            input_ids,
+                            texts,
+                            ..
+                        } => Some((turn_id, input_ids, texts)),
+                        _ => None,
+                    })
+                {
+                    return (turn_id, input_ids, texts.join("\n"));
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -14770,6 +14881,14 @@ kind: project
                 && !steer.contains("<recalled_memories")
                 && !steer.contains("Prefers Rust"),
             "the steer carried memory after memory was turned off: {steer}"
+        );
+        fake.emit(
+            &tid,
+            EngineEvent::SteerUpdated {
+                turn_id: steer_turn,
+                input_ids: steer_ids.into_iter().map(InputId::new).collect(),
+                status: crate::engine::SteerStatus::Completed,
+            },
         );
         assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
         tokio::time::timeout(Duration::from_secs(10), async {

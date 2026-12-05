@@ -8280,6 +8280,12 @@ export const log_event__input_delivered = {
   "type": "input.delivered"
 } satisfies LogEvent;
 
+export const log_event__input_steer_read = {
+  "inputId": "example",
+  "runId": "example",
+  "type": "input.steer_read"
+} satisfies LogEvent;
+
 export const log_event__input_steering = {
   "inputId": "example",
   "runId": "example",
@@ -9885,6 +9891,15 @@ export const log_line__input_delivered = {
   "runId": "example",
   "seq": 1,
   "type": "input.delivered",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__input_steer_read = {
+  "at": "2026-11-28T10:00:00Z",
+  "inputId": "example",
+  "runId": "example",
+  "seq": 1,
+  "type": "input.steer_read",
   "v": 1
 } satisfies LogLine;
 

@@ -493,6 +493,7 @@ async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
     line(&mut main_log, "run.finished").await;
     line(&mut main_log, "input.delivered").await;
     // Make the new parent state visible through the same dispatch path, this time as a steer.
+    let side_turn = t.fake.active_turn(&side).unwrap();
     send(&t, &side, "side-steer", "What changed?", InputMode::Steer).await;
     send(
         &t,
@@ -508,21 +509,36 @@ async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
         .into_iter()
         .filter_map(|call| match call {
             FakeCall::Steer {
-                thread_id, texts, ..
-            } if thread_id == side => Some(texts),
+                thread_id,
+                input_ids,
+                texts,
+                ..
+            } if thread_id == side => Some((input_ids, texts)),
             _ => None,
         })
         .collect();
-    assert!(steers[0][0].contains("The main thread finished its first turn."));
+    assert!(steers[0].1[0].contains("The main thread finished its first turn."));
     // The unfinished item ended with its run: it is no longer shown as being written, and its
     // text so far stays as a finished message (the host stores it as an interrupted item, gap G12).
-    assert!(steers[0][0].contains("] UNFINISHED ANSWER\n"));
-    assert!(!steers[0][0].contains("(still writing)"));
-    assert!(steers[0][0].contains("] Edited follow-up"));
-    assert!(!steers[0][0].contains("UNDELIVERED QUESTION"));
-    assert!(steers[0][0].ends_with("</parent_thread>\n\nWhat changed?"));
-    assert_eq!(steers[1], vec!["  /compact"]);
+    assert!(steers[0].1[0].contains("] UNFINISHED ANSWER\n"));
+    assert!(!steers[0].1[0].contains("(still writing)"));
+    assert!(steers[0].1[0].contains("] Edited follow-up"));
+    assert!(!steers[0].1[0].contains("UNDELIVERED QUESTION"));
+    assert!(steers[0].1[0].ends_with("</parent_thread>\n\nWhat changed?"));
+    assert_eq!(steers[1].1, vec!["  /compact"]);
 
+    let steered_ids: Vec<_> = steers
+        .iter()
+        .flat_map(|(ids, _)| ids.iter().cloned().map(goat2_contracts::InputId::new))
+        .collect();
+    t.fake.emit(
+        &side,
+        EngineEvent::SteerUpdated {
+            turn_id: side_turn,
+            input_ids: steered_ids,
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    );
     assert!(t.fake.finish_turn(&side, "Side answer"));
     line(&mut side_log, "run.finished").await;
     send(&t, &side, "side-slash-turn", "/help", InputMode::Followup).await;

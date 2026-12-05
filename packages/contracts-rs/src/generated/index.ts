@@ -316,6 +316,7 @@ export type * from "./InputKind.ts";
 export type * from "./InputMode.ts";
 export type * from "./InputModeKnown.ts";
 export type * from "./InputSource.ts";
+export type * from "./InputSteerRead.ts";
 export type * from "./InputSteering.ts";
 export type * from "./InventoryNote.ts";
 export type * from "./InventoryReason.ts";

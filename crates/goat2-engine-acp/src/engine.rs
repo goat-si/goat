@@ -39,14 +39,14 @@ use agent_client_protocol::{Agent, Client, Lines, Responder, UntypedMessage};
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use goat2_contracts::{
-    ChatAttachment, ChatAttachmentType, EngineRef, ItemId, ModelSelection, ProviderCapabilities,
-    ProviderRequestKind, RequestId, RequestKind, RequestOutcome, ThreadId,
+    ChatAttachment, ChatAttachmentType, EngineRef, InputId, ItemId, ModelSelection,
+    ProviderCapabilities, ProviderRequestKind, RequestId, RequestKind, RequestOutcome, ThreadId,
     ThreadTokenUsageSnapshot, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, SteerResult, TurnOutcome,
-    TurnSettings, TurnStartResult, is_send_refused,
+    RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, SteerResult, SteerStatus,
+    TurnOutcome, TurnSettings, TurnStartResult, is_send_refused,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncBufReadExt;
@@ -514,6 +514,9 @@ struct ActiveTurn {
     pending_token_usage: Option<ThreadTokenUsageSnapshot>,
     /// Local task waiting on `session/prompt`; aborted immediately on hard cancel/finalize.
     prompt_abort: Option<tokio::task::AbortHandle>,
+    /// Input ids accepted via `steer()` on this turn; settled with `SteerUpdated` once the
+    /// steered `session/prompt` completes or before `TurnFinished` on interrupt/failure.
+    steered_inputs: Vec<InputId>,
 }
 
 impl Drop for ActiveTurn {
@@ -2710,11 +2713,34 @@ impl Shared {
                     let turn = state.turn.as_mut().expect("turn");
                     turn.background_only_deferral = background_only;
                     turn.prompt_settled = Some(result);
+                    let completed_steers = std::mem::take(&mut turn.steered_inputs);
                     if background_only {
                         turn.background_hold_armed = true;
                         turn.last_deferred_update = std::time::Instant::now();
                         drop(guard);
+                        if !completed_steers.is_empty() {
+                            emit(
+                                self,
+                                EngineEvent::SteerUpdated {
+                                    turn_id: turn_id.to_owned(),
+                                    input_ids: completed_steers,
+                                    status: SteerStatus::Completed,
+                                },
+                            );
+                        }
                         self.arm_background_hold(turn_id.to_owned(), prompt_seq);
+                        return true;
+                    }
+                    drop(guard);
+                    if !completed_steers.is_empty() {
+                        emit(
+                            self,
+                            EngineEvent::SteerUpdated {
+                                turn_id: turn_id.to_owned(),
+                                input_ids: completed_steers,
+                                status: SteerStatus::Completed,
+                            },
+                        );
                     }
                     return true;
                 }
@@ -2975,6 +3001,23 @@ impl Shared {
             }
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");
+            let steered_inputs = std::mem::take(&mut turn.steered_inputs);
+            if !steered_inputs.is_empty() {
+                let status = match &outcome {
+                    TurnOutcome::Done => SteerStatus::Completed,
+                    TurnOutcome::Interrupted => SteerStatus::Cancelled {
+                        reason: "turn interrupted before steered prompt finished".into(),
+                    },
+                    TurnOutcome::Failed { reason } => SteerStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
+                };
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: steered_inputs,
+                    status,
+                });
+            }
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -3147,6 +3190,14 @@ impl Shared {
             }
             state.emit_turn_token_usage(turn_id, usage, &mut out);
             let turn = state.turn.as_mut().expect("turn");
+            let steered_inputs = std::mem::take(&mut turn.steered_inputs);
+            if !steered_inputs.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: steered_inputs,
+                    status: SteerStatus::Completed,
+                });
+            }
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -3304,6 +3355,23 @@ impl Shared {
             }
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");
+            let steered_inputs = std::mem::take(&mut turn.steered_inputs);
+            if !steered_inputs.is_empty() {
+                let status = match &outcome {
+                    TurnOutcome::Done => SteerStatus::Completed,
+                    TurnOutcome::Interrupted => SteerStatus::Cancelled {
+                        reason: "turn interrupted before steered prompt finished".into(),
+                    },
+                    TurnOutcome::Failed { reason } => SteerStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
+                };
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: steered_inputs,
+                    status,
+                });
+            }
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -4316,6 +4384,7 @@ impl AcpSession {
                 token_usage_emitted: false,
                 pending_token_usage: None,
                 prompt_abort: None,
+                steered_inputs: Vec::new(),
             });
             let turn_before = shared.any_turn_started.swap(true, Ordering::SeqCst);
             if sent_preamble {
@@ -4473,6 +4542,7 @@ impl EngineSession for AcpSession {
                 token_usage_emitted: false,
                 pending_token_usage: None,
                 prompt_abort: None,
+                steered_inputs: Vec::new(),
             });
             (turn_id, wake)
         };
@@ -4518,6 +4588,7 @@ impl EngineSession for AcpSession {
         } else {
             None
         };
+        let steer_ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
         let prompt_seq = {
             let mut state = shared.state.lock().expect("state");
             state.prompt_counter += 1;
@@ -4532,6 +4603,7 @@ impl EngineSession for AcpSession {
                 }
                 Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
                     turn.prompt_seq = next;
+                    turn.steered_inputs.extend(steer_ids.iter().cloned());
                     turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
                     turn.schedule_settle_ready = false;
                     turn.idle_generation += 1;
@@ -4569,9 +4641,17 @@ impl EngineSession for AcpSession {
                 shared.rearm_transcript_settlement();
                 SteerResult::Accepted
             }
-            Err(not_sent) => SteerResult::Unknown {
-                reason: not_sent.to_string(),
-            },
+            Err(not_sent) => {
+                let mut state = shared.state.lock().expect("state");
+                if let Some(turn) = state.turn.as_mut()
+                    && turn.turn_id == turn_id
+                {
+                    turn.steered_inputs.retain(|id| !steer_ids.contains(id));
+                }
+                SteerResult::Unknown {
+                    reason: not_sent.to_string(),
+                }
+            }
         }
     }
 
@@ -7455,6 +7535,7 @@ mod protocol_v2_tests {
             token_usage_emitted: false,
             pending_token_usage: None,
             prompt_abort: None,
+            steered_inputs: Vec::new(),
         }
     }
 
