@@ -55,10 +55,18 @@ pub struct NotRespondingFolder {
     pub stuck_probes: usize,
 }
 
+/// A probe of a folder that has started and not returned.
+struct Running {
+    started: Instant,
+    wall: SystemTime,
+    /// Its caller's deadline passed: stuck from then on, whatever its own start time says.
+    timed_out: bool,
+}
+
 struct Folder {
     permits: Arc<Semaphore>,
-    /// Probes of this folder running now, by op id, with when they started.
-    running: HashMap<u64, (Instant, SystemTime)>,
+    /// Probes of this folder running now, by op id.
+    running: HashMap<u64, Running>,
     /// Admitted probes still waiting for a permit: the folder (and its semaphore) stays while any
     /// wait, so a pruned and re-created entry can never let more than [PROBES_PER_FOLDER] run.
     waiting: usize,
@@ -77,12 +85,12 @@ impl Folder {
         }
     }
 
-    /// Probes running longer than the bound: also the ones whose caller went away before the
-    /// deadline (a cancelled request), so no stuck probe goes unnoticed.
-    fn stuck(&self, now: Instant) -> impl Iterator<Item = &(Instant, SystemTime)> {
-        self.running
-            .values()
-            .filter(move |(started, _)| now.saturating_duration_since(*started) >= PROBE_TIMEOUT)
+    /// Probes whose caller's deadline passed, and probes running longer than the bound (also the
+    /// ones whose caller went away before its deadline, a cancelled request): none goes unnoticed.
+    fn stuck(&self, now: Instant) -> impl Iterator<Item = &Running> {
+        self.running.values().filter(move |run| {
+            run.timed_out || now.saturating_duration_since(run.started) >= PROBE_TIMEOUT
+        })
     }
 
     fn not_responding(&self, now: Instant) -> bool {
@@ -214,7 +222,14 @@ impl Gate {
             .entry(key.to_path_buf())
             .or_insert_with(Folder::new)
             .running
-            .insert(op.id, (Instant::now(), SystemTime::now()));
+            .insert(
+                op.id,
+                Running {
+                    started: Instant::now(),
+                    wall: SystemTime::now(),
+                    timed_out: false,
+                },
+            );
     }
 
     fn finished(&self, key: &Path, op: &Op) {
@@ -240,7 +255,10 @@ impl Gate {
             .entry(key.to_path_buf())
             .or_insert_with(Folder::new);
         folder.until = Some(Instant::now() + NOT_RESPONDING_BACKOFF);
-        let started = folder.running.get(&op.id).map(|(_, wall)| *wall);
+        let started = folder.running.get_mut(&op.id).map(|run| {
+            run.timed_out = true;
+            run.wall
+        });
         folder.since = started.or(folder.since).or_else(|| Some(SystemTime::now()));
         drop(folders);
         if let Some(hook) = NOT_RESPONDING_HOOK.get() {
@@ -452,7 +470,7 @@ pub fn not_responding_folders() -> Vec<NotRespondingFolder> {
         .iter()
         .filter(|(_, folder)| folder.not_responding(now))
         .map(|(path, folder)| {
-            let oldest = folder.stuck(now).map(|(_, wall)| *wall).min();
+            let oldest = folder.stuck(now).map(|run| run.wall).min();
             NotRespondingFolder {
                 path: path.clone(),
                 since: oldest.or(folder.since).unwrap_or_else(SystemTime::now),
