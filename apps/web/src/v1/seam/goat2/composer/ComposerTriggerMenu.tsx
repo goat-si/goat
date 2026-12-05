@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // Floating composer trigger popover (@ / # / $ / /, W5-S2 + Web-S3).
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored
 // cleanly above [data-chat-composer-form="true"].
@@ -709,7 +710,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
             items.length > 0 && "border-t border-border/60",
           )}
         >
-          <span role="status" className="min-w-0 truncate">{errorText}</span>
+          <span role="status" className="min-w-0 truncate">{localizeHostError(errorText)}</span>
           {onRetrySearch ? (
             <button
               id={retryOptionId}

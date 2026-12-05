@@ -5518,5 +5518,21 @@
   "composer.categoryAppsDescription": "Упомянуть запущенное или установленное приложение",
   "composer.categoryFilesDescription": "Искать файлы и папки в рабочей области",
   "composer.categoryThreadsDescription": "Сослаться на другой тред",
-  "composer.categoryTabsDescription": "Сослаться на открытую вкладку браузера"
+  "composer.categoryTabsDescription": "Сослаться на открытую вкладку браузера",
+  "hostError.disconnected": "Соединение с хостом прервалось до ответа.",
+  "hostError.disconnectedUnknown": "Соединение прервалось до ответа. Действие могло выполниться; проверьте состояние перед повтором.",
+  "hostError.timeout": "Время ожидания ответа хоста истекло.",
+  "hostError.timeoutUnknown": "Хост ещё не ответил; действие может примениться. Проверьте перед повтором.",
+  "hostError.startUnknown": "Тред мог начаться. Проверьте боковую панель. Этот черновик нельзя запустить снова, но можно начать другой. Ключ запроса: {request}",
+  "hostError.startPending": "Предыдущий запуск треда ещё ожидает результата. Дождитесь его перед новым запуском.",
+  "hostError.actionUnknown": "Предыдущее действие могло выполниться. Проверьте состояние перед повтором. Ключ запроса: {request}",
+  "hostError.updateRemote": "На хосте старая версия GOAT 2; обновите её для удалённых файлов, терминала и Git на {machine}.",
+  "hostError.updateDelete": "Обновите хост GOAT 2, к которому подключено приложение, прежде чем удалять или архивировать треды на {machine}.",
+  "hostError.noAnswer": "Хост ещё не ответил.",
+  "hostError.diffTimeout": "Время ожидания ответа diff истекло.",
+  "hostError.remoteUnavailable": "Удалённая машина недоступна.",
+  "hostError.machineConnectFailed": "Не удалось подключиться к этой машине.",
+  "hostError.wrongFrame": "Хост ответил неверным кадром.",
+  "chart.groupedBar": "группированная столбчатая диаграмма",
+  "chart.stackedBar": "столбчатая диаграмма с накоплением"
 }

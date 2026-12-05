@@ -216,7 +216,7 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
 
       <svg
         role="img"
-        aria-label={displayTitle || t(({ bar: "chart.bar", line: "chart.line", area: "chart.area", pie: "chart.pie", donut: "chart.donut", scatter: "chart.scatter" } as const)[activeSpec.type])}
+        aria-label={displayTitle || t(({ bar: "chart.bar", "grouped-bar": "chart.groupedBar", "stacked-bar": "chart.stackedBar", line: "chart.line", area: "chart.area", pie: "chart.pie", donut: "chart.donut", scatter: "chart.scatter" } as const)[activeSpec.type])}
         viewBox={layout.viewBox}
         width="100%"
         height={layout.height}

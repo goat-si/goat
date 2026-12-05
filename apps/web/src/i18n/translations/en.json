@@ -5518,5 +5518,21 @@
   "composer.categoryAppsDescription": "Mention a running or installed application",
   "composer.categoryFilesDescription": "Search files and folders in this workspace",
   "composer.categoryThreadsDescription": "Reference another conversation thread",
-  "composer.categoryTabsDescription": "Reference an open browser tab"
+  "composer.categoryTabsDescription": "Reference an open browser tab",
+  "hostError.disconnected": "Lost the connection to the host before it answered.",
+  "hostError.disconnectedUnknown": "Lost the connection before the host answered. The action may have completed; check its state before trying again.",
+  "hostError.timeout": "Timed out waiting for the host to respond.",
+  "hostError.timeoutUnknown": "No answer from the host yet; it may still apply. Check before trying again.",
+  "hostError.startUnknown": "This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: {request}",
+  "hostError.startPending": "The previous thread start is still pending. Wait for its result before starting another.",
+  "hostError.actionUnknown": "The previous action may have completed. Check its state before trying again. Request key: {request}",
+  "hostError.updateRemote": "This host runs an older GOAT 2; update it to use remote Files, terminal and Git on {machine}.",
+  "hostError.updateDelete": "Update the GOAT 2 host this app is connected to before deleting or archiving threads on {machine}.",
+  "hostError.noAnswer": "No answer from the host yet.",
+  "hostError.diffTimeout": "Timed out waiting for diff response from the host.",
+  "hostError.remoteUnavailable": "Remote machine is unavailable.",
+  "hostError.machineConnectFailed": "Could not connect to this machine.",
+  "hostError.wrongFrame": "The host answered with the wrong frame.",
+  "chart.groupedBar": "grouped-bar chart",
+  "chart.stackedBar": "stacked-bar chart"
 }

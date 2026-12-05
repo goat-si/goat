@@ -5518,5 +5518,21 @@
   "composer.categoryAppsDescription": "Mencionar una aplicación instalada o en ejecución",
   "composer.categoryFilesDescription": "Buscar archivos y carpetas en este espacio de trabajo",
   "composer.categoryThreadsDescription": "Hacer referencia a otro hilo de conversación",
-  "composer.categoryTabsDescription": "Hacer referencia a una pestaña abierta del navegador"
+  "composer.categoryTabsDescription": "Hacer referencia a una pestaña abierta del navegador",
+  "hostError.disconnected": "Se perdió la conexión con el host antes de que respondiera.",
+  "hostError.disconnectedUnknown": "Se perdió la conexión antes de la respuesta. La acción podría haberse completado; comprueba su estado antes de reintentar.",
+  "hostError.timeout": "Se agotó el tiempo de espera de la respuesta del host.",
+  "hostError.timeoutUnknown": "El host aún no ha respondido; la acción podría aplicarse. Compruébalo antes de reintentar.",
+  "hostError.startUnknown": "Es posible que este hilo haya comenzado. Comprueba la barra lateral. No puedes volver a iniciar este borrador, pero sí otro. Clave de solicitud: {request}",
+  "hostError.startPending": "El inicio anterior sigue pendiente. Espera el resultado antes de iniciar otro hilo.",
+  "hostError.actionUnknown": "La acción anterior podría haberse completado. Comprueba su estado antes de reintentar. Clave de solicitud: {request}",
+  "hostError.updateRemote": "Este host ejecuta una versión anterior de GOAT 2; actualízalo para usar archivos, terminal y Git remotos en {machine}.",
+  "hostError.updateDelete": "Actualiza el host GOAT 2 conectado a esta aplicación antes de eliminar o archivar hilos en {machine}.",
+  "hostError.noAnswer": "El host aún no ha respondido.",
+  "hostError.diffTimeout": "Se agotó el tiempo de espera de la respuesta del diff.",
+  "hostError.remoteUnavailable": "La máquina remota no está disponible.",
+  "hostError.machineConnectFailed": "No se pudo conectar a esta máquina.",
+  "hostError.wrongFrame": "El host respondió con una trama incorrecta.",
+  "chart.groupedBar": "gráfico de barras agrupadas",
+  "chart.stackedBar": "gráfico de barras apiladas"
 }

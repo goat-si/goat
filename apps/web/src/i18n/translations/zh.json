@@ -5518,5 +5518,21 @@
   "composer.categoryAppsDescription": "提及正在运行或已安装的应用",
   "composer.categoryFilesDescription": "搜索此工作区中的文件和文件夹",
   "composer.categoryThreadsDescription": "引用另一个对话线程",
-  "composer.categoryTabsDescription": "引用打开的浏览器标签页"
+  "composer.categoryTabsDescription": "引用打开的浏览器标签页",
+  "hostError.disconnected": "主机响应前连接已断开。",
+  "hostError.disconnectedUnknown": "主机响应前连接已断开。操作可能已完成；请在重试前检查状态。",
+  "hostError.timeout": "等待主机响应超时。",
+  "hostError.timeoutUnknown": "主机尚未响应；操作仍可能生效。请在重试前检查。",
+  "hostError.startUnknown": "此线程可能已启动。请查看侧边栏。此草稿无法再次启动，但您可以启动其他草稿。请求键：{request}",
+  "hostError.startPending": "上一个线程启动仍在等待中。请等待结果后再启动另一个。",
+  "hostError.actionUnknown": "上一个操作可能已完成。请在重试前检查其状态。请求键：{request}",
+  "hostError.updateRemote": "此主机运行的是旧版 GOAT 2；请更新后在 {machine} 上使用远程文件、终端和 Git。",
+  "hostError.updateDelete": "在 {machine} 上删除或归档线程之前，请更新此应用连接的 GOAT 2 主机。",
+  "hostError.noAnswer": "主机尚未响应。",
+  "hostError.diffTimeout": "等待主机的差异响应超时。",
+  "hostError.remoteUnavailable": "远程计算机不可用。",
+  "hostError.machineConnectFailed": "无法连接到此计算机。",
+  "hostError.wrongFrame": "主机返回了错误的帧。",
+  "chart.groupedBar": "分组条形图",
+  "chart.stackedBar": "堆叠条形图"
 }

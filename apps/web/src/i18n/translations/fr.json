@@ -5518,5 +5518,21 @@
   "composer.categoryAppsDescription": "Mentionner une application en cours ou installée",
   "composer.categoryFilesDescription": "Rechercher des fichiers et dossiers dans cet espace de travail",
   "composer.categoryThreadsDescription": "Référencer un autre fil de conversation",
-  "composer.categoryTabsDescription": "Référencer un onglet ouvert du navigateur"
+  "composer.categoryTabsDescription": "Référencer un onglet ouvert du navigateur",
+  "hostError.disconnected": "La connexion à l’hôte a été perdue avant sa réponse.",
+  "hostError.disconnectedUnknown": "La connexion a été perdue avant la réponse. L’action a peut-être été effectuée ; vérifiez son état avant de réessayer.",
+  "hostError.timeout": "Délai d’attente de la réponse de l’hôte dépassé.",
+  "hostError.timeoutUnknown": "L’hôte n’a pas encore répondu ; l’action peut encore être appliquée. Vérifiez avant de réessayer.",
+  "hostError.startUnknown": "Ce fil a peut-être démarré. Vérifiez la barre latérale. Ce brouillon ne peut pas être redémarré, mais vous pouvez en démarrer un autre. Clé de requête : {request}",
+  "hostError.startPending": "Le démarrage précédent est en attente. Attendez son résultat avant d’en lancer un autre.",
+  "hostError.actionUnknown": "L’action précédente a peut-être été effectuée. Vérifiez son état avant de réessayer. Clé de requête : {request}",
+  "hostError.updateRemote": "Cet hôte utilise une ancienne version de GOAT 2 ; mettez-le à jour pour utiliser les fichiers, le terminal et Git distants sur {machine}.",
+  "hostError.updateDelete": "Mettez à jour l’hôte GOAT 2 connecté à cette application avant de supprimer ou d’archiver des fils sur {machine}.",
+  "hostError.noAnswer": "L’hôte n’a pas encore répondu.",
+  "hostError.diffTimeout": "Délai d’attente de la réponse du diff dépassé.",
+  "hostError.remoteUnavailable": "La machine distante est indisponible.",
+  "hostError.machineConnectFailed": "Impossible de se connecter à cette machine.",
+  "hostError.wrongFrame": "L’hôte a répondu avec une trame incorrecte.",
+  "chart.groupedBar": "graphique à barres groupées",
+  "chart.stackedBar": "graphique à barres empilées"
 }

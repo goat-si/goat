@@ -5518,5 +5518,21 @@
   "composer.categoryAppsDescription": "실행 중이거나 설치된 앱을 멘션해요",
   "composer.categoryFilesDescription": "이 작업 공간의 파일과 폴더를 검색해요",
   "composer.categoryThreadsDescription": "다른 대화 스레드를 참조해요",
-  "composer.categoryTabsDescription": "열려 있는 브라우저 탭을 참조해요"
+  "composer.categoryTabsDescription": "열려 있는 브라우저 탭을 참조해요",
+  "hostError.disconnected": "호스트가 응답하기 전에 연결이 끊겼어요.",
+  "hostError.disconnectedUnknown": "호스트가 응답하기 전에 연결이 끊겼어요. 작업이 완료됐을 수 있으니 다시 시도하기 전에 상태를 확인해 주세요.",
+  "hostError.timeout": "호스트 응답을 기다리다 시간이 초과됐어요.",
+  "hostError.timeoutUnknown": "호스트가 아직 응답하지 않았어요. 작업이 적용될 수 있으니 다시 시도하기 전에 확인해 주세요.",
+  "hostError.startUnknown": "이 스레드가 시작됐을 수 있어요. 사이드바에서 확인해 주세요. 이 초안은 다시 시작할 수 없지만 다른 초안은 시작할 수 있어요. 요청 키: {request}",
+  "hostError.startPending": "이전 스레드 시작이 아직 처리 중이에요. 다른 스레드를 시작하기 전에 결과를 기다려 주세요.",
+  "hostError.actionUnknown": "이전 작업이 완료됐을 수 있어요. 다시 시도하기 전에 상태를 확인해 주세요. 요청 키: {request}",
+  "hostError.updateRemote": "이 호스트는 이전 버전의 GOAT 2를 실행하고 있어요. {machine}에서 원격 파일, 터미널, Git을 사용하려면 업데이트해 주세요.",
+  "hostError.updateDelete": "{machine}에서 스레드를 삭제하거나 보관하기 전에 이 앱이 연결된 GOAT 2 호스트를 업데이트해 주세요.",
+  "hostError.noAnswer": "호스트가 아직 응답하지 않았어요.",
+  "hostError.diffTimeout": "호스트의 변경 내역 응답을 기다리다 시간이 초과됐어요.",
+  "hostError.remoteUnavailable": "원격 기기를 사용할 수 없어요.",
+  "hostError.machineConnectFailed": "이 기기에 연결하지 못했어요.",
+  "hostError.wrongFrame": "호스트가 잘못된 프레임으로 응답했어요.",
+  "chart.groupedBar": "그룹 막대 차트",
+  "chart.stackedBar": "누적 막대 차트"
 }

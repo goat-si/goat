@@ -1,0 +1,13 @@
+import { describe, expect, it } from "vitest";
+import { localizeHostError } from "./hostErrors";
+
+describe("host error presentation", () => {
+  it("preserves English and unrecognized host messages byte for byte", () => {
+    for (const message of [
+      "Lost the connection to the host before it answered.",
+      "This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: req-42",
+      "This host runs an older GOAT 2; update it to use remote Files, terminal and Git on Mac.",
+      "A server-specific message.",
+    ]) expect(localizeHostError(message, "en")).toBe(message);
+  });
+});
