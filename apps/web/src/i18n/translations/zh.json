@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "局域网",
   "settings.machines.detailsRouteDirectMesh": "直连网格",
   "settings.machines.detailsRouteRelay": "中继",
+  "settings.machines.detailsRouteUnknown": "路由未确认",
   "settings.machines.detailsNow": "现在",
   "settings.machines.breadcrumbAria": "设备导航",
   "settings.machines.fleetSummaryAria": "设备集群主节点与中继摘要",

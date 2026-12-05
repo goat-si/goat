@@ -479,6 +479,12 @@ fn path_lines_parse_exactly() {
             "pen-path v1 relay https://pen-relay.example",
             PenPath::Relay(Some("https://pen-relay.example".into())),
         ),
+        (
+            "pen-path v1 relay https://user:secret@relay.example:8443/r?token=abc#frag",
+            PenPath::Relay(Some("https://relay.example:8443/r".into())),
+        ),
+        ("pen-path v1 relay https://@/x", PenPath::Relay(None)),
+        ("pen-path v1 relay relay.example", PenPath::Relay(None)),
     ];
     for (line, want) in ok {
         assert_eq!(parse_path_line(line.as_bytes()), Some(want), "{line}");

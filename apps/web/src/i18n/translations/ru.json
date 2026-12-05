@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "LAN",
   "settings.machines.detailsRouteDirectMesh": "Прямая mesh-связь",
   "settings.machines.detailsRouteRelay": "Ретранслятор",
+  "settings.machines.detailsRouteUnknown": "Маршрут не подтверждён",
   "settings.machines.detailsNow": "Сейчас",
   "settings.machines.breadcrumbAria": "Навигация по машинам",
   "settings.machines.fleetSummaryAria": "Сводка по машине Home и ретранслятору парка",

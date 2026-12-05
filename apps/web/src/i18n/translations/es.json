@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "LAN",
   "settings.machines.detailsRouteDirectMesh": "Malla directa",
   "settings.machines.detailsRouteRelay": "Retransmisión",
+  "settings.machines.detailsRouteUnknown": "Ruta sin confirmar",
   "settings.machines.detailsNow": "Ahora",
   "settings.machines.breadcrumbAria": "Navegación de equipos",
   "settings.machines.fleetSummaryAria": "Resumen de Home y de la retransmisión de la flota",

@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "Réseau local",
   "settings.machines.detailsRouteDirectMesh": "Maillage direct",
   "settings.machines.detailsRouteRelay": "Relais",
+  "settings.machines.detailsRouteUnknown": "Itinéraire non confirmé",
   "settings.machines.detailsNow": "Maintenant",
   "settings.machines.breadcrumbAria": "Navigation des machines",
   "settings.machines.fleetSummaryAria": "Résumé Home et Relais du parc",

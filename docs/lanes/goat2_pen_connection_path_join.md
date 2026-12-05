@@ -53,3 +53,11 @@ before stdin is read. Rust: `goat2-mesh` `the_path_line_after_the_ready_line_nam
 line ignored, reconnect moves relay -> direct tailscale, disconnect clears); `goat2-host` two-host loopback tests: a transport that names a path (`with_path`, direct lan) is waited for through the real card link and its watcher (`reconcile_links_clears_connection_path_...`), and one that names none leaves the connected machine's path empty (`open_machine_connects_...`); both failed once the default Direct was removed and before the path was carried. Web: `hostLoad.test.ts` "does not take a remote machine with an unnamed route
 for this one" failed before.
 
+
+**Review round 1** (codex gpt-6.1-terra xhigh, REQUEST CHANGES @ `7d0b142d6e`): P1 a relay URL with userinfo, a query or a
+fragment would have gone verbatim into `activeRelayUrl` and telemetry: the pipe now writes scheme, host, port and path
+only (`relayLabel`), and the host's parser drops the same parts from any line it reads (`relay_label`). P2 the machine
+details and the relay page's per-machine rows said Direct for a connected machine with no path: they now say "Route not
+confirmed" (GOAT 1's words, `HubLinkLines.tsx:26`). P2 placement took a connected machine with no path and no cached
+status for unreachable: it now asks whether the link is connected (`is_member_connected`).
+

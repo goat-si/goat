@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "LAN",
   "settings.machines.detailsRouteDirectMesh": "ダイレクトメッシュ",
   "settings.machines.detailsRouteRelay": "リレー",
+  "settings.machines.detailsRouteUnknown": "経路未確認",
   "settings.machines.detailsNow": "今",
   "settings.machines.breadcrumbAria": "マシンのナビゲーション",
   "settings.machines.fleetSummaryAria": "フリートのホームとリレーの概要",

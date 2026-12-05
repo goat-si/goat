@@ -4128,7 +4128,8 @@ impl PenLinks {
             .contains_key(pen_node_id)
     }
 
-    fn is_member_connected(&self, pen_node_id: &str) -> bool {
+    /// Whether `pen_node_id`'s card link is connected now (its path may still be unknown).
+    pub fn is_member_connected(&self, pen_node_id: &str) -> bool {
         self.members
             .lock()
             .unwrap_or_else(|p| p.into_inner())

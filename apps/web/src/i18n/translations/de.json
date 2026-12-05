@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "LAN",
   "settings.machines.detailsRouteDirectMesh": "Direktes Mesh",
   "settings.machines.detailsRouteRelay": "Relay",
+  "settings.machines.detailsRouteUnknown": "Route nicht bestätigt",
   "settings.machines.detailsNow": "Jetzt",
   "settings.machines.breadcrumbAria": "Navigation der Maschinen",
   "settings.machines.fleetSummaryAria": "Zusammenfassung von Home und Relay der Geräteflotte",

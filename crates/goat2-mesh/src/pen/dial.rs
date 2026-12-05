@@ -68,10 +68,30 @@ pub fn parse_path_line(line: &[u8]) -> Option<PenPath> {
         })),
         ["relay"] => Some(PenPath::Relay(None)),
         ["relay", url] if !url.is_empty() && url.len() <= 512 => {
-            Some(PenPath::Relay(Some((*url).to_owned())))
+            Some(PenPath::Relay(relay_label(url)))
         }
         _ => None,
     }
+}
+
+/// A relay URL as the host keeps and shows it: scheme, host, port and path, never userinfo, a query or a fragment
+/// (a relay list may hold a token there). A Pen 1.8 pipe already writes it so; this holds for any other writer.
+fn relay_label(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host}{path}"))
 }
 
 /// Reads the first line after the ready line, as the pipe's stderr arrives, and settles the path once.

@@ -750,6 +750,7 @@
   "settings.machines.detailsRouteLan": "LAN",
   "settings.machines.detailsRouteDirectMesh": "직접 메시",
   "settings.machines.detailsRouteRelay": "릴레이",
+  "settings.machines.detailsRouteUnknown": "경로 확인 안 됨",
   "settings.machines.detailsNow": "지금",
   "settings.machines.breadcrumbAria": "기기 탐색 경로",
   "settings.machines.fleetSummaryAria": "플릿 홈 및 릴레이 요약",

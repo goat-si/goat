@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -219,16 +220,31 @@ func RunPipe(args []string, stdout, stderr io.Writer) int {
 }
 
 // pathLine is the line after the ready line (contract "Exact dial and the ready line"): `pen-path v1 direct <class>`
-// with the winning address's class (daemon.DirectClass), or `pen-path v1 relay <url>`. A relay URL that is empty,
-// longer than 512 bytes or holds a space or a control character is left out, so the line stays one line of words.
+// with the winning address's class (daemon.DirectClass), or `pen-path v1 relay <url>` with the relay's scheme, host,
+// port and path only (relayLabel). A relay without such a label is left out, so the line stays one line of words.
 func pathLine(used, winner string) string {
 	if used == relay.DirectLabel {
 		return "pen-path v1 direct " + daemon.DirectClass(winner) + "\n"
 	}
-	if used == "" || len(used) > 512 || strings.ContainsFunc(used, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return "pen-path v1 relay\n"
+	if label := relayLabel(used); label != "" {
+		return "pen-path v1 relay " + label + "\n"
 	}
-	return "pen-path v1 relay " + used + "\n"
+	return "pen-path v1 relay\n"
+}
+
+// relayLabel is a relay URL as a path line may carry it: never userinfo, a query or a fragment (a relay list may hold
+// a token there, and the host shows the label). "" when the URL does not parse or has no host, or when the label is
+// longer than 512 bytes or holds a space or a control character.
+func relayLabel(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	label := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	if len(label) > 512 || strings.ContainsFunc(label, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return ""
+	}
+	return label
 }
 
 // revokedNodeErr names who left: the member at the other end, or this node itself.

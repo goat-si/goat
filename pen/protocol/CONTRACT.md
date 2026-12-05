@@ -862,7 +862,7 @@ Since v1.8 the ready line is followed, in the same write, by exactly one path li
 
 `pen-path v1 direct <class>` LF, where `<class>` is the winning direct candidate's address class: `tailscale` (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), `lan` (RFC 1918, `fc00::/7`, link-local, loopback) or `other`; or
 
-`pen-path v1 relay <url>` LF, with the relay's URL, or `pen-path v1 relay` LF when the URL is empty, longer than 512 bytes or holds a space or a control character.
+`pen-path v1 relay <url>` LF, with the relay's URL reduced to scheme, host, port and path (never userinfo, a query or a fragment), or `pen-path v1 relay` LF when the URL does not parse, has no host, or is longer than 512 bytes or holds a space or a control character. A reader drops userinfo, a query and a fragment from any URL it is given all the same.
 
 A session never changes path: a pipe that reconnects is a new pipe with its own path line. A reader takes only the line right after the ready line, ignores a path line with another version or another first word, and treats a missing one (a node older than 1.8) as an unknown path, never as `direct`. Nothing else is promised about stderr after the path line.
 

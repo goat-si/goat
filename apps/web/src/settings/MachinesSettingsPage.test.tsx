@@ -474,6 +474,28 @@ describe("Settings › Machines", () => {
     expect(offlineBtn?.textContent).not.toContain("Switched off");
   });
 
+  it("says a connected peer's route is not confirmed while the host names none (an older Pen), never Direct", () => {
+    const { container } = mountMachines({
+      machines: [
+        makeMachine("local-0", "Studio Box"),
+        makeMachine("remote-old-pen", "Old Pen Peer", { lastSeenAt: "2026-12-05T00:00:00Z" }),
+      ],
+      home: { nodeId: "local-0", name: "Studio Box", voterCount: 1, voterNodeIds: ["local-0"] },
+    });
+    const peerBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Old Pen Peer"),
+    );
+    act(() => {
+      peerBtn?.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-machine-details] button")?.click();
+    });
+    const panel = container.querySelector("[data-machine-details-panel]")?.textContent ?? "";
+    expect(panel).toContain("Route not confirmed");
+    expect(panel).not.toContain("Direct");
+  });
+
   it("formats singular/plural peer counts, shows quiet Connect only for unlinked online peers via coordinator, and reserves Switched off for offline peers", () => {
     const machines = [
       makeMachine("local-0", "Studio Box"),
