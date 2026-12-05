@@ -234,6 +234,43 @@ async fn permission_gate_blocks_list_open_screenshot_but_allows_close() {
     assert_eq!(backend.close_calls.lock().unwrap().len(), 1);
 }
 
+/// The refusals an agent relays name the page GOAT 2 has (Settings → Devices), not GOAT 1's
+/// Settings → Integrations → Devices, which does not exist here.
+#[tokio::test]
+async fn refusals_name_the_settings_devices_page() {
+    let caller = test_caller("thr-copy");
+    let access_off = MockBackend::new(false, vec![], vec![]);
+    let err = handle_with_backend(&access_off, &caller, "device.list", json!({}))
+        .await
+        .error()
+        .expect("agent access off")
+        .clone();
+    assert_eq!(err.reason, "device_access_disabled");
+    assert!(
+        err.message
+            .contains("Settings → Devices → Agent device access"),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("Integrations"), "{}", err.message);
+
+    let support_off = MockBackend::new(true, vec![], vec![]);
+    support_off.state.lock().unwrap().host_status = DeviceHostStatus::Disabled;
+    for path in ["device.list", "device.open"] {
+        let err = handle_with_backend(&support_off, &caller, path, json!({}))
+            .await
+            .error()
+            .expect("device support off")
+            .clone();
+        assert_eq!(err.reason, "device_support_disabled", "{path}");
+        assert!(
+            err.message.contains("Settings → Devices → Device support"),
+            "{path}: {}",
+            err.message
+        );
+    }
+}
+
 #[tokio::test]
 async fn device_open_revocation_mid_boot_and_mid_target_releases_session() {
     let caller = test_caller("thr-revoke");

@@ -291,35 +291,39 @@ func TestDaemonOptionsWiresZeroRelayAnonymousAndPushRevoker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Defaults: both ZeroRelayAnonymous and OnPushRevoke are off.
+	// Defaults: the anonymous relay gate is on (as goat2-pen up's flag and the host's supervisor), OnPushRevoke off.
 	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "")
 	t.Setenv("PEN_ZERO_RELAY_ANONYMOUS", "")
 	t.Setenv(state.Env("PUSH_URL"), "")
 	opt := daemonOptions(st)
-	if opt.ZeroRelayAnonymous {
-		t.Fatal("ZeroRelayAnonymous defaulted to true")
+	if !opt.ZeroRelayAnonymous {
+		t.Fatal("ZeroRelayAnonymous defaulted to false")
 	}
 	if opt.OnPushRevoke != nil {
 		t.Fatal("OnPushRevoke defaulted to non-nil")
 	}
 
-	// Channel env enables ZeroRelayAnonymous and PUSH_URL wires OnPushRevoke.
-	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "1")
+	// The channel env turns the gate off only when it says so, and PUSH_URL wires OnPushRevoke.
+	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "0")
 	t.Setenv(state.Env("PUSH_URL"), "https://push.example.com")
 	opt = daemonOptions(st)
-	if !opt.ZeroRelayAnonymous {
-		t.Fatal("ZeroRelayAnonymous not wired from env")
+	if opt.ZeroRelayAnonymous {
+		t.Fatal("ZERO_RELAY_ANONYMOUS=0 left the gate on")
+	}
+	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "junk")
+	if !daemonOptions(st).ZeroRelayAnonymous {
+		t.Fatal("an unreadable ZERO_RELAY_ANONYMOUS turned the gate off")
 	}
 	if opt.OnPushRevoke == nil {
 		t.Fatal("OnPushRevoke not wired from PUSH_URL")
 	}
 
-	// Fallback PEN_ZERO_RELAY_ANONYMOUS also enables ZeroRelayAnonymous.
+	// The fallback PEN_ZERO_RELAY_ANONYMOUS is read too.
 	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "")
-	t.Setenv("PEN_ZERO_RELAY_ANONYMOUS", "true")
+	t.Setenv("PEN_ZERO_RELAY_ANONYMOUS", "false")
 	opt = daemonOptions(st)
-	if !opt.ZeroRelayAnonymous {
-		t.Fatal("ZeroRelayAnonymous not wired from PEN_ZERO_RELAY_ANONYMOUS")
+	if opt.ZeroRelayAnonymous {
+		t.Fatal("PEN_ZERO_RELAY_ANONYMOUS=false left the gate on")
 	}
 }
 

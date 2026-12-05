@@ -10,7 +10,7 @@
 //! card carries it when it is served ([super::Inner::with_fence]) and is republished at the same
 //! cardSeq when its folder's key becomes known or changes. A folder is read again after
 //! POSITIVE_TTL (NEGATIVE_TTL without a key or after a failed read) once one of its cards changes.
-//! The reader checks the folder on the blocking pool (bounded) and the whole read runs under
+//! The reader checks the folder on a detached thread of its own (bounded) and the whole read runs under
 //! [READ_TIMEOUT], so a folder on a volume that does not answer never holds an async worker (P0
 //! 2026-12-05: a peer panel request blocked on a macOS permission prompt).
 
@@ -99,7 +99,7 @@ impl RepositoryKeys {
 /// One folder's key: None without a usable git remote; Err when the read failed or timed out.
 async fn read_key(folder: PathBuf) -> Result<Option<String>, ()> {
     let git = goat2_host_worktree::git::Git::default();
-    // The reader checks the folder on the blocking pool under its own bound and bounds each git call.
+    // The reader checks the folder on a detached thread under its own bound and bounds each git call.
     let read = async {
         resolve_repository_identity(&git, &folder)
             .await

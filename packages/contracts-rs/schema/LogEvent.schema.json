@@ -3358,6 +3358,39 @@
         }
       ]
     },
+    "RunStartHold": {
+      "description": "[ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine\n(GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held\nturn begins or finishes.",
+      "properties": {
+        "nativeTurnId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RunStartHoldReason"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "runId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RunStartHoldReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unowned_turn",
+            "restart_survivor"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "RunStarted": {
       "description": "`run.started`: written to disk before anything is sent to the engine (send boundary).",
       "properties": {
@@ -3392,6 +3425,29 @@
         "runId",
         "inputIds",
         "generation"
+      ],
+      "type": "object"
+    },
+    "RunStopState": {
+      "description": "[ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for\nthe engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:\ncleared when the run finishes or the session exits.",
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "requestedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "unresponsiveAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "runId",
+        "requestedAt",
+        "background"
       ],
       "type": "object"
     },
@@ -3975,6 +4031,10 @@
           "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
           "type": "string"
         },
+        "runStop": {
+          "$ref": "#/$defs/RunStopState",
+          "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."
+        },
         "settledAt": {
           "type": [
             "string",
@@ -4013,6 +4073,10 @@
             "string",
             "null"
           ]
+        },
+        "startHold": {
+          "$ref": "#/$defs/RunStartHold",
+          "description": "A queued start waits behind an active native turn ([RunStartHold]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run starts or finishes. Absent when none; null is invalid."
         },
         "status": {
           "$ref": "#/$defs/ThreadStatus"

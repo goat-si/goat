@@ -605,25 +605,35 @@ export function extractThreadGoal(card: ThreadCard | null | undefined): Orchestr
 }
 
 /**
- * Forward-compatible reader for a Codex start hold attached to a GOAT 2 card.
+ * Reads a Codex start hold attached to a GOAT 2 card and projects GOAT 1's `presentRunStartHold`
+ * copy (`packages/client-runtime/src/state/threadExecution.ts:666-696` @ origin/dev).
  */
 export function extractThreadStartHold(card: ThreadCard | null | undefined): RunStartHoldPresentation | null {
-  if (!card || !isRecord(card)) return null;
-  const raw = Reflect.get(card, "startHold");
-  if (!isRecord(raw)) return null;
-  const reason = raw.reason;
-  const title = typeof raw.title === "string" ? raw.title : "";
-  const description = typeof raw.description === "string" ? raw.description : "";
+  if (!card || !isRecord(card) || card.fenced !== undefined) return null;
+  const raw = card.startHold;
+  if (!raw || !isRecord(raw)) return null;
+  const reason =
+    raw.reason === "restart_survivor"
+      ? "restart_survivor"
+      : raw.reason === "unowned_turn"
+        ? "unowned_turn"
+        : null;
   const runId = typeof raw.runId === "string" && raw.runId.length > 0 ? raw.runId : null;
-  if (
-    runId === null ||
-    title.length === 0 ||
-    description.length === 0 ||
-    (reason !== "unowned_turn" && reason !== "restart_survivor")
-  ) {
+  const activeRunId = typeof card.activeRunId === "string" && card.activeRunId.length > 0 ? card.activeRunId : null;
+  if (runId === null || runId !== activeRunId || reason === null) {
     return null;
   }
-  const nativeTurnId = typeof raw.nativeTurnId === "string" ? raw.nativeTurnId : undefined;
+  const nativeTurnId =
+    typeof raw.nativeTurnId === "string" && raw.nativeTurnId.length > 0 ? raw.nativeTurnId : undefined;
+  const turn = nativeTurnId === undefined ? "a turn" : `turn ${nativeTurnId}`;
+  const title =
+    reason === "restart_survivor"
+      ? "Waiting for an earlier Codex turn"
+      : "Waiting for another Codex turn";
+  const description =
+    reason === "restart_survivor"
+      ? `Codex is still working on ${turn}, which an earlier run of this thread started. This message starts when it ends.`
+      : `Codex is working on ${turn} that no message here started, such as a goal continuation. This message starts when it ends.`;
   return {
     runId: RunId.make(runId),
     reason,

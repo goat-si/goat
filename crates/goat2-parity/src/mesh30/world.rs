@@ -240,6 +240,8 @@ impl World {
                     }),
                     fenced: None,
                     provider_wait: None,
+                    start_hold: None,
+                    run_stop: None,
                     repository_key: None,
                     title_regeneration: None,
                     last_title_regeneration: None,
