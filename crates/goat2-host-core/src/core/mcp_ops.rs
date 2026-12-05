@@ -4560,7 +4560,7 @@ impl McpHost for Host {
             args.client_request_id.as_deref(),
         ) {
             Ok(lane) => lane,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(

@@ -1175,15 +1175,20 @@ pub(crate) static ADMISSION_ON: std::sync::LazyLock<
 /// Whether a bot's local child starts go through the ledger: only with the watchdog's switch
 /// (`GOAT2_BOT_WATCHDOG=1`), whose supervisor frees the lanes they hold.
 pub(crate) fn admission_on(host: &Host) -> bool {
-    #[cfg(test)]
-    if ADMISSION_ON
+    super::watchdog::enabled() || admission_on_in_test(host)
+}
+
+#[cfg(test)]
+fn admission_on_in_test(host: &Host) -> bool {
+    ADMISSION_ON
         .lock()
         .expect("admission switch")
         .contains(&host.options().data_dir)
-    {
-        return true;
-    }
-    super::watchdog::enabled()
+}
+
+#[cfg(not(test))]
+fn admission_on_in_test(_host: &Host) -> bool {
+    false
 }
 
 /// A lane of the bot's ledger held by one local child start ([admit_child_start]). Dropped
@@ -1247,7 +1252,7 @@ pub(crate) fn admit_child_start(
     title: &str,
     task: &str,
     client_request_id: Option<&str>,
-) -> Result<Option<LaneHold>, crate::api::SurfaceResult> {
+) -> Result<Option<LaneHold>, Box<crate::api::SurfaceResult>> {
     use crate::api::{ErrorCode, SurfaceResult};
     if !admission_on(host) {
         return Ok(None);
@@ -1272,12 +1277,12 @@ pub(crate) fn admit_child_start(
     };
     let now = super::watchdog::now_ms();
     let admission = admit(host, req, now).map_err(|err| {
-        SurfaceResult::err(
+        Box::new(SurfaceResult::err(
             ErrorCode::Unavailable,
             "work_ledger_unavailable",
             format!("the bot work ledger could not be written; nothing started: {err}"),
             true,
-        )
+        ))
     })?;
     let key = normalize_work_key(title);
     let quoted = serde_json::to_string(&key).unwrap_or_default();
@@ -1335,5 +1340,5 @@ pub(crate) fn admit_child_start(
             true,
         ),
     };
-    Err(answer)
+    Err(Box::new(answer))
 }
