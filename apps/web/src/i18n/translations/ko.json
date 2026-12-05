@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "현재 필터와 일치하는 연결된 풀 리퀘스트가 없어요.",
   "pullRequest.linkedToThread": "이 스레드에 연결됨",
   "pullRequest.showingLinked": "이 스레드에 연결된 풀 리퀘스트를 표시해요.",
-  "pullRequest.loadFailed": "풀 리퀘스트를 불러오지 못했어요."
+  "pullRequest.loadFailed": "풀 리퀘스트를 불러오지 못했어요.",
+  "pullRequest.updated": "{time} 업데이트됨",
+  "pullRequest.receivesChanges": "변경 사항을 받는 브랜치",
+  "pullRequest.copyBranch": "풀 리퀘스트 브랜치 복사",
+  "pullRequest.branchCopied": "브랜치 이름을 복사했어요",
+  "pullRequest.copyValue": "{label}: {value}",
+  "pullRequest.reviewers": "검토자",
+  "pullRequest.moreActions": "풀 리퀘스트 추가 작업",
+  "pullRequest.copyLink": "링크 복사",
+  "pullRequest.copyNumber": "PR 번호 복사",
+  "pullRequest.referenceLink": "PR 링크",
+  "pullRequest.referenceNumber": "PR 번호",
+  "pullRequest.referenceCopied": "{label}을(를) 복사했어요",
+  "pullRequest.referenceCopyFailed": "{label}을(를) 복사하지 못했어요"
 }

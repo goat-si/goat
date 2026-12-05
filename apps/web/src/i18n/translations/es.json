@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "Ninguna pull request vinculada coincide con el filtro.",
   "pullRequest.linkedToThread": "Vinculadas a este hilo",
   "pullRequest.showingLinked": "Se muestran las pull requests vinculadas a este hilo.",
-  "pullRequest.loadFailed": "No se pudieron cargar las pull requests."
+  "pullRequest.loadFailed": "No se pudieron cargar las pull requests.",
+  "pullRequest.updated": "actualizado {time}",
+  "pullRequest.receivesChanges": "recibe cambios de",
+  "pullRequest.copyBranch": "Copiar rama de pull request",
+  "pullRequest.branchCopied": "Nombre de rama copiado",
+  "pullRequest.copyValue": "{label}: {value}",
+  "pullRequest.reviewers": "Revisores",
+  "pullRequest.moreActions": "Más acciones de pull request",
+  "pullRequest.copyLink": "Copiar enlace",
+  "pullRequest.copyNumber": "Copiar número de PR",
+  "pullRequest.referenceLink": "Enlace de PR",
+  "pullRequest.referenceNumber": "Número de PR",
+  "pullRequest.referenceCopied": "{label} copiado",
+  "pullRequest.referenceCopyFailed": "No se pudo copiar {label}"
 }

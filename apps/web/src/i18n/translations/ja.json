@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "現在のフィルターに一致するリンク済みプルリクエストはありません。",
   "pullRequest.linkedToThread": "このスレッドにリンク済み",
   "pullRequest.showingLinked": "このスレッドにリンクされたプルリクエストを表示しています。",
-  "pullRequest.loadFailed": "プルリクエストを読み込めませんでした。"
+  "pullRequest.loadFailed": "プルリクエストを読み込めませんでした。",
+  "pullRequest.updated": "{time} に更新",
+  "pullRequest.receivesChanges": "変更元",
+  "pullRequest.copyBranch": "プルリクエストのブランチをコピー",
+  "pullRequest.branchCopied": "ブランチ名をコピーしました",
+  "pullRequest.copyValue": "{label}: {value}",
+  "pullRequest.reviewers": "レビュアー",
+  "pullRequest.moreActions": "プルリクエストのその他の操作",
+  "pullRequest.copyLink": "リンクをコピー",
+  "pullRequest.copyNumber": "PR 番号をコピー",
+  "pullRequest.referenceLink": "PR リンク",
+  "pullRequest.referenceNumber": "PR 番号",
+  "pullRequest.referenceCopied": "{label} をコピーしました",
+  "pullRequest.referenceCopyFailed": "{label} をコピーできませんでした"
 }

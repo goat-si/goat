@@ -653,19 +653,6 @@
     "Create draft {}",
     "Create {}"
   ],
-  "apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailHeader.tsx": [
-    "Copied",
-    "updated",
-    "receives changes from",
-    "Reviewers",
-    "None",
-    "{} copied",
-    "Failed to copy {}",
-    "More pull request actions",
-    "Open on {}",
-    "Copy link",
-    "Copy PR number"
-  ],
   "apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailSurface.tsx": [
     "Back to pull requests",
     "All pull requests",

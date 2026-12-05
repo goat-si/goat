@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "Keine verknüpften Pull Requests entsprechen dem Filter.",
   "pullRequest.linkedToThread": "Mit diesem Thread verknüpft",
   "pullRequest.showingLinked": "Mit diesem Thread verknüpfte Pull Requests werden angezeigt.",
-  "pullRequest.loadFailed": "Pull Requests konnten nicht geladen werden."
+  "pullRequest.loadFailed": "Pull Requests konnten nicht geladen werden.",
+  "pullRequest.updated": "aktualisiert {time}",
+  "pullRequest.receivesChanges": "erhält Änderungen von",
+  "pullRequest.copyBranch": "Pull-Request-Branch kopieren",
+  "pullRequest.branchCopied": "Branchname kopiert",
+  "pullRequest.copyValue": "{label}: {value}",
+  "pullRequest.reviewers": "Reviewer",
+  "pullRequest.moreActions": "Weitere Pull-Request-Aktionen",
+  "pullRequest.copyLink": "Link kopieren",
+  "pullRequest.copyNumber": "PR-Nummer kopieren",
+  "pullRequest.referenceLink": "PR-Link",
+  "pullRequest.referenceNumber": "PR-Nummer",
+  "pullRequest.referenceCopied": "{label} kopiert",
+  "pullRequest.referenceCopyFailed": "{label} konnte nicht kopiert werden"
 }

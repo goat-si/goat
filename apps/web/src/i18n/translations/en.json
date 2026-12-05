@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "No linked pull requests match the current filter.",
   "pullRequest.linkedToThread": "Linked to this thread",
   "pullRequest.showingLinked": "Showing pull requests linked to this thread.",
-  "pullRequest.loadFailed": "Could not load pull requests."
+  "pullRequest.loadFailed": "Could not load pull requests.",
+  "pullRequest.updated": "updated {time}",
+  "pullRequest.receivesChanges": "receives changes from",
+  "pullRequest.copyBranch": "Copy pull request branch",
+  "pullRequest.branchCopied": "Branch name copied",
+  "pullRequest.copyValue": "{label}: {value}",
+  "pullRequest.reviewers": "Reviewers",
+  "pullRequest.moreActions": "More pull request actions",
+  "pullRequest.copyLink": "Copy link",
+  "pullRequest.copyNumber": "Copy PR number",
+  "pullRequest.referenceLink": "PR link",
+  "pullRequest.referenceNumber": "PR number",
+  "pullRequest.referenceCopied": "{label} copied",
+  "pullRequest.referenceCopyFailed": "Failed to copy {label}"
 }

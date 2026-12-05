@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "Нет связанных pull request, соответствующих фильтру.",
   "pullRequest.linkedToThread": "Связаны с этим тредом",
   "pullRequest.showingLinked": "Показаны pull request, связанные с этим тредом.",
-  "pullRequest.loadFailed": "Не удалось загрузить pull request."
+  "pullRequest.loadFailed": "Не удалось загрузить pull request.",
+  "pullRequest.updated": "обновлено {time}",
+  "pullRequest.receivesChanges": "получает изменения из",
+  "pullRequest.copyBranch": "Копировать ветку pull request",
+  "pullRequest.branchCopied": "Имя ветки скопировано",
+  "pullRequest.copyValue": "{label}: {value}",
+  "pullRequest.reviewers": "Рецензенты",
+  "pullRequest.moreActions": "Другие действия с pull request",
+  "pullRequest.copyLink": "Скопировать ссылку",
+  "pullRequest.copyNumber": "Копировать номер PR",
+  "pullRequest.referenceLink": "Ссылка PR",
+  "pullRequest.referenceNumber": "Номер PR",
+  "pullRequest.referenceCopied": "Скопировано: {label}",
+  "pullRequest.referenceCopyFailed": "Не удалось скопировать {label}"
 }

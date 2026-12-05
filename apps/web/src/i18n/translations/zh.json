@@ -4541,5 +4541,18 @@
   "pullRequest.noLinkedMatches": "没有关联的拉取请求符合当前筛选条件。",
   "pullRequest.linkedToThread": "已关联到此线程",
   "pullRequest.showingLinked": "显示与此线程关联的拉取请求。",
-  "pullRequest.loadFailed": "无法加载拉取请求。"
+  "pullRequest.loadFailed": "无法加载拉取请求。",
+  "pullRequest.updated": "更新于 {time}",
+  "pullRequest.receivesChanges": "接收更改来源",
+  "pullRequest.copyBranch": "复制拉取请求分支",
+  "pullRequest.branchCopied": "已复制分支名称",
+  "pullRequest.copyValue": "{label}：{value}",
+  "pullRequest.reviewers": "审核者",
+  "pullRequest.moreActions": "更多拉取请求操作",
+  "pullRequest.copyLink": "复制链接",
+  "pullRequest.copyNumber": "复制 PR 编号",
+  "pullRequest.referenceLink": "PR 链接",
+  "pullRequest.referenceNumber": "PR 编号",
+  "pullRequest.referenceCopied": "已复制{label}",
+  "pullRequest.referenceCopyFailed": "无法复制{label}"
 }
