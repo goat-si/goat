@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { GitPreparePullRequestThreadResult, MachineRef, PullRequestSummary, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { newId, type HostClient } from "../../../../host/client.ts";
@@ -9,6 +10,7 @@ import { notifyWorkspaceMutation, type ForgePort } from "./forgePort.ts";
 const EMPTY: CheckoutSnapshot = { pending: false, uncertain: false, unavailable: false, message: null, prepared: null, mode: null, startedThreadId: null };
 const knownMode = (mode: string): mode is RuntimeModeKnown => ["approval-required", "auto-accept-edits", "auto", "full-access"].includes(mode);
 export function usePrCheckout(client: HostClient | null, port: ForgePort, key: string, cwd: string | null, threadId: string | null, machine: MachineRef | undefined, summary: PullRequestSummary | null, onOpenThread?: (threadId: string) => void) {
+  const t = useWebT();
   const store = client ? checkoutStore(client) : null;
   const snapshot = useSyncExternalStore((listener) => store?.subscribe(key, listener) ?? (() => {}), () => store?.get(key) ?? EMPTY, () => EMPTY);
   const mounted = useRef(false);
@@ -44,8 +46,8 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
       } else linkWarning = "The thread started, but the PR link is unavailable on this host.";
       const warnings = [linkWarning, prepared.isOnPullRequestHead ? null : "Checked out, but not confirmed on the latest commit. This checkout may differ from the pull request."].filter((value): value is string => value !== null);
       update((state) => ({ ...state, pending: false, startedThreadId: target, message: warnings.length ? warnings.join(" ") : null }));
-      if (linkWarning) toastManager.add({ type: "warning", title: "Thread started", description: linkWarning });
-      if (!prepared.isOnPullRequestHead) toastManager.add({ type: "warning", title: "Checked out, but not confirmed on the latest commit", description: "This checkout could not be confirmed at the pull request's latest commit, so its code may differ. Local commits or uncommitted work keep a checkout where it is." });
+      if (linkWarning) toastManager.add({ type: "warning", title: t("pullRequestPanel.threadStarted"), description: linkWarning });
+      if (!prepared.isOnPullRequestHead) toastManager.add({ type: "warning", title: t("pullRequestPanel.checkoutUnconfirmed"), description: t("pullRequestPanel.checkoutUnconfirmedDetail") });
       if (canNavigate()) onOpenThread?.(target);
     } catch { failure({ code: "unknown_outcome" }, "", "thread"); }
   };

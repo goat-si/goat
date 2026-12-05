@@ -222,7 +222,7 @@ export function V1PullRequestReviewersRow({
     <div data-pr-detail-reviewers="">
       <MetaRow icon={<UsersIcon className="size-3.5" />} label={t("pullRequest.reviewers")}>
         <span className="flex min-w-0 flex-wrap items-center gap-1">
-        {reviewers === undefined ? <span className="text-muted-foreground">Unavailable</span> : reviewers.length === 0 ? (
+        {reviewers === undefined ? <span className="text-muted-foreground">{t("settings.voice.statusUnavailable")}</span> : reviewers.length === 0 ? (
           <span className="text-muted-foreground">{t("providers.details.none")}</span>
         ) : (
           <span className="flex items-center -space-x-1">

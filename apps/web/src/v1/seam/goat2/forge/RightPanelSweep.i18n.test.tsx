@@ -2,13 +2,16 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index";
+import { loadWebLocale, setWebLocaleForTest, type WebLocale } from "../../../../i18n/index";
 import koJson from "../../../../i18n/translations/ko.json";
 import { ProjectFilePicker } from "../../components/files/ProjectFilePicker";
 import { ProjectContentSearchDialog } from "../../components/search/ProjectContentSearchDialog";
 import { ChangesFilterToolbar } from "../changes/V1ChangesSurface";
 import { PullRequestChecksList } from "./pullRequestPresentation";
 import { InitializeGitRow } from "./V1GitActionControlsParts";
+import { PrMergeBox } from "./V1PullRequestActions";
+import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures";
+import { PullRequestPeopleGhost } from "../../components/pullRequest/PullRequestGhosts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const ko: Record<string, string> = koJson;
@@ -47,5 +50,27 @@ describe("right panel translations", () => {
   it("translates Git initialization", () => {
     mount(<InitializeGitRow run={async () => {}} disabled={false} />);
     expect(view.querySelector("button")?.textContent).toBe(ko["forge.initializeGit"]);
+  });
+  it("translates the people loading status", () => {
+    mount(<PullRequestPeopleGhost />);
+    expect(view.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("사용자를 불러오는 중");
+  });
+  it.each([
+    ["de", "Personen werden geladen"], ["es", "Cargando personas"],
+    ["fr", "Chargement des personnes"], ["ja", "ユーザーを読み込み中"],
+    ["ko", "사용자를 불러오는 중"], ["pt-BR", "Carregando pessoas"],
+    ["ru", "Загрузка пользователей"], ["zh", "正在加载人员"],
+  ] as Array<[WebLocale, string]>)("uses the %s catalog for PR people loading", async (locale, expected) => {
+    await loadWebLocale(locale);
+    act(() => setWebLocaleForTest(locale));
+    mount(<PullRequestPeopleGhost />);
+    expect(view.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe(expected);
+  });
+  it("translates the primary auto-merge action and method", () => {
+    const state = { permissions: { autoMergeEnabled: false, capabilities: { actions: ["merge", "enable-auto-merge"], mergeMethods: ["squash"] }, viewerPermissions: { actions: ["merge", "enable-auto-merge"] } }, pending: false, ownerUnavailable: null } as unknown as Parameters<typeof PrMergeBox>[0]["state"];
+    const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "pending" }, mergeCapabilities: { merge: false, squash: true, rebase: false } };
+    mount(<PrMergeBox detail={detail} state={state} port={{ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true }} selected="squash" setSelected={() => {}} />);
+    expect(view.querySelector('select')?.getAttribute("aria-label")).toBe("병합 방식");
+    expect(view.querySelector('button')?.getAttribute("aria-label")).toBe("자동 병합 (스쿼시 후 병합)");
   });
 });
