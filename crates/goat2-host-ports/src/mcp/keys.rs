@@ -130,9 +130,7 @@ pub fn open_handle(data_dir: Option<PathBuf>) -> KeysHandle {
     let Some(dir) = data_dir else {
         return KeysHandle(Keys::Memory);
     };
-    // Windows too: the folder and files get an owner-only DACL that is read back before use
-    // (private_dir / private_file), so a reopened folder's explicit grants for other accounts
-    // are removed or the store is refused.
+    // Windows too: see the windows module (pinned, verified owner-only folder and file).
     let store = match KeyStore::open(&dir, now_ms()) {
         Ok(store) => Arc::new(store),
         Err(err) => {
@@ -159,6 +157,9 @@ pub struct KeyStore {
     /// Tests: fail the n-th with_db call from now (0 = never).
     #[cfg(any(test, feature = "test-support"))]
     pub fail_with_db: std::sync::atomic::AtomicUsize,
+    /// Windows: the pinned data dir, folder and database (see the windows module).
+    #[cfg(windows)]
+    _pins: windows::Pins,
 }
 
 fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
@@ -220,13 +221,21 @@ impl KeyStore {
         domains: &'static [&'static dyn KeyDomain],
     ) -> rusqlite::Result<Self> {
         // Its own folder, private to this user by mode and by ACL (macOS: no ACL entries;
-        // Windows: owner and a protected DACL of exactly this user, inherited by the files made
-        // inside, read back before use), as the host's private staging folders are (review r3 P1).
+        // Windows: the windows module), as the host's private staging folders are (review r3 P1).
         let dir = data_dir.join(DIR);
-        private_dir(&dir).map_err(not_private)?;
         let path = dir.join(FILE);
-        private_file(&path).map_err(not_private)?;
+        #[cfg(not(windows))]
+        {
+            private_dir(&dir).map_err(not_private)?;
+            private_file(&path).map_err(not_private)?;
+        }
+        #[cfg(windows)]
+        let pins = windows::private_store(data_dir, now_ms).map_err(not_private)?;
+        #[cfg(all(test, windows))]
+        windows::before_sqlite_open(&dir);
         let db = Connection::open(&path)?;
+        #[cfg(windows)]
+        windows::still_pinned(&pins, &dir, &path).map_err(not_private)?;
         db.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
         configure_auto_vacuum(&db)?;
@@ -268,13 +277,18 @@ impl KeyStore {
             }
         };
         // SQLite gives -wal and -shm the main file's mode; set them too in case they predate it.
-        private_file(&path).map_err(not_private)?;
-        for suffix in ["-wal", "-shm"] {
-            let mut side = path.clone().into_os_string();
-            side.push(suffix);
-            let side = Path::new(&side);
-            if side.exists() {
-                private_file(side).map_err(not_private)?;
+        // (Windows: they inherit the pinned folder's one entry; leftovers were secured before
+        // the open.)
+        #[cfg(not(windows))]
+        {
+            private_file(&path).map_err(not_private)?;
+            for suffix in ["-wal", "-shm"] {
+                let mut side = path.clone().into_os_string();
+                side.push(suffix);
+                let side = Path::new(&side);
+                if side.exists() {
+                    private_file(side).map_err(not_private)?;
+                }
             }
         }
         let store = Self {
@@ -286,6 +300,8 @@ impl KeyStore {
             writes_since_maintenance: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             fail_with_db: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(windows)]
+            _pins: pins,
         };
         store.prune(now_ms)?;
         Ok(store)
@@ -635,8 +651,7 @@ impl KeyStore {
 
 /// Create `path` readable by this user only (0600), or narrow an existing one; an error when
 /// that cannot be ensured (the store then refuses keyed calls rather than keep payloads open).
-/// Windows: this user's owner-only DACL, verified, on the file and on a -wal/-shm a previous
-/// start left (SQLite makes new ones inside the folder, which they inherit from).
+#[cfg(not(windows))]
 fn private_file(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -656,31 +671,13 @@ fn private_file(path: &Path) -> std::io::Result<()> {
             ));
         }
     }
-    #[cfg(windows)]
-    {
-        if !path.exists() {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)?;
-        }
-        goat2_host_kit::owner_acl::make_owner_only(path)?;
-        for suffix in ["-wal", "-shm"] {
-            let mut side = path.as_os_str().to_owned();
-            side.push(suffix);
-            let side = PathBuf::from(side);
-            if std::fs::symlink_metadata(&side).is_ok() {
-                goat2_host_kit::owner_acl::make_owner_only(&side)?;
-            }
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(unix))]
     let _ = path;
     Ok(())
 }
 
-/// Create `dir` (0700) if needed and make it this user's alone, by mode and ACL (Windows: a
-/// verified owner-only DACL; a junction, symlink or non-folder is refused).
+/// Create `dir` (0700) if needed and make it this user's alone, by mode and ACL.
+#[cfg(not(windows))]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     if !dir.exists() {
         #[cfg(unix)]
@@ -702,17 +699,158 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
             ));
         }
     }
-    #[cfg(windows)]
-    {
-        if !std::fs::symlink_metadata(dir)?.is_dir() {
+    crate::server::make_staging_private(dir)
+}
+
+/// Windows (review R1): the store's data dir, folder and file are opened as handles that refuse
+/// symlinks and junctions, their owner-only descriptor is set and read back on those handles
+/// (goat2_host_kit::owner_acl), and the handles stay open without FILE_SHARE_DELETE for the
+/// store's lifetime, so nothing can be renamed, deleted or swapped between the check and
+/// SQLite's open, nor while the store is in use.
+///
+/// A folder that is already there is reused only when it reads back as this host made it (the
+/// exact descriptor) and its database and SQLite side files (-wal, -shm, -journal: a leftover
+/// one holds pages SQLite reads or replays on open) are owner-only too. Anything else may have
+/// been open to another account, which can still hold handles a descriptor change does not
+/// revoke: the folder is set aside (renamed to mcp-keys.untrusted-<ms>-<n>, kept, never read)
+/// and the store starts empty in a fresh folder created with the exact descriptor. What is
+/// lost: the keyed records in that folder (24 h idempotency records and merge-back receipts);
+/// on Windows there were none before this change (keys were memory-only). When it cannot be set
+/// aside (another process holds it), the store is unavailable and keyed calls are refused.
+#[cfg(windows)]
+mod windows {
+    use super::{DIR, FILE};
+    use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+    use std::path::{Path, PathBuf};
+
+    /// SQLite's side files next to the database.
+    const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+    /// The data dir, folder and database pins, in that order; held by the store.
+    pub(super) struct Pins(Vec<Pinned>);
+
+    fn side(path: &Path, suffix: &str) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    }
+
+    fn exists(path: &Path) -> std::io::Result<bool> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(super) fn private_store(data_dir: &Path, now_ms: i64) -> std::io::Result<Pins> {
+        // The data dir itself must be a real folder: a junction's target is not what is checked.
+        let data = Pinned::open_readonly(data_dir, Kind::Dir)?;
+        let dir = data_dir.join(DIR);
+        let folder = if exists(&dir)? {
+            // A junction, symlink or file in place of the folder is refused. Only read: a
+            // trusted folder already has the exact descriptor and is not changed.
+            let folder = Pinned::open_readonly(&dir, Kind::Dir)?;
+            if trusted(&folder, &dir)? {
+                folder
+            } else {
+                drop(folder);
+                let aside = set_aside(data_dir, &dir, now_ms)?;
+                tracing::warn!(
+                    aside = %aside.display(),
+                    "the keyed-outcome folder was not private to this user: set aside, starting empty"
+                );
+                Pinned::create(&dir, Kind::Dir)?
+            }
+        } else {
+            Pinned::create(&dir, Kind::Dir)?
+        };
+        let path = dir.join(FILE);
+        let db = if exists(&path)? {
+            let db = Pinned::open(&path, Kind::File)?;
+            db.make_exact()?;
+            db
+        } else {
+            Pinned::create(&path, Kind::File)?
+        };
+        // Secured before SQLite opens anything; not held (SQLite deletes them), and inside the
+        // pinned owner-only folder nobody else can replace them.
+        for suffix in SIDE_FILES {
+            let file = side(&path, suffix);
+            if exists(&file)? {
+                Pinned::open(&file, Kind::File)?.make_exact()?;
+            }
+        }
+        Ok(Pins(vec![data, folder, db]))
+    }
+
+    /// The folder reads back as this host made it, and every database or side file in it is
+    /// owner-only (exact, or the one entry inherited from the folder).
+    fn trusted(folder: &Pinned, dir: &Path) -> std::io::Result<bool> {
+        if folder.verdict()? != Verdict::Exact {
+            return Ok(false);
+        }
+        let path = dir.join(FILE);
+        let files = std::iter::once(path.clone())
+            .chain(SIDE_FILES.iter().map(|suffix| side(&path, suffix)));
+        for file in files {
+            if !exists(&file)? {
+                continue;
+            }
+            // A junction, symlink or folder where a file should be: not trusted.
+            let Ok(pinned) = Pinned::open_readonly(&file, Kind::File) else {
+                return Ok(false);
+            };
+            if pinned.verdict()? == Verdict::Other {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn set_aside(data_dir: &Path, dir: &Path, now_ms: i64) -> std::io::Result<PathBuf> {
+        for n in 0..100 {
+            let aside = data_dir.join(format!("{DIR}.untrusted-{now_ms}-{n}"));
+            if !exists(&aside)? {
+                std::fs::rename(dir, &aside)?;
+                return Ok(aside);
+            }
+        }
+        Err(std::io::Error::other(
+            "no free name to set the keyed-outcome folder aside",
+        ))
+    }
+
+    /// After SQLite's open: the pathnames still name the pinned folder and file.
+    pub(super) fn still_pinned(pins: &Pins, dir: &Path, path: &Path) -> std::io::Result<()> {
+        let folder = Pinned::open_readonly(dir, Kind::Dir)?;
+        let db = Pinned::open_readonly(path, Kind::File)?;
+        if !folder.same_object(&pins.0[1]) || !db.same_object(&pins.0[2]) {
             return Err(std::io::Error::other(
-                "the keyed-outcome folder is not a folder",
+                "the keyed-outcome store changed while it was opened",
             ));
         }
-        goat2_host_kit::owner_acl::make_owner_only(dir)
+        Ok(())
     }
-    #[cfg(not(windows))]
-    crate::server::make_staging_private(dir)
+
+    #[cfg(test)]
+    pub(super) type Hook = Box<dyn FnMut(&Path)>;
+
+    #[cfg(test)]
+    thread_local! {
+        /// Tests: runs on the opening thread after the checks, right before SQLite's open.
+        pub(super) static BEFORE_SQLITE_OPEN: std::cell::RefCell<Option<Hook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn before_sqlite_open(dir: &Path) {
+        BEFORE_SQLITE_OPEN.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(dir);
+            }
+        });
+    }
 }
 
 fn not_private(err: std::io::Error) -> rusqlite::Error {
@@ -1264,9 +1402,19 @@ mod tests {
     fn mcp_keys_migrates_legacy_auto_vacuum_none_to_incremental_and_preserves_records() {
         let dir = tempfile::tempdir().unwrap();
         let keys_dir = dir.path().join(DIR);
-        private_dir(&keys_dir).unwrap();
         let db_path = keys_dir.join(FILE);
-        private_file(&db_path).unwrap();
+        #[cfg(not(windows))]
+        {
+            private_dir(&keys_dir).unwrap();
+            private_file(&db_path).unwrap();
+        }
+        // Windows: the folder and file as this host makes them (owner-only, exact descriptor).
+        #[cfg(windows)]
+        {
+            use goat2_host_kit::owner_acl::{Kind, Pinned};
+            let folder = Pinned::create(&keys_dir, Kind::Dir).unwrap();
+            drop((Pinned::create(&db_path, Kind::File).unwrap(), folder));
+        }
 
         let args = json!({"legacy": "keep-me"});
         let expected_outcome = SurfaceResult::ok(json!({"replayed": true}));
@@ -1361,37 +1509,151 @@ mod windows_tests {
         assert!(out.status.success(), "icacls {args:?} failed");
     }
 
-    /// A reopened folder (and file) with an explicit grant for another account (Everyone): the
-    /// grant is removed, the store is durable and every file it uses is this user's alone.
+    fn junction(link: &Path, target: &Path) {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+    }
+
+    /// This user's SID (S-1-5-21-...), read with whoami.
+    fn user_sid() -> String {
+        let out = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.trim()
+            .rsplit(',')
+            .next()
+            .unwrap()
+            .trim_matches('"')
+            .to_string()
+    }
+
+    fn set_aside(data: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(data)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("mcp-keys.untrusted-")
+            })
+            .collect()
+    }
+
+    /// R1 P1-1: a folder that was not this user's alone (an explicit grant for Everyone) may
+    /// have handles another account opened while it could: it is set aside, never reused, and
+    /// the store starts empty in a fresh owner-only folder.
     #[test]
-    fn a_reopened_folder_with_another_accounts_grant_is_made_owner_only() {
+    fn a_folder_that_was_not_private_is_set_aside_and_the_store_starts_fresh() {
         let data = tempfile::tempdir().unwrap();
         let dir = data.path().join(DIR);
         std::fs::create_dir(&dir).unwrap();
-        let file = dir.join(FILE);
-        std::fs::write(&file, b"").unwrap();
-        let wal = dir.join(format!("{FILE}-wal"));
-        std::fs::write(&wal, b"").unwrap();
+        std::fs::write(dir.join(FILE), b"old").unwrap();
         icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
-        icacls(&file, &["/grant", "*S-1-1-0:R"]);
-        icacls(&wal, &["/grant", "*S-1-1-0:R"]);
-        assert!(!is_owner_only(&dir).unwrap());
-        assert!(!is_owner_only(&file).unwrap());
         let handle = open_handle(Some(data.path().to_path_buf()));
         let store = handle.durable().expect("durable keys on Windows");
-        store.reserve(&key("w"), &json!({"x": 1}), 0).unwrap();
-        for path in [&dir, &file, &wal] {
-            assert!(
-                is_owner_only(path).unwrap(),
-                "{} not owner-only",
-                path.display()
-            );
+        store
+            .reserve(&key("w"), &json!({"x": 1}), now_ms())
+            .unwrap();
+        let aside = set_aside(data.path());
+        assert_eq!(aside.len(), 1, "the old folder is set aside");
+        assert_eq!(std::fs::read(aside[0].join(FILE)).unwrap(), b"old");
+        assert!(is_owner_only(&dir).unwrap());
+        assert!(is_owner_only(&dir.join(FILE)).unwrap());
+    }
+
+    /// R1 P1-2: a leftover rollback journal with its own protected, permissive DACL (it may
+    /// hold pages another account wrote; SQLite replays a hot journal on open) makes the folder
+    /// untrusted before SQLite opens anything.
+    #[test]
+    fn a_permissive_leftover_journal_is_never_replayed() {
+        let data = tempfile::tempdir().unwrap();
+        {
+            let handle = open_handle(Some(data.path().to_path_buf()));
+            handle.durable().expect("durable keys on Windows");
         }
-        // SQLite's own files are made inside the folder and inherit its single ACE.
-        let shm = dir.join(format!("{FILE}-shm"));
-        if shm.exists() {
-            assert!(is_owner_only(&shm).unwrap());
+        let dir = data.path().join(DIR);
+        let journal = dir.join(format!("{FILE}-journal"));
+        std::fs::write(&journal, b"journal pages").unwrap();
+        let me = format!("*{}:F", user_sid());
+        icacls(
+            &journal,
+            &["/inheritance:r", "/grant:r", "*S-1-1-0:F", "/grant:r", &me],
+        );
+        assert!(!is_owner_only(&journal).unwrap());
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        handle.durable().expect("durable keys on Windows");
+        assert_eq!(set_aside(data.path()).len(), 1, "the folder is set aside");
+        assert!(!journal.exists(), "the journal stays beside the new store");
+    }
+
+    /// The folder this host made is reused on the next start (nothing set aside, the outcome
+    /// replays), and a leftover journal that inherited the folder's entry is secured too.
+    #[test]
+    fn the_hosts_own_folder_is_reused_and_its_side_files_secured() {
+        let data = tempfile::tempdir().unwrap();
+        let args = json!({"task": "t", "clientRequestId": "a"});
+        let ok = SurfaceResult::ok(json!({"threadId": "t1"}));
+        let t0 = now_ms();
+        {
+            let handle = open_handle(Some(data.path().to_path_buf()));
+            let store = handle.durable().expect("durable keys on Windows");
+            store.reserve(&key("a"), &args, t0).unwrap();
+            store.complete(&key("a"), &ok, t0).unwrap();
         }
+        let journal = data.path().join(DIR).join(format!("{FILE}-journal"));
+        std::fs::write(&journal, b"").unwrap();
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        let store = handle.durable().expect("durable keys on Windows");
+        assert!(set_aside(data.path()).is_empty(), "own folder set aside");
+        assert!(matches!(
+            store.reserve(&key("a"), &args, t0 + 1).unwrap(),
+            Found::Replay(_)
+        ));
+        assert!(is_owner_only(&journal).unwrap());
+    }
+
+    /// R1 P1-1: the data dir itself must not be a junction (its target is not what was checked).
+    #[test]
+    fn a_data_dir_that_is_a_junction_leaves_keys_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.path().join("data");
+        junction(&link, &target);
+        let handle = open_handle(Some(link));
+        assert!(matches!(handle.0, Keys::Unavailable), "junction accepted");
+        assert!(
+            !target.join(DIR).exists(),
+            "store made through the junction"
+        );
+    }
+
+    /// R1 P1-1: a junction where the database file should be makes the folder untrusted: it is
+    /// set aside and the junction's target is never opened as the store.
+    #[test]
+    fn a_junction_in_place_of_the_file_is_set_aside() {
+        let data = tempfile::tempdir().unwrap();
+        {
+            let handle = open_handle(Some(data.path().to_path_buf()));
+            handle.durable().expect("durable keys on Windows");
+        }
+        let dir = data.path().join(DIR);
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        let elsewhere = data.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        junction(&dir.join(FILE), &elsewhere);
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        handle.durable().expect("durable keys on Windows");
+        assert_eq!(set_aside(data.path()).len(), 1);
+        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
     }
 
     /// Privacy that cannot be verified fails closed: a keys folder that is a junction to another
@@ -1401,13 +1663,7 @@ mod windows_tests {
         let data = tempfile::tempdir().unwrap();
         let elsewhere = data.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        let out = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(data.path().join(DIR))
-            .arg(&elsewhere)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "mklink /J failed");
+        junction(&data.path().join(DIR), &elsewhere);
         let handle = open_handle(Some(data.path().to_path_buf()));
         assert!(matches!(handle.0, Keys::Unavailable), "junction accepted");
         assert!(
@@ -1422,6 +1678,67 @@ mod windows_tests {
             matches!(handle.0, Keys::Unavailable),
             "a file accepted as the folder"
         );
+    }
+
+    /// R1 P1-1: while the store is open the verified data dir, folder and file cannot be
+    /// renamed or deleted (so not replaced by a junction either).
+    #[test]
+    fn the_verified_objects_cannot_be_moved_while_the_store_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let handle = open_handle(Some(data.clone()));
+        handle.durable().expect("durable keys on Windows");
+        let dir = data.join(DIR);
+        let file = dir.join(FILE);
+        assert!(std::fs::rename(&file, dir.join("moved.sqlite")).is_err());
+        assert!(std::fs::remove_file(&file).is_err());
+        assert!(std::fs::rename(&dir, data.join("moved")).is_err());
+        assert!(std::fs::rename(&data, root.path().join("moved-data")).is_err());
+        drop(handle);
+        // Control: once the store is closed the folder moves (the refusals came from its handles).
+        std::fs::rename(&dir, data.join("moved")).unwrap();
+    }
+
+    /// R1 P1-1: between the checks and SQLite's open (a test hook runs there), the verified data
+    /// dir, folder and file cannot be renamed or deleted, so no junction or other file can take
+    /// their place; SQLite opens the verified file.
+    #[test]
+    fn nothing_can_be_swapped_between_the_check_and_sqlites_open() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let moved = root.path().join("moved");
+        let attempts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = attempts.clone();
+        windows::BEFORE_SQLITE_OPEN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |dir: &Path| {
+                let file = dir.join(FILE);
+                let mut seen = seen.borrow_mut();
+                seen.push((
+                    "rename file",
+                    std::fs::rename(&file, dir.join("swapped")).is_ok(),
+                ));
+                seen.push(("delete file", std::fs::remove_file(&file).is_ok()));
+                seen.push(("rename folder", std::fs::rename(dir, &moved).is_ok()));
+                seen.push((
+                    "rename data dir",
+                    std::fs::rename(dir.parent().unwrap(), &moved).is_ok(),
+                ));
+            }));
+        });
+        let handle = open_handle(Some(data.clone()));
+        windows::BEFORE_SQLITE_OPEN.with(|hook| hook.borrow_mut().take());
+        let attempts = attempts.borrow().clone();
+        assert_eq!(attempts.len(), 4, "the hook ran");
+        for (what, done) in attempts {
+            assert!(!done, "{what} succeeded between the check and the open");
+        }
+        let store = handle.durable().expect("durable keys on Windows");
+        store
+            .reserve(&key("s"), &json!({"x": 1}), now_ms())
+            .unwrap();
+        assert!(is_owner_only(&data.join(DIR).join(FILE)).unwrap());
     }
 
     /// A keyed outcome survives a host restart on Windows (it was kept in memory only).
