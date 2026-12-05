@@ -817,11 +817,47 @@ mod inventory_tests {
         };
         let listed = scan(&git, &ctx, None).await.unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].entry.path, managed);
+        assert_eq!(
+            std::fs::canonicalize(&listed[0].entry.path).unwrap(),
+            std::fs::canonicalize(&managed).unwrap()
+        );
         assert!(listed[0].entry.managed);
         assert!(scan_one(&git, &ctx, &managed).await.unwrap().is_some());
         assert!(scan_one(&git, &ctx, &sibling).await.is_err());
         assert!(scan_one(&git, &ctx, &root).await.is_err());
+        super::super::managed_record::retire(&data, &managed).unwrap();
+        assert!(
+            super::super::managed_record::load(&data)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn projectless_worktree_under_symlinked_parent_is_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let actual = dir.path().join("actual");
+        std::fs::create_dir(&actual).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        let root = repo(&link, "project");
+        let data = link.join("data");
+        let git = Git::default();
+        let managed = make(&git, &root, &data, "owned-link").await;
+        super::super::managed_record::insert(&data, &managed, &root, "thread").unwrap();
+        let ctx = InventoryContext {
+            managed_records: super::super::managed_record::load(&data).unwrap(),
+            ..Default::default()
+        };
+        let listed = scan(&git, &ctx, None).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(&listed[0].entry.path).unwrap(),
+            std::fs::canonicalize(&managed).unwrap()
+        );
+        assert!(listed[0].entry.managed);
+        assert!(scan_one(&git, &ctx, &managed).await.unwrap().is_some());
         super::super::managed_record::retire(&data, &managed).unwrap();
         assert!(
             super::super::managed_record::load(&data)
@@ -1146,7 +1182,10 @@ mod removal_tests {
         assert!(
             facts
                 .iter()
-                .any(|f| f.entry.path == wt && f.entry.managed && !f.entry.main)
+                .any(|f| std::fs::canonicalize(&f.entry.path).ok()
+                    == std::fs::canonicalize(&wt).ok()
+                    && f.entry.managed
+                    && !f.entry.main)
         );
         let request = |path: PathBuf| RemoveRequest {
             path: Some(path),

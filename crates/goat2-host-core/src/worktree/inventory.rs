@@ -170,7 +170,7 @@ fn commits(n: u64) -> String {
     }
 }
 
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     match std::fs::canonicalize(path) {
         Ok(p) => p,
         Err(_) => match (path.parent(), path.file_name()) {
@@ -329,17 +329,16 @@ async fn facts_of(
             branch: record.branch.clone(),
             main,
             missing,
-            managed: !ctx
+            managed: !ctx.managed_records.iter().any(|r| {
+                super::managed_record::matches_path(r, &path)
+                    && !super::managed_record::owns(r, &path)
+            }) && (ctx
                 .managed_records
                 .iter()
-                .any(|r| r.worktree_path == path && !super::managed_record::owns(r, &path))
-                && (ctx
-                    .managed_records
+                .any(|r| super::managed_record::owns(r, &path))
+                || managed_roots
                     .iter()
-                    .any(|r| super::managed_record::owns(r, &path))
-                    || managed_roots
-                        .iter()
-                        .any(|root| is_managed_worktree_location(root, &key))),
+                    .any(|root| is_managed_worktree_location(root, &key))),
             threads: holders
                 .iter()
                 .map(|t| InventoryThread {
@@ -430,11 +429,9 @@ async fn registered(git: &Git, ctx: &InventoryContext, repo: &Path) -> Result<()
             "repo must be an absolute path.".into(),
         ));
     }
-    if ctx
-        .managed_records
-        .iter()
-        .any(|r| r.worktree_path == repo && !super::managed_record::owns(r, repo))
-    {
+    if ctx.managed_records.iter().any(|r| {
+        super::managed_record::matches_path(r, repo) && !super::managed_record::owns(r, repo)
+    }) {
         return Err(InventoryError::InvalidRequest(
             "managed worktree identity changed".into(),
         ));

@@ -351,7 +351,7 @@ async fn host_remove_worktree_with_path_inner(
     let expected_managed = ctx
         .managed_records
         .iter()
-        .find(|r| r.worktree_path == facts.entry.path)
+        .find(|r| super::managed_record::matches_path(r, &facts.entry.path))
         .cloned();
     if request.cleanup {
         if sweep_blocker(&facts).is_some() {

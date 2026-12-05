@@ -934,7 +934,9 @@ pub async fn run(
             }
             let path = d.facts.entry.path.clone();
             let expected_managed = match super::managed_record::load(&host.inner.opts.data_dir) {
-                Ok(records) => records.into_iter().find(|r| r.worktree_path == path),
+                Ok(records) => records
+                    .into_iter()
+                    .find(|r| super::managed_record::matches_path(r, &path)),
                 Err(_) => {
                     counts.kept += 1;
                     entries.push(entry(

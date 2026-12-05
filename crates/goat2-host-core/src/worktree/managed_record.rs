@@ -76,13 +76,17 @@ fn identity(_path: &Path) -> io::Result<Identity> {
     ))
 }
 
-/// Match the recorded path without resolving it through a potentially replaced symlink.
-pub fn owns(record: &ManagedRecord, path: &Path) -> bool {
+pub(crate) fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
     record.worktree_path == path
-        && record
-            .identity
-            .as_ref()
-            .is_some_and(|expected| matches!(identity(path), Ok(actual) if &actual == expected))
+        || super::inventory::real(&record.worktree_path) == super::inventory::real(path)
+}
+
+/// Resolve ancestors consistently, but check the recorded folder itself without following a symlink.
+pub fn owns(record: &ManagedRecord, path: &Path) -> bool {
+    matches_path(record, path)
+        && record.identity.as_ref().is_some_and(
+            |expected| matches!(identity(&record.worktree_path), Ok(actual) if &actual == expected),
+        )
 }
 
 fn read_unlocked(data: &Path) -> io::Result<Records> {
@@ -146,7 +150,7 @@ pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
     let mut file = read_unlocked(data)?;
     let before = file.records.len();
     file.records
-        .retain(|r| r.worktree_path != path && owns(r, &r.worktree_path));
+        .retain(|r| !matches_path(r, path) && owns(r, &r.worktree_path));
     if before != file.records.len() {
         write_unlocked(data, &file)?;
     }
