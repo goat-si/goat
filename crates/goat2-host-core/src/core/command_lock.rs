@@ -111,6 +111,8 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::RestoreBot { .. } => "RestoreBot",
         crate::api::Command::DeleteBot { .. } => "DeleteBot",
         crate::api::Command::ListBotNotes { .. } => "ListBotNotes",
+        crate::api::Command::ListBotProposals { .. } => "ListBotProposals",
+        crate::api::Command::ResolveBotProposal { .. } => "ResolveBotProposal",
         crate::api::Command::WriteBotNotes { .. } => "WriteBotNotes",
         crate::api::Command::MarkRead { .. } => "MarkRead",
         crate::api::Command::GetTurnItem { .. } => "GetTurnItem",

@@ -8,6 +8,12 @@
 | `apps/web/src/onboarding/WelcomeProviders.tsx`, `apps/web/src/onboarding/welcomeProviders.logic.ts` | `apps/web/src/onboarding/providerReadiness.logic.ts:36–44`, `apps/web/src/components/onboarding/WelcomeWizard.tsx:749–827,890–904` | Adapted the probe-based readiness and setup/recheck flow to GOAT 2's provider catalog; no default inferred from catalog order. |
 | `apps/web/src/onboarding/WelcomePreferences.tsx`, `apps/web/src/onboarding/welcomeSettings.ts` | `apps/web/src/components/onboarding/WelcomeWizard.tsx:705–729,1190–1195,1417–1425`, `packages/contracts/src/settings.ts:368,1906` | Adapted the memory choice and completion timestamp. GOAT 2 does not copy the v1 import UI without its data service. |
 
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/bot.rs` | `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2` | Proposal fields and status adapted to Rust; face, expired status and accepted bot ID are GOAT 2 additions. |
+| `crates/goat2-host-core/src/bot/proposals.rs` | `apps/server/src/channels/channelBotProposals.ts:1-160` @ `916b5ccc1b2` | Proposal idempotency, cap, expiry and decision rules ported to Rust; host file storage and expiry broadcast are new. |
+| `crates/goat2-host-core/src/core/mcp_ops.rs`, `crates/goat2-host-mcp/src/mcp/mod.rs`, `crates/goat2-host-mcp-catalog/src/registry.json` | `apps/server/src/mcp/toolkits/channel/handlers.ts:295-320`, `tools.ts:138-144` @ `916b5ccc1b2` | Bot proposal tool adapted to GOAT 2's bot-only MCP path. |
+| `crates/goat2-host/tests/bot_runtime.rs` | `apps/server/src/channels/channelBotProposals.test.ts:1-84` @ `916b5ccc1b2` | Decision, expiry and accepted retry cases adapted to the Rust host harness; cap and clock-tick coverage are new. |
 ## GOAT 1 import and attribution
 
 GOAT 2 restarted its history at [`3971402e59e`](https://github.com/goat-si/goat/commit/3971402e59ea2e08ffb6be1611f39ff10da85c3a); later lifts include the mobile import [`c8e1ace3556`](https://github.com/goat-si/goat/commit/c8e1ace35560922d3c40a32fd9668f2e47dbc1fb). To trace a carried file, inspect the import and its source pin, then run `git log origin/dev -- <GOAT 1 path>` on the GOAT 1 `dev` branch. Paths can move during a lift; check the recorded provenance for the corresponding source path.

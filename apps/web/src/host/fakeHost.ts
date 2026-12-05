@@ -1658,6 +1658,10 @@ export class FakeHost implements Transport {
         return this.sshConnect(frame);
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
+      // The fake host does not advertise botProposals; proposals require a real host.
+      case "list_bot_proposals":
+      case "resolve_bot_proposal":
+        return this.fail("not_available", "Bot proposals need a real host.");
       // The owner and machine name live in a real Pen node; only the serveMachineIdentity() scene answers them.
       case "identity_read":
         if (this.machineIdentity !== null) return this.ok({ identity: { ...this.machineIdentity } });

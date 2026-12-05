@@ -3057,6 +3057,7 @@ async fn host_status(
                         bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        bot_proposals: host.serves_bot_proposals(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
@@ -3629,6 +3630,16 @@ async fn cards(
                         HostFrame::BotChanged {
                             sub_id: sub_id.clone(),
                             bot: Box::new((*bot).clone()),
+                        },
+                    );
+                }
+                Some(Ok(CardUpdate::BotProposalChanged(proposal))) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotProposalChanged {
+                            sub_id: sub_id.clone(),
+                            proposal: Box::new((*proposal).clone()),
                         },
                     );
                 }
@@ -7272,10 +7283,10 @@ mod tests {
             role: goat2_contracts::BotRole::Member,
             session_thread_id: "t".into(),
             default_model_selection: test_selection(),
+            approved_fallbacks: Vec::new(),
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
-            approved_fallbacks: Vec::new(),
             tools: None,
         };
         let idle = BotProfile {
