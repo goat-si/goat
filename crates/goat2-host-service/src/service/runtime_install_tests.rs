@@ -6,6 +6,9 @@ use std::process::Command;
 
 use super::*;
 
+/// A plan token of the shape OpenCodex issues.
+const TOKEN: &str = "tok_0123456789abcdef";
+
 #[cfg(unix)]
 fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -222,7 +225,7 @@ fn row<'a>(rows: &'a [RuntimeInstall], name: &str) -> &'a RuntimeInstall {
 
 #[cfg(unix)]
 #[test]
-fn npm_only_opencodex_is_its_package_install_and_is_never_updated_unpinned() {
+fn npm_only_opencodex_updates_with_its_own_pinned_ocx_and_npm() {
     let m = Machine::new();
     let prefix = m.npm_prefix("nvm-node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
     m.record(&[&prefix.join("bin")], &[]);
@@ -237,12 +240,17 @@ fn npm_only_opencodex_is_its_package_install_and_is_never_updated_unpinned() {
         }
     );
     assert_eq!(ocx.version_text, "2.100.12");
-    // Review R2 P1: `ocx update` cannot be held to the offered version (OCX_UNPINNED).
+    // OpenCodex's pinned update through the package's own launcher, its npm first on PATH.
+    let update = update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)).unwrap();
+    let (code, _, stderr) = m.run(&update.script);
+    assert_eq!(code, 0, "{stderr}");
     assert_eq!(
-        update_command(ocx, &m.login_path(), "2.100.14"),
-        Err(OCX_UNPINNED.to_owned())
+        m.log(),
+        format!(
+            "nvm-node-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef PATH1={}/bin\n",
+            prefix.display()
+        )
     );
-    assert_eq!(m.log(), "");
 }
 
 #[cfg(unix)]
@@ -257,7 +265,7 @@ fn app_only_opencodex_is_one_desktop_row_that_goat_never_updates() {
     assert_eq!(ocx.kind, InstallKind::OpenCodexDesktop);
     assert_eq!(ocx.version_text, "2.100.12");
     assert_eq!(
-        update_command(ocx, &m.login_path(), "2.100.14"),
+        update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)),
         Err(DESKTOP_MANAGED.to_owned())
     );
     assert_eq!(m.log(), "");
@@ -296,7 +304,7 @@ fn an_app_bundle_beside_the_cli_is_its_own_desktop_row() {
             .to_string()
     );
     assert_eq!(
-        update_command(app, &m.login_path(), "2.100.14"),
+        update_command(app, &m.login_path(), "2.100.14", Some(TOKEN)),
         Err(DESKTOP_MANAGED.to_owned())
     );
 }
@@ -336,15 +344,49 @@ fn both_installs_are_two_rows_and_neither_runs_the_others_updater() {
         assert_eq!(app.kind, InstallKind::OpenCodexDesktop);
         assert_eq!(app.version_text, "2.100.13");
         assert_eq!(
-            update_command(app, &m.login_path(), "2.100.14"),
+            update_command(app, &m.login_path(), "2.100.14", Some(TOKEN)),
             Err(DESKTOP_MANAGED.to_owned())
         );
-        assert_eq!(
-            update_command(cli, &m.login_path(), "2.100.14"),
-            Err(OCX_UNPINNED.to_owned())
+        let update = update_command(cli, &m.login_path(), "2.100.14", Some(TOKEN)).unwrap();
+        assert_eq!(m.run(&update.script).0, 0);
+        let log = m.log();
+        assert!(
+            log.starts_with("node-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef "),
+            "{log}"
         );
-        assert_eq!(m.log(), "", "an updater ran");
+        assert!(
+            !log.contains("desktop-cli"),
+            "the Desktop install ran: {log}"
+        );
     }
+}
+
+#[test]
+fn opencodex_versions_gate_the_pinned_update() {
+    assert_eq!(version_triple("opencodex 2.100.12"), Some([2, 100, 12]));
+    assert_eq!(version_triple("v2.97.0-preview.1"), Some([2, 97, 0]));
+    assert_eq!(version_triple("unknown"), None);
+    let install = |version: &str| RuntimeInstall {
+        row: OPENCODEX.into(),
+        runtime: OPENCODEX.into(),
+        command: "/p/bin/ocx".into(),
+        real: "/p/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs".into(),
+        version_text: version.into(),
+        kind: InstallKind::OpenCodexPackage {
+            installer: "pnpm",
+            npm_prefix: None,
+        },
+        shadowed: Vec::new(),
+        first_on_path: true,
+    };
+    assert_eq!(install("2.97.0").refusal(), None);
+    assert!(
+        install("2.96.9")
+            .refusal()
+            .unwrap()
+            .contains("manually once")
+    );
+    assert!(install("").refusal().unwrap().contains("manually once"));
 }
 
 /// A bun OpenCodex is the one package install with a pinned updater: ocx's orchestrated update.
@@ -368,11 +410,12 @@ fn a_bun_opencodex_updates_through_ocxs_pinned_orchestrated_update() {
             npm_prefix: None
         }
     );
-    let update = update_command(ocx, &m.login_path(), "2.100.14").unwrap();
+    let update = update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
     assert!(
-        m.log()
-            .starts_with("bun-ocx update --yes --json --version 2.100.14 "),
+        m.log().starts_with(
+            "bun-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef "
+        ),
         "{}",
         m.log()
     );
@@ -423,7 +466,7 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
     );
     // An account home the host set must not redirect the standalone updater (GOAT 1
     // CodexDriver.ts:78-107).
-    let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0").unwrap();
+    let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0", None).unwrap();
     let (code, _, _) = m.run(&format!(
         "CODEX_HOME=/elsewhere/account; export CODEX_HOME\n{}",
         codex.script
@@ -460,7 +503,7 @@ fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
             package: "@openai/codex"
         }
     );
-    let update = update_command(codex, &m.login_path(), "0.168.0").unwrap();
+    let update = update_command(codex, &m.login_path(), "0.168.0", None).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
     assert_eq!(
         m.log(),
@@ -507,7 +550,7 @@ fn goat_1s_pinned_opencodex_is_left_to_goat_1() {
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.kind, InstallKind::Refused(GOAT1_MANAGED.into()));
     assert_eq!(
-        update_command(ocx, &m.login_path(), "2.100.14"),
+        update_command(ocx, &m.login_path(), "2.100.14", Some(TOKEN)),
         Err(GOAT1_MANAGED.to_owned())
     );
 }
@@ -523,7 +566,7 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     let row = row(&rows, "agy");
     assert_eq!(row.kind, InstallKind::native(&["update"]));
     assert_eq!(row.version_text, "1.5.22");
-    let update = update_command(row, &m.login_path(), "1.5.24").unwrap();
+    let update = update_command(row, &m.login_path(), "1.5.24", None).unwrap();
     assert!(
         update
             .script
@@ -535,6 +578,73 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     let (code, _, stderr) = m.run(&update.script);
     assert_eq!(code, 0, "{stderr}");
     assert!(m.log().starts_with("agy update "), "{}", m.log());
+}
+
+/// cc-09 (2026-12-05): a vendor-installed Codex in ~/.local/bin is first on the login PATH and an
+/// npm copy sits further down. The copy that runs is the one updated (GOAT 1 updates the
+/// provider's resolved command, maintenanceCache.ts:9-12); the npm copy is untouched and named.
+#[cfg(unix)]
+#[test]
+fn the_copy_first_on_the_login_path_is_the_one_updated_and_others_are_named() {
+    let m = Machine::new();
+    let standalone = m
+        .home
+        .join(".codex/packages/standalone/releases/0.167.2/bin/codex");
+    exe(
+        &standalone,
+        &cli("standalone-codex", "codex-cli 0.167.2", &m.log),
+    );
+    let local_bin = m.home.join(".local/bin");
+    link(&standalone, &local_bin.join("codex"));
+    let prefix = m.npm_prefix("nvm", "@openai/codex", "codex", "codex-cli 0.174.0", None);
+    m.record(&[&local_bin, &prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    assert_eq!(codex.command, local_bin.join("codex").display().to_string());
+    assert!(
+        matches!(codex.kind, InstallKind::SelfUpdating { .. }),
+        "{codex:?}"
+    );
+    assert_eq!(codex.version_text, "codex-cli 0.167.2");
+    assert_eq!(
+        codex.shadowed,
+        vec![prefix.join("bin/codex").display().to_string()],
+        "the npm copy lower on PATH is known"
+    );
+    let update = update_command(codex, &m.login_path(), "0.174.0", None).unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(
+        m.log().starts_with("standalone-codex update"),
+        "{}",
+        m.log()
+    );
+    assert!(
+        !m.log().contains("nvm-"),
+        "the npm copy was updated: {}",
+        m.log()
+    );
+}
+
+/// A copy GOAT does not update that is first on PATH is never worked around by updating a copy
+/// lower down (it would not change what runs); the refusal names both.
+#[cfg(unix)]
+#[test]
+fn a_shadowing_copy_blocks_the_update_and_both_paths_are_named() {
+    let m = Machine::new();
+    let mystery = m.root.join("opt/tools/codex");
+    exe(&mystery, &cli("mystery-codex", "codex-cli 0.167.2", &m.log));
+    let prefix = m.npm_prefix("nvm", "@openai/codex", "codex", "codex-cli 0.167.2", None);
+    m.record(&[mystery.parent().unwrap(), &prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    let why = update_command(codex, &m.login_path(), "0.174.0", None).unwrap_err();
+    assert!(why.contains(&mystery.display().to_string()), "{why}");
+    assert!(
+        why.contains(&prefix.join("bin/codex").display().to_string()),
+        "{why}"
+    );
+    assert!(why.contains("first on PATH"), "{why}");
+    assert_eq!(m.log(), "");
 }
 
 #[cfg(unix)]
@@ -567,6 +677,9 @@ fn the_provider_recorded_binary_wins_over_the_path_lookup() {
     let agy = row(&rows, "agy");
     assert_eq!(agy.command, pinned.display().to_string());
     assert_eq!(agy.version_text, "1.5.22");
+    // Review P2: the provider's own binary is not the PATH winner, and nothing says it is.
+    assert!(!agy.first_on_path);
+    assert_eq!(agy.shadowed, vec![on_path.display().to_string()]);
 }
 
 #[cfg(unix)]

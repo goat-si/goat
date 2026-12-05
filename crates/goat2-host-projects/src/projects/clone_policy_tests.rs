@@ -13,14 +13,14 @@ use super::clone_policy::{
     ClonePathPolicy, DENIED_HOME_CREDENTIAL_STORES, DENIED_HOME_GOAT_DATA_DIRS,
     check_hard_denylist, validate_ws_clone_destination_with_policy_struct,
 };
-use super::clone_race_tests::hook;
+use super::clone_race_tests::{hook, test_home};
 use super::clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest};
 use super::{Projects, ProjectsOptions};
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = PathBuf::from(std::env::var_os("HOME").unwrap())
+        let path = test_home()
             .join(".cache/goat2/scratch/cl")
             .join(format!("clone-policy-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap();

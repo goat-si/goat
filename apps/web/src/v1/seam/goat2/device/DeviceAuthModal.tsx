@@ -160,7 +160,7 @@ export function DeviceRuntimeAuthCard(props: RuntimeProps) {
   return <div role="dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`} onKeyDown={(e) => { if (e.key === "Escape" && props.onDismiss) { e.stopPropagation(); props.onDismiss(); } }} className="space-y-3 rounded-lg border p-4">
     <div className="flex items-start justify-between gap-2"><h3 ref={headingRef} id={`${id}-title`} tabIndex={-1} className="rounded-sm text-base font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.runtimeTitle", { device: props.deviceName })}</h3>{props.onDismiss && <Button variant="ghost" size="icon-sm" aria-label={t("deviceAuth.close")} onClick={props.onDismiss}><XIcon /></Button>}</div>
     <p id={`${id}-description`}>{t("deviceAuth.runtimeDescription")}</p>
-    <p className="flex items-center gap-2 text-sm"><SmartphoneIcon className="size-4 shrink-0" />{props.platform === "ios" ? "iOS" : "Android"}{props.transport ? ` · ${props.transport === "usb" ? "USB" : "Wi-Fi"}` : null}</p>
+    <p className="flex items-center gap-2 text-sm"><SmartphoneIcon className="size-4 shrink-0" />{props.platform === "ios" ? t("deviceAuth.ios") : t("deviceAuth.android")}{props.transport ? ` · ${props.transport === "usb" ? "USB" : "Wi-Fi"}` : null}</p>
     {props.threadLabel && !props.threadLabel.startsWith("thr_") && <p>{t("deviceAuth.thread", { threadId: props.threadLabel })}</p>}
     <p><strong>{t("deviceAuth.reason")}</strong> {props.reason}</p><p>{t("deviceAuth.takeoverNotice")}</p>
     {props.error && <p role="alert" className="flex items-center gap-2 text-destructive"><CircleAlertIcon className="size-4 shrink-0" />{props.error}</p>}

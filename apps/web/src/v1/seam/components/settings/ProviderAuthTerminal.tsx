@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index.ts";
 // Seam for v1 apps/web/src/components/settings/ProviderAuthTerminal.tsx (goat 916b5ccc1b2).
 import type { ProviderAuthResponse } from "@goat/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,6 +16,7 @@ export default function ProviderAuthTerminal({
   readonly outputOffset?: number | undefined;
   readonly onResponse: (response: Extract<ProviderAuthResponse, { type: "terminal" }>) => void;
 }) {
+  const t = useWebT();
   const [surface, setSurface] = useState<GhosttyTerminalSurface | null>(null);
   const written = useRef(0);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export default function ProviderAuthTerminal({
         if (/^https?:\/\//i.test(url))
           void ensureLocalApi()
             .shell.openExternal(url)
-            .catch(() => setError("Could not open the provider link."));
+            .catch(() => setError(webT("terminal.providerLinkFailed")));
       },
     })
       .then((terminal) => {
@@ -57,7 +59,7 @@ export default function ProviderAuthTerminal({
         setSurface(terminal);
       })
       .catch(() => {
-        if (!disposed) setError("Could not load the sign-in terminal. Cancel and retry sign-in.");
+        if (!disposed) setError(webT("terminal.providerLoadFailed"));
       });
     return () => {
       disposed = true;
@@ -69,7 +71,7 @@ export default function ProviderAuthTerminal({
     <>
       <div
         ref={mountSurface}
-        aria-label="Provider sign-in terminal"
+        aria-label={t("terminal.providerSignIn")}
         className="relative h-64 overflow-hidden rounded-md border border-border"
       />
       {error ? (

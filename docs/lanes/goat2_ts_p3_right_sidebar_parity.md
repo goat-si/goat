@@ -26,8 +26,9 @@ others / to the right / all, the "+" launcher with v1's disabled reasons, scroll
 | 5b | "Work" in the strip | no work tab (v1 has no Agents surface) | Agents tab (`kind: "agents"`, every subagent and work thread of the thread, PRD part3/agents.md); contracts `RightPanelKind::WorkThread` is a bot's work thread as a tab | Agents tab = this thread's work, done; `work-thread` tabs are bot home (out of scope: bot) |
 | 5c | Open / close / reorder, remembered per thread | `rightPanelStore.ts` persist, `RightPanelTabs.tsx` dnd | same files (lifted) | done before this lane |
 | 5d | Reopen closed tab, Cmd+Shift+T (`view.reopenClosed`), panel tabs and browser tabs with their page | `ReopenClosedViewShortcut.tsx`, `reopenClosedView.ts`, `preview/closePreviewSession.ts:44` | closed panel tabs are recorded (`rightPanelStore.ts:1229-1255`) but nothing reopens them; closing a browser tab records nothing | **slice S2** |
-| 5e | Browser toggle, Cmd+Shift+J (`preview.toggle`) | `shortcuts/chatRouteCommands.ts:118-136` → `useRightPanelActions` toggle-panel | bound in the keymap, no handler (`previewActionBus` "toggle-panel" only reaches an already open Browser tab) | **slice S3** |
-| 5f | `rightPanel.toggleMaximized` | `useRightPanelActions.ts:322` | no handler; v1 gives it no default key (desktop menu / user binding only) | slice S3 if cheap, else open |
+| 5e | Browser toggle, Cmd+Shift+J (`preview.toggle`) | `shortcuts/chatRouteCommands.ts:118-136` → `useRightPanelActions.ts:186-199` | bound in the keymap, no handler (`previewActionBus` "toggle-panel" only reaches an already open Browser tab) | **slice S2** |
+| 5f | `rightPanel.toggleMaximized` | `useRightPanelActions.ts:322` | no handler; v1 gives it no default key (desktop menu / user binding only) | open (no default key, nothing a person sees by default) |
+| 5g | Panel chords while a web page has focus (Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+Shift+T, …) | `ReopenClosedViewShortcut.tsx:50-63,233-261` forwards them out of the guest page as menu actions | `Goat2BrowserHost.tsx` forwards only find / URL / zoom (`DEFAULT_PREVIEW_FORWARDED_SHORTCUTS`) | **slice S3** |
 | 1a | Engine + machine pill on the Browser tab | none (one engine); v1's outline Badge in the address row's leading slot names a non-default profile (`preview/PreviewView.tsx:959-967`) | nothing | **slice S1** |
 | 1b | Engine + machine pill on agent browser cards | none | nothing | **slice S1** |
 | 1c | Timeline screen_run rows | none | `ComputerUseHistorySection.tsx:94` shows `item.engine` when the host sets it | host never sets an engine (only one engine exists); recording engine + device per cell belongs with the engine-choice work (P3-S, PRD engines.md section 2), no READY now: nothing a person sees would change |
@@ -46,14 +47,24 @@ others / to the right / all, the "+" launcher with v1's disabled reasons, scroll
   "Search or" address field. The address-row pill therefore shows the machine name alone below a 34rem Browser tab
   (container query on `V1BrowserTab`) and the full text from 34rem up; tooltip and accessible name always hold the full
   text. Agent cards show the full text on their own line.
+- **Reopen (S2)** follows v1 `planNextReopen` / `reopenClosedView`: newest first, a tab of a thread not known here is
+  kept and skipped, one already open is dropped, a Files / file tab of a thread without a folder waits at the back
+  (`defer`), and the reopened tab's thread is shown (v1 navigates to it). A Browser tab comes back as a new tab at its
+  page and viewport (v1 opens a new session from the snapshot). Only a person's close is remembered: an agent closing its
+  tab and the idle-tab sweep are not (v1 remembers in `closePreviewSession`, the UI close). Threads mode only (bot home
+  is out of scope).
+- **Browser toggle (S2)** follows v1 `togglePreviewPanel`: a panel showing a Browser tab closes; otherwise the panel
+  opens on the Browser tab it last showed, else the first one, else a new one. v1 floats the closed tab into its mini
+  player; GOAT 2 has no floating browser, so the tab stays in the strip. Without a built-in browser (a plain web page)
+  the chord is left alone; v1 shows "Preview is desktop-only" there, which would be new text for a build nobody uses.
 
 ## Slices
 
 | Slice | What a person sees | Red-first evidence | Verdict |
 |---|---|---|---|
 | S1 | Browser tab address row: "mac-studio" pill (full "in GOAT browser · mac-studio" in a wide panel / tooltip); agent browser cards: "in GOAT browser · mac-studio" line | `V1BrowserTab.browser.test.tsx` "says in the address row…" and "names only the engine…", `PreviewSessionStack.test.tsx` "says on a browser card…": failed before (no pill), pass after | light check gpt-6.1-terra xhigh APPROVE @ `996e6a48e` |
-| S2 | Cmd+Shift+T reopens the last closed tab of the thread (browser tab at its page) | | |
-| S3 | Cmd+Shift+J opens / closes the Browser tab | | |
+| S2 | Cmd+Shift+T reopens the last closed right-panel tab (a Browser tab at its page) and shows its thread; Cmd+Shift+J opens / closes the Browser tab | `rightPanel/panelKeyboard.browser.test.tsx`: 3 of 4 failed before (nothing came back / no Browser tab), 4/4 after; the 4th (agent close not offered back) guards S2's own recording | in review |
+| S3 | Panel chords work while a web page has focus | | |
 
 NOT RUN in this lane: the packaged desktop app, full CI.
 

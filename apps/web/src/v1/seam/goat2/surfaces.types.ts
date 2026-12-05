@@ -727,6 +727,14 @@ export declare function useThreadRightPanel(threadId: string | null): {
 export declare function toggleThreadRightPanel(threadId: string | null): void;
 export declare function toggleThreadDiffPanel(threadId: string | null): void;
 export declare function closeThreadRightPanelTab(threadId: string | null): boolean;
+/** Cmd+Shift+J: opens or closes the thread's Browser tab (GOAT 1 togglePreviewPanel); false without a built-in browser. */
+export declare function toggleThreadBrowser(threadId: string | null): boolean;
+/** Cmd+Shift+T: reopens the last closed right-panel tab of a thread known here; returns that thread's id, or null. */
+export declare function reopenClosedRightPanelView(
+  facts: (threadId: string) => { readonly known: boolean; readonly hasWorkspace: boolean },
+): string | null;
+/** True when a closed right-panel tab is waiting to be reopened. */
+export declare function hasClosedRightPanelViews(): boolean;
 export declare const V1AgentsDetailsSection: ComponentType<{
   readonly threadId: string;
   readonly card: import("@goat2/contracts-rs").ThreadCard;

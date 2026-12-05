@@ -3,6 +3,7 @@
 // React re-render thrash during pointer drag, committing final clamped width to React state & localStorage on pointer-up.
 import { useCallback, type KeyboardEvent } from "react";
 import { useResizeDrag } from "../../../hooks/useResizeDrag.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 
 const KEYBOARD_STEP_PX = 16;
 
@@ -34,6 +35,7 @@ export function SidebarResizeHandle({
   onReset,
   cssVarTarget,
 }: SidebarResizeHandleProps) {
+  const t = useWebT();
   const drag = useResizeDrag<HTMLDivElement>((event) => {
     const handleEl = event.currentTarget;
     const target = resolveCssVarTarget(handleEl, cssVarTarget);
@@ -87,13 +89,13 @@ export function SidebarResizeHandle({
       ref={drag.ref}
       role="separator"
       aria-orientation="vertical"
-      aria-label="Resize sidebar"
+      aria-label={t("sidebar.resize.aria")}
       aria-valuenow={Math.round(width)}
       aria-valuemin={Math.round(minWidth)}
       aria-valuemax={Math.round(maxWidth)}
       tabIndex={0}
       data-sidebar-resize-handle=""
-      title="Drag to resize sidebar · Double-click to reset"
+      title={t("sidebar.resize.title")}
       onPointerDown={drag.onPointerDown}
       onPointerMove={drag.onPointerMove}
       onPointerUp={drag.onPointerUp}

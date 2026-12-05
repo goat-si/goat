@@ -4263,3 +4263,31 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `apps/web/src/v1/seam/goat2/fleet/FleetMachinesTable.tsx` `ConnectionCell` | `apps/web/src/components/settings/HubLinkLines.tsx:14-26` (route words "direct" / "relay") | adapted: the Machines table's Connection column names the host-reported `MachineStatus.path` (Direct / Relay) for an answering machine, with the relay bytes beside it when the host reports them; a dash otherwise (the host sets a path only for a connected remote) |
 | `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` `machineOf` subtitle | `packages/client-runtime/src/state/fleet.ts:572-573`, `fleetMachineDescription.ts:63` ("via Pen" under a machine reached through Pen) | adapted: a machine on the relay path gets "via relay" as its graph subtitle; a direct link gets none, as in GOAT 1 |
 | `apps/web/src/v1/seam/goat2/fleet/fleetHelpers.ts` `fleetTableOrder` | `apps/web/src/components/fleet/FleetPage.tsx:87-95` (busy machines listed, idle after), `packages/client-runtime/src/state/fleetLayout.ts:120-124` (busy ahead of idle) | adapted: busy machines first, then idle; inside each group this machine, then by name (GOAT 1 keeps the order machines were added, which GOAT 2 does not have) |
+| `apps/web/src/v1/seam/goat2/rightPanel/reopenClosedTab.ts`, `rightPanel/V1ThreadRightPanel.tsx` `toggleThreadBrowser`, `ui-state/shortcuts.ts` + `v1ShortcutsDispatch.ts` (`view.reopenClosed`, `preview.toggle`) | `apps/web/src/reopenClosedView.ts`, `components/ReopenClosedViewShortcut.tsx`, `components/preview/closePreviewSession.ts:44`, `shortcuts/chatRouteCommands.ts:118-136`, `components/chat/useRightPanelActions.ts:186-199` | ported: v1 planNextReopen / reopenClosedView semantics over GOAT 2's previewStateStore browser tabs (a person-closed Browser tab is remembered with its page by Goat2BrowserHost; agent and idle-sweep closes are not); Cmd+Shift+J without v1's mini-player float. Lane doc `docs/lanes/goat2_ts_p3_right_sidebar_parity.md`. |
+
+## Overlay scrollbars (`goat2_ts_overlay_scrollbars`, 2026-12-05)
+
+| GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `apps/web/src/app.css` ("Overlay scrollbars" block, `--goat2-scrollbar-thumb-shown`), `apps/web/src/shell/overlayScrollbars.ts` | `apps/web/src/index.css:115,170` (thumb colours), `:2168-2191` (global webkit scrollbar), `:2193-2203` (`scrollbar-on-hover`) | written new: GOAT 1 paints an always-on thumb; GOAT 2 hides every thumb until hover or scroll (owner 2026-12-05), with GOAT 1's colours and the standard properties GOAT 1's `scrollbar-on-hover` uses |
+## Thread-scoped cards hold a running child's streaming tick (2026-12-05, goat2_ts_p3_many_agents_perf)
+
+`apps/web/src/threads/threadScopedCards.ts` (`sameApartFromStreaming`) ports GOAT 1's quiet shell rule,
+`packages/client-runtime/src/state/threadShell.ts:120-147,302-316` @ `916b5ccc1b2` (read by the relationships view,
+`apps/web/src/state/entities.ts:508-536`): a running child's or launched thread's card change that moves only
+`updatedAt`, `appliedSeq`, `cardSeq` and `latestAnswerExcerpt` does not change the open thread's scoped cards; the first
+answer (GOAT 1: item count 0 -> >0) and every other field still do. Ported over GOAT 2 cards; GOAT 1 also applies it to
+the open thread itself, which GOAT 2 reads through its own card selector and leaves unchanged. Nested fields compare by
+value (each host frame is decoded on its own).
+
+## Offline voice input: speech helper (goat2_ts_p6_voice_offline S2, 2026-12-05)
+
+GOAT 1 source pin: `916b5ccc1b2`.
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `apps/speech-helper/src/helper.ts`, `src/main.ts`, `PROTOCOL.md` | `apps/server/src/speech/native.ts:9-160` | Ported: the inline speech worker (load, begin, feed with committed/tentative preview, finish, one-shot transcribe with the quietest-20 ms split and halving on OutputTruncated/InputTooLong, 1 MB reply cap, `TRANSCRIBE_BACKENDS=cpu`, SIGKILL on close while a model is loaded) over stdio JSON lines for the Rust host in place of Node IPC; PCM16 base64 in, linear resampling to 16 kHz as `transcribeWav`; added `probe` so builds and the host can prove the native engine loads. `transcribe-cpp` pinned to GOAT 1's 0.4.1. |
+| `pnpm-workspace.yaml` `allowBuilds.koffi: false` | `pnpm-workspace.yaml:20-21` | Verbatim rule and reason. |
+| `apps/desktop/src/backend/speechHelperEnv.ts`, `apps/desktop/src/main.ts` | `apps/server/src/speech/native.ts:207-216` | Adapted: the packaged app's Electron binary runs the helper as Node, through the forge helper's env contract (`GOAT2_SPEECH_HELPER_{ENTRY,NODE,RUN_AS_NODE}`). |
+| `scripts/stage-speech-helper.sh`, `scripts/build-dev-app.sh` | - (new) | Mirrors `stage-forge-helper.sh`; the staged tree and the signed Dev app must answer a `probe` from transcribe-cpp. |
+| `apps/web/src/v1/packages/shared/src/keybindings.ts` (`DEFAULT_KEYBINDINGS`, adapted), `apps/web/src/ui-state/{shortcuts,v1ShortcutsDispatch}.ts` (`open_composer_control`, `steer_queued_message`), `apps/web/src/v1/seam/goat2/composer/ComposerQueuedMessages.tsx` (`data-queued-steer`) | `packages/shared/src/keybindings.ts:168-300`, `apps/web/src/components/chat/composerShortcuts.ts`, `ChatComposer.tsx:3043-3061` (`openControl`), `ChatView.tsx:2812` (`thread.steerQueuedMessage`) @ `916b5ccc1b2` | Adapted: GOAT 1's default set less 16 rules GOAT 2 has no handler for (listed with lines in `docs/lanes/goat2_p6_keyboard.md`); the composer control shortcuts open the visible enabled `data-composer-shortcut` trigger as `openControl` did, and steer clicks the first marked Steer button of the running thread's queue in place of `QueuedRunsControl.steerNext`. |

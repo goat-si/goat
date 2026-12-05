@@ -73,3 +73,14 @@ stdin/stdout JSON lines, one request at a time:
 | S3 | host: catalog, download/progress/select/remove, settings file, helper backend | READY to Desk A |
 | S4 | web: voice model dialog (consent, size, progress), opened from the mic when no model is installed; hidden until the host reports `catalog` | self (TS) |
 | S5 | screenshot attachment in the composer | self (TS) |
+
+## Status
+
+- S1 LANDED `a04941caa3d` (light check APPROVE @ `fe21db9eb` after one P1 round).
+- S2: the helper was run end to end on Linux with `moonshine-streaming-tiny` (50 MB, SHA-256 checked) and whisper.cpp's
+  public `samples/jfk.wav`: live previews every second, final "And so, my fellow Americans, ask not what your country
+  can do for you, ask what you can do for your country." in about 1.2 s on CPU, from the staged 68 MB tree alone.
+  `committed + tentative` join with no separator (the tentative part carries its own space).
+- The release packaging (`.github/workflows/goat2-release.yml` staging, `scripts/release/release-types.ts`
+  `GOAT2_SERVER_HELPERS`, install scripts) is a CI change and goes to Desk A as its own READY once the host READY lands;
+  the Dev app (`scripts/build-dev-app.sh`) ships the helper from S2 on.

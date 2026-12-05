@@ -39,9 +39,17 @@ pub(super) fn hook(path: &Path, stage: &'static str) -> (mpsc::Receiver<()>, mps
     (arrived_rx, release_tx)
 }
 struct Scratch(PathBuf);
+/// The user's home, as the production clone code resolves it (`HOME`, then `USERPROFILE` on
+/// Windows, where `HOME` is usually unset): see `clone.rs` `execute_ws_clone_with_cleanup`.
+pub(super) fn test_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .expect("HOME or USERPROFILE is set")
+}
 impl Scratch {
     fn new() -> Self {
-        let path = PathBuf::from(std::env::var_os("HOME").unwrap())
+        let path = test_home()
             .join(".cache/goat2/scratch/cl")
             .join(format!("clone-race-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap();
@@ -139,7 +147,9 @@ async fn cancel_during_registration_preserves_clone_and_project() {
     let started = tracker
         .start(StartProjectCloneRequest {
             client_request_id: "race".into(),
-            remote_url: ProjectText::parse(&format!("file://{}", src.display())).unwrap(),
+            // `file:///C:/...` on Windows (a bare `file://C:\...` is no URL), `file:///tmp/...` on Unix.
+            remote_url: ProjectText::parse(url::Url::from_file_path(&src).unwrap().as_str())
+                .unwrap(),
             destination_path: ProjectText::parse(dest.to_str().unwrap()).unwrap(),
             title: None,
             protocol: None,
