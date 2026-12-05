@@ -135,6 +135,7 @@ fn selection() -> ModelSelection {
 
 fn spec(mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -176,6 +177,10 @@ fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),

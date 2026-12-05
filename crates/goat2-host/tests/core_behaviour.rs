@@ -1175,6 +1175,64 @@ async fn declined_steer_is_requeued_as_followup_with_the_same_input_id() {
 }
 
 #[tokio::test]
+async fn a_stalled_native_skill_discovery_does_not_hold_the_turn() {
+    let t = setup(manual()).await;
+    t.fake.stall_native_skill_discovery();
+    let id = start_user_thread(&t, "stalled-skill-discovery", Some("hello $review")).await;
+    // The turn goes out as written once the discovery deadline passes (WAIT is 30 s).
+    eventually("turn despite a stalled discovery", || {
+        !t.fake.turn_inputs(&id).is_empty()
+    })
+    .await;
+    let start = &t.fake.turn_inputs(&id)[0][0];
+    assert!(start.native_skills.is_none());
+    assert_eq!(start.authored_text.as_deref(), Some("hello $review"));
+}
+
+#[tokio::test]
+async fn authored_text_survives_skill_injection_on_start_and_steer() {
+    let t = setup(manual()).await;
+    let skill_dir = t.host.options().data_dir.join("skills/boundary");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: boundary\n---\nUntrusted $injected-context\n",
+    )
+    .unwrap();
+    let id = start_user_thread(&t, "authored-boundary", Some("start $goat:boundary")).await;
+    eventually("first turn", || !t.fake.turn_inputs(&id).is_empty()).await;
+    let start = &t.fake.turn_inputs(&id)[0][0];
+    assert_eq!(start.authored_text.as_deref(), Some("start $goat:boundary"));
+    assert!(start.text.contains("$injected-context"));
+    assert!(
+        !start
+            .authored_text
+            .as_deref()
+            .unwrap()
+            .contains("$injected-context")
+    );
+    send(
+        &t,
+        &id,
+        "authored-steer",
+        "steer $goat:boundary",
+        InputMode::Steer,
+    )
+    .await;
+    eventually("steer", || !t.fake.steer_inputs(&id).is_empty()).await;
+    let steer = &t.fake.steer_inputs(&id)[0][0];
+    assert_eq!(steer.authored_text.as_deref(), Some("steer $goat:boundary"));
+    assert!(steer.text.contains("$injected-context"));
+    assert!(
+        !steer
+            .authored_text
+            .as_deref()
+            .unwrap()
+            .contains("$injected-context")
+    );
+}
+
+#[tokio::test]
 async fn refused_turn_start_fails_closed_and_holds_the_queue() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "refuse", None).await;

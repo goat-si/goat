@@ -155,6 +155,11 @@ pub struct Parts {
 
 /// v1 withIdentity(frozenSessionPrefix(parts)).
 pub fn frozen_prefix(parts: &Parts) -> String {
+    frozen_prefix_with_message_range(parts).0
+}
+
+/// Return the exact range of the rendered message body, derived while assembling sections.
+pub fn frozen_prefix_with_message_range(parts: &Parts) -> (String, std::ops::Range<usize>) {
     let mut tail_lines = Vec::new();
     if let Some(note) = &parts.handoff_note {
         tail_lines.push(note.clone());
@@ -170,16 +175,24 @@ pub fn frozen_prefix(parts: &Parts) -> String {
         .map(|(id, title, status)| format!("- {id}: {title} ({status})"))
         .collect::<Vec<_>>()
         .join("\n");
-    let body = [
+    let sections = [
         section(SESSION_PREFIX_HEADINGS[0], &parts.standing),
         section(SESSION_PREFIX_HEADINGS[1], &parts.notes),
         section(SESSION_PREFIX_HEADINGS[2], &parts.journal),
         section(SESSION_PREFIX_HEADINGS[3], &tail),
         section(SESSION_PREFIX_HEADINGS[4], &open),
         section(SESSION_PREFIX_HEADINGS[5], &parts.message),
-    ]
-    .join("\n\n");
-    format!("{}{body}", parts.identity)
+    ];
+    let mut body = parts.identity.clone();
+    for section in &sections[..5] {
+        body.push_str(section);
+        body.push_str("\n\n");
+    }
+    let heading_len = format!("## {}\n", SESSION_PREFIX_HEADINGS[5]).len();
+    let start = body.len() + heading_len;
+    body.push_str(&sections[5]);
+    let end = body.len();
+    (body, start..end)
 }
 
 fn is_false(v: &bool) -> bool {
@@ -795,8 +808,65 @@ pub fn build_with_handoff(
     exclude: &[goat2_contracts::InputId],
     handoff: Option<&HandoffContext>,
 ) -> (String, SessionRecord) {
+    let (text, record, _) =
+        build_with_handoff_and_range(host, bot, message, query, exclude, handoff);
+    (text, record)
+}
+
+pub fn build_with_handoff_and_range(
+    host: &Host,
+    bot: &BotProfile,
+    message: &str,
+    query: &str,
+    exclude: &[goat2_contracts::InputId],
+    handoff: Option<&HandoffContext>,
+) -> (String, SessionRecord, std::ops::Range<usize>) {
     let l1_lines = l1_delivered_bot_memory_lines(host, bot);
-    build_with_handoff_options(host, bot, message, query, exclude, handoff, &l1_lines)
+    build_with_handoff_options_and_range(host, bot, message, query, exclude, handoff, &l1_lines)
+}
+
+/// Formatter-produced mapping for a message embedded in the final brief section.
+pub fn map_message_range(
+    message: &str,
+    rendered: std::ops::Range<usize>,
+    source: std::ops::Range<usize>,
+) -> Option<std::ops::Range<usize>> {
+    message.get(source.clone())?;
+    let trimmed = message.trim();
+    let trim_start = message.len() - message.trim_start().len();
+    let trim_end = trim_start + trimmed.len();
+    if trimmed.is_empty() {
+        return Some(rendered.start..rendered.start);
+    }
+    let source =
+        source.start.max(trim_start).min(trim_end)..source.end.max(trim_start).min(trim_end);
+    let before = &message[trim_start..source.start];
+    let inside = &message[source.clone()];
+    let escaped_before = trimmed
+        .split_inclusive('\n')
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .filter(|(start, line)| trim_start + *start < source.start && line.starts_with("## "))
+        .count();
+    let escaped_inside = trimmed
+        .split_inclusive('\n')
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .filter(|(start, line)| {
+            trim_start + *start >= source.start
+                && trim_start + *start < source.end
+                && line.starts_with("## ")
+        })
+        .count();
+    let start = rendered.start + before.len() + escaped_before;
+    let end = start + inside.len() + escaped_inside;
+    (end <= rendered.end).then_some(start..end)
 }
 
 /// Builds a bot session brief while deduplicating ONLY the legacy standing-note lines that L1
@@ -813,6 +883,27 @@ pub fn build_with_handoff_options(
     handoff: Option<&HandoffContext>,
     l1_delivered_lines: &[String],
 ) -> (String, SessionRecord) {
+    let (text, record, _) = build_with_handoff_options_and_range(
+        host,
+        bot,
+        message,
+        query,
+        exclude,
+        handoff,
+        l1_delivered_lines,
+    );
+    (text, record)
+}
+
+fn build_with_handoff_options_and_range(
+    host: &Host,
+    bot: &BotProfile,
+    message: &str,
+    query: &str,
+    exclude: &[goat2_contracts::InputId],
+    handoff: Option<&HandoffContext>,
+    l1_delivered_lines: &[String],
+) -> (String, SessionRecord, std::ops::Range<usize>) {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = if notes_allowed(host, &bot.session_thread_id) {
         notes_or_warn(&path, query, bot)
@@ -896,7 +987,8 @@ pub fn build_with_handoff_options(
         started_at: crate::util::now_rfc3339(),
         notes_section,
     };
-    (frozen_prefix(&parts), record)
+    let (text, range) = frozen_prefix_with_message_range(&parts);
+    (text, record, range)
 }
 
 /// Drops ONLY legacy standing-note lines whose normalized content is already delivered inside L1
@@ -958,14 +1050,15 @@ pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadI
     worker_prefix_with_notes(host, bot, task, worker).0
 }
 
-/// [worker_prefix], and the notes line it carries (None = no notes), so a memory pause that
-/// lands before the send can take it out again (P0-01.8).
+/// [worker_prefix], the notes line it carries (None = no notes), so a memory pause that lands
+/// before the send can take it out again (P0-01.8), and where the task sits in the result (the
+/// authored span for native skill dispatch).
 pub fn worker_prefix_with_notes(
     host: &Host,
     bot: &BotProfile,
     task: &str,
     worker: &ThreadId,
-) -> (String, Option<String>) {
+) -> (String, Option<String>, std::ops::Range<usize>) {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = if notes_allowed(host, worker) {
         notes_or_warn(&path, task, bot)
@@ -1005,9 +1098,12 @@ pub fn worker_prefix_with_notes(
         ]
         .map(str::to_owned),
     );
+    let identity = identity_section(bot);
+    let range = identity.len()..identity.len() + task.len();
     (
-        format!("{}{}", identity_section(bot), lines.join("\n")),
+        format!("{}{}", identity, lines.join("\n")),
         notes_line,
+        range,
     )
 }
 

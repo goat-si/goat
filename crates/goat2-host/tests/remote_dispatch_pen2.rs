@@ -6031,3 +6031,88 @@ async fn a_caller_that_turns_to_plan_mode_during_the_peer_handshake_sends_nothin
         "the Plan-mode caller's message reached machine B"
     );
 }
+
+/// Review r1b P1: a peer's text never counts as the person's authored text, so a $name in a
+/// remote launch or a remote send cannot run a native provider skill on this machine.
+#[tokio::test]
+async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (coord_id, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "skills-coord",
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    // The person's own message on this machine is authored.
+    assert_eq!(
+        a.fake.turn_inputs(&coord_id)[0][0].authored_text.as_deref(),
+        Some("boot")
+    );
+
+    let launched = unwrap_ok(
+        a.host
+            .thread_launch(
+                &coord,
+                ThreadLaunchArgs {
+                    title: "Remote skills".into(),
+                    host: Some("peer-b".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some("run $review now".into()),
+                    bot_work_kind: None,
+                    interaction_mode: None,
+                    notify_on_completion: Some(false),
+                    report_delivery: None,
+                    client_request_id: Some("remote-skills-launch".into()),
+                },
+            )
+            .await,
+    );
+    let tid = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
+    wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let start = &b.fake.turn_inputs(&tid)[0][0];
+    assert!(start.text.contains("run $review now"), "{}", start.text);
+    assert!(start.authored_text.is_none() && start.authored_range.is_none());
+
+    unwrap_ok(
+        a.host
+            .thread_send(
+                &coord,
+                ThreadSendArgs {
+                    thread_id: tid.clone(),
+                    host: Some("peer-b".into()),
+                    text: "also $review".into(),
+                    mode: Some(InputMode::Steer),
+                    client_request_id: Some("remote-skills-send".into()),
+                },
+            )
+            .await,
+    );
+    let start = Instant::now();
+    let steer = loop {
+        if let Some(batch) = b.fake.steer_inputs(&tid).last() {
+            break batch[0].clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "no steer reached the peer"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(steer.text.contains("also $review"), "{}", steer.text);
+    assert!(steer.authored_text.is_none() && steer.authored_range.is_none());
+}

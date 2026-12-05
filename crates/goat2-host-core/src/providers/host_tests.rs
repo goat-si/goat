@@ -56,6 +56,7 @@ mod workspace_inventory_tests {
     struct WorkspaceFactory {
         calls: std::sync::atomic::AtomicUsize,
         fail: std::sync::atomic::AtomicBool,
+        machine_block: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
         machine: Mutex<(Vec<ServerProviderSlashCommand>, Vec<ServerProviderSkill>)>,
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -76,6 +77,11 @@ mod workspace_inventory_tests {
             &self,
             _: &ProviderTarget,
         ) -> Result<ProviderProbeResult, EngineError> {
+            let gate = self.machine_block.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
             let mut machine = status_only(ServerProviderState::Ready, "");
             let values = self.machine.lock().unwrap();
             machine.slash_commands = Some(values.0.clone());
@@ -121,6 +127,7 @@ mod workspace_inventory_tests {
         let factory = Arc::new(WorkspaceFactory {
             calls: AtomicUsize::new(0),
             fail: std::sync::atomic::AtomicBool::new(false),
+            machine_block: Mutex::new(None),
             machine: Mutex::new((vec![command("machine")], vec![skill("machine")])),
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
@@ -299,6 +306,23 @@ mod workspace_inventory_tests {
         assert_eq!(snapshots.first().unwrap().cwd, "/dir1");
         assert_eq!(snapshots.last().unwrap().cwd, "/dir16");
 
+        // A held machine probe and a held workspace probe both complete after live updates.
+        // They must not overwrite either workspace's session catalog.
+        let machine_entered = Arc::new(tokio::sync::Notify::new());
+        let machine_release = Arc::new(tokio::sync::Notify::new());
+        *factory.machine_block.lock().unwrap() =
+            Some((machine_entered.clone(), machine_release.clone()));
+        let probing_host = host.clone();
+        let machine_probe = tokio::spawn(async move {
+            probing_host
+                .inner
+                .providers
+                .refresh(&probing_host, Some("codex"))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), machine_entered.notified())
+            .await
+            .expect("machine probe entered");
         factory.calls.store(0, std::sync::atomic::Ordering::SeqCst);
         let old_host = host.clone();
         let old_probe = tokio::spawn(async move {
@@ -317,15 +341,139 @@ mod workspace_inventory_tests {
         });
         tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
             .await
-            .expect("old-settings probe entered");
-        {
-            let providers = &host.inner.providers;
-            let mut state = providers.state.lock().unwrap();
-            invalidate_probes(&mut state, "codex");
-            providers.publish_locked(&host, &state);
-        }
+            .expect("workspace probe entered");
+        let epoch = host.inner.providers.workspace_epoch("codex");
+        let one = UsageProducer::new("thread-one".into(), 1);
+        let two = UsageProducer::new("thread-two".into(), 1);
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![command("one")],
+            vec![skill("skill-one")],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/work-b",
+            epoch,
+            two.clone(),
+            "session-two".into(),
+            vec![command("two")],
+            vec![skill("skill-two")],
+        );
+        let find = |cwd: &str| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.instance_id.as_str() == "codex")
+                .unwrap()
+                .workspace_snapshots
+                .unwrap()
+                .into_iter()
+                .find(|s| s.cwd == cwd)
+                .unwrap()
+        };
+        assert_eq!(find("/race").skills, vec![skill("skill-one")]);
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        let machine = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap()
+            .probe;
+        assert_eq!(machine.skills, Some(vec![]));
+        // Empty updates clear only the session's cwd, not the other worktree or machine base.
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![],
+            vec![],
+        );
+        assert!(find("/race").skills.is_empty());
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        machine_release.notify_one();
         factory.release.notify_one();
+        machine_probe.await.unwrap().unwrap();
         old_probe.await.unwrap().unwrap();
+        assert!(find("/race").skills.is_empty());
+        assert!(find("/race").slash_commands.is_empty());
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        // A restarted session wins; an older process and a mismatched session cannot revert it.
+        let newer = UsageProducer::new("thread-one".into(), 2);
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            newer,
+            "session-new".into(),
+            vec![command("new")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![command("old")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            UsageProducer::new("thread-one".into(), 2),
+            "wrong-session".into(),
+            vec![command("wrong")],
+            vec![],
+        );
+        assert_eq!(find("/race").slash_commands, vec![command("new")]);
+        // Sign-out invalidates both scopes even when the driver's logout fails.
+        let _ = host.inner.providers.auth_logout(&host, "codex").await;
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one,
+            "session-one".into(),
+            vec![command("stale")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/work-b",
+            epoch,
+            two,
+            "session-two".into(),
+            vec![command("stale")],
+            vec![],
+        );
+        assert!(
+            !host
+                .inner
+                .providers
+                .state
+                .lock()
+                .unwrap()
+                .live_catalogs
+                .keys()
+                .any(|(id, _)| id == "codex")
+        );
+        assert_ne!(host.inner.providers.workspace_epoch("codex"), epoch);
         let entries = host.current_providers().unwrap();
         assert!(
             entries

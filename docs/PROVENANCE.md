@@ -64,6 +64,9 @@ Clone progress contracts in `crates/goat2-contracts/src/project_clone.rs` adapt 
 | `apps/web/src/threads/compactAvailability.ts` | `apps/web/src/components/ChatView.logic.ts:1056-1068` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Adapted compactable conversation detection to GOAT 2 thread log entries and history. |
 | `apps/web/src/v1/seam/goat2/composer/composerSkillSlashSources.ts`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/App.tsx` | `apps/web/src/components/chat/useComposerMenuItems.ts:281-365`, `ChatComposer.tsx:1139-1150,1907-1927` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Adapted provider command selection, compact visibility and text insertion to both GOAT 2 composers. |
 | `crates/goat2-engine-codex/src/bin/fake_codex.rs` | `apps/server/src/provider/CodexProvider.ts:535-600` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Adapted the GOAT 2 replay harness to accept either arrival order for explicitly recorded concurrent model and rate-limit reads; other recorded ordering stays strict. |
+| `crates/goat2-engine-codex/src/probe.rs` | `apps/server/src/provider/codexSkillsList.ts`, `CodexSkillsProbe.ts`, `CodexProvider.ts:535-540,671-685` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Ported cwd selection and machine/workspace `skills/list`; private instance-home paths use skill-specific URIs. |
+| `crates/goat2-engine-acp/src/{engine,probe_registry}.rs`, `crates/goat2-host/src/providers/mod.rs` | `packages/provider-acp-registry/src/server/probe.ts:301-335,490-495`, `driverSnapshots.ts:93-105` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Ported ACP advertisement normalization; live replacement is scoped to the host-resolved session cwd and settings epoch, deliberately differing from v1's per-instance overlay so different worktrees do not share live skills. |
+| `apps/web/src/v1/packages/client-runtime/src/providerSkills.ts`, `apps/web/src/composer/skillRanking.ts`, `apps/web/src/v1/seam/goat2/composer/` | `packages/client-runtime/src/providerSkills.ts`, `apps/web/src/components/chat/ChatComposer.tsx:1907-1927` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Adapted provider source classification and retained pick origin through merging and ranking so provider skills insert text while catalog skills retain chips. |
 | `crates/goat2-engine-codex/src/{runtime.rs,engine.rs}`, `crates/goat2-engine-api/src/lib.rs`, `crates/goat2-host/src/core/actor.rs` | `apps/server/src/orchestration-v2/Adapters/CodexTurnStartParams.ts:200-207`, `ProviderTurnStartService.ts:171,609` @ `916b5ccc1b2` | Port per-turn collaboration mode using the current thread setting; GOAT 2 passes its resolved mode through TurnSettings. |
 | `crates/goat2-engine-sdk/src/helper.rs`, `crates/goat2-host/src/providers/mod.rs` | `packages/provider-opencode/src/server/status.ts:40-44,640-644`, `packages/provider-cursor/src/server/status.ts:28-32`, `packages/provider-pi/src/server/status.ts:68-71` @ `916b5ccc1b2` | Adapt per-provider Plan control presentation; GOAT 2 currently advertises it only for Codex. |
 | `crates/goat2-engine-codex/src/{runtime.rs,engine.rs}`, `crates/goat2-engine-api/src/lib.rs`, `crates/goat2-host/src/core/actor.rs` | `apps/server/src/orchestration-v2/Adapters/CodexTurnStartParams.ts:107-117,183-207`, `ProviderTurnStartService.ts:171,609` @ `916b5ccc1b2` | Port per-turn collaboration mode using the current thread setting; sandbox and approval follow runtime policy independently of collaboration mode, as in v1. |
@@ -1083,6 +1086,17 @@ ProviderModelPicker and their seam wrappers) stay in apps/web/src/v1 byte-identi
 Source goat v1 `916b5ccc1b2`: `packages/contracts/src/{providerSetup,acpRegistry,server,rpc,channelBotNotes,channelGateway,botProfile}.ts` and `apps/server/src/channels/ChannelSessionFirst.ts`. Provider and bot runtime shapes are adapted to the additive GOAT 2 wire; detailed lifts and deviations are in `crates/goat2-contracts/PROVENANCE.md`.
 
 ## goat2-engine-claude (lane P2-A, 2026-11-28)
+
+`crates/goat2-engine-claude/src/skill_dispatch.rs`, `src/engine.rs`, and host input
+composition adapt `apps/server/src/provider/Drivers/ClaudeSkillDispatch.ts:23-60`,
+`apps/server/src/orchestration-v2/Adapters/ClaudeUserMessage.ts:8-41`, and
+`ClaudeAdapterV2.ts:1148-1158,2364-2379` at `916b5ccc1b2`. GOAT 2 carries trusted
+authored ranges and a selected-instance skill snapshot in process to exclude injected
+context and prevent a same-named host skill from overriding the provider skill.
+
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-engine-claude/src/skills.rs`, `tests/skill_discovery.rs` | `apps/server/src/provider/Drivers/ClaudeSkills.ts`, `ClaudePluginLaunchArgs.ts`, `apps/server/src/provider/claudeDiscoveryBudget.ts`, `apps/server/src/skills/SkillFrontmatter.ts` at `916b5ccc1b2` | Ported to Rust as an independent discovery module, with explicit instance home, environment and effective cwd inputs; not yet connected to the provider probe. |
 
 Source: `goat-si/goat` origin/dev `916b5ccc1b2`. `A/` = `apps/server/src/orchestration-v2/Adapters/`, `D/` = `apps/server/src/provider/Drivers/`. Wire shapes come from the TS Agent SDK v1 runs (`@anthropic-ai/claude-agent-sdk@0.3.276` `sdk.d.ts`/`sdk.mjs`) and lane D's `docs/parity/claude-stream-json.md`.
 
