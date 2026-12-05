@@ -16,6 +16,7 @@ import type { BotProfile, EnvironmentId, ThreadId } from "@goat/contracts";
 import { BotId, CHANNEL_LIST_CHILD_WORK_MAX_TASKS, ChannelTaskId } from "@goat/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   FlatList,
   Modal,
@@ -32,10 +33,11 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { mobileBotHomeListShown, pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { MobileBotStatusCard } from "./MobileBotStatusCard";
-import { MobileBotComputer } from "./MobileBotComputer";
+import { mobileBotComputerItems } from "./mobileBotComputerItems";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
-import { MobileBotLibrary } from "./MobileBotLibrary";
-import { MobileBotMemory } from "./MobileBotMemory";
+import { mobileBotLibraryItems } from "./mobileBotLibraryItems";
+import { MobileBotSuggested } from "./MobileBotSuggested";
+import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
 import type { MobileNoteWording, MobileNoteWordings } from "./mobileNoteWordings";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
@@ -137,6 +139,8 @@ export function MobileBotWork(props: {
     | undefined;
   /** What the home opens on, from an event line; seq changes on every request. */
   readonly focus?: (MobileBotHomeFocus & { readonly seq: number }) | null | undefined;
+  /** Closes the sheet and opens a Settings page over this bot's chat, so Back returns to it. */
+  readonly onOpenSettings?: ((page: MobileBotSettingsPage) => void) | undefined;
 }) {
   const home = useMobileGoatBotHomeMode();
   const chips = props.taskChips ?? NO_TASK_CHIPS;
@@ -209,7 +213,7 @@ export function MobileBotWork(props: {
       : null,
   );
   const routines = useEnvironmentQuery(
-    environmentId && selected?.connected && !props.taskId
+    environmentId && selected?.connected && open && !props.taskId
       ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
       : null,
   );
@@ -391,6 +395,18 @@ export function MobileBotWork(props: {
     setTaskFocus(null);
     setOpen(false);
   };
+  const newRoutine = props.onDraft
+    ? () => {
+        if (props.onDraft?.(GOAT_BOT_NEW_ROUTINE_DRAFT)) closeSheet();
+      }
+    : undefined;
+  const openSettings = (page: MobileBotSettingsPage) =>
+    props.onOpenSettings &&
+    (() => {
+      props.onOpenSettings?.(page);
+      closeSheet();
+    });
+  const reduceMotion = useReduceMotionEnabled();
   const openTask = props.onOpenTask;
   // oxlint-disable-next-line goat/react-effect-budget -- Navigate to a task screen once the list a focused task waited on arrives without it.
   useEffect(() => {
@@ -511,6 +527,27 @@ export function MobileBotWork(props: {
             props.onOpenTask(id);
           }}
           quietWhenReady
+        />
+      ),
+    });
+    homeItems.push({
+      key: "suggested",
+      render: () => (
+        <MobileBotSuggested
+          environmentId={environmentId}
+          botId={botId}
+          botName={botName}
+          member={member !== null}
+          routines={routines.data && !routines.error ? boundRoutines.length : null}
+          onAct={{
+            "pair-computer": openSettings("SettingsEnvironmentNew"),
+            "new-routine": newRoutine,
+            customize: member
+              ? props.onEditBot
+              : capabilities?.goatBotHome === true
+                ? openSettings("SettingsGoatBot")
+                : undefined,
+          }}
         />
       ),
     });
@@ -710,13 +747,7 @@ export function MobileBotWork(props: {
               viewOffset: STICKY_TABS_CLEARANCE - y,
             });
           }}
-          onNewRoutine={
-            props.onDraft
-              ? () => {
-                  if (props.onDraft?.(GOAT_BOT_NEW_ROUTINE_DRAFT)) closeSheet();
-                }
-              : undefined
-          }
+          onNewRoutine={newRoutine}
           checkInDraft={checkInDraft}
           onCheckInDraftChange={updateCheckIn}
         />
@@ -727,12 +758,10 @@ export function MobileBotWork(props: {
         "routines-label",
         "Routines",
         false,
-        props.onDraft ? (
+        newRoutine ? (
           <Pressable
             accessibilityRole="button"
-            onPress={() => {
-              if (props.onDraft?.(GOAT_BOT_NEW_ROUTINE_DRAFT)) closeSheet();
-            }}
+            onPress={newRoutine}
             className="min-h-[44px] justify-center"
           >
             <Text className="text-foreground underline">New routine</Text>
@@ -742,64 +771,36 @@ export function MobileBotWork(props: {
       ...carded([routinesItem]),
     );
     homeItems.push(
-      sectionLabel("machines-label", "Machines"),
-      ...carded([
-        {
-          key: "machines",
-          render: () => (
-            <MobileBotComputer
-              environmentId={environmentId}
-              connected={selected?.connected === true}
-              botId={member?.botId ?? null}
-              botName={botName}
-              workKey={`${workKey}#${props.workRevision ?? ""}`}
-            />
-          ),
-        },
-      ]),
+      ...mobileBotComputerItems({
+        environmentId,
+        connected: selected?.connected === true,
+        botId: member?.botId ?? null,
+        botName,
+        workKey: `${workKey}#${props.workRevision ?? ""}`,
+        onManage: openSettings("SettingsEnvironments"),
+        onPair: openSettings("SettingsEnvironmentNew"),
+      }),
     );
   } else {
     homeItems.push(
-      {
-        key: "library",
-        card: "only",
-        render: () => (
-          <MobileBotLibrary
-            environmentId={environmentId}
-            connected={selected?.connected === true}
-            botName={botName}
-            supported={capabilities?.goatBotLibrary === true}
-          />
-        ),
-      },
-      sectionLabel("notes-label", "Memory"),
-      {
-        key: "notes",
-        card: "only",
-        render: () => (
-          <MobileBotMemory
-            environmentId={environmentId}
-            connected={selected?.connected === true}
-            supported={capabilities?.goatBotNotes === true}
-            member={member !== null}
-            botId={member?.botId}
-            scoped={capabilities?.goatBotPrivateNotes === true}
-            botName={botName}
-            onDraft={
-              props.onDraft
-                ? (text) => {
-                    const taken = props.onDraft?.(text) === true;
-                    if (taken) closeSheet();
-                    return taken;
-                  }
-                : undefined
+      ...mobileBotLibraryItems({
+        environmentId,
+        connected: selected?.connected === true,
+        active: open,
+        botName,
+        member,
+        capabilities,
+        onDraft: props.onDraft
+          ? (text) => {
+              const taken = props.onDraft?.(text) === true;
+              if (taken) closeSheet();
+              return taken;
             }
-            refreshKey={props.notesRefreshKey}
-            wordings={wordings}
-            onWordingChange={setWording}
-          />
-        ),
-      },
+          : undefined,
+        refreshKey: props.notesRefreshKey,
+        wordings,
+        onWordingChange: setWording,
+      }),
     );
   }
   const routinesIndex = homeItems.findIndex((item) => item.key === "routines");
@@ -887,7 +888,7 @@ export function MobileBotWork(props: {
       ) : null}
       <Modal
         visible={open}
-        animationType="slide"
+        animationType={reduceMotion ? "none" : "slide"}
         presentationStyle="pageSheet"
         allowSwipeDismissal
         onDismiss={props.onDismissed}

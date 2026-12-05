@@ -2,30 +2,43 @@ import {
   botArtifactName,
   botArtifactSizeLabel,
   botArtifactsFailure,
-  goatBotArtifactDays,
 } from "@goat/client-runtime/goatBot";
 import type { EnvironmentId } from "@goat/contracts";
-import { useEffect } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { useNowMinuteMs } from "../../lib/clock";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentQuery } from "../../state/query";
 import { useBotFileOpener } from "./MobileBotFileViewer";
+import {
+  filterMobileLibraryFiles,
+  MOBILE_LIBRARY_FILTERS,
+  MOBILE_LIBRARY_PAGE,
+  mobileLibraryGroups,
+  type MobileLibraryFilter,
+} from "./mobileBotLibraryView";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 
+/** The Library lists the computer's whole artifacts folder: every bot's workers save there. */
+export const MOBILE_LIBRARY_SCOPE_COPY =
+  "Files every bot saved on this computer. They aren't kept apart per bot.";
+
 /**
- * Files GOAT Bot's workers saved. An image opens here; other files go to the share sheet. A copy
- * handed to another app stays for it and is swept from the cache later; any other copy is deleted.
+ * Files GOAT Bot's workers saved, searchable, by kind and by day. An image opens here; other files
+ * go to the share sheet. A copy handed to another app stays for it and is swept from the cache
+ * later; any other copy is deleted. Nothing is read until the Library tab is open.
  */
 export function MobileBotLibrary(props: {
   readonly environmentId: EnvironmentId | null;
   readonly connected: boolean;
   readonly supported: boolean;
   readonly botName?: string;
+  /** The Library tab is open in a shown sheet; false reads nothing. */
+  readonly active?: boolean;
 }) {
   const { environmentId, connected, supported } = props;
   const botName = props.botName ?? "GOAT Bot";
-  const readable = environmentId !== null && connected && supported;
+  const readable = environmentId !== null && connected && supported && props.active !== false;
   const files = useEnvironmentQuery(
     readable ? channelEnvironment.listBotArtifacts({ environmentId, input: {} }) : null,
   );
@@ -35,6 +48,9 @@ export function MobileBotLibrary(props: {
     if (readable) refresh();
   }, [readable, refresh]);
   const nowMs = useNowMinuteMs();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<MobileLibraryFilter>("all");
+  const [limit, setLimit] = useState(MOBILE_LIBRARY_PAGE);
   const { open, opening, messages, viewer } = useBotFileOpener(environmentId, botName);
   if (!connected)
     return (
@@ -61,21 +77,80 @@ export function MobileBotLibrary(props: {
       </View>
     );
   if (files.data === null) return <Text className="text-foreground-muted">Loading files…</Text>;
-  if (files.data.artifacts.length === 0)
+  const listed = files.data.artifacts;
+  if (listed.length === 0)
     return (
-      <MobileBotPanelEmpty title="No files yet" next={`Files ${botName} saves will appear here.`} />
+      <View className="py-1">
+        <MobileBotPanelEmpty
+          title="No files yet"
+          next={`Files ${botName} saves will appear here.`}
+        />
+        <Text className="text-sm text-foreground-muted">{MOBILE_LIBRARY_SCOPE_COPY}</Text>
+      </View>
     );
+  const matching = filterMobileLibraryFiles(listed, filter, query);
+  const { groups, hidden } = mobileLibraryGroups(matching, nowMs, limit);
   return (
-    <View className="gap-1 py-2">
+    <View className="gap-2 py-2">
+      <TextInput
+        accessibilityLabel={`Search ${botName}'s files`}
+        placeholder="Search files"
+        placeholderTextColorClassName="accent-placeholder"
+        value={query}
+        onChangeText={(text) => {
+          setQuery(text);
+          setLimit(MOBILE_LIBRARY_PAGE);
+        }}
+        maxLength={256}
+        autoCorrect={false}
+        autoCapitalize="none"
+        returnKeyType="search"
+        clearButtonMode="while-editing"
+        className="min-h-[44px] rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+      />
+      <View accessibilityRole="tablist" className="flex-row gap-1">
+        {MOBILE_LIBRARY_FILTERS.map((pill) => (
+          <Pressable
+            key={pill.id}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: filter === pill.id }}
+            onPress={() => {
+              setFilter(pill.id);
+              setLimit(MOBILE_LIBRARY_PAGE);
+            }}
+            className={
+              filter === pill.id
+                ? "min-h-[44px] justify-center rounded-full bg-goat-bot-message px-4"
+                : "min-h-[44px] justify-center rounded-full border border-border-subtle px-4"
+            }
+          >
+            <Text className={filter === pill.id ? "text-foreground" : "text-foreground-muted"}>
+              {pill.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text className="text-sm text-foreground-muted">{MOBILE_LIBRARY_SCOPE_COPY}</Text>
       {files.data.truncated ? (
-        <Text className="text-foreground-muted">Showing the newest files only.</Text>
+        <Text className="text-sm text-foreground-muted">
+          Showing the newest {listed.length} files only. Older files aren't listed.
+        </Text>
       ) : null}
-      {goatBotArtifactDays(files.data.artifacts, nowMs).map((day) => (
-        <View key={day.key} className="gap-1 pt-2">
-          <Text accessibilityRole="header" className="text-xs font-medium text-foreground-muted">
-            {day.label}
-          </Text>
-          {day.files.map((file) => {
+      {matching.length === 0 ? (
+        <Text className="py-2 text-foreground-muted">
+          {query.trim() === "" ? "No files of this kind yet." : `No files match “${query.trim()}”.`}
+        </Text>
+      ) : null}
+      {/* Headings and rows are siblings, so a row that moves to another heading at midnight
+          stays the same element and keeps focus. */}
+      <View className="gap-1">
+        {groups.flatMap((group) => [
+          <View key={`heading:${group.key}`} className="pt-2">
+            <Text accessibilityRole="header" className="text-xs font-medium text-foreground-muted">
+              {group.label}
+            </Text>
+          </View>,
+          ...group.files.map((file) => {
             const name = botArtifactName(file.relativePath);
             const folder = file.relativePath.slice(0, -name.length).replace(/\/$/, "");
             return (
@@ -103,9 +178,18 @@ export function MobileBotLibrary(props: {
                 ) : null}
               </View>
             );
-          })}
-        </View>
-      ))}
+          }),
+        ])}
+      </View>
+      {hidden > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setLimit((current) => current + MOBILE_LIBRARY_PAGE)}
+          className="min-h-[44px] justify-center self-start"
+        >
+          <Text className="text-foreground underline">Show more ({hidden})</Text>
+        </Pressable>
+      ) : null}
       {viewer}
     </View>
   );

@@ -28,6 +28,8 @@ const screenSession = vi.hoisted(() => ({
   // The home sheet's Edit bot, and its report that the sheet has gone.
   editBot: null as null | (() => void),
   homeGone: null as null | (() => void),
+  // The home sheet's way to a Settings page over this chat.
+  openSettings: null as null | ((page: string) => void),
   // The conversation the session shows, and what its server can do.
   visibleTurnItems: [] as ReadonlyArray<unknown>,
   boundedSnapshots: false,
@@ -207,6 +209,7 @@ vi.mock("./MobileBotWork", () => ({
     onDraft?: (text: string) => boolean;
     onEditBot?: () => void;
     onDismissed?: () => void;
+    onOpenSettings?: (page: string) => void;
     chatWork?: unknown;
   }) => {
     screenSession.workTaskId = props.taskId;
@@ -216,6 +219,7 @@ vi.mock("./MobileBotWork", () => ({
     screenSession.draft = props.onDraft ?? null;
     screenSession.editBot = props.onEditBot ?? null;
     screenSession.homeGone = props.onDismissed ?? null;
+    screenSession.openSettings = props.onOpenSettings ?? null;
     return (
       <section aria-label="Task header">
         {props.heroFace}

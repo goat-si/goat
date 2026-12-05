@@ -103,6 +103,7 @@ import { GOAT_BOT_LIST_PADDING, goatBotFooterInView } from "./goatBotListEnd";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MobileBotWork } from "./MobileBotWork";
+import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
 import { botApprovalRenderer } from "./botApprovalRenderer";
 import { MobileDeletedBotBanner } from "./MobileDeletedBotBanner";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
@@ -552,6 +553,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const focusOnDismiss = useRef<number | null>(null);
   // Edit bot from the home sheet opens once the sheet has gone.
   const editOnDismiss = useRef(false);
+  // A Settings page asked for from the home sheet is pushed over this chat once the sheet has gone,
+  // so Back returns to the same bot; opening Settings as a tab would leave the chat.
+  const settingsOnDismiss = useRef<MobileBotSettingsPage | null>(null);
   const focusInput = (caret: number) => {
     inputRef.current?.focus();
     inputRef.current?.setSelection(caret, caret);
@@ -564,6 +568,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       editOnDismiss.current = false;
       editing.openEdit?.();
     }
+    const page = settingsOnDismiss.current;
+    settingsOnDismiss.current = null;
+    if (page !== null) navigation.dispatch(StackActions.push(page));
   };
   // oxlint-disable-next-line goat/react-effect-budget -- Android has no sheet dismissal event: focus the box once the closed sheet and the drafted text have committed.
   useEffect(() => {
@@ -703,6 +710,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 ? undefined
                 : () => {
                     editOnDismiss.current = true;
+                    setHomeOpen(false);
+                  }
+            }
+            onOpenSettings={
+              taskId
+                ? undefined
+                : (page) => {
+                    settingsOnDismiss.current = page;
                     setHomeOpen(false);
                   }
             }

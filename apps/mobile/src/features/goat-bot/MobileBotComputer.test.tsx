@@ -120,19 +120,21 @@ it("says what a machine's task waits on the person for, as Home does", async () 
 it("says when nothing runs, when the list is cut short, and offline", async () => {
   setup({ tasks: [] });
   await render();
-  expect(container.textContent).toContain("No work running");
-  expect(container.textContent).toContain("Machines GOAT Bot works on will appear here.");
+  expect(container.textContent).toContain("Nothing running");
+  expect(container.textContent).toContain(
+    "Work GOAT Bot starts shows here with the computer it runs on.",
+  );
   setup({ tasks: [task("a", "Fix the build", {})], nextCursor: "more" });
   await render();
   expect(container.textContent).toContain("More tasks are running than this list shows.");
   await render({ connected: false });
-  expect(container.textContent).toContain("Machines are unavailable while GOAT Bot is offline.");
+  expect(container.textContent).toContain("Running work is unavailable while GOAT Bot is offline.");
 });
 
 it("a failure can be tried again", async () => {
   setup(null, new Error("socket"));
   await render();
-  expect(container.textContent).toContain("Couldn't load GOAT Bot's machines.");
+  expect(container.textContent).toContain("Couldn't load GOAT Bot's running work.");
   state.refresh.mockClear();
   const again = [...container.querySelectorAll("button")].find(
     (item) => item.textContent === "Try again",
@@ -144,7 +146,7 @@ it("a failure can be tried again", async () => {
 it("shows a denied read without offering a retry", async () => {
   setup(null, { _tag: "EnvironmentAuthorizationError" });
   await render();
-  expect(container.textContent).toContain("This device can't read GOAT Bot's machines.");
+  expect(container.textContent).toContain("This device can't read GOAT Bot's work.");
   expect(container.textContent).not.toContain("Try again");
 });
 
@@ -181,7 +183,9 @@ it("the main bot's card asks for nothing until the computer's config is known, t
   await render();
   expect(state.requested).not.toHaveBeenCalled();
   expect(state.refresh).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("Machines can't be listed from this server right now.");
+  expect(container.textContent).toContain(
+    "Running work can't be listed from this server right now.",
+  );
   expect(container.textContent).not.toContain("Pick the release branch");
   state.members = { env: true };
   await render();

@@ -19,6 +19,8 @@ import {
 } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
+// Home lists the phone's saved and fleet computers; these tests do not look at them.
+vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));

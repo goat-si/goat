@@ -46,6 +46,8 @@ interface MobileBotMemoryProps {
   readonly onWordingChange: (key: string, wording: MobileNoteWording | null) => void;
   /** Changes when the bot answers or a task moves on, which may have changed the notes. */
   readonly refreshKey?: string | undefined;
+  /** The notes are on screen in a shown sheet; false reads nothing. */
+  readonly active?: boolean;
 }
 
 export function MobileBotMemory(props: MobileBotMemoryProps) {
@@ -69,7 +71,7 @@ function MobileNotesSection(
 ) {
   const { environmentId, connected, supported, onDraft, privateId } = props;
   const botName = props.botName ?? "GOAT Bot";
-  const readable = environmentId !== null && connected && supported;
+  const readable = environmentId !== null && connected && supported && props.active !== false;
   const notes = useEnvironmentQuery(
     readable
       ? channelEnvironment.listBotNotes({
