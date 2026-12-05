@@ -2029,3 +2029,27 @@ async fn every_working_machine_of_a_100_machine_fleet_is_linked_and_idle_ones_ar
     assert!(linked_of(&remote_links, 100).contains(&50));
     pen.stop();
 }
+
+/// Owner bug report 2026-12-05: with 8 machines already linked (shown), a 9th machine that starts work later is linked
+/// through the reaper's work wake alone (no direct reconcile call), within a bounded wait.
+#[tokio::test]
+async fn a_ninth_machine_that_starts_work_while_eight_are_linked_is_linked_by_the_work_wake() {
+    let (pen, remote_links) = fleet_of(20);
+    for i in 1..=8 {
+        pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    report_threads(&pen, 9, 0, 0);
+    assert_eq!(linked_of(&remote_links, 20), (1..=8).collect());
+    report_threads(&pen, 9, 1, 0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !remote_links.has_link(&fleet_dev(9)) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the 9th machine never got a work link"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(linked_of(&remote_links, 20), (1..=9).collect());
+    pen.stop();
+}
