@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "Start a thread to run \"{name}\"",
   "rightPanel.startThreadScriptHelp": "Send a message to start this thread, then run project scripts in its terminal.",
   "rightPanel.pathCopyFailed": "Failed to copy path",
-  "rightPanel.pathCopied": "Path copied"
+  "rightPanel.pathCopied": "Path copied",
+  "files.hideTree": "Hide file tree",
+  "files.showTree": "Show file tree",
+  "files.pickInTree": "Pick a file in the tree to open it here."
 }

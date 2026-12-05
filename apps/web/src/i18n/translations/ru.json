@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "Запустите тред, чтобы выполнить «{name}»",
   "rightPanel.startThreadScriptHelp": "Отправьте сообщение, чтобы начать тред, затем запустите скрипты проекта в его терминале.",
   "rightPanel.pathCopyFailed": "Не удалось скопировать путь",
-  "rightPanel.pathCopied": "Путь скопирован"
+  "rightPanel.pathCopied": "Путь скопирован",
+  "files.hideTree": "Скрыть дерево файлов",
+  "files.showTree": "Показать дерево файлов",
+  "files.pickInTree": "Выберите файл в дереве, чтобы открыть его здесь."
 }

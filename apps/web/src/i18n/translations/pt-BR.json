@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "Inicie uma conversa para executar \"{name}\"",
   "rightPanel.startThreadScriptHelp": "Envie uma mensagem para iniciar a conversa e execute os scripts do projeto no terminal.",
   "rightPanel.pathCopyFailed": "Não foi possível copiar o caminho",
-  "rightPanel.pathCopied": "Caminho copiado"
+  "rightPanel.pathCopied": "Caminho copiado",
+  "files.hideTree": "Ocultar árvore de arquivos",
+  "files.showTree": "Mostrar árvore de arquivos",
+  "files.pickInTree": "Selecione um arquivo na árvore para abri-lo aqui."
 }

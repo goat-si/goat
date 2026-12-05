@@ -580,11 +580,6 @@
     "Toggle thread details panel",
     "Toggle thread details"
   ],
-  "apps/web/src/v1/seam/goat2/files/V1FilesSurface.tsx": [
-    "Hide file tree",
-    "Show file tree",
-    "Pick a file in the tree to open it here."
-  ],
   "apps/web/src/v1/seam/goat2/fleet/FleetAnalysis.tsx": [
     "CPU {}"
   ],

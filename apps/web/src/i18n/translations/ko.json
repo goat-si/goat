@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "\"{name}\"을(를) 실행하려면 스레드를 시작해 주세요",
   "rightPanel.startThreadScriptHelp": "메시지를 보내 스레드를 시작한 다음 터미널에서 프로젝트 스크립트를 실행해 주세요.",
   "rightPanel.pathCopyFailed": "경로를 복사하지 못했어요",
-  "rightPanel.pathCopied": "경로를 복사했어요"
+  "rightPanel.pathCopied": "경로를 복사했어요",
+  "files.hideTree": "파일 트리 숨기기",
+  "files.showTree": "파일 트리 표시",
+  "files.pickInTree": "트리에서 파일을 선택하면 여기에 열려요."
 }

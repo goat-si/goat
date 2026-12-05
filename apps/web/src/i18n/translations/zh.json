@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "启动线程以运行“{name}”",
   "rightPanel.startThreadScriptHelp": "发送消息以启动此线程，然后在其终端中运行项目脚本。",
   "rightPanel.pathCopyFailed": "无法复制路径",
-  "rightPanel.pathCopied": "路径已复制"
+  "rightPanel.pathCopied": "路径已复制",
+  "files.hideTree": "隐藏文件树",
+  "files.showTree": "显示文件树",
+  "files.pickInTree": "在文件树中选择一个文件以在此打开。"
 }

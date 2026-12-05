@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "「{name}」を実行するにはスレッドを開始",
   "rightPanel.startThreadScriptHelp": "メッセージを送信してスレッドを開始し、ターミナルでプロジェクトスクリプトを実行してください。",
   "rightPanel.pathCopyFailed": "パスをコピーできませんでした",
-  "rightPanel.pathCopied": "パスをコピーしました"
+  "rightPanel.pathCopied": "パスをコピーしました",
+  "files.hideTree": "ファイルツリーを非表示",
+  "files.showTree": "ファイルツリーを表示",
+  "files.pickInTree": "ツリーからファイルを選んでここで開きます。"
 }

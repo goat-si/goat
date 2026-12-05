@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "Démarrez un fil pour exécuter « {name} »",
   "rightPanel.startThreadScriptHelp": "Envoyez un message pour démarrer ce fil, puis exécutez les scripts du projet dans son terminal.",
   "rightPanel.pathCopyFailed": "Impossible de copier le chemin",
-  "rightPanel.pathCopied": "Chemin copié"
+  "rightPanel.pathCopied": "Chemin copié",
+  "files.hideTree": "Masquer l’arborescence",
+  "files.showTree": "Afficher l’arborescence",
+  "files.pickInTree": "Choisissez un fichier dans l’arborescence pour l’ouvrir ici."
 }

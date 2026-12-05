@@ -4639,5 +4639,8 @@
   "rightPanel.startThreadToRun": "Starte einen Thread, um „{name}“ auszuführen",
   "rightPanel.startThreadScriptHelp": "Sende eine Nachricht, um den Thread zu starten, und führe Projektskripte im Terminal aus.",
   "rightPanel.pathCopyFailed": "Pfad konnte nicht kopiert werden",
-  "rightPanel.pathCopied": "Pfad kopiert"
+  "rightPanel.pathCopied": "Pfad kopiert",
+  "files.hideTree": "Dateibaum ausblenden",
+  "files.showTree": "Dateibaum anzeigen",
+  "files.pickInTree": "Wähle eine Datei im Baum, um sie hier zu öffnen."
 }
