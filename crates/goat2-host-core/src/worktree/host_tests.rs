@@ -2257,9 +2257,13 @@ mod removal_tests {
             &f.root,
             &["worktree", "remove", "--force", outside.to_str().unwrap()],
         );
+        // An engine that could start now: the failed restore must still never start it.
+        fake.set_script(crate::engine::fake::FakeScript::default());
+        let starts = fake.start_cwds().len();
 
-        // Resend: the restore refuses (not in the managed folder), the engine still cannot start,
-        // and the new Retry or drop says why.
+        // Resend: the restore refuses (not in the managed folder), the start fails without
+        // starting the engine (GOAT 1 prepareTurnWorkspace.ts:78-83), and the new Retry or drop
+        // says why.
         resend(&host, &tid, "resend-unmanaged").await;
         eventually_true("a second Retry or drop opens", || {
             runs_started(&host, &tid) == 2 && open_hold(&host, &tid).is_some()
@@ -2286,15 +2290,19 @@ mod removal_tests {
             .next_back()
             .unwrap();
         assert!(
-            reason.starts_with("engine start failed: spawn codex: the working folder")
-                && reason.contains(
-                    "; the missing worktree could not be restored: GOAT only restores worktrees"
-                ),
+            reason.starts_with(
+                "the engine was not started; the missing worktree could not be restored: GOAT only restores worktrees"
+            ),
             "{reason}"
         );
         assert!(
             !outside.exists(),
             "nothing was created outside the managed folder"
+        );
+        assert_eq!(
+            fake.start_cwds().len(),
+            starts,
+            "the engine was never started"
         );
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(runs_started(&host, &tid), 2, "not retried in a loop");
@@ -2347,11 +2355,8 @@ mod removal_tests {
             &f.root,
             &["worktree", "remove", "--force", outside.to_str().unwrap()],
         );
-        fake.set_script(FakeScript {
-            fail_start: Some(SPAWN_FAILED.into()),
-            auto_finish: false,
-            ..FakeScript::default()
-        });
+        // An engine that could start a new session: it must not be started either.
+        let starts = fake.start_cwds().len();
         assert!(fake.finish_turn(&tid, "done"));
 
         eventually_true("Retry or drop opens for the follow-up", || {
@@ -2367,6 +2372,11 @@ mod removal_tests {
         assert!(
             host.inner.store.fold(&tid).unwrap().active_run_id.is_none(),
             "the follow-up never ran in the old session"
+        );
+        assert_eq!(
+            fake.start_cwds().len(),
+            starts,
+            "no new engine session either"
         );
         host.shutdown().await;
     }

@@ -36,9 +36,11 @@ adds: a symlinked final component is refused, a folder holding other files is re
 person-only busy checks (the actor owns the start) and the idle-session stop (the actor stops its own session when
 a restore succeeds).
 
-If the restore fails (not managed, symlink, occupied folder, branch and base both gone, git failure), the start goes
-ahead without it, the engine cannot start, and today's Retry or drop opens with the reason in its context ("GOAT
-could not restore the missing worktree: ...") and in the run's reason. It is not retried in a loop; each Resend tries
+If the restore fails (not managed, symlink, occupied folder, branch and base both gone, git failure), the start fails
+right there without starting the engine (GOAT 1 prepareTurnWorkspace.ts:78-83 returns Failed on a restore error;
+review r2 P1: whatever appeared at the path meanwhile is never worked in), and today's Retry or drop opens with the
+reason in its context ("GOAT could not restore the missing worktree: ...") and in the run's reason ("the engine was
+not started; the missing worktree could not be restored: ..."). It is not retried in a loop; each Resend tries
 the restore again. A warm engine session from before the folder went is stopped once the restore ends,
 whether it worked or not, so a queued message never runs in a process left in the deleted folder (review r1 P1);
 a Stop forgets a failed restore, so the next start restores again (r1 P2).

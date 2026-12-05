@@ -1672,8 +1672,9 @@ struct Actor {
     /// The start found the worktree folder missing and its restore is running: nothing starts
     /// until it ends ([Msg::WorkspaceRecreated]).
     workspace_restoring: bool,
-    /// Why the last restore of the missing worktree failed: the next start goes ahead without
-    /// one (so the person gets Retry or drop with this reason), and a Resend tries again.
+    /// Why the last restore of the missing worktree failed: the next start fails without
+    /// starting the engine (the person gets Retry or drop with this reason), and a Resend tries
+    /// the restore again.
     restore_failure: Option<String>,
     idle_gen: u64,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
@@ -5463,8 +5464,8 @@ impl Actor {
     /// records a worktree and branch; true while that restore runs (the start waits for
     /// [Msg::WorkspaceRecreated]). GOAT 1 restores before every local turn start
     /// (ProviderTurnStartService.ts:532-583, prepareTurnWorkspace.ts:27-86 @ 916b5ccc1b2). After a
-    /// failed restore the next start goes ahead without one: the engine cannot start, and the
-    /// person's Retry or drop names the reason ([Actor::fail_before_send]).
+    /// failed restore the next start fails without starting the engine, and the person's Retry
+    /// or drop names the reason ([Actor::on_permit], [Actor::fail_before_send]).
     fn restore_missing_worktree(&mut self) -> bool {
         if self.restore_failure.is_some() {
             return false;
@@ -5547,6 +5548,15 @@ impl Actor {
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // The worktree could not be restored: the start fails here, the engine never starts
+        // (GOAT 1 prepareTurnWorkspace.ts:78-83 returns Failed on a restore error). Whatever is
+        // at that path now (a folder with other files, a symlink) is never worked in, and the
+        // person's Retry or drop says why ([Actor::fail_before_send]).
+        if self.restore_failure.is_some() {
+            self.fail_before_send(permit, "the engine was not started")
+                .await;
             return;
         }
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
