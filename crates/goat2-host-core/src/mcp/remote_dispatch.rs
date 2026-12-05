@@ -5394,7 +5394,7 @@ pub async fn handle_peer_rpc_with_access(
                     client_request_id,
                     ..
                 } if machine.is_none() => {
-                    *client_request_id = format!("{}:ui-project:{client_request_id}", peer.node_id);
+                    *client_request_id = ui_project_request_key(&peer.node_id, client_request_id);
                     true
                 }
                 _ => false,
@@ -5801,6 +5801,34 @@ pub async fn handle_peer_rpc_with_access(
         }
     };
     PeerRpcResponse::from_surface(req_id, result)
+}
+
+/// Keep the owner's deduplication key within the wire limit, scoped to the authenticated peer.
+fn ui_project_request_key(peer_node_id: &str, request_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update((peer_node_id.len() as u64).to_be_bytes());
+    hash.update(peer_node_id.as_bytes());
+    hash.update((request_id.len() as u64).to_be_bytes());
+    hash.update(request_id.as_bytes());
+    format!("ui-project:{:x}", hash.finalize())
+}
+
+#[cfg(test)]
+#[test]
+fn ui_project_request_keys_are_bounded_stable_and_peer_scoped() {
+    let id = "x".repeat(256);
+    let first = ui_project_request_key("peer-a", &id);
+    assert!(first.len() <= 256);
+    assert_eq!(first, ui_project_request_key("peer-a", &id));
+    assert_ne!(first, ui_project_request_key("peer-b", &id));
+    assert_ne!(
+        first,
+        ui_project_request_key("peer-a", &format!("{}y", &id[..255]))
+    );
+    assert_ne!(
+        ui_project_request_key("ab", "c"),
+        ui_project_request_key("a", "bc")
+    );
 }
 
 async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> SurfaceResult {

@@ -196,7 +196,9 @@ impl PeerDialer for LoopbackDialer {
         }
     }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        if host != "device-b" || !self.online.load(std::sync::atomic::Ordering::SeqCst) {
+        if (host != "device-b" && host != "node-b")
+            || !self.online.load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(RemoteDialError::UnknownPeer(host.to_owned()));
         }
         self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -481,7 +483,8 @@ async fn remote_project_browse_and_open_do_not_touch_local_project() {
     assert_eq!(local["ok"], true, "{local}");
     let local_id = local["value"]["projectOpened"]["project"]["id"].clone();
 
-    send(&mut ws, json!({"type":"browse_directory","reqId":"browse","clientRequestId":"browse-key","partialPath":format!("{root}/"),"machine":remote()})).await;
+    let max_key = "k".repeat(256);
+    send(&mut ws, json!({"type":"browse_directory","reqId":"browse","clientRequestId":max_key,"partialPath":format!("{root}/"),"machine":remote()})).await;
     let browse = receive(&mut ws).await;
     assert_eq!(browse["type"], "command_result", "{browse}");
     assert_eq!(browse["ok"], true, "{browse}");
@@ -504,6 +507,82 @@ async fn remote_project_browse_and_open_do_not_touch_local_project() {
         opened["value"]["projectOpened"]["machine"]["nodeId"], "device-b",
         "{opened}"
     );
+
+    // The same project id can refer to unrelated projects on two owners. Seed the
+    // collision in A after B creates its project, then resolve through B's options.
+    let remote_project = opened["value"]["projectOpened"]["project"].clone();
+    let remote_id = remote_project["id"].as_str().unwrap();
+    let local_root = dir.path().join("local-collision");
+    std::fs::create_dir(&local_root).unwrap();
+    mesh.a
+        .host
+        .inner
+        .projects
+        .as_ref()
+        .unwrap()
+        .create(goat2_host::projects::ProjectCreate {
+            project_id: goat2_contracts::ProjectId::new(remote_id),
+            title: goat2_contracts::ProjectText::parse("Local collision").unwrap(),
+            workspace_root: local_root.display().to_string(),
+            create_workspace_root_if_missing: false,
+            scripts: None,
+            key: None,
+        })
+        .unwrap();
+    let archived_root = dir.path().join("archived");
+    std::fs::create_dir(&archived_root).unwrap();
+    let owner_projects = mesh.b.host.inner.projects.as_ref().unwrap();
+    let archived_id = goat2_contracts::ProjectId::new("archived-project");
+    owner_projects
+        .create(goat2_host::projects::ProjectCreate {
+            project_id: archived_id.clone(),
+            title: goat2_contracts::ProjectText::parse("Archived").unwrap(),
+            workspace_root: archived_root.display().to_string(),
+            create_workspace_root_if_missing: false,
+            scripts: None,
+            key: None,
+        })
+        .unwrap();
+    let mut archive = goat2_host::projects::ProjectPatch::new(archived_id);
+    archive.archived = Some(true);
+    owner_projects.update(archive).unwrap();
+    *mesh.dialer.binding.lock().unwrap() = Some("node-b".into());
+    drop(ws);
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"get_machine_new_thread_options","reqId":"options","clientRequestId":"options","machine":remote()})).await;
+    let options = command_result(&mut ws, "options").await;
+    assert_eq!(options["ok"], true, "{options}");
+    let projects = options["value"]["machineNewThreadOptions"]["projects"]
+        .as_array()
+        .unwrap();
+    let selected = projects
+        .iter()
+        .find(|project| project["id"] == remote_id)
+        .unwrap();
+    assert_eq!(selected["workspaceRoot"], root);
+    assert_eq!(selected["title"], remote_project["title"]);
+    assert!(
+        !projects
+            .iter()
+            .any(|project| project["id"] == "archived-project")
+    );
+    assert!(
+        !options["value"]["machineNewThreadOptions"]["worktreeProjectIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == remote_id)
+    );
+    assert!(selected.get("archivedAt").is_none_or(Value::is_null));
+    assert!(selected.get("deletedAt").is_none_or(Value::is_null));
+    send(&mut ws, json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"remote-start","kind":"user","machine":remote(),"projectId":remote_id,"modelSelection":{"instanceId":"codex","model":"test-model"}})).await;
+    let started = command_result(&mut ws, "remote-start").await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread_id = ThreadId::new(started["value"]["threadId"].as_str().unwrap());
+    let card = mesh.b.host.store().card(&thread_id).unwrap();
+    assert_eq!(card.project_id.as_ref().unwrap().as_str(), remote_id);
+    assert_eq!(card.engine.cwd, root);
+    assert!(mesh.a.host.store().card(&thread_id).is_none());
 
     send(&mut ws, json!({"type":"open_project_folder","reqId":"local-again","clientRequestId":"local-again","workspaceRoot":root})).await;
     let local_again = command_result(&mut ws, "local-again").await;
