@@ -1,4 +1,5 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
 import {
   collectTurnThreadTargets,
   type TurnThreadEntry,
@@ -8,6 +9,7 @@ import {
 import { createContext } from "react";
 
 import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import type { ThreadLinkPlacement } from "../../lib/mobileThreadLinks";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 
 /** A machine as the fleet names it (contracts-rs MachineRef). */
@@ -44,6 +46,22 @@ export function collectFeedTurnThreadTargets(
 export interface KnownMachines {
   readonly localNodeId: string | null;
   readonly machines: ReadonlyArray<MachineRef>;
+}
+
+const NO_MACHINES: KnownMachines = { localNodeId: null, machines: [] };
+
+/** The machines the phone knows through one environment, from the fleet snapshots. */
+export function knownMachinesOf(
+  snapshots: ReadonlyArray<MobileFleetSnapshot>,
+  environmentId: string,
+): KnownMachines {
+  const snapshot = snapshots.find((candidate) => candidate.environmentId === environmentId);
+  return snapshot === undefined
+    ? NO_MACHINES
+    : {
+        localNodeId: snapshot.localNodeId,
+        machines: snapshot.machines.map((machine) => machine.status.machine),
+      };
 }
 
 /** Which shell a turn's card reads: a thread of the environment, or one it relays from another machine. */
@@ -92,4 +110,28 @@ export function lookupMobileTurnThread(
     ambiguous: named.length > 1,
     unknownHost: named.length > 1 ? null : place.host,
   };
+}
+
+/**
+ * Where the turns of the feed that started or messaged a thread place it (their host argument). Unresolved when one
+ * names a machine this app does not know or a name two machines share, or two name different machines; null when no
+ * turn names the thread.
+ */
+export function placeFeedTurnThread(
+  byRun: ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>>,
+  threadId: string,
+  known: KnownMachines,
+  contextNodeId: string | null,
+): ThreadLinkPlacement {
+  let placed: string | null = null;
+  for (const targets of byRun.values()) {
+    for (const target of targets) {
+      if (target.threadId !== threadId) continue;
+      const lookup = lookupMobileTurnThread(target, known, contextNodeId);
+      if (lookup.ambiguous || lookup.unknownHost !== null) return { kind: "unresolved" };
+      if (placed !== null && placed !== lookup.threadId) return { kind: "unresolved" };
+      placed = lookup.threadId;
+    }
+  }
+  return placed === null ? null : { kind: "placed", threadId: placed };
 }

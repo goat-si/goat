@@ -18,7 +18,7 @@ import {
   type ServerConfig,
 } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { hasThreadLinks, relabelThreadLinks, resolveThreadLinkRef } from "@goat/shared/threadLinks";
+import { hasThreadLinks, relabelThreadLinks } from "@goat/shared/threadLinks";
 import { formatComposerContextHref } from "@goat/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -26,6 +26,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { threadChipTargets } from "../lib/enrichedLinkPresentation";
+import { resolveMobileThreadLink } from "../lib/mobileThreadLinks";
 import { resolveProjectChipIcon } from "../lib/projectIcon";
 import { projectGlyphImageAtom, projectGlyphKey } from "../native/ProjectChipIconImages";
 import { useAppChipIcons } from "./appChipIcons";
@@ -132,9 +133,15 @@ const threadChipIconsAtom = Atom.family((key: string) => {
     const icons = new Map<string, string>();
     for (const target of targets) {
       const source = scopeThreadRef(target.environmentId, target.threadId);
-      const ref = target.link
-        ? (resolveThreadLinkRef(source, get(environmentThreadShells.threadRefsAtom)) ?? source)
-        : source;
+      const resolved = target.link
+        ? resolveMobileThreadLink({
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+            contextThreadId: null,
+            refs: get(environmentThreadShells.threadRefsAtom),
+          })
+        : null;
+      const ref = resolved?.kind === "thread" && resolved.held ? resolved.ref : source;
       const lookedUpProjectId = lookedUp[target.threadId];
       const icon = get(
         lookedUpProjectId === undefined
@@ -223,13 +230,20 @@ export function useLiveThreadLinkLabels(markdown: string, environmentId: Environ
     hasThreadLinks(markdown) ? threadTitlesAtom(environmentId) : EMPTY_THREAD_TITLES_ATOM,
   );
   const lookedUp = useThreadLinkLookup(environmentId, markdown).titles;
-  return useMemo(
-    () =>
-      titles.size === 0 && Object.keys(lookedUp).length === 0
-        ? markdown
-        : relabelThreadLinks(markdown, (threadId) => titles.get(threadId) ?? lookedUp[threadId]),
-    [markdown, titles, lookedUp],
-  );
+  return useMemo(() => {
+    if (titles.size === 0 && Object.keys(lookedUp).length === 0) return markdown;
+    // A thread another machine relays is held under its machine-scoped id, which the link's own id never equals.
+    let refs: ReadonlyArray<ScopedThreadRef> | null = null;
+    const relayedTitle = (threadId: ThreadId) => {
+      if (refs === null) refs = Array.from(titles.keys(), (id) => scopeThreadRef(environmentId, id));
+      const resolved = resolveMobileThreadLink({ environmentId, threadId, contextThreadId: null, refs });
+      return resolved.kind === "thread" && resolved.held ? titles.get(resolved.ref.threadId) : undefined;
+    };
+    return relabelThreadLinks(
+      markdown,
+      (threadId) => titles.get(threadId) ?? relayedTitle(threadId) ?? lookedUp[threadId],
+    );
+  }, [markdown, titles, lookedUp, environmentId]);
 }
 
 /** The icon each chip in a message shows by its link: a thread's project, or an app's own. */

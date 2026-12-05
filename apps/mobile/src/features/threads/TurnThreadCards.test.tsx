@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildThreadFeed } from "../../lib/threadActivity";
 import { assistantMessage, projected, userMessage } from "../../lib/threadActivity.testkit";
-import { collectFeedTurnThreadTargets, lookupMobileTurnThread } from "./turnThreadCards.logic";
+import { collectFeedTurnThreadTargets, lookupMobileTurnThread, placeFeedTurnThread } from "./turnThreadCards.logic";
 
 const mocks = vi.hoisted(() => ({
   shells: new Map<string, unknown>(),
@@ -109,6 +109,20 @@ describe("mobile turn thread cards", () => {
     // In a thread relayed from cc-03, a child it started without a host is on cc-03.
     expect(lookupMobileTurnThread({ threadId: "t", host: null, nodeId: null }, known, "peer-c3")).toMatchObject({ threadId: "goat2-remote:peer-c3:t" });
     expect(lookupMobileTurnThread({ threadId: "t", host: null, nodeId: "node-hub" }, known, null)).toMatchObject({ threadId: "t", machine: null });
+  });
+
+  it("places a linked thread where the turn that started it says it runs", () => {
+    const known = { localNodeId: "node-hub", machines: [{ nodeId: "peer-c3", name: "cc-03" }, { nodeId: "peer-c8", name: "cc-08" }] };
+    const target = (threadId: string, host: string | null) => ({ threadId, title: null, via: "launch" as const, host, nodeId: null });
+    const byRun = new Map([["run-1", [target("t", "cc-03"), target("u", "gone")]]]);
+    expect(placeFeedTurnThread(byRun, "t", known, null)).toEqual({ kind: "placed", threadId: "goat2-remote:peer-c3:t" });
+    expect(placeFeedTurnThread(byRun, "other", known, null)).toBeNull();
+    // A machine this app does not know, a name two machines share, or two different machines: fail closed.
+    expect(placeFeedTurnThread(byRun, "u", known, null)).toEqual({ kind: "unresolved" });
+    const twins = { ...known, machines: [...known.machines, { nodeId: "a", name: "Twin" }, { nodeId: "b", name: "twin" }] };
+    expect(placeFeedTurnThread(new Map([["run-1", [target("t", "twin")]]]), "t", twins, null)).toEqual({ kind: "unresolved" });
+    const split = new Map([["run-1", [target("t", "cc-03")]], ["run-2", [target("t", "cc-08")]]]);
+    expect(placeFeedTurnThread(split, "t", known, null)).toEqual({ kind: "unresolved" });
   });
 
   it("links the machine the kept output names, then shows and opens the relayed card", async () => {

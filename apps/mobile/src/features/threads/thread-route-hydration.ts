@@ -3,6 +3,8 @@ import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
 import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
 import * as Option from "effect/Option";
 
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+
 export function threadRouteIsHydrating(input: {
   readonly isLoadingConnections: boolean;
   readonly environmentRegistered: boolean;
@@ -54,7 +56,14 @@ export function threadRouteIsHydrating(input: {
 export function threadRouteOpensDraft(input: {
   readonly connectionState: EnvironmentConnectionPhase;
   readonly detailStatus: EnvironmentThreadStatus;
+  /** The route's thread id; a thread another machine relays never turns into a draft here. */
+  readonly threadId?: string;
 }): boolean {
+  // The environment knows a relayed thread only while that machine is linked, so "not found" there is no proof it is
+  // gone, and a draft would start a new thread on this machine instead (device bug: a remote link opened New thread).
+  if (input.threadId !== undefined && decodeRemoteMachineThreadId(input.threadId) !== null) {
+    return false;
+  }
   if (input.detailStatus === "deleted") {
     return true;
   }
