@@ -322,6 +322,16 @@ pub struct DispatchedThread {
     pub notify_on_completion: bool,
     pub report_delivery: ReportDeliveryMode,
     pub created_at: String,
+    /// The bot profile that authorized this launch, for crash recovery after narrowing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_tools_at_launch: Option<BotToolsAtLaunch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotToolsAtLaunch {
+    pub bot_id: goat2_contracts::BotId,
+    pub tools: Option<goat2_contracts::BotTools>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,10 +416,23 @@ struct PersistedState {
 
 // Never evict a cancellation while its launch might still arrive. At capacity new cancellations
 // fail visibly and remain pending at their origin instead of silently allowing a late launch.
-const MAX_CANCELLED_LAUNCHES: usize = 100_000;
+const MAX_CANCELLED_LAUNCHES: usize = 10_000;
 
 fn cancelled_launch_key(peer: &str, caller: &ThreadId, correlation: &str) -> String {
     serde_json::to_string(&(peer, caller.as_str(), correlation)).expect("string tuple serializes")
+}
+
+fn cancelled_launch_ledger_full(launches: &HashSet<String>, peer: &str) -> bool {
+    let prefix = format!(
+        "[{},",
+        serde_json::to_string(peer).expect("peer serializes")
+    );
+    launches
+        .iter()
+        .filter(|key| key.starts_with(&prefix))
+        .take(MAX_CANCELLED_LAUNCHES)
+        .count()
+        >= MAX_CANCELLED_LAUNCHES
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,6 +443,7 @@ struct UiLaunchReceipt {
 
 struct DispatchState {
     persisted: PersistedState,
+    origin_epochs: HashMap<ThreadId, u64>,
     watchers: HashMap<ThreadId, AbortHandle>,
     in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
     /// Peer organize keys being applied now ([OrganizeInFlight]).
@@ -573,6 +597,8 @@ pub struct RemoteDispatchService {
     test_pause_pre_binding: Mutex<Option<Arc<TestPause>>>,
     test_drop_launch_answer: std::sync::atomic::AtomicBool,
     pub(crate) tools_epochs: Mutex<HashMap<goat2_contracts::BotId, u64>>,
+    pub(crate) bot_updates: tokio::sync::Mutex<()>,
+    tools_updates_in_progress: Mutex<HashSet<goat2_contracts::BotId>>,
     peer_admissions: Mutex<HashMap<ThreadId, Arc<PeerAdmission>>>,
     state_path: Option<PathBuf>,
     ui_receipt_store_unreadable: bool,
@@ -589,6 +615,28 @@ pub struct RemoteDispatchService {
     /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
     /// may refresh at once).
     child_refresh: Mutex<()>,
+}
+
+/// Keeps bot dispatch admission closed while a combined profile update awaits the actor.
+pub(crate) struct ToolsUpdateFence<'a> {
+    service: &'a RemoteDispatchService,
+    bot_id: goat2_contracts::BotId,
+}
+
+impl Drop for ToolsUpdateFence<'_> {
+    fn drop(&mut self) {
+        let mut epochs = self
+            .service
+            .tools_epochs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.service
+            .tools_updates_in_progress
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.bot_id);
+        *epochs.entry(self.bot_id.clone()).or_default() += 1;
+    }
 }
 
 /// Synchronization point for deterministic remote launch race tests.
@@ -622,6 +670,31 @@ impl Drop for PeerAdmissionLease {
 }
 
 impl RemoteDispatchService {
+    pub(crate) fn begin_tools_update<'a>(
+        &'a self,
+        host: &Host,
+        bot: &goat2_contracts::BotProfile,
+    ) -> std::io::Result<ToolsUpdateFence<'a>> {
+        let mut epochs = self.tools_epochs.lock().unwrap_or_else(|p| p.into_inner());
+        self.tools_updates_in_progress
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(bot.bot_id.clone());
+        *epochs.entry(bot.bot_id.clone()).or_default() += 1;
+        if let Err(error) = crate::bot::tools::queue_remote_cancels(host, bot) {
+            self.tools_updates_in_progress
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&bot.bot_id);
+            *epochs.entry(bot.bot_id.clone()).or_default() += 1;
+            return Err(error);
+        }
+        Ok(ToolsUpdateFence {
+            service: self,
+            bot_id: bot.bot_id.clone(),
+        })
+    }
+
     /// Count one more open view of `thread_id` (a live thread subscription); the returned guard
     /// counts it down when dropped. While a thread is open, every machine it launched children on
     /// keeps a card link past the mesh's base cap ([PenLinks::set_child_machines]), so the children's
@@ -909,6 +982,8 @@ impl RemoteDispatchService {
             test_pause_pre_binding: Mutex::new(None),
             test_drop_launch_answer: std::sync::atomic::AtomicBool::new(false),
             tools_epochs: Mutex::new(HashMap::new()),
+            bot_updates: tokio::sync::Mutex::new(()),
+            tools_updates_in_progress: Mutex::new(HashSet::new()),
             peer_admissions: Mutex::new(HashMap::new()),
             state_path,
             ui_receipt_store_unreadable,
@@ -917,6 +992,7 @@ impl RemoteDispatchService {
             rpc_timeout: Mutex::new(DEFAULT_PEER_RPC_TIMEOUT),
             state: Mutex::new(DispatchState {
                 persisted,
+                origin_epochs: HashMap::new(),
                 watchers: HashMap::new(),
                 in_flight_launches: HashMap::new(),
                 in_flight_organize: HashSet::new(),
@@ -1016,17 +1092,40 @@ impl RemoteDispatchService {
         guard.persisted.pending_cancels.contains_key(correlation_id)
     }
 
+    pub(crate) fn bot_dispatch_origins(
+        &self,
+        bot_id: &goat2_contracts::BotId,
+    ) -> HashSet<ThreadId> {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .dispatched
+            .values()
+            .filter(|dispatch| {
+                dispatch
+                    .bot_tools_at_launch
+                    .as_ref()
+                    .is_some_and(|snapshot| &snapshot.bot_id == bot_id)
+            })
+            .map(|dispatch| dispatch.origin_thread_id.clone())
+            .collect()
+    }
+
     /// Queue a cancel of every thread `origins` dispatched to another machine (launches in flight
     /// included), in one step under the state lock so a correlation id the peer replaces meanwhile
-    /// moves with it. A cancel queued already keeps its attempts. False when it could not be
-    /// written down (it is still tried while this host runs).
+    /// moves with it. A cancel queued already keeps its attempts. Returns an error if the ledger
+    /// cannot be written. In-flight launches are fenced by origin epoch.
     pub(crate) fn queue_cancels_from(
         &self,
         origins: &std::collections::HashSet<ThreadId>,
         reason: &str,
         stopped_by: Option<goat2_contracts::StoppedBy>,
-    ) -> (usize, bool) {
+    ) -> std::io::Result<usize> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        for origin in origins {
+            *guard.origin_epochs.entry(origin.clone()).or_default() += 1;
+        }
         let ids: Vec<String> = guard
             .persisted
             .dispatched
@@ -1047,17 +1146,16 @@ impl RemoteDispatchService {
                     requested_at_ms: chrono::Utc::now().timestamp_millis(),
                 });
         }
-        if ids.is_empty() {
-            return (0, true);
+        if self.persist_blocked || self.ui_receipt_store_unreadable {
+            return Err(std::io::Error::other(
+                "remote cancellation ledger unavailable",
+            ));
         }
-        let saved = match self.persist_ui_locked(&guard.persisted) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::error!(%error, "remote cancels not written down; they are tried while this host runs");
-                false
-            }
-        };
-        (ids.len(), saved)
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.persist_ui_locked(&guard.persisted)?;
+        Ok(ids.len())
     }
 
     /// Tests only: behave as if every peer were too old for remote cancels.
@@ -1435,6 +1533,7 @@ pub(crate) struct PeerRpcClient {
     supports_remote_stop: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].
     supports_remote_cancel: bool,
+    supports_remote_cancel_v2: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ORGANIZE].
     supports_remote_organize: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
@@ -1657,6 +1756,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL),
+        supports_remote_cancel_v2: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL_V2),
         supports_remote_organize: hello
             .hello
             .capabilities
@@ -3313,6 +3417,15 @@ async fn launch_on_remote_peer(
     bot_work_kind: Option<goat2_contracts::BotWorkKind>,
     tools_epoch: Option<(goat2_contracts::BotId, u64)>,
 ) -> SurfaceResult {
+    let origin_epoch = *host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .origin_epochs
+        .get(&caller.thread_id)
+        .unwrap_or(&0);
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
@@ -3354,6 +3467,17 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
+    if host.options().bot_tools_enabled
+        && tools_epoch.is_some()
+        && !client.supports_remote_cancel_v2
+    {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!("Update GOAT on '{peer_host}' before launching bot work there."),
+            false,
+        );
+    }
     if matches!(
         interaction_mode,
         goat2_contracts::ProviderInteractionMode::Plan
@@ -3456,11 +3580,17 @@ async fn launch_on_remote_peer(
             .tools_epochs
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if tools_epoch
-            .as_ref()
-            .is_some_and(|(bot, epoch)| *epochs.get(bot).unwrap_or(&0) != *epoch)
-            || (host.options().bot_tools_enabled
-                && crate::bot::tools::narrowed_reason(host, &caller.thread_id).is_some())
+        if tools_epoch.as_ref().is_some_and(|(bot, epoch)| {
+            *epochs.get(bot).unwrap_or(&0) != *epoch
+                || host
+                    .inner
+                    .remote_dispatch
+                    .tools_updates_in_progress
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .contains(bot)
+        }) || (host.options().bot_tools_enabled
+            && crate::bot::tools::narrowed_reason(host, &caller.thread_id).is_some())
         {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
@@ -3475,6 +3605,30 @@ async fn launch_on_remote_peer(
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        if *guard.origin_epochs.get(&caller.thread_id).unwrap_or(&0) != origin_epoch {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "tools_changed",
+                "The calling thread was cancelled during remote launch.",
+                false,
+            );
+        }
+        let bot_tools_at_launch =
+            tools_epoch
+                .as_ref()
+                .and_then(|(id, _)| host.bot(id))
+                .map(|bot| BotToolsAtLaunch {
+                    bot_id: bot.bot_id,
+                    tools: bot.tools,
+                });
+        if tools_epoch.is_some() && bot_tools_at_launch.is_none() {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "remote_state_unavailable",
+                "The bot profile is unavailable for remote dispatch.",
+                true,
+            );
+        }
         guard.persisted.dispatched.insert(
             correlation_id.clone(),
             DispatchedThread {
@@ -3488,9 +3642,25 @@ async fn launch_on_remote_peer(
                 notify_on_completion,
                 report_delivery,
                 created_at: now_rfc3339(),
+                bot_tools_at_launch,
             },
         );
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        if host.inner.remote_dispatch.persist_blocked
+            || host.inner.remote_dispatch.ui_receipt_store_unreadable
+            || host
+                .inner
+                .remote_dispatch
+                .persist_ui_locked(&guard.persisted)
+                .is_err()
+        {
+            guard.persisted.dispatched.remove(&correlation_id);
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "remote_state_unavailable",
+                "Could not persist remote dispatch before launch.",
+                true,
+            );
+        }
     }
 
     // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
@@ -3636,6 +3806,11 @@ async fn launch_on_remote_peer(
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        let bot_tools_at_launch = guard
+            .persisted
+            .dispatched
+            .get(&correlation_id)
+            .and_then(|d| d.bot_tools_at_launch.clone());
         if final_correlation_id != correlation_id {
             guard.persisted.dispatched.remove(&correlation_id);
             // A cancel queued while the launch was in flight follows the id the peer kept.
@@ -3659,9 +3834,22 @@ async fn launch_on_remote_peer(
                 notify_on_completion,
                 report_delivery,
                 created_at: now_rfc3339(),
+                bot_tools_at_launch,
             },
         );
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        if let Err(error) = host
+            .inner
+            .remote_dispatch
+            .persist_ui_locked(&guard.persisted)
+        {
+            tracing::error!(%error, "remote launch answered but its binding could not be persisted");
+            return SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "unknown_outcome",
+                "Remote launch may have started, but its binding could not be saved.",
+                false,
+            );
+        }
     }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.
@@ -3898,6 +4086,16 @@ pub(crate) enum CancelAttempt {
     StoppedOnly,
 }
 
+fn cancel_response_attempt(status: Option<&str>, supports_cancel_v2: bool) -> CancelAttempt {
+    if !supports_cancel_v2 {
+        CancelAttempt::StoppedOnly
+    } else if status == Some("not_launched") {
+        CancelAttempt::NotLaunched
+    } else {
+        CancelAttempt::Cancelled
+    }
+}
+
 /// How long a launch with no answer may still turn up on its peer before a cancel that finds
 /// nothing there counts as done.
 pub const LAUNCH_ANSWER_GRACE_MS: i64 = 10 * 60_000;
@@ -3935,7 +4133,7 @@ pub(crate) async fn cancel_dispatched(
     let legacy = svc
         .legacy_cancel_for_tests
         .load(std::sync::atomic::Ordering::SeqCst);
-    if client.supports_remote_cancel && !legacy {
+    if (client.supports_remote_cancel || client.supports_remote_cancel_v2) && !legacy {
         let body = PeerRpcBody::CancelThread {
             caller_thread_id: d.origin_thread_id.clone(),
             thread_id: d.remote_thread_id.clone(),
@@ -3946,19 +4144,15 @@ pub(crate) async fn cancel_dispatched(
             reason: Some(reason.to_owned()),
             stopped_by,
         };
+        let supports_cancel_v2 = client.supports_remote_cancel_v2;
         return match send_peer_rpc(client, body).await {
             Ok((resp, _, _)) if resp.ok => {
-                let not_launched = resp
+                let status = resp
                     .value
                     .as_ref()
                     .and_then(|v| v.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("not_launched");
-                Ok(if not_launched {
-                    CancelAttempt::NotLaunched
-                } else {
-                    CancelAttempt::Cancelled
-                })
+                    .and_then(Value::as_str);
+                Ok(cancel_response_attempt(status, supports_cancel_v2))
             }
             Ok((resp, _, _)) => Err(surface_text(resp.into_surface())),
             Err(err) => Err(surface_text(err)),
@@ -4019,6 +4213,42 @@ pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
 }
 
 /// Hook (host start): retry queued remote cancels every [CANCEL_RETRY_TICK].
+pub(crate) fn reconcile_bot_tools_on_start(host: &Host) -> std::io::Result<()> {
+    let dispatched: Vec<_> = host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .persisted
+        .dispatched
+        .values()
+        .cloned()
+        .collect();
+    for dispatch in dispatched {
+        let Some(snapshot) = dispatch.bot_tools_at_launch else {
+            continue;
+        };
+        let bot = host.bot(&snapshot.bot_id);
+        let narrowed = bot.as_ref().is_none_or(|bot| {
+            goat2_contracts::BotTools::narrowed(snapshot.tools.as_ref(), bot.tools.as_ref())
+        });
+        if narrowed {
+            let reason = bot
+                .as_ref()
+                .map(crate::bot::tools::stopped_reason)
+                .unwrap_or_else(|| "Stopped: the bot profile is unavailable".to_owned());
+            let origins = std::collections::HashSet::from([dispatch.origin_thread_id]);
+            host.inner.remote_dispatch.queue_cancels_from(
+                &origins,
+                &reason,
+                Some(goat2_contracts::StoppedBy::ToolsChanged),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn start_cancel_retries(host: &Host) {
     let h = host.clone();
     let task = tokio::spawn(async move {
@@ -9031,7 +9261,10 @@ async fn handle_remote_cancel(
                     }
                     let key = cancelled_launch_key(&peer.node_id, &caller_thread_id, &corr);
                     if !guard.persisted.cancelled_launches.contains(&key) {
-                        if guard.persisted.cancelled_launches.len() >= MAX_CANCELLED_LAUNCHES {
+                        if cancelled_launch_ledger_full(
+                            &guard.persisted.cancelled_launches,
+                            &peer.node_id,
+                        ) {
                             return SurfaceResult::err(
                                 ErrorCode::Unavailable,
                                 "remote_cancel_ledger_full",
@@ -9127,6 +9360,34 @@ async fn handle_remote_cancel(
             let e = crate::api::command_error(r.code, r.message);
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
         }
+    }
+    let origins = std::iter::once(card.id.clone())
+        .chain(descendants.iter().cloned())
+        .collect();
+    let cancel_reason = reason
+        .as_deref()
+        .unwrap_or("Stopped by the launching machine.");
+    let queued = match host.inner.remote_dispatch.queue_cancels_from(
+        &origins,
+        cancel_reason,
+        stopped_by.clone(),
+    ) {
+        Ok(queued) => queued,
+        Err(error) => {
+            tracing::warn!(%error, "could not persist descendant remote cancellations");
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "remote_state_unavailable",
+                "Could not persist descendant remote cancellations",
+                true,
+            );
+        }
+    };
+    if queued > 0 {
+        let host = host.clone();
+        tokio::spawn(async move {
+            run_pending_cancels(&host, chrono::Utc::now().timestamp_millis(), true).await;
+        });
     }
     SurfaceResult::ok(json!({
         "threadId": card.id,
@@ -10015,6 +10276,24 @@ mod unit_tests {
     use super::*;
 
     #[test]
+    fn legacy_not_running_never_acknowledges_a_pending_cancel() {
+        assert_eq!(
+            cancel_response_attempt(Some("not_running"), false),
+            CancelAttempt::StoppedOnly
+        );
+    }
+
+    #[test]
+    fn cancellation_ledger_capacity_is_isolated_per_authenticated_peer() {
+        let caller = ThreadId::new("caller");
+        let launches = (0..10_000)
+            .map(|i| cancelled_launch_key("peer-a", &caller, &format!("corr-{i}")))
+            .collect();
+        assert!(cancelled_launch_ledger_full(&launches, "peer-a"));
+        assert!(!cancelled_launch_ledger_full(&launches, "peer-b"));
+    }
+
+    #[test]
     fn pre_binding_cancellation_survives_reopen_and_is_scoped_to_peer_and_caller() {
         let dir = tempfile::tempdir().unwrap();
         let svc = RemoteDispatchService::open(Some(dir.path()), None);
@@ -10087,6 +10366,7 @@ mod unit_tests {
                     notify_on_completion: false,
                     report_delivery: ReportDeliveryMode::Wake,
                     created_at: now_rfc3339(),
+                    bot_tools_at_launch: None,
                 },
             );
         }

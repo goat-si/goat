@@ -2980,6 +2980,7 @@ async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_
         notify_on_completion: true,
         report_delivery: ReportDeliveryMode::Wake,
         created_at: (chrono::Utc::now() - age).to_rfc3339(),
+        bot_tools_at_launch: None,
     };
     std::fs::create_dir_all(ledger.path().join("remote-dispatch")).unwrap();
     std::fs::write(
@@ -4176,6 +4177,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
 
     struct LegacyOnlyPeerDialer {
         captured_frame: Arc<Mutex<Option<String>>>,
+        cancel_one: bool,
     }
 
     #[async_trait]
@@ -4183,6 +4185,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let captured = self.captured_frame.clone();
+            let cancel_one = self.cancel_one;
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 // Advertise ONLY `remote_dispatch/1` (no `remote_dispatch.lineage/1`).
@@ -4194,11 +4197,19 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     hello: MeshHello {
                         protocol_version: 1,
                         min_protocol_version: 1,
-                        capabilities: vec![
-                            "cards".into(),
-                            "host_status".into(),
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                        ],
+                        capabilities: {
+                            let mut caps = vec![
+                                "cards".into(),
+                                "host_status".into(),
+                                MESH_CAP_REMOTE_DISPATCH.into(),
+                            ];
+                            if cancel_one {
+                                caps.push("remote_dispatch.cancel/1".into());
+                            } else {
+                                caps.push("remote_dispatch.stop/1".into());
+                            }
+                            caps
+                        },
                         host_version: "0.0.0-legacy".into(),
                     },
                     machine: legacy_machine,
@@ -4241,6 +4252,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let captured = Arc::new(Mutex::new(None));
     peer_a.host.set_peer_dialer(Arc::new(LegacyOnlyPeerDialer {
         captured_frame: captured.clone(),
+        cancel_one: false,
     }));
 
     let (_coord_id, coord_caller) = create_active_thread(
@@ -4360,43 +4372,58 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     assert_eq!(error.reason, "remote_outdated");
     assert!(error.message.contains("Update"));
 
-    // S1b: a bot's launch to a peer without remote_dispatch.bot_work_kind/1 still goes through
-    // (the strict legacy decoder above would refuse an unknown `botWorkKind`), and its card
-    // there stays unclassified.
+    // A bot-owned launch needs the durable cancellation semantics of cancel/2.
     *captured.lock().unwrap() = None;
     let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-legacy").await;
-    let res = unwrap_ok(
-        peer_a
-            .host
-            .thread_launch(
-                &bot_caller,
-                ThreadLaunchArgs {
-                    title: "Legacy Target Launch".into(),
-                    generate_title: None,
-                    host: Some("peer-legacy".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
-                    message: Some("Hello legacy peer".into()),
-                    notify_on_completion: Some(false),
-                    report_delivery: None,
-                    client_request_id: Some("legacy-compat-bot".into()),
-                    bot_work_kind: Some(BotWorkKindKnown::Coding),
-                    interaction_mode: None,
-                },
-            )
-            .await,
-    );
-    assert_eq!(res["threadId"], "thr_legacy_remote_1");
-    let raw = captured.lock().unwrap().clone().unwrap();
-    let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let res = peer_a
+        .host
+        .thread_launch(
+            &bot_caller,
+            ThreadLaunchArgs {
+                title: "Legacy Target Launch".into(),
+                generate_title: None,
+                host: Some("peer-legacy".into()),
+                project_id: None,
+                cwd: Some("/tmp".into()),
+                scratch: None,
+                model_selection: None,
+                runtime_mode: None,
+                workspace_strategy: None,
+                message: Some("Hello legacy peer".into()),
+                notify_on_completion: Some(false),
+                report_delivery: None,
+                client_request_id: Some("legacy-compat-bot".into()),
+                bot_work_kind: Some(BotWorkKindKnown::Coding),
+                interaction_mode: None,
+            },
+        )
+        .await;
+    let old_sent = captured.lock().unwrap().take().is_some();
+    peer_a.host.set_peer_dialer(Arc::new(LegacyOnlyPeerDialer {
+        captured_frame: captured.clone(),
+        cancel_one: true,
+    }));
+    let args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+        "title":"Legacy Target Launch", "host":"peer-legacy", "message":"hello",
+        "clientRequestId":"legacy-cancel-one"
+    }))
+    .unwrap();
+    let cancel_one_result = peer_a.host.thread_launch(&bot_caller, args).await;
+    let cancel_one_sent = captured.lock().unwrap().take().is_some();
+    let args: TaskCreateArgs = serde_json::from_value(serde_json::json!({
+        "task":"Legacy Target Launch", "host":"peer-legacy", "clientRequestId":"legacy-task-cancel-one"
+    })).unwrap();
+    let task_result = peer_a.host.task_create(&bot_caller, args).await;
+    let task_sent = captured.lock().unwrap().take().is_some();
     assert!(
-        val["body"].get("botWorkKind").is_none(),
-        "must omit botWorkKind for a peer without the capability: {val}"
+        !old_sent && !cancel_one_sent && !task_sent,
+        "old stop launch={old_sent}, cancel/1 launch={cancel_one_sent}, cancel/1 task={task_sent}"
     );
+    for result in [res, cancel_one_result, task_result] {
+        let error = surface_error(result);
+        assert_eq!(error.reason, "remote_outdated");
+        assert!(error.message.contains("peer-legacy"));
+    }
 
     peer_a.host.shutdown().await;
 }
@@ -5104,13 +5131,23 @@ async fn remote_launch_running(
     coord: &Caller,
     key: &str,
 ) -> (ThreadId, RunId) {
+    remote_launch_running_to(a, b, coord, key, "peer-b").await
+}
+
+async fn remote_launch_running_to(
+    a: &PeerNodeHarness,
+    b: &PeerNodeHarness,
+    coord: &Caller,
+    key: &str,
+    target: &str,
+) -> (ThreadId, RunId) {
     let launched = unwrap_ok(
         a.host
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
                     title: format!("Remote {key}"),
-                    host: Some("peer-b".into()),
+                    host: Some(target.into()),
                     project_id: None,
                     cwd: Some("/tmp".into()),
                     scratch: Some(true),
@@ -6117,6 +6154,194 @@ async fn two_peers() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDiale
     dialer_b.register("peer-a", "peer-a", a.streams.clone());
     b.host.set_peer_dialer(dialer_b);
     (a, b, dialer_a)
+}
+
+#[tokio::test]
+async fn narrowing_refuses_when_remote_cancel_cannot_be_persisted() {
+    let (a, b, _) = two_peers().await;
+    let caller = create_bot_thread(&a.host, &a.fake, "persist-failure").await;
+    let _ = remote_launch_running(&a, &b, &caller, "persist-failure").await;
+    let bot = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == caller.thread_id)
+        .unwrap();
+    let state_path = a._dir.path().join("remote-dispatch/state.json");
+    let old_state = std::fs::read(&state_path).unwrap();
+    std::fs::remove_file(&state_path).unwrap();
+    std::fs::create_dir(&state_path).unwrap();
+    let narrow: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": "persist-failure-narrow", "botId": bot.bot_id,
+        "tools": { "mcpServers": ["github"], "skills": "all" }
+    })).unwrap();
+    let result = a.host.command(narrow).await;
+    std::fs::remove_dir(&state_path).unwrap();
+    std::fs::write(&state_path, old_state).unwrap();
+    assert!(
+        result.is_err(),
+        "narrowing must fail if cancellation is not durable: {result:?}"
+    );
+    assert_eq!(
+        a.host
+            .bots()
+            .into_iter()
+            .find(|b| b.bot_id == bot.bot_id)
+            .unwrap()
+            .tools,
+        bot.tools
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_cancel_persistence_does_not_change_a_combined_model_and_tools_update() {
+    let (a, b, _) = two_peers().await;
+    let caller = create_bot_thread(&a.host, &a.fake, "persist-combined").await;
+    let _ = remote_launch_running(&a, &b, &caller, "persist-combined").await;
+    let bot = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == caller.thread_id)
+        .unwrap();
+    let path = a._dir.path().join("remote-dispatch/state.json");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type":"update_bot", "reqId":"r", "clientRequestId":"combined-update", "botId":bot.bot_id,
+        "defaultModelSelection":{"instanceId":"codex", "model":"other-model"},
+        "tools":{"mcpServers":["github"], "skills":"all"}
+    }))
+    .unwrap();
+    let result = a.host.command(frame).await;
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    assert!(
+        result.is_err(),
+        "update must fail if cancellation cannot be persisted"
+    );
+    let after = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.bot_id == bot.bot_id)
+        .unwrap();
+    assert_eq!(
+        after.default_model_selection, bot.default_model_selection,
+        "failed update changed bot profile"
+    );
+    assert_eq!(after.tools, bot.tools);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn narrowing_cascades_to_remote_grandchild() {
+    let members = &["peer-a", "peer-b", "peer-c"];
+    let a = make_peer("peer-a", members, manual_script()).await;
+    let b = make_peer("peer-b", members, manual_script()).await;
+    let c = make_peer("peer-c", members, manual_script()).await;
+    let da = LoopbackMeshDialer::new("peer-a", "peer-a");
+    da.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(da);
+    let db = LoopbackMeshDialer::new("peer-b", "peer-b");
+    db.register("peer-c", "peer-c", c.streams.clone());
+    db.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(db);
+    let dc = LoopbackMeshDialer::new("peer-c", "peer-c");
+    dc.register("peer-b", "peer-b", b.streams.clone());
+    c.host.set_peer_dialer(dc);
+    let bot = create_bot_thread(&a.host, &a.fake, "cascade-remote").await;
+    let (parent, _) = remote_launch_running(&a, &b, &bot, "cascade-parent").await;
+    let caller = wait_for_active_caller(&b.host, &b.fake, &parent).await;
+    let (grandchild, run) =
+        remote_launch_running_to(&b, &c, &caller, "cascade-child", "peer-c").await;
+    narrow_bot_tools(&a.host, &bot.thread_id, "cascade-narrow").await;
+    assert_eq!(
+        wait_run_finished(&c.host, &grandchild, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    assert_eq!(
+        last_finished(&c.host, &grandchild).unwrap().stopped_by,
+        Some(goat2_contracts::StoppedBy::ToolsChanged)
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+    c.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_reconciles_dispatch_launched_with_broader_bot_tools() {
+    let (a, b, _) = two_peers().await;
+    let caller = create_bot_thread(&a.host, &a.fake, "restart-tools").await;
+    let (remote, run) = remote_launch_running(&a, &b, &caller, "restart-tools").await;
+    let bot = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == caller.thread_id)
+        .unwrap();
+    a.host.shutdown().await;
+    let PeerNodeHarness {
+        _dir: dir,
+        host: old_host,
+        fake: old_fake,
+        access,
+        streams,
+        server,
+    } = a;
+    server.abort();
+    let _ = server.await;
+    drop(streams);
+    drop(access);
+    drop(old_fake);
+    drop(old_host);
+    let root = dir.path();
+    let state_path = root.join("remote-dispatch/state.json");
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert!(
+        state["dispatched"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|dispatch| dispatch["botToolsAtLaunch"]
+                == serde_json::json!({"botId": bot.bot_id, "tools": null})),
+        "launch did not persist its bot tools"
+    );
+    let bot_path = root.join("bots").join(format!("{}.json", bot.bot_id));
+    let mut profile: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&bot_path).unwrap()).unwrap();
+    profile["tools"] = serde_json::json!({"mcpServers":["github"], "skills":"all"});
+    std::fs::write(&bot_path, serde_json::to_vec(&profile).unwrap()).unwrap();
+    let mut opts = HostOptions::new(root.to_path_buf(), 2, "ui-token".into(), "/tmp".into());
+    opts.bot_tools_enabled = true;
+    let (store, _) = LaneAStore::open(root).unwrap();
+    let fake = FakeEngine::new(manual_script());
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake),
+        StallRecorder::open(root).unwrap(),
+    )
+    .unwrap();
+    host.set_machine(
+        serde_json::from_value(serde_json::json!({"nodeId":"peer-a", "name":"peer-a"})).unwrap(),
+    );
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    host.set_peer_dialer(dialer);
+    host.start(&[]).await.unwrap();
+    goat2_host::bot::tools::retry_remote_cancels(&host).await;
+    assert_eq!(
+        wait_run_finished(&b.host, &remote, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    host.shutdown().await;
+    b.host.shutdown().await;
 }
 
 /// S1b (review R2 P1): the bot's remote thread is cancelled like local work: its run ends with

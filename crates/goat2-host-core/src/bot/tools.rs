@@ -102,6 +102,24 @@ pub(crate) fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -
     BotTools::narrowed(None, bot.tools.as_ref()).then(|| stopped_reason(&bot))
 }
 
+/// Persist cancellation of the bot's dispatched work before its profile is narrowed.
+pub(crate) fn queue_remote_cancels(host: &Host, bot: &BotProfile) -> std::io::Result<usize> {
+    let mut origins: HashSet<_> = host
+        .inner
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| owner(host, c).is_some_and(|b| b.bot_id == bot.bot_id))
+        .map(|c| c.id)
+        .collect();
+    origins.extend(host.inner.remote_dispatch.bot_dispatch_origins(&bot.bot_id));
+    host.inner.remote_dispatch.queue_cancels_from(
+        &origins,
+        &stopped_reason(bot),
+        Some(StoppedBy::ToolsChanged),
+    )
+}
+
 /// v1 `stopForBotToolsChange` (`channelBotToolRevocation.ts:7-41`): cancel all work of `bot`
 /// that is dispatching, running or waiting (v1 statuses `dispatching`, `running`,
 /// `waiting_input`): every local thread of the bot (its own thread and its workers) that runs,
@@ -146,23 +164,15 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
             }
         }
     }
-    let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
-    let (queued, _saved) = host.inner.remote_dispatch.queue_cancels_from(
-        &origins,
-        &reason,
-        Some(StoppedBy::ToolsChanged),
-    );
-    if queued > 0 {
-        let host = host.clone();
-        tokio::spawn(async move {
-            crate::mcp::remote_dispatch::run_pending_cancels(
-                &host,
-                chrono::Utc::now().timestamp_millis(),
-                true,
-            )
-            .await;
-        });
-    }
+    let host = host.clone();
+    tokio::spawn(async move {
+        crate::mcp::remote_dispatch::run_pending_cancels(
+            &host,
+            chrono::Utc::now().timestamp_millis(),
+            true,
+        )
+        .await;
+    });
     stopped
 }
 

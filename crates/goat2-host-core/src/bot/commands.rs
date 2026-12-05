@@ -330,6 +330,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         super::tools::check(tools).map_err(|e| command_error(Reason::InvalidRequest, e))?;
     }
+    let _update_serial = host.inner.remote_dispatch.bot_updates.lock().await;
     let bot = host
         .bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -339,6 +340,28 @@ pub(crate) async fn update_bot_with_memory_isolation(
             "this bot is archived; restore it before editing",
         ));
     }
+    let tools_fence =
+        if change.tools.as_ref().is_some_and(|tools| {
+            goat2_contracts::BotTools::narrowed(bot.tools.as_ref(), Some(tools))
+        }) {
+            let mut cancelling_bot = bot.clone();
+            if let Some(name) = &change.name {
+                cancelling_bot.name = name.clone();
+            }
+            Some(
+                host.inner
+                    .remote_dispatch
+                    .begin_tools_update(host, &cancelling_bot)
+                    .map_err(|e| {
+                        command_error(
+                            Reason::Internal,
+                            format!("Could not persist remote cancellations: {e}"),
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
     // A new default model moves the bot's own thread first (supporting seamless cross-provider
     // switches on both unstarted and started bot threads); the profile follows only once the
     // thread accepted (or cleanly deferred) it, so a refusal or failed write changes neither.
@@ -391,6 +414,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         updated
     };
+    drop(tools_fence);
     // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
     // saved; its session is replaced on its next start (brief::SessionRecord::tools).
     if tools_narrowed {

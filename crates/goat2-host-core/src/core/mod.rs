@@ -2184,11 +2184,14 @@ impl Host {
             .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
-        crate::mcp::remote_dispatch::start_cancel_retries(self);
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
+        if self.options().bot_tools_enabled {
+            crate::mcp::remote_dispatch::reconcile_bot_tools_on_start(self)?;
+        }
+        crate::mcp::remote_dispatch::start_cancel_retries(self);
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;
