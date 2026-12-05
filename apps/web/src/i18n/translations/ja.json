@@ -2479,7 +2479,7 @@
   "previewSessions.close": "閉じる",
   "previewSessions.noPreview": "プレビューなし",
   "previewSessions.personInControl": "人が操作しています",
-  "previewSessions.ownershipUnknown": "エージェントが再びここで操作するまで非表示です。このページを誰が使っているか、GOAT にはまだわかりません",
+  "previewSessions.ownershipUnknown": "非表示: このページを誰が使っているか、GOAT にはまだわかりません",
   "previewSessions.private": "非公開",
   "previewSessions.notUpdating": "画像が更新されていません",
   "previewSessions.reason.screenRecordingNotGranted": "GOAT のコンピューター操作に画面収録を許可してください",

@@ -2479,7 +2479,7 @@
   "previewSessions.close": "Закрыть",
   "previewSessions.noPreview": "Нет предпросмотра",
   "previewSessions.personInControl": "Управляет человек",
-  "previewSessions.ownershipUnknown": "Скрыто, пока агент снова не начнёт действовать здесь: GOAT пока не знает, кто пользуется этой страницей",
+  "previewSessions.ownershipUnknown": "Скрыто: GOAT пока не знает, кто пользуется этой страницей",
   "previewSessions.private": "Приватно",
   "previewSessions.notUpdating": "Картинка не обновляется",
   "previewSessions.reason.screenRecordingNotGranted": "Разрешите запись экрана для GOAT Computer Use",

@@ -1814,7 +1814,7 @@ async fn thread_peer_connection(
                             let budget = super::TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                             let coalesce = super::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
                             let handle = tokio::spawn(async move {
-                                super::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce).await
+                                super::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, false).await
                             });
                             subs.insert(sub_id, super::Sub::new(handle, Some(resync_tx), live));
                         }

@@ -637,6 +637,21 @@
         }
       ]
     },
+    "BrowserTabOwner": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "agent",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "CardCursor": {
       "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
@@ -25138,6 +25153,81 @@
         "subId",
         "threadId",
         "cursor"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live desktop tab ownership, never logged.",
+      "properties": {
+        "closed": {
+          "description": "True on a closing transition; the tab is absent from later replays.",
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "owner": {
+          "$ref": "#/$defs/BrowserTabOwner"
+        },
+        "sequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "browser_tab_owner",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "tabId",
+        "generation",
+        "owner",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Marks the end of the complete owner replay for this subscription.",
+      "properties": {
+        "ownerEpoch": {
+          "description": "Identifies this host's owner sequence lifetime; missing on older hosts.",
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "browser_tab_owners_caught_up",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId"
       ],
       "type": "object"
     },

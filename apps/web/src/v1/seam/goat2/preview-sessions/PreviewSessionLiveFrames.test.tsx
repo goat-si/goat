@@ -10,7 +10,7 @@ import { HostProvider, type HostContextValue } from "../../../../host/HostProvid
 import type { PreviewFrameNoPicture } from "@goat2/contracts-rs";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
-import { noteAgentCursorFrame } from "../browser/personHold.ts";
+import { noteBrowserOwner } from "../browser/personHold.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -513,10 +513,10 @@ describe("PreviewSessionPicture live computer-use frames", () => {
   });
 
   it("never subscribes to desktop preview frames for a browser card (kind: 'browser')", async () => {
-    // The agent drives a tab of the thread: a browser card shows its picture only once the window has seen that (personHold.ts).
+    // The host reports an agent-owned tab for this thread.
     const targetId = JSON.stringify(["goat2-local", "t-browser", null, "tab-1"]);
-    for (const [sequence, phase] of [[1, "moving"], [2, "acting"]] as const)
-      noteAgentCursorFrame("t-browser", { identity: { environmentId: "goat2-local", runId: "r", turnId: "u", targetId, generation: 1, sequence }, phase, point: { fx: 0.5, fy: 0.5 } });
+    noteBrowserOwner({ type: "browser_tab_owner", subId: "s", threadId: "t-browser", tabId: targetId, generation: 1, sequence: 1, owner: "agent" });
+    noteBrowserOwner({ type: "browser_tab_owners_caught_up", subId: "s", threadId: "t-browser" });
     const browserCard: PreviewCard = {
       id: "browser-card-1",
       threadId: "t-browser",
@@ -530,7 +530,8 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     const { fake, container } = await mountWithFakeHost([browserCard]);
     expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
     expect(fake.received.filter((frame) => frame.type === "subscribe_preview_frames")).toHaveLength(0);
-    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://example.test/tab.png");
+    expect(container.querySelector('[data-browser-card-mask="unknown"]')).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
   });
 

@@ -11,7 +11,28 @@ render in the desktop app and on the phone, like GOAT 1.
 | 1+2 desktop card | the card shows the agent's live hosted tab (GOAT 1 `NativeBrowserPicture` lift) and stands beside a tall Details card instead of `maxHeight` 0; small card masked while a person holds the tab | LANDED `ac327959ac8` |
 | mask fix | post-merge review P1s: release only on a newly accepted `agent_cursor` frame for exactly that runtime tab, screenshot-only browser cards masked while a tab of their thread is held, hold kept across reload, exact runtime-id cursor match, close clears a hold not shown | LANDED `8ecc56eb262` (review R2 left one P1: both storages refusing the write lost the hold on reload; coordinator landed it as strictly better) |
 | mask fail-closed | review R1 found the stored-marker design unsafe across windows and storage errors, so nothing is stored: a window shows a browser page (hosted card, or screenshot-only card of the thread) only after it has itself seen the agent act on that exact tab since it loaded (a second accepted `agent_cursor` frame); a person's hold reaches the other windows over a BroadcastChannel; a reload, new window or first launch masks the cards, with the reason in words, until the agent acts | branch `goat2_browser_preview_mask_failclosed` |
+| host-side tab hold | host-owned per-tab sequence, local subscription replay and stream, desktop takeover and web card mask | IMPLEMENTED on `goat2_browser_preview_host_hold`; screenshot-only cards remain masked because desktop reattach does not prove a complete tab inventory; independent C4 review and delivery gates pending |
 | 3 phone | GOAT 1 mobile streams a floating mini browser from its server browser (`apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` @ `916b5ccc1b2`); GOAT 2 has no server browser and refuses preview frames to phones (`crates/goat2-host-ws/src/ws/phone.rs` `SubscribePreviewFrames` LocalUiOnly) | OWNER DECISION: allow preview frames on phones, then a Rust+contracts capture/relay slice (full review, Desk A), then the mobile card. Not started |
+
+Round 2 fix: expanded hosted cards also mask all human and unknown ownership. Desktop input events carry no window
+identity, so no window can safely infer that a person's hold is its own. Screenshot-only cards remain masked until
+the host can prove a complete desktop tab inventory. A host-lifetime owner epoch distinguishes reconnects from
+restarts; a local hold is released only after a newer person record and then a newer agent record received after input
+goes idle.
+
+Fresh review fix: browser cards use a globe whenever their live hosted webview cannot be shown or the card is stopped;
+they never use a screen-run image as a browser fallback. Relay sink failures fence owners to unknown, including cancel
+and permission-guide close writes. Closed tabs leave the live-owner capacity, while a live-tab overflow stays fenced.
+
+Follow-up: each new human-input episode sends a fresh ownership report. The host sequences every human report, and
+each window waits for a person record newer than its own episode baseline before a later post-idle agent record can
+release the hold. State-only updates during sticky human control remain local; generation changes and closes still
+reach the host. A controllerless event from an older desktop remains unknown rather than establishing ownership.
+
+Owner-lag fix-forward (`goat2_browser_preview_owner_lag`): an owner broadcast lag or subscription queue pressure sends
+an owner-only fence and then uses the existing thread replay path. The existing `owner_stream_lagged` error clears
+owner evidence and temporarily marks the subscription as errored; the replay clears that error and restores the current
+owner snapshot and its epoch before normal live delivery resumes. Older clients also understand the existing fence.
 
 ## Open fix-forward
 
@@ -36,3 +57,40 @@ render in the desktop app and on the phone, like GOAT 1.
   single-file reruns on juns-MacBook-Pro (coordinator 2026-12-05).
 
 NOT RUN in this lane: the packaged desktop app, a phone, full CI.
+
+## Next slice: host-side tab hold (`goat2_browser_preview_host_hold`, C4: contracts + screen relay + desktop + web)
+
+Goal (coordinator 2026-12-05): the host records per desktop browser tab who controls it, and every window reads that
+instead of inferring it, so the two P1s left open in `9cce85520b2` (missed cross-window message; no cursor watermark on a
+forwarded hold) and the reload masking go away. A window that cannot reach the host stays masked.
+
+Surfaces it walks:
+1. Desktop (`apps/desktop/src/preview/automation`): today an agent tab's `controller` is only ever set to "agent"
+   (`AutomationActions.ts` claim); a person's input lives only in the renderer's tab state (`Input.ts` "human" for
+   750 ms). The automation port's tab-store subscriber sets the agent tab's controller to "human" on a "human" state
+   (sticky) and emits a `state` event with it (the `ScreenTabEvent.controller` the host already accepts). Claim refuses
+   only while the person's input is recent (the live tab state is "human"), then sets "agent" and emits; an active lease
+   ends on "human" as today.
+2. Host (`goat2-host-screen` relay + `goat2-host-ws`): `TabRelay::event` keeps the controller of each (thread key, tab id)
+   with a host-wide monotonic owner sequence (bumped on every change of controller or generation, and on close), latest
+   only, bounded like the existing tab table. Thread subscriptions get it like agent cursors: after the snapshot, the
+   current owner of each live tab of the thread, then every change. A relay detach (desktop gone) or a host restart
+   marks owners unknown (frame with owner "unknown"), never "agent".
+3. Contracts (`goat2-contracts`): new HostFrame `browser_tab_owner { machine?, subId, threadId, tabId (runtime tab id),
+   generation, owner: person | agent | unknown, sequence }` (open enum, live only, never logged); ts-rs bindings,
+   fixtures, schema, phone policy (local UI only, same as preview frames), client-runtime HOST_TYPE_FLAGS.
+4. Web (`apps/web`): HostClient delivers the frames per thread and forgets them on disconnect/resubscribe;
+   `personHold.ts` shows a hosted tab's page only while the host says "agent" for exactly that runtime tab id at a
+   sequence newer than any "person" it saw, and a screenshot-only card of a thread only when the host says no tab of
+   the thread is "person"/"unknown" and the thread subscription is caught up; no connection or no record = masked
+   ("unknown" reason). The renderer's own "human" input masks at once (latency) until the host's newer record. The
+   BroadcastChannel and the cursor-evidence rules are removed.
+5. Back out: a host without the frame (older host, remote machine threads) gives no records, so cards stay masked as
+   today's fail-closed behaviour; no persisted state, no migration.
+
+Verification floor: red-first tests at each boundary (desktop automation port unit test: human takeover emits
+controller "human" and claim after idle emits "agent"; relay unit test: owner sequence and unknown on detach;
+ws test: thread subscription replays and streams owners; contracts round-trip/fixture tests; web screen test: card
+masked until the host says agent, a second window's card follows the host, reload shows at once when the host says
+agent), `cargo test -p goat2-contracts -p goat2-host-screen -p goat2-host-ws`, clippy, `pnpm -r typecheck`,
+`pnpm check:ratchets`, v1-lift. Full independent review (computer-use/screen class), max two rounds, READY to Desk A.

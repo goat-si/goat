@@ -2479,7 +2479,7 @@
   "previewSessions.close": "Close",
   "previewSessions.noPreview": "No preview",
   "previewSessions.personInControl": "A person is in control",
-  "previewSessions.ownershipUnknown": "Hidden until the agent acts here again: GOAT can't tell yet who is using this page",
+  "previewSessions.ownershipUnknown": "Hidden: GOAT can't tell yet who is using this page",
   "previewSessions.private": "Private",
   "previewSessions.notUpdating": "Picture not updating",
   "previewSessions.reason.screenRecordingNotGranted": "Allow Screen Recording for GOAT Computer Use",

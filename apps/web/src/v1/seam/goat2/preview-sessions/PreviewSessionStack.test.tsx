@@ -48,6 +48,13 @@ it("keeps the latest screenshot while control is paused", async () => {
   expect(container.textContent).toContain("Paused, you’re in control");
 });
 
+it("masks a browser screenshot with no thread identity", async () => {
+  const browser: PreviewCard = { id: "tab", target: "example.test", thread: "Draft", status: "working", kind: "browser", image: "https://example.test/screen.png" };
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[browser]} />));
+  expect(container.querySelector('[data-browser-card-mask="unknown"]')).not.toBeNull();
+  expect(container.querySelector("img")).toBeNull();
+});
+
 it("makes controls focusable and Escape collapses without invoking actions when desktop emergency stop is inactive", async () => {
   const stop = vi.fn(); const take = vi.fn();
   const browserCard: PreviewCard = { id: "tab", target: "example.test", thread: "Draft", status: "working", kind: "browser" };

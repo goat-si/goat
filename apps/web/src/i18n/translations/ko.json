@@ -2479,7 +2479,7 @@
   "previewSessions.close": "닫기",
   "previewSessions.noPreview": "미리보기가 없어요",
   "previewSessions.personInControl": "사람이 조작 중입니다",
-  "previewSessions.ownershipUnknown": "에이전트가 여기서 다시 작업할 때까지 숨깁니다. 이 페이지를 누가 쓰고 있는지 GOAT가 아직 알 수 없습니다",
+  "previewSessions.ownershipUnknown": "숨김: 이 페이지를 누가 쓰고 있는지 GOAT가 아직 알 수 없습니다",
   "previewSessions.private": "비공개",
   "previewSessions.notUpdating": "화면이 업데이트되지 않아요",
   "previewSessions.reason.screenRecordingNotGranted": "GOAT Computer Use의 화면 기록을 허용하세요",
