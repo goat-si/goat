@@ -1,6 +1,6 @@
 // The needs-you dock in GOAT 2's composers (docs/structure/70): wraps @v1/surfaces useV1RequestDock with the host client.
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "@v1/surfaces";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
@@ -33,6 +33,8 @@ export interface ComposerDock {
 export function useComposerDock(input: {
   threadId: string | null;
   machine?: MachineRef;
+  /** Where typed answers are kept across a remount when the thread's machine is not passed for routing (P1-04.1). */
+  draftScope?: string | null;
   openRequests: ReadonlyArray<RequestOpened>;
   requestItems: Readonly<Record<string, TurnItem>>;
   /** The thread has lines before the loaded ones (a request's item may be there). */
@@ -54,14 +56,22 @@ export function useComposerDock(input: {
   const uncertainAnswer = useRef<{ body: string; key: string; requestId: string } | null>(null);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const { threadId, hasOlder, onImplementPlanInNewThread } = input;
+  // The host takes a typed answer to a durable decision (host_status decisionFreeText); read again on each status.
+  const decisionFreeText = useSyncExternalStore(
+    useCallback((onChange: () => void) => client.watchHostStatus(() => onChange()), [client]),
+    () => client.decisionFreeText() === true,
+  );
   const dock = useV1RequestDock({
     threadId,
+    // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
+    draftScope: input.draftScope ?? (threadId !== null && input.machine ? `${input.machine.nodeId}:${threadId}` : threadId),
     openRequests: input.openRequests,
     requestItems: input.requestItems,
     draft: input.draft,
     setDraft: input.setDraft,
     disabled: connection !== "open",
     suspended: input.suspended === true,
+    decisionFreeText,
     ...(input.botName !== undefined ? { botName: input.botName } : {}),
     ...(input.onOpenComputerUseSettings !== undefined
       ? { onOpenComputerUseSettings: input.onOpenComputerUseSettings }

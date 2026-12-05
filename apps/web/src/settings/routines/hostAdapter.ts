@@ -1,5 +1,6 @@
 import type { ScheduledTaskSchedule } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
+import { webT } from "../../i18n/index.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import {
   MIN_ROUTINE_INTERVAL_MS,
@@ -14,6 +15,7 @@ import {
   type RoutinesListResult,
   type RoutinesMutationResult,
   type RoutinesStorePort,
+  type UpdateRoutineInput,
 } from "./types.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -165,6 +167,7 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     createdByThreadId,
     createdByThreadTitle,
     createdAt: asString(raw.createdAt) ?? new Date(0).toISOString(),
+    boundThreadId: asString(raw.boundThreadId)?.trim() ?? null,
   };
 }
 
@@ -297,8 +300,9 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
 
     async createRoutine(input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
+      const boundThreadId = asString(input.boundThreadId)?.trim() ?? null;
       const result = await sendRoutineCommand(client, {
         type: "create_scheduled_task",
         title: input.title,
@@ -306,20 +310,50 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         enabled: input.enabled,
         schedule: toWireSchedule(input.schedule),
         notificationPolicy: input.notificationPolicy,
+        // A bot's routine posts every run into the bot's own chat (freshSession stays off: the WS host refuses it).
+        ...(boundThreadId ? { boundThreadId } : {}),
       });
       if (!result.ok) {
         return {
           ok: false,
-          message: result.error?.message ?? "Could not create routine.",
+          message: result.error?.message ?? webT("settings.routines.error.createFailed"),
           code: mutationErrorCode(result),
         };
       }
       const valueRecord = asCommandPayload(result.value);
       const parsed = valueRecord ? parseRoutineEntry(valueRecord.scheduledTask) : null;
       if (!parsed) {
-        return { ok: false, message: "Host returned an unexpected routine payload.", code: "error" };
+        return { ok: false, message: webT("settings.routines.error.unexpectedPayload"), code: "error" };
       }
       return { ok: true, routine: parsed };
+    },
+
+    async updateRoutine(
+      id: string,
+      input: UpdateRoutineInput,
+    ): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const boundThreadId =
+        input.boundThreadId === undefined ? undefined : (asString(input.boundThreadId)?.trim() ?? null);
+      const result = await sendRoutineCommand(client, {
+        type: "update_scheduled_task",
+        scheduledTaskId: id,
+        // Present-nullable on the wire: a thread id binds, null unbinds, absent keeps the stored binding.
+        ...(boundThreadId !== undefined ? { boundThreadId } : {}),
+        ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.error.updateFailed"),
+          code: mutationErrorCode(result),
+        };
+      }
+      const valueRecord = asCommandPayload(result.value);
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.scheduledTask) : null;
+      return parsed ? { ok: true, routine: parsed } : { ok: true };
     },
 
     async setRoutineEnabled(
@@ -327,7 +361,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       enabled: boolean,
     ): Promise<RoutinesMutationResult<RoutineEntry>> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
       const result = await sendRoutineCommand(client, {
         type: "update_scheduled_task",
@@ -337,7 +371,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!result.ok) {
         return {
           ok: false,
-          message: result.error?.message ?? "Could not update routine.",
+          message: result.error?.message ?? webT("settings.routines.error.updateFailed"),
           code: mutationErrorCode(result),
         };
       }
@@ -348,7 +382,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
 
     async runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
       const result = await sendRoutineCommand(client, {
         type: "run_scheduled_task",
@@ -357,7 +391,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!result.ok) {
         return {
           ok: false,
-          message: result.error?.message ?? "Could not start routine.",
+          message: result.error?.message ?? webT("settings.routines.error.startFailed"),
           code: mutationErrorCode(result),
         };
       }
@@ -379,7 +413,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
 
     async deleteRoutine(id: string): Promise<RoutinesMutationResult> {
       if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
       const result = await sendRoutineCommand(client, {
         type: "delete_scheduled_task",
@@ -388,7 +422,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!result.ok) {
         return {
           ok: false,
-          message: result.error?.message ?? "Could not delete routine.",
+          message: result.error?.message ?? webT("settings.routines.error.deleteFailed"),
           code: mutationErrorCode(result),
         };
       }

@@ -518,10 +518,20 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
         },
         None => None,
     };
-    if let Some(status) = args.status.filter(|s| *s != DecisionStatus::Open) {
+    // `host` picks one machine: this one, or one the caller launched workers on (v1
+    // DecisionListInput.host). Absent: this host and every machine the caller launched on.
+    let only = match crate::mcp::remote_dispatch::resolve_target_host(host, args.host.as_deref()) {
+        Ok(only) => only,
+        Err(e) => return e,
+    };
+    let local_wanted = args.host.is_none() || only.is_none();
+    let status = args.status.filter(|s| *s != DecisionStatus::Open);
+    let local = if !local_wanted {
+        Ok(Ok(InboxRead::default()))
+    } else if let Some(status) = status {
         let host2 = host.clone();
         let me = caller.thread_id.clone();
-        let items = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let mut out = InboxRead::default();
             for c in visible(&host2, &me) {
                 match closed(&host2, &c) {
@@ -534,52 +544,81 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
             }
             Ok(out)
         })
-        .await;
-        return listed(items, page_limit, after.as_ref());
-    }
-    let host2 = host.clone();
-    let me = caller.thread_id.clone();
-    let limit = caller_limit(host, caller);
-    let items = tokio::task::spawn_blocking(move || {
-        let mut out = InboxRead::default();
-        for c in visible(&host2, &me) {
-            match items_of(&host2, &c, limit.clone()) {
-                Ok(items) => out.items.extend(items),
-                Err(InboxError::Damaged) => out.unreadable.push(c.id.clone()),
-                Err(e) => return Err(e),
+        .await
+    } else {
+        let host2 = host.clone();
+        let me = caller.thread_id.clone();
+        let limit = caller_limit(host, caller);
+        tokio::task::spawn_blocking(move || {
+            let mut out = InboxRead::default();
+            for c in visible(&host2, &me) {
+                match items_of(&host2, &c, limit.clone()) {
+                    Ok(items) => out.items.extend(items),
+                    Err(InboxError::Damaged) => out.unreadable.push(c.id.clone()),
+                    Err(e) => return Err(e),
+                }
             }
-        }
-        Ok(out)
-    })
-    .await;
-    listed(items, page_limit, after.as_ref())
+            Ok(out)
+        })
+        .await
+    };
+    // Workers the caller launched on other machines: their items are read there (lane
+    // goat2_decision_free_text); a machine that cannot be read is named, never silently left out.
+    let remote = if matches!(local, Ok(Ok(_))) {
+        crate::mcp::remote_dispatch::decision_list_launched(
+            host,
+            caller,
+            only.as_deref(),
+            status,
+            args.cursor.as_deref(),
+            page_limit as u32,
+        )
+        .await
+    } else {
+        crate::mcp::remote_dispatch::RemoteDecisions::default()
+    };
+    listed(local, remote, page_limit, after.as_ref())
 }
 
-/// A list answer (damaged threads named in `unreadable`, their items missing), or a read that
-/// failed this time as a retryable error (never an empty or silently partial list).
+/// A list answer (damaged threads named in `unreadable`, their items missing; machines that could
+/// not be read in `unavailableHosts`), or a local read that failed this time as a retryable error
+/// (never an empty or silently partial list).
 fn listed(
     items: Result<Result<InboxRead, InboxError>, tokio::task::JoinError>,
+    remote: crate::mcp::remote_dispatch::RemoteDecisions,
     limit: usize,
     after: Option<&DecisionListCursor>,
 ) -> SurfaceResult {
     match items {
-        Ok(Ok(read)) => {
-            let (page, truncated, next_cursor) = paginate_decisions(read.items, limit, after);
-            let items: Vec<DecisionItem> = page.into_iter().map(wire).collect();
-            if read.unreadable.is_empty() {
-                SurfaceResult::ok(json!({
-                    "items": items,
-                    "truncated": truncated,
-                    "nextCursor": next_cursor,
-                }))
-            } else {
-                SurfaceResult::ok(json!({
-                    "items": items,
-                    "truncated": truncated,
-                    "nextCursor": next_cursor,
-                    "unreadable": read.unreadable,
-                }))
+        Ok(Ok(mut read)) => {
+            read.items.extend(remote.items);
+            read.unreadable.extend(remote.unreadable);
+            let (page, mut truncated, mut next_cursor) =
+                paginate_decisions(read.items, limit, after);
+            // A machine with more after its page: this page is not the last either.
+            if remote.truncated && !truncated {
+                truncated = true;
+                next_cursor = page.last().map(|item| {
+                    serde_json::to_string(&DecisionListCursor {
+                        created_at: item.created_at.clone(),
+                        id: item.id.clone(),
+                    })
+                    .expect("decision cursor serialization")
+                });
             }
+            let items: Vec<DecisionItem> = page.into_iter().map(wire).collect();
+            let mut value = json!({
+                "items": items,
+                "truncated": truncated,
+                "nextCursor": next_cursor,
+            });
+            if !read.unreadable.is_empty() {
+                value["unreadable"] = json!(read.unreadable);
+            }
+            if !remote.unavailable_hosts.is_empty() {
+                value["unavailableHosts"] = json!(remote.unavailable_hosts);
+            }
+            SurfaceResult::ok(value)
         }
         Ok(Err(e)) => unreadable(e),
         Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
@@ -632,6 +671,21 @@ fn find(host: &Host, caller: &Caller, id: &str) -> Result<DecisionItem, Box<Surf
 }
 
 pub(crate) async fn read(host: &Host, caller: &Caller, args: DecisionReadArgs) -> SurfaceResult {
+    match crate::mcp::remote_dispatch::decision_machine(
+        host,
+        caller,
+        &args.id,
+        args.host.as_deref(),
+    ) {
+        Err(e) => return e,
+        Ok(Some(machine)) => {
+            return crate::mcp::remote_dispatch::decision_read_remote(
+                host, caller, &machine, args.id,
+            )
+            .await;
+        }
+        Ok(None) => {}
+    }
     match find(host, caller, &args.id) {
         Ok(item) => SurfaceResult::ok(json!({ "item": wire(item) })),
         Err(e) => *e,
@@ -654,7 +708,7 @@ pub(crate) async fn answer(
         Ok(item) => item,
         Err(e) => return *e,
     };
-    let (thread, request) = parse_id(&item.id).expect("listed id");
+    let (thread, _) = parse_id(&item.id).expect("listed id");
     if thread == caller.thread_id {
         return err(
             ErrorCode::PermissionDenied,
@@ -662,6 +716,23 @@ pub(crate) async fn answer(
             "the asking thread cannot answer its own question; the person or its parent does",
         );
     }
+    let answerer = host
+        .store()
+        .card(&caller.thread_id)
+        .map(|c| c.title)
+        .unwrap_or_else(|| caller.thread_id.to_string());
+    answer_item(host, item, &args, answerer).await
+}
+
+/// Answers `item` (found for the answerer with its limit, never a clamped copy) as `answerer`:
+/// the local parent here, or a launcher on another machine through its peer RPC.
+pub(crate) async fn answer_item(
+    host: &Host,
+    item: DecisionItem,
+    args: &goat2_contracts::DecisionAnswerInput,
+    answerer: String,
+) -> SurfaceResult {
+    let (thread, request) = parse_id(&item.id).expect("listed id");
     if item.human_required {
         return err(
             ErrorCode::PermissionDenied,
@@ -669,37 +740,40 @@ pub(crate) async fn answer(
             "an approval or sign-in needs the person; it stays in their inbox",
         );
     }
-    let answerer = host
-        .store()
-        .card(&caller.thread_id)
-        .map(|c| c.title)
-        .unwrap_or_else(|| caller.thread_id.to_string());
     let resolution = match item.source {
         DecisionSource::Decision => {
-            let Some(option) = args.option_id.clone() else {
-                return err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    "a decision is answered with optionId",
-                );
-            };
-            if !item.options.iter().any(|o| o.id == option) {
-                return err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    "optionId is not one of the options",
-                );
-            }
-            Resolution {
-                request_id: request,
-                outcome: RequestOutcome::Decided,
-                option_id: Some(option),
-                text: Some(args.reason.clone()),
-                answers: None,
-                answered_by: Some(answerer.clone()),
+            match decision_choice(&item, args) {
+                Ok(DecisionChoice::Option(option)) => Resolution {
+                    request_id: request,
+                    outcome: RequestOutcome::Decided,
+                    option_id: Some(option),
+                    text: Some(args.reason.clone()),
+                    answers: None,
+                    answered_by: Some(answerer.clone()),
+                },
+                // The answerer's own words (lane goat2_decision_free_text): recorded as
+                // `answered` with the text and no option, and told to the asking thread.
+                Ok(DecisionChoice::Typed(text)) => Resolution {
+                    request_id: request,
+                    outcome: RequestOutcome::Answered,
+                    option_id: None,
+                    text: Some(text),
+                    answers: None,
+                    answered_by: Some(answerer.clone()),
+                },
+                Err(message) => {
+                    return err(ErrorCode::InvalidRequest, "invalid_params", message);
+                }
             }
         }
         DecisionSource::PendingRequest => {
+            if args.text.is_some() {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "text answers a durable decision; a question is answered with answers {questionId: answer}",
+                );
+            }
             let Some(answers) = args.answers.clone() else {
                 return err(
                     ErrorCode::InvalidRequest,
@@ -721,6 +795,117 @@ pub(crate) async fn answer(
         Ok(()) => SurfaceResult::ok(json!({ "id": item.id, "status": "answered" })),
         Err(r) => err(ErrorCode::FailedPrecondition, r.code.as_str(), r.message),
     }
+}
+
+/// One thread another machine's thread launched here, as the peer side of a remote
+/// `decision.*` reads it: the card, the runtime mode the launcher may answer up to (the launch's
+/// ceiling and the launcher's mode now, the stricter), and the launcher's title.
+pub(crate) struct Launched {
+    pub card: ThreadCard,
+    pub limit: RuntimeMode,
+    pub launcher_title: Option<String>,
+}
+
+/// One page of the items of the threads `launcher` (on another machine) launched here: newest
+/// first after `cursor` (a `decision.list` cursor), at most `limit` (1 to
+/// [DECISION_LIST_MAX_LIMIT]), clamped for the wire, each naming its launcher as parent: the open
+/// ones with the launcher's limit (a question above it needs the person, as for a local parent),
+/// or with `status` the history. Damaged threads are named in [InboxRead::unreadable]; the bool
+/// says more items follow the page.
+pub(crate) fn launched_items(
+    host: &Host,
+    launched: &[Launched],
+    launcher: &ThreadId,
+    status: Option<DecisionStatus>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<(InboxRead, bool), Box<SurfaceResult>> {
+    let after = match cursor {
+        Some(raw) => match parse_cursor(raw) {
+            Some(cursor) => Some(cursor),
+            None => {
+                return Err(missing(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "Invalid cursor",
+                ));
+            }
+        },
+        None => None,
+    };
+    let limit = limit
+        .unwrap_or(DECISION_LIST_MAX_LIMIT)
+        .clamp(1, DECISION_LIST_MAX_LIMIT) as usize;
+    let mut out = InboxRead::default();
+    for l in launched {
+        let items = match status.filter(|s| *s != DecisionStatus::Open) {
+            Some(status) => closed(host, &l.card)
+                .map(|items| items.into_iter().filter(|i| i.status == status).collect()),
+            None => items_of(host, &l.card, Some(l.limit.clone())),
+        };
+        match items {
+            Ok(items) => out.items.extend(items.into_iter().map(|mut item| {
+                item.from
+                    .parent_thread_id
+                    .get_or_insert_with(|| launcher.clone());
+                if item.from.parent_thread_title.is_none() {
+                    item.from.parent_thread_title = l.launcher_title.clone();
+                }
+                item
+            })),
+            Err(InboxError::Damaged) => out.unreadable.push(l.card.id.clone()),
+            Err(e) => return Err(Box::new(unreadable(e))),
+        }
+    }
+    let (page, truncated, _) = paginate_decisions(out.items, limit, after.as_ref());
+    out.items = page.into_iter().map(wire).collect();
+    Ok((out, truncated))
+}
+
+/// A `decision.list` cursor, or None when it is not one.
+fn parse_cursor(raw: &str) -> Option<DecisionListCursor> {
+    serde_json::from_str::<DecisionListCursor>(raw)
+        .ok()
+        .filter(|cursor| !cursor.id.is_empty())
+}
+
+/// The open item `id` of a thread in `launched` (the full item, for answering; [wire] it before
+/// sending it as a read).
+pub(crate) fn find_launched(
+    host: &Host,
+    launched: &[Launched],
+    id: &str,
+) -> Result<DecisionItem, Box<SurfaceResult>> {
+    let Some((thread, _)) = parse_id(id) else {
+        return Err(missing(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "not a decision id",
+        ));
+    };
+    let Some(l) = launched.iter().find(|l| l.card.id == thread) else {
+        return Err(missing(
+            ErrorCode::NotFound,
+            "decision_not_found",
+            "no such decision here",
+        ));
+    };
+    items_of(host, &l.card, Some(l.limit.clone()))
+        .map_err(|e| Box::new(unreadable(e)))?
+        .into_iter()
+        .find(|i| i.id == id)
+        .ok_or_else(|| {
+            missing(
+                ErrorCode::NotFound,
+                "decision_not_found",
+                "the decision is not open",
+            )
+        })
+}
+
+/// An item as a read returns it (C5-21 bounds).
+pub(crate) fn wire_item(item: DecisionItem) -> DecisionItem {
+    wire(item)
 }
 
 /// v1 decision.escalate: the parent the item was routed to hands it to the person.
@@ -755,6 +940,37 @@ pub(crate) async fn escalate(
             "not_allowed",
             "only the parent the item was routed to may escalate it, while it is open",
         ),
+    }
+}
+
+/// How a durable decision is answered: one of its options, or the answerer's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DecisionChoice {
+    Option(String),
+    Typed(String),
+}
+
+/// The answer `args` gives `item` (a durable decision, checked against the full stored item):
+/// `optionId` names one of its options, `text` is a typed answer, and `optionId: "other"` with
+/// `text` is a typed answer too when no option has that id (an "Other" choice).
+pub(crate) fn decision_choice(
+    item: &DecisionItem,
+    args: &goat2_contracts::DecisionAnswerInput,
+) -> Result<DecisionChoice, &'static str> {
+    let other = |o: &str| {
+        args.text.is_some()
+            && o == goat2_contracts::DECISION_OTHER_OPTION_ID
+            && !item.options.iter().any(|x| x.id == o)
+    };
+    let option = args.option_id.as_deref().filter(|o| !other(o));
+    match (option, &args.text) {
+        (Some(_), Some(_)) => Err("send optionId or text, not both"),
+        (Some(option), None) if item.options.iter().any(|o| o.id == option) => {
+            Ok(DecisionChoice::Option(option.to_owned()))
+        }
+        (Some(_), None) => Err("optionId is not one of the options"),
+        (None, Some(text)) => Ok(DecisionChoice::Typed(text.clone())),
+        (None, None) => Err("a decision is answered with optionId, or with text in your own words"),
     }
 }
 

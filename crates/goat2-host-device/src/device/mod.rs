@@ -4,6 +4,8 @@
 
 pub mod agent;
 pub mod agent_proxy;
+pub mod android_adb;
+mod android_routes;
 pub mod host;
 pub mod local_host;
 pub mod operations;
@@ -11,6 +13,8 @@ pub mod proxy;
 pub mod toolchain;
 
 mod actions;
+mod actions_android;
+mod android_env;
 mod config;
 mod hub_proxy;
 mod local_host_proc;
@@ -19,6 +23,7 @@ mod mjpeg;
 mod proxy_tests;
 #[cfg(test)]
 mod seam_tests;
+mod serve_emu_idle;
 #[cfg(test)]
 mod test_exec;
 #[cfg(any(test, feature = "test-support"))]
@@ -30,8 +35,10 @@ pub use types::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
+use tokio::task::AbortHandle;
 
 use self::config::{
     PersistedDeviceConfig, config_allows_project, load_persisted_config, save_persisted_config,
@@ -48,6 +55,156 @@ use self::local_host::{LocalDeviceHost, LocalHostAgentReady, LocalHostReady};
 use self::toolchain::{
     DeviceToolKind, inspect_tool_versions, is_agent_device_installed, is_device_hub_installed,
 };
+
+const DEFAULT_AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const DEFAULT_HUB_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShutdownPolicy {
+    OwnedOnly,
+    ExplicitUserStop,
+}
+
+/// Idle reclamation thresholds for unused GOAT-owned device helper processes.
+///
+/// Only GOAT-owned daemons/hubs (`agent-device` + retained XCTest runners, `expo-device-hub`)
+/// are ever reclaimed; running simulators/emulators are never shut down automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceIdleConfig {
+    pub agent_idle_timeout: Duration,
+    pub hub_idle_timeout: Duration,
+}
+
+impl Default for DeviceIdleConfig {
+    fn default() -> Self {
+        Self {
+            agent_idle_timeout: DEFAULT_AGENT_IDLE_TIMEOUT,
+            hub_idle_timeout: DEFAULT_HUB_IDLE_TIMEOUT,
+        }
+    }
+}
+
+struct ResourceLeaseState {
+    active_leases: usize,
+    last_activity: Instant,
+    stopping: bool,
+}
+
+impl ResourceLeaseState {
+    fn new(now: Instant) -> Self {
+        Self {
+            active_leases: 0,
+            last_activity: now,
+            stopping: false,
+        }
+    }
+}
+
+struct IdleTracker {
+    hub: StdMutex<ResourceLeaseState>,
+    hub_stopping: watch::Sender<bool>,
+    agent: StdMutex<ResourceLeaseState>,
+    agent_stopping: watch::Sender<bool>,
+}
+
+impl IdleTracker {
+    fn new() -> Arc<Self> {
+        let now = Instant::now();
+        Arc::new(Self {
+            hub: StdMutex::new(ResourceLeaseState::new(now)),
+            hub_stopping: watch::channel(false).0,
+            agent: StdMutex::new(ResourceLeaseState::new(now)),
+            agent_stopping: watch::channel(false).0,
+        })
+    }
+
+    fn is_hub_due(&self, timeout: Duration) -> bool {
+        let state = self.hub.lock().unwrap_or_else(|p| p.into_inner());
+        !state.stopping && state.active_leases == 0 && state.last_activity.elapsed() >= timeout
+    }
+
+    fn is_agent_due(&self, timeout: Duration) -> bool {
+        let state = self.agent.lock().unwrap_or_else(|p| p.into_inner());
+        !state.stopping && state.active_leases == 0 && state.last_activity.elapsed() >= timeout
+    }
+
+    fn try_claim_hub_stop(self: &Arc<Self>, timeout: Duration) -> Option<HubStopClaimGuard> {
+        let mut state = self.hub.lock().unwrap_or_else(|p| p.into_inner());
+        if state.stopping || state.active_leases > 0 || state.last_activity.elapsed() < timeout {
+            return None;
+        }
+        state.stopping = true;
+        self.hub_stopping.send_replace(true);
+        Some(HubStopClaimGuard {
+            tracker: self.clone(),
+        })
+    }
+
+    fn try_claim_agent_stop(self: &Arc<Self>, timeout: Duration) -> Option<AgentStopClaimGuard> {
+        let mut state = self.agent.lock().unwrap_or_else(|p| p.into_inner());
+        if state.stopping || state.active_leases > 0 || state.last_activity.elapsed() < timeout {
+            return None;
+        }
+        state.stopping = true;
+        self.agent_stopping.send_replace(true);
+        Some(AgentStopClaimGuard {
+            tracker: self.clone(),
+        })
+    }
+}
+
+struct HubStopClaimGuard {
+    tracker: Arc<IdleTracker>,
+}
+
+impl Drop for HubStopClaimGuard {
+    fn drop(&mut self) {
+        let mut state = self.tracker.hub.lock().unwrap_or_else(|p| p.into_inner());
+        state.stopping = false;
+        state.last_activity = Instant::now();
+        self.tracker.hub_stopping.send_replace(false);
+    }
+}
+
+struct AgentStopClaimGuard {
+    tracker: Arc<IdleTracker>,
+}
+
+impl Drop for AgentStopClaimGuard {
+    fn drop(&mut self) {
+        let mut state = self.tracker.agent.lock().unwrap_or_else(|p| p.into_inner());
+        state.stopping = false;
+        state.last_activity = Instant::now();
+        self.tracker.agent_stopping.send_replace(false);
+    }
+}
+
+/// RAII lease keeping the local `expo-device-hub` protected while an RPC, HTTP stream, WS proxy,
+/// or WebRTC peer is active. Dropping it records the completion timestamp before releasing the lease.
+pub(crate) struct HubLeaseGuard {
+    tracker: Arc<IdleTracker>,
+}
+
+impl Drop for HubLeaseGuard {
+    fn drop(&mut self) {
+        let mut state = self.tracker.hub.lock().unwrap_or_else(|p| p.into_inner());
+        state.last_activity = Instant::now();
+        state.active_leases = state.active_leases.saturating_sub(1);
+    }
+}
+
+/// RAII lease keeping the `agent-device` daemon protected while an agent operation is in flight.
+struct AgentLeaseGuard {
+    tracker: Arc<IdleTracker>,
+}
+
+impl Drop for AgentLeaseGuard {
+    fn drop(&mut self) {
+        let mut state = self.tracker.agent.lock().unwrap_or_else(|p| p.into_inner());
+        state.last_activity = Instant::now();
+        state.active_leases = state.active_leases.saturating_sub(1);
+    }
+}
 
 struct DeviceServiceInner {
     config: PersistedDeviceConfig,
@@ -70,6 +227,22 @@ pub struct DeviceService {
     /// followed by a re-enable can never coalesce away: any change seen means at least one stop happened.
     media_revocations: watch::Sender<u64>,
     agent_releaser: AgentSessionReleaser,
+    idle_config: DeviceIdleConfig,
+    idle: Arc<IdleTracker>,
+    idle_sweeper: StdMutex<Option<AbortHandle>>,
+}
+
+impl Drop for DeviceService {
+    fn drop(&mut self) {
+        if let Some(handle) = self
+            .idle_sweeper
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+    }
 }
 
 impl DeviceService {
@@ -81,6 +254,16 @@ impl DeviceService {
     /// Build the service over any `DeviceHost` (`LocalDeviceHost` in production, `test_support::FakeDeviceHost`
     /// in tests).
     pub fn with_host(data_dir: PathBuf, ui_token: String, host: Arc<dyn DeviceHost>) -> Arc<Self> {
+        Self::with_host_and_idle_config(data_dir, ui_token, host, DeviceIdleConfig::default())
+    }
+
+    /// Build the service with explicit idle reclamation timeouts (useful for deterministic tests).
+    pub fn with_host_and_idle_config(
+        data_dir: PathBuf,
+        ui_token: String,
+        host: Arc<dyn DeviceHost>,
+        idle_config: DeviceIdleConfig,
+    ) -> Arc<Self> {
         let config = load_persisted_config(&data_dir);
         let initial_host = DeviceHostSummary {
             id: LOCAL_DEVICE_HOST_ID.to_owned(),
@@ -132,7 +315,7 @@ impl DeviceService {
             let cfg = &auth_inner.lock().unwrap_or_else(|p| p.into_inner()).config;
             cfg.enable_device_support && config_allows_project(cfg, project_id)
         });
-        Arc::new(Self {
+        let service = Arc::new(Self {
             host,
             agent_proxy,
             data_dir,
@@ -144,7 +327,127 @@ impl DeviceService {
             media_stop_tx,
             media_revocations,
             agent_releaser: AgentSessionReleaser::new(),
-        })
+            idle_config,
+            idle: IdleTracker::new(),
+            idle_sweeper: StdMutex::new(None),
+        });
+        service.start_idle_sweeper();
+        service
+    }
+
+    fn start_idle_sweeper(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let sweep_interval = self
+            .idle_config
+            .agent_idle_timeout
+            .min(self.idle_config.hub_idle_timeout)
+            .checked_div(2)
+            .unwrap_or(Duration::from_secs(30))
+            .clamp(Duration::from_millis(20), Duration::from_secs(30));
+        let weak = Arc::downgrade(self);
+        let abort = handle
+            .spawn(async move {
+                loop {
+                    tokio::time::sleep(sweep_interval).await;
+                    let Some(svc) = weak.upgrade() else {
+                        break;
+                    };
+                    svc.reclaim_idle_if_due().await;
+                }
+            })
+            .abort_handle();
+        *self.idle_sweeper.lock().unwrap_or_else(|p| p.into_inner()) = Some(abort);
+    }
+
+    pub(crate) async fn acquire_hub_lease(&self) -> HubLeaseGuard {
+        loop {
+            let mut rx = {
+                let mut state = self.idle.hub.lock().unwrap_or_else(|p| p.into_inner());
+                if !state.stopping {
+                    state.active_leases += 1;
+                    state.last_activity = Instant::now();
+                    return HubLeaseGuard {
+                        tracker: self.idle.clone(),
+                    };
+                }
+                self.idle.hub_stopping.subscribe()
+            };
+            let _ = rx.wait_for(|&stopping| !stopping).await;
+        }
+    }
+
+    async fn acquire_agent_lease(&self) -> AgentLeaseGuard {
+        loop {
+            let mut rx = {
+                let mut state = self.idle.agent.lock().unwrap_or_else(|p| p.into_inner());
+                if !state.stopping {
+                    state.active_leases += 1;
+                    state.last_activity = Instant::now();
+                    return AgentLeaseGuard {
+                        tracker: self.idle.clone(),
+                    };
+                }
+                self.idle.agent_stopping.subscribe()
+            };
+            let _ = rx.wait_for(|&stopping| !stopping).await;
+        }
+    }
+
+    /// Reclaim idle GOAT-owned `agent-device` daemon (and its retained XCTest runners) and idle
+    /// `expo-device-hub` once no sessions, in-flight operations, or media streams remain.
+    /// Serializes stop claims with lease admission so an active operation can never lose its
+    /// hub or daemon mid-flight, and never shuts down any running simulator/emulator.
+    pub async fn reclaim_idle_if_due(&self) {
+        let agent_due = self.idle.is_agent_due(self.idle_config.agent_idle_timeout);
+        let hub_due = self.idle.is_hub_due(self.idle_config.hub_idle_timeout);
+        if !agent_due && !hub_due {
+            return;
+        }
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        let state = self.state().await;
+        if !state.sessions.is_empty() || self.agent_releaser.has_pending() {
+            return;
+        }
+
+        if let Some(_agent_claim) = self
+            .idle
+            .try_claim_agent_stop(self.idle_config.agent_idle_timeout)
+            && self.host.current_agent_endpoint().await.is_some()
+        {
+            self.agent_proxy.clear_all();
+            self.host.stop_agent().await;
+            remove_all_agent_device_configs(&self.data_dir).await;
+            tracing::info!("Reclaimed idle agent-device daemon and retained runners");
+        }
+
+        let booting_empty = state.booting_devices.as_ref().is_none_or(Vec::is_empty);
+        if self.is_enabled()
+            && booting_empty
+            && let Some(_hub_claim) = self
+                .idle
+                .try_claim_hub_stop(self.idle_config.hub_idle_timeout)
+            && self.host.hub_origin().await.is_some()
+        {
+            let Some(_agent_claim) = self.idle.try_claim_agent_stop(Duration::ZERO) else {
+                return;
+            };
+            if self.host.current_agent_endpoint().await.is_some() {
+                self.agent_proxy.clear_all();
+                self.host.stop_agent().await;
+                remove_all_agent_device_configs(&self.data_dir).await;
+            }
+            self.host.stop_hub().await;
+            self.publish(false, |cur, _| {
+                let mut next = cur.clone();
+                if next.host_status == DeviceHostStatus::Ready {
+                    next.host_status = DeviceHostStatus::Idle;
+                }
+                next.host_statuses.remove(LOCAL_DEVICE_HOST_ID);
+                next
+            });
+        }
     }
 
     pub fn media_stop_watch(&self) -> watch::Receiver<bool> {
@@ -207,6 +510,32 @@ impl DeviceService {
             .filter(|s| s.thread_id == thread_id)
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn has_active_or_pending_session_for(&self, device_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .state
+            .sessions
+            .iter()
+            .any(|s| s.device_id == device_id)
+            || self.agent_releaser.has_pending_for(device_id)
+    }
+
+    fn is_booted_by_goat(&self, device: &DeviceSummary) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .state
+            .booted_by
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|rec| {
+                rec.host_id == device.host_id
+                    && (rec.device_id == device.id
+                        || (!device.name.is_empty() && rec.device_name == device.name))
+            })
     }
 
     fn publish<F>(&self, devices_updated: bool, update: F) -> DeviceServiceState
@@ -286,7 +615,7 @@ impl DeviceService {
         if !self.is_enabled() {
             return Err(DeviceError::host_unavailable(
                 host,
-                "Device support is off. Enable it in the Device panel before installing or starting device tools.",
+                "Device support is off. Enable it in Settings → Devices → Device support or the Device panel before installing or starting device tools.",
             ));
         }
         let result = self
@@ -354,11 +683,7 @@ impl DeviceService {
             ));
         }
         let summary = self.host.summary().await;
-        if !summary
-            .platforms
-            .iter()
-            .any(|p| p.platform == DevicePlatform::Ios && p.available)
-        {
+        if !summary.platforms.iter().any(|p| p.available) {
             return Ok(None);
         }
         match self
@@ -418,13 +743,18 @@ impl DeviceService {
             .platforms
             .iter()
             .any(|p| p.platform == DevicePlatform::Ios && p.available);
-        // Stage 1 fences local discovery strictly to iOS Simulators.
-        let listed = operations::list_devices(
+        let android_avail = summary
+            .platforms
+            .iter()
+            .any(|p| p.platform == DevicePlatform::Android && p.available);
+        let avds_avail = android_avail && toolchain::android_avds_available();
+        let listed = operations::list_devices_with_avds(
             self.host.http(),
             &ready.origin,
             LOCAL_DEVICE_HOST_ID,
             ios_avail,
-            false,
+            android_avail,
+            avds_avail,
         )
         .await?;
         let refreshed_summary = self.host.summary().await;
@@ -485,6 +815,7 @@ impl DeviceService {
         inspect_only: bool,
         retry_host_id: Option<&str>,
     ) -> Result<DeviceServiceState, DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
         if let Some(host_id) = retry_host_id {
             Self::ensure_local_host_id(Some(host_id))?;
         }
@@ -641,6 +972,8 @@ impl DeviceService {
     }
 
     pub async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
+        let _agent_lease = self.acquire_agent_lease().await;
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
         let avail = self.host.platform_availability(input.platform);
@@ -673,6 +1006,19 @@ impl DeviceService {
                 operations::boot_device(self.host.http(), &ready.origin, host, &device).await;
             self.set_booting_device(host, &device.id, None);
             let booted_id = boot_res?;
+            if device.platform == DevicePlatform::Android {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let records = inner.state.booted_by.get_or_insert_with(Vec::new);
+                records.retain(|r| {
+                    !(r.host_id == host && (r.device_id == device.id || r.device_id == booted_id))
+                });
+                records.push(DeviceBootRecord {
+                    host_id: host.to_owned(),
+                    device_id: booted_id.clone(),
+                    device_name: device.name.clone(),
+                    thread_id: input.thread_id.clone(),
+                });
+            }
             let refreshed = self.refresh(&ready).await?;
             let incomplete = refreshed
                 .host_statuses
@@ -694,6 +1040,17 @@ impl DeviceService {
                 })
                 .cloned()
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
+            if device.platform == DevicePlatform::Android {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let records = inner.state.booted_by.get_or_insert_with(Vec::new);
+                records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
+                records.push(DeviceBootRecord {
+                    host_id: host.to_owned(),
+                    device_id: booted_id,
+                    device_name: device.name.clone(),
+                    thread_id: input.thread_id.clone(),
+                });
+            }
         } else if device.booted {
             operations::attach_device(self.host.http(), &ready.origin, &device).await?;
         }
@@ -733,8 +1090,23 @@ impl DeviceService {
     }
 
     pub async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
+        self.close_if(input, || true).await
+    }
+
+    async fn close_if<F>(
+        &self,
+        input: DeviceCloseInput,
+        still_applies: F,
+    ) -> Result<(), DeviceError>
+    where
+        F: FnOnce() -> bool,
+    {
+        let _agent_lease = self.acquire_agent_lease().await;
         {
             let _close = self.close_lock.lock().await;
+            if !still_applies() {
+                return Ok(());
+            }
             let state = self.state().await;
             let closing: Vec<DeviceSession> = state
                 .sessions
@@ -785,14 +1157,66 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<(), DeviceError> {
-        operations::validate_simulator_uuid(device_id)?;
+        self.shutdown_device_with_policy(host_id, device_id, ShutdownPolicy::OwnedOnly)
+            .await
+    }
+
+    pub async fn shutdown_device_explicit(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<(), DeviceError> {
+        self.shutdown_device_with_policy(host_id, device_id, ShutdownPolicy::ExplicitUserStop)
+            .await
+    }
+
+    async fn shutdown_device_with_policy(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+        policy: ShutdownPolicy,
+    ) -> Result<(), DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
+        let host = Self::ensure_local_host_id(host_id)?;
+        {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(device) = inner
+                .state
+                .devices
+                .iter()
+                .find(|d| d.host_id == host && d.id == device_id && d.physical)
+            {
+                return Err(DeviceError::action_unavailable(
+                    "shutdown",
+                    device.platform,
+                    "unsupported",
+                ));
+            }
+        }
+        if !operations::is_android_emulator_serial(device_id) {
+            operations::validate_simulator_uuid(device_id)?;
+        }
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
-        if device.platform != DevicePlatform::Ios || device.physical {
+        if device.physical {
             return Err(DeviceError::action_unavailable(
                 "shutdown",
                 device.platform,
                 "unsupported",
             ));
+        }
+        match device.platform {
+            DevicePlatform::Ios => operations::validate_simulator_uuid(&device.id)?,
+            DevicePlatform::Android => {
+                if !operations::is_android_emulator_serial(&device.id)
+                    || (policy == ShutdownPolicy::OwnedOnly && !self.is_booted_by_goat(&device))
+                {
+                    return Err(DeviceError::action_unavailable(
+                        "shutdown",
+                        device.platform,
+                        "unsupported",
+                    ));
+                }
+            }
         }
         operations::shutdown_device(
             self.host.http(),
@@ -812,6 +1236,7 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<(), DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
         // Strict UUID + discovered iOS simulator check so bulk simctl selectors ("all", "booted") can never execute.
         operations::validate_simulator_uuid(device_id)?;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
@@ -867,11 +1292,13 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceDetail, DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         operations::read_detail(&ready.helpers, &device.host_id, device.platform, &device.id).await
     }
 
     pub async fn run_action(&self, input: DeviceActionInput) -> Result<DeviceDetail, DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self
             .resolve_device(input.host_id(), input.device_id())
             .await?;
@@ -890,6 +1317,7 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         operations::screenshot(self.host.http(), &ready.origin, &device).await
     }
@@ -902,6 +1330,8 @@ impl DeviceService {
         platform: DevicePlatform,
         project_id: Option<&str>,
     ) -> Result<AgentDeviceTargetInfo, DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
+        let _agent_lease = self.acquire_agent_lease().await;
         let host = Self::ensure_local_host_id(Some(host_id))?;
         operations::validate_udid(device_id)?;
         let session = agent_device_session(thread_id, host, device_id);
@@ -973,17 +1403,38 @@ impl DeviceService {
     }
 
     pub async fn release_thread(&self, thread_id: &str) {
+        self.release_thread_if(thread_id, || true).await;
+    }
+
+    /// Release all device sessions owned by `thread_id`, re-checking `still_applies` under
+    /// `close_lock` so a thread that un-settles or reopens a device while waiting on the lock
+    /// is never clobbered.
+    pub async fn release_thread_if<F>(&self, thread_id: &str, still_applies: F)
+    where
+        F: FnOnce() -> bool,
+    {
         let _ = self
-            .close(DeviceCloseInput {
-                host_id: None,
-                thread_id: thread_id.to_owned(),
-                device_id: None,
-                shutdown: Some(false),
-            })
+            .close_if(
+                DeviceCloseInput {
+                    host_id: None,
+                    thread_id: thread_id.to_owned(),
+                    device_id: None,
+                    shutdown: Some(false),
+                },
+                still_applies,
+            )
             .await;
     }
 
     pub async fn shutdown_all(&self) {
+        if let Some(handle) = self
+            .idle_sweeper
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
         let _lifecycle = self.lifecycle_lock.lock().await;
         self.stop_media();
         self.agent_proxy.shutdown().await;

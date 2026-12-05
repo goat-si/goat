@@ -43,7 +43,7 @@ add_server_pieces() {
  printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=' '-----END PUBLIC KEY-----' > "$1/release-public-key.pem"
  mkdir -p "$1/node/bin" "$1/herdr-core"
  printf '#!/bin/sh\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
- for helper in engine-helper forge-helper browser-helper; do
+ for helper in engine-helper forge-helper browser-helper speech-helper; do
   mkdir -p "$1/$helper/dist" "$1/$helper/node_modules/dep"
   printf '{}\n' > "$1/$helper/package.json"; printf '// %s\n' "$helper" > "$1/$helper/dist/main.js"
   printf '{}\n' > "$1/$helper/node_modules/dep/package.json"
@@ -493,7 +493,7 @@ done
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
-for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
+for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js speech-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
  [ -f "$HOME/.local/share/goat2-host/versions/linux-full/$piece" ] || { echo "linux install lacks $piece" >&2; exit 1; }
 done
 [ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/goat2-pen" ]
@@ -510,7 +510,7 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version with a changed helper dependency accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in forge-helper/dist/main.js node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
+for missing in forge-helper/dist/main.js speech-helper/dist/main.js speech-helper/node_modules node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then

@@ -10,14 +10,22 @@ pub fn apply() -> io::Result<()> {
     platform::apply()
 }
 
-/// Validates the Windows child environment allowlist: only `SystemRoot` (case-insensitive)
-/// may be present. Fail-closed on any unexpected variable.
+/// The variables the host's AppContainer spawn passes (`goat2-host-screen` `win_sandbox`
+/// `build_cell_env_block`): `SystemRoot`, plus `LOCALAPPDATA`, `TEMP` and `TMP` inside the cell's
+/// own per-spawn container folder, which `CreateProcessW` requires for an AppContainer launch.
+const WINDOWS_ENV_ALLOWLIST: [&str; 4] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP"];
+
+/// Validates the Windows child environment allowlist ([WINDOWS_ENV_ALLOWLIST], case-insensitive).
+/// Fail-closed on any unexpected variable.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn validate_windows_env_keys<'a>(
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), String> {
     for key in keys {
-        if !key.eq_ignore_ascii_case("SystemRoot") {
+        if !WINDOWS_ENV_ALLOWLIST
+            .iter()
+            .any(|allowed| key.eq_ignore_ascii_case(allowed))
+        {
             return Err(format!("unexpected environment variable: {key}"));
         }
     }
@@ -666,11 +674,13 @@ mod tests {
     use super::{macos_seatbelt_profile, validate_windows_env_keys};
 
     #[test]
-    fn windows_env_allowlist_accepts_empty_and_system_root_case_insensitively() {
+    fn windows_env_allowlist_accepts_empty_and_the_container_variables_case_insensitively() {
         assert!(validate_windows_env_keys(std::iter::empty()).is_ok());
         assert!(validate_windows_env_keys(["SystemRoot"]).is_ok());
         assert!(validate_windows_env_keys(["SYSTEMROOT"]).is_ok());
         assert!(validate_windows_env_keys(["systemroot"]).is_ok());
+        assert!(validate_windows_env_keys(["LOCALAPPDATA", "SystemRoot", "TEMP", "TMP"]).is_ok());
+        assert!(validate_windows_env_keys(["LocalAppData", "temp", "tmp"]).is_ok());
     }
 
     #[test]
@@ -678,7 +688,8 @@ mod tests {
         for bad in [
             vec!["PATH"],
             vec!["SystemRoot", "USERPROFILE"],
-            vec!["SystemRoot", "TEMP"],
+            vec!["SystemRoot", "APPDATA"],
+            vec!["TEMP", "TMPDIR"],
             vec![""],
             vec!["SystemRoot "],
         ] {

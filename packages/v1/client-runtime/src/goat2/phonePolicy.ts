@@ -10,6 +10,7 @@ import {
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
+  CHANNEL_GATEWAY_WS_METHODS,
   GLOBAL_SKILLS_WS_METHODS,
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
@@ -36,6 +37,38 @@ export const GOAT2_PHONE_FRAME_POLICY_SCOPES: ReadonlySet<AuthEnvironmentScope> 
   AuthMemoryWriteScope,
   AuthSettingsWriteScope,
 ]);
+
+// v1 apps/server/src/auth/RpcAuthorization.ts:223-230; these reads use orchestration:read.
+export const GOAT2_PHONE_PR_READ_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  ["pullRequests.activity", AuthOrchestrationReadScope],
+  ["pullRequests.diff", AuthOrchestrationReadScope],
+  ["pullRequests.diffFileContents", AuthOrchestrationReadScope],
+  ["pullRequests.linkedThreads", AuthOrchestrationReadScope],
+  ["pullRequests.reviewerCandidates", AuthOrchestrationReadScope],
+  ["pullRequests.labelCandidates", AuthOrchestrationReadScope],
+]);
+
+// v1 packages/contracts/src/clientRpcPermissions.ts:138-148.
+export const GOAT2_PHONE_PR_WRITE_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  ["pullRequests.runAction", AuthSourceControlWriteScope],
+  ["pullRequests.update", AuthSourceControlWriteScope],
+  ["pullRequests.comment", AuthSourceControlWriteScope],
+  ["pullRequests.updateComment", AuthSourceControlWriteScope],
+  ["pullRequests.submitReview", AuthSourceControlWriteScope],
+  ["pullRequests.replyToThread", AuthSourceControlWriteScope],
+  ["pullRequests.setThreadResolution", AuthSourceControlWriteScope],
+  ["pullRequests.setReaction", AuthSourceControlWriteScope],
+  ["pullRequests.requestReviewers", AuthSourceControlWriteScope],
+  ["pullRequests.setLabels", AuthSourceControlWriteScope],
+  [WS_METHODS.gitPreparePullRequestThread, AuthSourceControlWriteScope],
+]);
+
+/** v1 clientRpcPermissions.ts:354-357: a worktree associated with a thread also operates on it. */
+export function goat2PhonePrCheckoutScopes(input: { readonly mode: "local" | "worktree"; readonly threadId?: string }): readonly AuthEnvironmentScope[] {
+  return input.mode === "worktree" && input.threadId !== undefined
+    ? [AuthSourceControlWriteScope, AuthOrchestrationOperateScope]
+    : [AuthSourceControlWriteScope];
+}
 
 /**
  * Reconciles host-announced `phone_hello.scopes` against the phone socket's frame policy so
@@ -101,8 +134,6 @@ export const GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.memorySuggestionsAccept,
   WS_METHODS.memorySuggestionsDismiss,
   WS_METHODS.memoryImportProvider,
-  WS_METHODS.vcsCreateRef,
-  WS_METHODS.vcsSwitchRef,
   WS_METHODS.vcsCreateWorktree,
   WS_METHODS.sourceControlCloneRepository,
   WS_METHODS.projectCloneStart,
@@ -129,8 +160,38 @@ export const GOAT2_PHONE_LOCAL_ONLY_ORCHESTRATION_COMMAND_TYPES: ReadonlySet<str
   "thread.promote",
 ]);
 
+/**
+ * Channel methods a GOAT 2 host does not serve at all: it has no channel ledger, so no task views
+ * (Pin, Mark done) and no task snoozes. A paired phone hides the controls that would send them.
+ */
+export const GOAT2_PHONE_UNSERVED_CHANNEL_METHODS: ReadonlySet<string> = new Set([
+  CHANNEL_GATEWAY_WS_METHODS.updateTaskView,
+  CHANNEL_GATEWAY_WS_METHODS.snoozeBotTask,
+  CHANNEL_GATEWAY_WS_METHODS.unsnoozeBotTask,
+]);
+
+/**
+ * GOAT Bot input tied to a ledger task or question. A GOAT 2 host takes plain messages to a bot
+ * (`send_input` on its session thread) and has no tasks or questions to tie them to.
+ */
+export function isTaskScopedChannelInput(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false;
+  const fields = input as { readonly taskId?: unknown; readonly questionId?: unknown; readonly intent?: unknown };
+  return (
+    fields.taskId !== undefined ||
+    fields.questionId !== undefined ||
+    (fields.intent !== undefined && fields.intent !== "message")
+  );
+}
+
 export function isGoat2PhoneLocalOnlyRpcMethod(method: string, input?: unknown): boolean {
   if (GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS.has(method)) {
+    return true;
+  }
+  if (GOAT2_PHONE_UNSERVED_CHANNEL_METHODS.has(method)) {
+    return true;
+  }
+  if (method === CHANNEL_GATEWAY_WS_METHODS.ingest && isTaskScopedChannelInput(input)) {
     return true;
   }
   if (

@@ -1,6 +1,10 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import {
   createNativeMemoryHarness,
@@ -64,6 +68,8 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./useMobileGoatBotModel", () => ({ useMobileGoatBotModelMenu: () => null }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./GoatBotModelPill", () => ({ GoatBotModelPill: () => null }));
+// The composer is GoatBotScreen.composer.test's; these rows need only its box and Send.
+vi.mock("./GoatBotComposer", () => import("./goatBotComposerTestStub"));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: async () => true }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({

@@ -12,6 +12,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ClientFrame } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { ProjectsSettingsMain, projectRemovalQuestion } from "./ProjectsSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -900,5 +901,43 @@ describe("Settings > Projects", () => {
       expect(container.querySelector("h2")?.textContent).toBe("Beta");
       expect(container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')?.value).toBe("prj-2");
     });
+  });
+});
+
+describe("Settings > Projects in Korean", () => {
+  afterEach(() => {
+    setWebLocaleForTest(null);
+  });
+
+  it("renders the project cards, picker tags and checkout pills from the ko catalog", async () => {
+    setWebLocaleForTest("ko");
+    await loadWebLocale("ko");
+    const settleScript: ProjectScript = {
+      id: "test",
+      name: "Test",
+      command: "pnpm test",
+      icon: "test",
+      runOnWorktreeCreate: false,
+      runOnSettle: true,
+    };
+    const demo = makeProject({
+      id: "project-demo",
+      title: "Demo Repo",
+      workspaceRoot: "/demo/project",
+      pinnedAt: NOW,
+      scripts: [settleScript],
+    });
+    const { client } = makeHarness({ projects: [demo], withWorktrees: true });
+    const { container } = await renderPage(client);
+    await flush();
+
+    expect(container.textContent).toContain("작업 공간과 스레드 기본값");
+    expect(container.textContent).toContain("프로젝트 아이콘");
+    expect(container.querySelector("[data-project-scripts-card]")?.textContent).toContain("마무리할 때");
+    expect(container.querySelector('select[aria-label="프로젝트"] option')?.textContent).toBe("Demo Repo (고정됨)");
+    const checkouts = container.querySelector("[data-project-checkouts-card]")!;
+    expect(checkouts.textContent).toContain("체크아웃과 워크트리");
+    expect(checkouts.querySelector('[data-checkout-row="/demo/project/manual"]')?.textContent).toContain("변경 3개");
+    expect(container.textContent).not.toContain("Workspace & thread defaults");
   });
 });

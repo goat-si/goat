@@ -39,7 +39,9 @@ impl Runner for ProcessRunner {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            let child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
+            // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+            let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+                .map_err(|e| format!("{program}: {e}"))?;
             let output = tokio::time::timeout(timeout, child.wait_with_output())
                 .await
                 .map_err(|_| format!("{program} timed out"))?
@@ -515,9 +517,10 @@ mod xml_tests {
     const CAPTURE: &str = include_str!("fixtures/schtasks-windows-capture.txt");
 
     fn spec() -> super::super::Spec {
+        use super::super::tests::abs;
         super::super::Spec {
-            exe: "/opt/a&b/goat2-host.exe".into(),
-            data_dir: "/home/test/data".into(),
+            exe: abs("/opt/a&b/goat2-host.exe"),
+            data_dir: abs("/home/test/data"),
             port: 0,
             path_env: "/bin".into(),
         }

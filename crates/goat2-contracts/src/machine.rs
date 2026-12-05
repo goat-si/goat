@@ -1,7 +1,7 @@
 //! Part 4 machine, fleet and mesh contracts. HostJsonFile is disk-only.
 //! Records received from other machines ignore unknown fields for version compatibility;
 //! client-to-host command inputs remain closed. MeshCache preserves unknown disk fields.
-use crate::{HostAdmission, HostDiskPressure, HostPressure};
+use crate::{HostAdmission, HostDiskPressure, HostFolderNotResponding, HostPressure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use ts_rs::TS;
@@ -430,6 +430,12 @@ pub struct HostSample {
     pub heavy_slots: u32,
     pub pressure: HostPressure,
     pub admission: HostAdmission,
+    /// Folders on that machine whose disk checks do not answer (P0 2026-12-05), at most 32; absent
+    /// when none (and from hosts before it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<HostFolderNotResponding>>")]
+    #[schemars(length(max = 32))]
+    pub folders_not_responding: Vec<HostFolderNotResponding>,
 }
 impl<'de> Deserialize<'de> for HostSample {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -449,8 +455,13 @@ impl<'de> Deserialize<'de> for HostSample {
             heavy_slots: u32,
             pressure: HostPressure,
             admission: HostAdmission,
+            #[serde(default)]
+            folders_not_responding: Vec<HostFolderNotResponding>,
         }
         let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostSample"))?;
+        if r.folders_not_responding.len() > 32 {
+            return Err(serde::de::Error::custom("invalid HostSample"));
+        }
         Ok(Self {
             cpu_percent: r.cpu_percent,
             memory_used_bytes: r.memory_used_bytes,
@@ -461,6 +472,7 @@ impl<'de> Deserialize<'de> for HostSample {
             heavy_slots: r.heavy_slots,
             pressure: r.pressure,
             admission: r.admission,
+            folders_not_responding: r.folders_not_responding,
         })
     }
 }
@@ -822,6 +834,67 @@ pub struct FleetMachineSummary {
 
 /// Peer supports placed remote starts on the Pen stream.
 pub const MESH_CAP_PLACEMENT_START: &str = "placement.start/1";
+
+/// Most provider instances one [FleetMachineUsage] carries (lane goat2_p6_fleet_usage).
+pub const MAX_FLEET_USAGE_PROVIDERS: usize = 64;
+
+/// One provider instance's latest limits on one machine, as that machine's host reported them in
+/// its status (`PeerHostStatus.providers[].usage`, or this host's own providers list). The
+/// account is [crate::ProviderWireUsage::account_key]; a UI merges readings across machines only
+/// on equal keys (docs/lanes/goat2_p6_fleet_usage.md section 3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetProviderUsage {
+    #[schemars(length(min = 1, max = 256))]
+    pub instance_id: String,
+    #[schemars(length(min = 1, max = 256))]
+    pub driver: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    pub usage: crate::ProviderWireUsage,
+}
+
+/// One machine's provider limits for `subscribe_fleet_usage` (`fleet_usage` and `fleet_usage_delta`).
+/// Only machines with at least one provider reading are listed. `state` is the machine's state as
+/// the fleet shows it; `lastSeenAt` is when this host last heard from it (absent for this machine
+/// itself), so a reading from a machine gone offline keeps showing with its age. `providers` is
+/// sorted by instance id, at most [MAX_FLEET_USAGE_PROVIDERS].
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetMachineUsage {
+    pub machine: MachineRef,
+    pub state: MachineState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen_at: Option<String>,
+    #[schemars(length(max = 64))]
+    pub providers: Vec<FleetProviderUsage>,
+}
+impl<'de> Deserialize<'de> for FleetMachineUsage {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            machine: MachineRef,
+            state: MachineState,
+            #[serde(default)]
+            last_seen_at: Option<String>,
+            providers: Vec<FleetProviderUsage>,
+        }
+        let r = Raw::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("invalid FleetMachineUsage"))?;
+        if r.providers.len() > MAX_FLEET_USAGE_PROVIDERS {
+            return Err(serde::de::Error::custom("invalid FleetMachineUsage"));
+        }
+        Ok(Self {
+            machine: r.machine,
+            state: r.state,
+            last_seen_at: r.last_seen_at,
+            providers: r.providers,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

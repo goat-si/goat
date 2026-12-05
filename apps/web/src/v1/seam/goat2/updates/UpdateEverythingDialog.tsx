@@ -1,5 +1,7 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type {
   FleetAppOrServerUpdateItem,
   FleetUpdateCheckResult,
@@ -8,7 +10,7 @@ import type {
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
 import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
@@ -29,6 +31,7 @@ import {
   RuntimeRow,
   UpToDateMachines,
 } from "./UpdateEverythingRows.tsx";
+import { DesktopAppRow } from "./DesktopAppRow.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
 import {
   countFleetUpdateTabs,
@@ -36,6 +39,8 @@ import {
   countSelectedActionable,
   groupRuntimeItemsByMachine,
   isAppServerRowShown,
+  isDesktopManagedAppItem,
+  isThisMachineItem,
   listRuntimeMachines,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
@@ -44,6 +49,7 @@ import {
   selectableRuntimeIds,
   sortAppServerItemsForDisplay,
   upToDateAppServerMachines,
+  withDesktopAppRow,
   type FleetUpdateTab,
   type RowProgressMap,
   type RowProgressState,
@@ -77,10 +83,18 @@ export function UpdateEverythingDialog({
 }: UpdateEverythingDialogProps) {
   const client = useOptionalHostClient();
   const t = useWebT();
+  const desktop = useDesktopUpdates();
+  // Inside the desktop app, this machine's App row follows the app's own updater (DesktopAppRow).
+  const inDesktopApp = typeof window !== "undefined" && !!window.goat2Desktop?.getUpdateState;
+  const withAppRow = (value: FleetUpdateCheckResult): FleetUpdateCheckResult =>
+    inDesktopApp ? withDesktopAppRow(value, t("fleetUpdates.dialog.thisMachine")) : value;
+  const appStatus = inDesktopApp ? desktop.state?.status : undefined;
+  const appHasUpdate = appStatus === "available" || appStatus === "downloading" || appStatus === "downloaded";
+  const appReadyToRestart = inDesktopApp && desktop.summary.actionKind === "install";
 
-  const [check, setCheck] = useState<FleetUpdateCheckResult | null>(initialCheck);
+  const [check, setCheck] = useState<FleetUpdateCheckResult | null>(() => initialCheck && withAppRow(initialCheck));
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
-    initialCheck ? mergeFleetUpdateCheckSelection(null, initialCheck, new Set(), {}) : new Set(),
+    initialCheck ? mergeFleetUpdateCheckSelection(null, withAppRow(initialCheck), new Set(), {}) : new Set(),
   );
   const [rowProgress, setRowProgress] = useState<RowProgressMap>({});
   const [activeTab, setActiveTab] = useState<FleetUpdateTab>(() =>
@@ -172,7 +186,7 @@ export function UpdateEverythingDialog({
     setUnsupported(false);
     setCheckError(null);
     const prevCheck = checkRef.current;
-    const nextCheck = opts?.hosts && prevCheck ? {
+    const nextCheck = withAppRow(opts?.hosts && prevCheck ? {
       ...answer.value,
       appAndServers: [...prevCheck.appAndServers.filter((item) => !opts.hosts?.includes(item.hostId)), ...answer.value.appAndServers],
       runtimes: [...prevCheck.runtimes.filter((item) => !opts.hosts?.includes(item.hostId)), ...answer.value.runtimes],
@@ -185,7 +199,7 @@ export function UpdateEverythingDialog({
         ...(answer.value.autoUpdate ?? []),
       ],
       checkingMore: prevCheck.checkingMore || answer.value.checkingMore,
-    } : answer.value;
+    } : answer.value);
     checkRef.current = nextCheck;
     setCheck(nextCheck);
     setSelectedIds((prevSelected) =>
@@ -219,9 +233,18 @@ export function UpdateEverythingDialog({
     };
   }, [open, client]);
 
-  const tabCounts = countFleetUpdateTabs(check, rowProgress);
+  const fleetTabCounts = countFleetUpdateTabs(check, rowProgress);
+  // The app's own update counts on its tab, as on the rail control (ProviderUpdatesAction).
+  const tabCounts = appHasUpdate
+    ? { ...fleetTabCounts, appAndServers: fleetTabCounts.appAndServers + 1, total: fleetTabCounts.total + 1 }
+    : fleetTabCounts;
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
-  const sortedAppAndServers = sortAppServerItemsForDisplay(check?.appAndServers ?? []);
+  // With nothing else picked, the dialog's main button restarts into the downloaded app update.
+  const footerRestarts = selectedCount === 0 && appReadyToRestart && !isApplying;
+  // The app's own updater needs no host answer: its row shows while the first check still runs.
+  const appAndServerItems = check?.appAndServers
+    ?? (inDesktopApp ? withAppRow({ checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] }).appAndServers : []);
+  const sortedAppAndServers = sortAppServerItemsForDisplay(appAndServerItems);
   const shownAppAndServers = sortedAppAndServers.filter((item) => isAppServerRowShown(item, rowProgress[item.id]));
   const upToDateServers = upToDateAppServerMachines(sortedAppAndServers, rowProgress);
   const runtimeMachines = listRuntimeMachines(groupRuntimeItemsByMachine(check), rowProgress);
@@ -474,7 +497,7 @@ export function UpdateEverythingDialog({
     if (!answer.ok) {
       setSyncState({
         status: "failed",
-        message: answer.error?.message || t("fleetUpdates.dialog.syncError"),
+        message: (answer.error?.message ? localizeHostError(answer.error.message) : null) || t("fleetUpdates.dialog.syncError"),
       });
       return;
     }
@@ -490,7 +513,38 @@ export function UpdateEverythingDialog({
         </p>
       );
     }
-    const { syncedHosts, failedHosts, modelsLoaded } = syncState.result;
+    const { syncedHosts, failedHosts, deferredHosts, unknownHosts, modelsLoaded } = syncState.result;
+    // Children not synced this time (P1-03.1): each one says why, and an unknown outcome says the sync may have run.
+    const deferredKeys: Record<string, WebTranslationKey> = { busy: "fleetUpdates.dialog.syncDeferredBusy", activity_unknown: "fleetUpdates.dialog.syncDeferredActivityUnknown", no_link: "fleetUpdates.dialog.syncDeferredNoLink", not_fenced: "fleetUpdates.dialog.syncDeferredNotFenced", child_too_old: "fleetUpdates.dialog.syncDeferredChildTooOld", opencodex_too_old: "fleetUpdates.dialog.syncDeferredOpencodexTooOld" };
+    const deferredReason = (reason: string): string => {
+      const key = deferredKeys[reason];
+      return key ? t(key) : t("fleetUpdates.dialog.syncDeferredOther", { reason });
+    };
+    const notSynced =
+      failedHosts.length + deferredHosts.length + unknownHosts.length > 0 ? (
+        <ul data-opencodex-sync-not-synced="" className="mt-1 list-none space-y-0.5 text-xs text-warning-foreground">
+          {failedHosts.map((entry) => (
+            <li key={"failed:" + entry.host} data-opencodex-sync-failed={entry.linkMismatch ?? "error"}>
+              {entry.error
+                ? t("fleetUpdates.dialog.syncDeferred", { host: entry.host, why: entry.error })
+                : entry.host}
+            </li>
+          ))}
+          {deferredHosts.map((entry) => (
+            <li key={"deferred:" + entry.host} data-opencodex-sync-deferred={entry.reason}>
+              {t("fleetUpdates.dialog.syncDeferred", {
+                host: entry.host,
+                why: deferredReason(entry.reason),
+              })}
+            </li>
+          ))}
+          {unknownHosts.map((entry) => (
+            <li key={"unknown:" + entry.host} data-opencodex-sync-unknown={entry.cause}>
+              {t("fleetUpdates.dialog.syncUnknown", { host: entry.host })}
+            </li>
+          ))}
+        </ul>
+      ) : null;
     if (failedHosts.length > 0) {
       const partialMessage =
         failedHosts.length === 1
@@ -503,9 +557,12 @@ export function UpdateEverythingDialog({
               failed: failedHosts.length,
             });
       return (
-        <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
-          {partialMessage}
-        </p>
+        <>
+          <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
+            {partialMessage}
+          </p>
+          {notSynced}
+        </>
       );
     }
     const hostCount = syncedHosts.length;
@@ -514,9 +571,12 @@ export function UpdateEverythingDialog({
         ? t("fleetUpdates.dialog.syncSuccessOne", { models: modelsLoaded, hosts: hostCount })
         : t("fleetUpdates.dialog.syncSuccessOther", { models: modelsLoaded, hosts: hostCount });
     return (
-      <p data-opencodex-sync-status="succeeded" role="status" className="mt-1 text-xs text-success-foreground">
-        {message}
-      </p>
+      <>
+        <p data-opencodex-sync-status="succeeded" role="status" className="mt-1 text-xs text-success-foreground">
+          {message}
+        </p>
+        {notSynced}
+      </>
     );
   };
 
@@ -684,7 +744,13 @@ export function UpdateEverythingDialog({
                 </div>
               ) : (
                 <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
-                  {shownAppAndServers.map((item) => (
+                  {shownAppAndServers.map((item) => isDesktopManagedAppItem(item) ? (
+                    <DesktopAppRow
+                      key={item.id}
+                      item={item}
+                      desktop={inDesktopApp && isThisMachineItem(item) ? desktop : null}
+                    />
+                  ) : (
                     <AppServerRow
                       key={item.id}
                       item={item}
@@ -907,14 +973,16 @@ export function UpdateEverythingDialog({
               variant="default"
               data-slot="dialog-action"
               data-fleet-update-apply=""
-              disabled={selectedCount === 0 || isApplying || unsupported}
-              onClick={handleApplySelected}
+              disabled={!footerRestarts && (selectedCount === 0 || isApplying || unsupported)}
+              onClick={footerRestarts ? () => void desktop.installUpdate() : handleApplySelected}
             >
               {isApplying ? (
                 <>
                   <Spinner size="xs" tone="current" />
                   <span>{t("fleetUpdates.dialog.updating")}</span>
                 </>
+              ) : footerRestarts ? (
+                t("fleetUpdates.desktopApp.restart")
               ) : (
                 t("fleetUpdates.dialog.updateCount", { count: selectedCount })
               )}

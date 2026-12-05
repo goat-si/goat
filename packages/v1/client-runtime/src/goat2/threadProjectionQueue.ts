@@ -25,6 +25,7 @@ export interface Goat2InputDraft {
   cancelled: boolean;
   held: boolean;
   runId: string | null;
+  readAt: DateTime.Utc | null;
   deliveredAs?: "turn" | "steer";
 }
 
@@ -132,23 +133,50 @@ export function seedQueueTrackerFromFold(
   tracker.pendingSteerIds.clear();
   tracker.heldByRequest.clear();
 
+  const parseFoldDate = (value: string | null | undefined): DateTime.Utc | null => {
+    if (value == null) return null;
+    try {
+      return DateTime.makeUnsafe(value);
+    } catch {
+      return null;
+    }
+  };
+  const foldRunAt = parseFoldDate(fold.activeRunStartedAt) ?? at;
+
   for (const q of fold.queuedInputs) {
     const draft = upsertFromQueued(inputs, q, at, seq, factory);
     draft.held = false;
     if (tracker.activeRunInputIds.has(q.inputId) && fold.activeRunId !== null) {
       draft.runId = fold.activeRunId;
+      draft.readAt = draft.readAt ?? foldRunAt;
       draft.deliveredAs = "turn";
     } else {
       draft.runId = null;
+      draft.readAt = null;
       delete draft.deliveredAs;
     }
     pushMissing(tracker.queuedOrder, q.inputId);
   }
 
+  if (fold.activeRunId !== null) {
+    for (const id of fold.activeRunInputIds) {
+      const existing = inputs.get(id);
+      if (existing !== undefined) {
+        existing.runId = fold.activeRunId;
+        existing.readAt = existing.readAt ?? foldRunAt;
+        existing.deliveredAs = "turn";
+        existing.held = false;
+      }
+    }
+  }
+
   for (const q of fold.steeredInputs ?? []) {
     const draft = upsertFromQueued(inputs, q, at, seq, factory);
     draft.held = false;
-    if (fold.activeRunId !== null) draft.runId = fold.activeRunId;
+    if (fold.activeRunId !== null) {
+      draft.runId = fold.activeRunId;
+      draft.readAt = draft.readAt ?? foldRunAt;
+    }
     draft.deliveredAs = "steer";
     tracker.steeredInputIds.add(q.inputId);
   }
@@ -167,6 +195,7 @@ export function seedQueueTrackerFromFold(
       const draft = upsertFromQueued(inputs, q, at, seq, factory);
       draft.held = true;
       draft.runId = null;
+      draft.readAt = null;
       delete draft.deliveredAs;
       pushMissing(ids, q.inputId);
     }
@@ -250,6 +279,7 @@ export function applyQueueTrackerLine(
         }
         if (inp !== undefined) {
           inp.runId = line.runId;
+          inp.readAt = inp.readAt ?? at;
           inp.deliveredAs = line.as === "steer" ? "steer" : "turn";
           inp.held = false;
         }
@@ -266,12 +296,14 @@ export function applyQueueTrackerLine(
             prependMissing(tracker.queuedOrder, [line.inputId]);
             if (inp !== undefined) {
               inp.runId = null;
+              inp.readAt = null;
               delete inp.deliveredAs;
             }
           } else if (tracker.steeredInputIds.delete(line.inputId)) {
             pushMissing(tracker.queuedOrder, line.inputId);
             if (inp !== undefined) {
               inp.runId = null;
+              inp.readAt = null;
               delete inp.deliveredAs;
             }
           }
@@ -279,6 +311,7 @@ export function applyQueueTrackerLine(
           prependMissing(tracker.queuedOrder, [line.inputId]);
           if (inp !== undefined) {
             inp.runId = null;
+            inp.readAt = null;
             delete inp.deliveredAs;
           }
         }
@@ -290,6 +323,7 @@ export function applyQueueTrackerLine(
         if (inp !== undefined) {
           inp.held = true;
           inp.runId = null;
+          inp.readAt = null;
           delete inp.deliveredAs;
         }
       }
@@ -310,6 +344,7 @@ export function applyQueueTrackerLine(
         const inp = inputs.get(id);
         if (inp !== undefined) {
           inp.runId = line.runId;
+          inp.readAt = inp.readAt ?? at;
           inp.deliveredAs = "turn";
           inp.held = false;
         }
@@ -336,6 +371,7 @@ export function applyQueueTrackerLine(
           if (inp !== undefined) {
             inp.held = true;
             inp.runId = null;
+            inp.readAt = null;
             delete inp.deliveredAs;
           }
         }
@@ -346,6 +382,7 @@ export function applyQueueTrackerLine(
           const inp = inputs.get(id);
           if (inp !== undefined) {
             inp.runId = null;
+            inp.readAt = null;
             delete inp.deliveredAs;
           }
         }
@@ -356,6 +393,7 @@ export function applyQueueTrackerLine(
         if (inp !== undefined) {
           inp.held = true;
           inp.runId = null;
+          inp.readAt = null;
           delete inp.deliveredAs;
         }
       }
@@ -383,6 +421,7 @@ export function applyQueueTrackerLine(
           if (inp !== undefined) {
             inp.held = false;
             inp.runId = null;
+            inp.readAt = null;
             delete inp.deliveredAs;
           }
         }
@@ -483,6 +522,7 @@ export function deriveGoat2PendingQueueIds(state: {
       cancelled: false,
       held: false,
       runId: null,
+      readAt: null,
     }),
     fromAcceptedLine: (line, at) => ({
       seq: line.seq,
@@ -498,6 +538,7 @@ export function deriveGoat2PendingQueueIds(state: {
       cancelled: false,
       held: false,
       runId: null,
+      readAt: null,
     }),
   };
 

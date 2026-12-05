@@ -28,6 +28,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("muse-thread"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -54,6 +55,11 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "background".into(),
                 attachments: Vec::new(),
@@ -214,6 +220,7 @@ async fn muse_start_sign_in_failure_reaches_the_host() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("muse-auth"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -259,6 +266,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("muse-update"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -285,6 +293,11 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "child-update".into(),
                 attachments: Vec::new(),

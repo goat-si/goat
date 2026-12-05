@@ -6,7 +6,6 @@ import {
   GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH,
   GOAT_BOT_HEAD_STROKE_WIDTH,
   GOAT_BOT_HEAD_VIEWBOX,
-  goatBotAvatarEmoji,
   goatBotAvatarSignal,
   goatBotFaceLabel,
   goatBotHeadArt,
@@ -32,6 +31,7 @@ import { useResolveClassNames, withUniwind } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { goatBotSleepingAccent } from "./goatBotSleepingAccent";
 import { useMobileGoatBotFace, useMobileGoatBotFaceMotion } from "./useMobileGoatBotFace";
 
@@ -199,7 +199,7 @@ export function GoatBotFaceAvatar(props: {
   /** The surface behind the avatar; the screen when absent. */
   readonly surface?: GoatBotAvatarSurface;
 }) {
-  const picture = goatBotAvatarEmoji(props.emoji);
+  const picture = goatBotPicture(props.emoji);
   const signal = goatBotAvatarSignal(props.state, picture !== null);
   const surface = useResolveClassNames("bg-grouped-card").backgroundColor;
   const awake = picture !== null ? (props.accent ?? null) : null;
@@ -231,9 +231,12 @@ export function GoatBotFaceAvatar(props: {
       {picture !== null ? (
         <Text
           allowFontScaling={false}
+          // A picture longer than one glyph shrinks to fit; iOS shrinks it further if a glyph is wide.
+          numberOfLines={1}
+          adjustsFontSizeToFit
           style={{
-            fontSize: props.size * 0.5,
-            lineHeight: props.size * 0.62,
+            fontSize: goatBotPictureFontSize(picture, props.size),
+            lineHeight: goatBotPictureFontSize(picture, props.size) * 1.24,
             ...(accent ? { color: accent.foreground } : {}),
           }}
           // A member's initial needs a text colour; an emoji ignores it.
@@ -267,7 +270,7 @@ export function GoatBotProgressFace(props: {
   readonly accent?: GoatBotAccent | null | undefined;
   readonly inView: boolean;
 }) {
-  const emoji = goatBotAvatarEmoji(props.emoji);
+  const emoji = goatBotPicture(props.emoji);
   const accent = props.accent ?? null;
   const motion = useMobileGoatBotFaceMotion(
     props.state,
@@ -289,8 +292,9 @@ export function GoatBotProgressFace(props: {
           <Text
             allowFontScaling={false}
             className="text-foreground"
+            numberOfLines={1}
             style={{
-              fontSize: 11,
+              fontSize: Math.min(11, goatBotPictureFontSize(emoji, 20)),
               lineHeight: 14,
               ...(accent ? { color: accent.foreground } : {}),
             }}
@@ -407,7 +411,7 @@ export function GoatBotHeaderFace(props: {
   readonly onPress?: (() => void) | undefined;
 }) {
   const face = useMobileGoatBotFace(props.activity, props.conversation);
-  const emoji = goatBotAvatarEmoji(props.emoji);
+  const emoji = goatBotPicture(props.emoji);
   // The header shows whenever its screen is focused, which the motion hook already checks; an
   // emoji has no eyes, so it never takes the one moving face.
   const motion = useMobileGoatBotFaceMotion(

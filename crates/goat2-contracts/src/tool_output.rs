@@ -64,7 +64,6 @@ const MAX_SETTLE_TEXTS: usize = 32;
 const MAX_SETTLE_OUTCOME: usize = 32;
 const MAX_SETTLE_REASON: usize = 640;
 // htmlRender.ts:38
-const MAX_MEASURED_HEIGHTS: usize = 24;
 // mcpApp.ts:28-31
 const MAX_DOMAINS: usize = 32;
 const MAX_DOMAIN_LENGTH: usize = 256;
@@ -257,6 +256,26 @@ fn bounded_id(value: Option<&Value>) -> Option<String> {
     (utf16_len(s) <= MAX_ID_LENGTH && !js_trim(s).is_empty()).then(|| s.to_owned())
 }
 
+/// GOAT 2: a machine name as a result wrote it (`host`), kept whole or not at all: at most
+/// [MAX_NAME_LENGTH] UTF-16 units, not blank, no control or line-separator characters (the
+/// `MachineRef.name` rule), so a name is never clipped into another machine's.
+fn machine_name(value: Option<&Value>) -> Option<String> {
+    let s = as_str(value)?;
+    let control = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    (utf16_len(s) <= MAX_NAME_LENGTH && !js_trim(s).is_empty() && !s.contains(control))
+        .then(|| s.to_owned())
+}
+
+/// GOAT 2: the machine a thread-launching result names (`host`, `peerNodeId`), copied onto `row`.
+fn copy_target_machine(data: &Map<String, Value>, row: &mut Map<String, Value>) {
+    if let Some(name) = machine_name(data.get("host")) {
+        row.insert("host".into(), Value::String(name));
+    }
+    if let Some(node) = bounded_id(data.get("peerNodeId")) {
+        row.insert("peerNodeId".into(), Value::String(node));
+    }
+}
+
 /// JavaScript `Number.isSafeInteger`.
 fn safe_integer(value: Option<&Value>) -> Option<Value> {
     let n = integer(value?)?;
@@ -287,6 +306,7 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
                 output.insert(key.into(), Value::String(id));
             }
         }
+        copy_target_machine(&data, &mut output);
         if as_str(data.get("status")) == Some("rolled_back") {
             output.insert("status".into(), "rolled_back".into());
         }
@@ -331,6 +351,9 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
                     }
                     if rolled_back {
                         row.insert("status".into(), "rolled_back".into());
+                    }
+                    if let Some(entry) = entry.as_object() {
+                        copy_target_machine(entry, &mut row);
                     }
                     threads.push(Value::Object(row));
                 }
@@ -383,6 +406,8 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         output.remove("threads");
         output.remove("threadId");
         output.remove("status");
+        output.remove("host");
+        output.remove("peerNodeId");
     }
     let has_csp = output
         .get(MCP_APP_OUTPUT_KEY)
@@ -658,35 +683,12 @@ pub fn clamp_html_render_height(height: f64) -> f64 {
     rounded.clamp(HTML_RENDER_MIN_HEIGHT, HTML_RENDER_MAX_HEIGHT)
 }
 
-/// v1 readMeasuredHeights (htmlRender.ts:40-58).
-fn read_measured_heights(value: Option<&Value>) -> Option<Value> {
-    let entries = value?.as_array()?;
-    if entries.is_empty() || entries.len() > MAX_MEASURED_HEIGHTS {
-        return None;
-    }
-    let mut heights = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let pair = entry.as_array().filter(|p| p.len() == 2)?;
-        let width = integer(&pair[0]).filter(|w| (1.0..=10_000.0).contains(w))?;
-        let height = pair[1].as_f64()?;
-        heights.push((width, clamp_html_render_height(height)));
-    }
-    heights.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(Value::Array(
-        heights
-            .into_iter()
-            .map(|(w, h)| json!([number_value(w), number_value(h)]))
-            .collect(),
-    ))
-}
-
-/// v1 readHtmlRenderReference (htmlRender.ts:60-80): a kept html-render page.
+/// Clean-slate `readHtmlRenderReference`: a kept html-render widget (`height` and `mode` optional).
 pub fn read_html_render_reference(value: Option<&Value>) -> Option<Value> {
     let value = value?;
     let attachment_id = as_str(get(value, "attachmentId"))
         .filter(|id| !id.is_empty() && utf16_len(id) <= MAX_ID_LENGTH)?;
     let title = as_str(get(value, "title"))?;
-    let height = get(value, "height").and_then(Value::as_f64)?;
     let title = utf16_prefix(js_trim(title), HTML_RENDER_MAX_TITLE_LENGTH);
     let mut page = Map::new();
     page.insert("attachmentId".into(), attachment_id.into());
@@ -694,12 +696,21 @@ pub fn read_html_render_reference(value: Option<&Value>) -> Option<Value> {
         "title".into(),
         if title.is_empty() { "HTML" } else { title }.into(),
     );
-    page.insert(
-        "height".into(),
-        number_value(clamp_html_render_height(height)),
-    );
-    if let Some(heights) = read_measured_heights(get(value, "heights")) {
-        page.insert("heights".into(), heights);
+    if let Some(raw_height) = get(value, "height") {
+        let height = raw_height.as_f64()?;
+        page.insert(
+            "height".into(),
+            number_value(clamp_html_render_height(height)),
+        );
+    }
+    if let Some(raw_mode) = get(value, "mode") {
+        match as_str(Some(raw_mode)) {
+            Some("wide") => {
+                page.insert("mode".into(), "wide".into());
+            }
+            Some("inline") => {}
+            _ => return None,
+        }
     }
     Some(Value::Object(page))
 }

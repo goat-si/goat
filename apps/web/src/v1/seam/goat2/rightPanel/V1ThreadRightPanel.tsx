@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // Right-panel mount for GOAT 2 threads.
 // Connects per-thread right-panel surfaces (Browser, Terminal, Files, Changes, Pull Requests,
@@ -35,7 +36,7 @@ import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../../../components/rightPanelSurfaceAvailability";
-import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
+import { PanelLayoutControls, RightPanelMaximizeControl } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { useStableCallback } from "../../../hooks/useStableCallback";
@@ -72,6 +73,7 @@ import {
   useGoat2ThreadBrowser,
 } from "../../previewStateStore";
 import { goat2RuntimeTabId } from "../browser/browserRuntimeTabId";
+import { previewBridge } from "../../../components/preview/previewBridge";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
 import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
@@ -294,6 +296,29 @@ export function toggleThreadDiffPanel(threadId: string | null): void {
   useRightPanelStore.getState().toggle(rightPanelThreadRef(threadId), "diff");
 }
 
+/**
+ * Cmd+Shift+J (`preview.toggle`), GOAT 1 useRightPanelActions.ts:186-199 togglePreviewPanel @ 916b5ccc1b2: a panel showing
+ * a Browser tab closes (not maximized); otherwise the panel opens on the Browser tab it last showed, else the first
+ * Browser tab, else a new one. GOAT 1 floats the closed tab into its mini player; GOAT 2 has no floating browser, so the
+ * tab stays in the strip. False when this window has no built-in browser (GOAT 1 then says "Preview is desktop-only").
+ */
+export function toggleThreadBrowser(threadId: string | null): boolean {
+  if (!previewBridge) return false;
+  const ref = rightPanelThreadRef(threadId);
+  const store = useRightPanelStore.getState();
+  const state = selectThreadRightPanelState(store.byThreadKey, ref);
+  const active = state.surfaces.find((surface) => surface.id === state.activeSurfaceId);
+  if (state.isOpen && active?.kind === "preview") {
+    store.setMaximized(ref, false);
+    store.close(ref);
+  } else if (!state.isOpen && active?.kind === "preview") {
+    store.toggleVisibility(ref);
+  } else {
+    store.toggle(ref, "preview");
+  }
+  return true;
+}
+
 /** Opens the thread's Pull Requests list tab in the right panel (S12 / P3-G). */
 export function openThreadPullRequestsList(threadId: string | null): void {
   useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "pull-requests");
@@ -493,6 +518,7 @@ function PresentRightPanel(
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
+      <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
@@ -505,8 +531,6 @@ function PresentRightPanel(
         rightPanelAvailable
         rightPanelOpen={open}
         rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-        rightPanelMaximized={maximized}
-        onToggleMaximized={panel.toggleMaximized}
         onToggleTerminal={terminalDrawer.toggle}
         onToggleThreadPanel={() => {}}
         onToggleRightPanel={panel.toggle}
@@ -772,6 +796,8 @@ function PresentRightPanel(
         number: activeSurface.number,
       }}
       detailTab={activeSurface.detailTab ?? "summary"}
+      revealUrl={activeSurface.revealUrl}
+      onRevealSettled={(url) => store().settlePullRequestReveal(ref, activeSurface.id, url)}
       visible={open}
       onChangeDetailTab={(tab) => {
         if (tab === "summary") store().setPullRequestDetailTab(ref, activeSurface.id, "summary");
@@ -781,6 +807,7 @@ function PresentRightPanel(
       }}
       onBackToList={() => store().open(ref, "pull-requests")}
       onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
+      onOpenThread={props.onOpenThread}
     />
   ) : (
     <PlannedSurface surface={activeSurface} />
@@ -831,8 +858,8 @@ function PresentRightPanel(
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Failed to copy path",
-          description: "Clipboard API unavailable.",
+          title: webT("rightPanel.pathCopyFailed"),
+          description: webT("browser.clipboardUnavailable"),
         }),
       );
       return;
@@ -845,7 +872,7 @@ function PresentRightPanel(
       () => {
         toastManager.add({
           type: "success",
-          title: "Path copied",
+          title: webT("rightPanel.pathCopied"),
           description: clipboardPath,
         });
       },
@@ -853,8 +880,8 @@ function PresentRightPanel(
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Failed to copy path",
-            description: error instanceof Error ? error.message : "An error occurred.",
+            title: webT("rightPanel.pathCopyFailed"),
+            description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
           }),
         );
       },

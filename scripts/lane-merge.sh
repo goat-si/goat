@@ -11,21 +11,52 @@
 #   tip once and pushes once (same lock and fast path as below). Gate red: it bisects by squash (gates on prefixes of
 #   the train) and names the first squash whose prefix is red; goat2 is left untouched (exit 1). A squash that does
 #   not apply stops the train the same way. Lane branches are not replanted: each lane resets onto goat2 itself.
+# train precheck (owner 2026-12-05; scripts/train-precheck.sh wraps it):
+#   scripts/lane-merge.sh --batch --precheck goat2_<a>@<sha> "<what a>" ...
+#   Builds the same squashes on origin/goat2 and runs only the fast stage of the gate (cargo fmt --check, cargo check,
+#   the cheap combined checks of step 2 below); red: bisects with that stage only. Exits before the lock: it never
+#   takes the merge lock and never pushes (0 green, 1 red or conflict).
+# speculative pre-gate on another desk's in-flight train (owner 2026-12-05; landing-speed.md section 4):
+#   Desk A: scripts/lane-merge.sh --batch --publish-candidate deskA <train>
+#     Every round publishes the tip it gates as refs/goat2-candidates/deskA on origin (never goat2) and withdraws it
+#     when the round ends: after the push, on a red gate (before the bisect), on exit. A re-gate round republishes.
+#   Desk B: scripts/lane-merge.sh --batch --on-candidate deskA <train>   (or --on-candidate <sha>)
+#     Builds and gates its train on top of that candidate instead of origin/goat2. Gate green: it waits (no lock,
+#     GOAT2_MERGE_CANDIDATE_WAIT seconds, default 5400, polling every GOAT2_MERGE_CANDIDATE_POLL, default 30) while
+#     the candidate is still in flight (the ref still names it and goat2 is behind it), then lands only if origin/goat2
+#     now equals the candidate exactly: it pushes the gated train as a plain fast-forward without re-gating. Anything
+#     else (goat2 moved elsewhere, the candidate was withdrawn or replaced, the wait ran out, the ref is missing) prints
+#     DISCARDED, pushes nothing and exits 5: rerun the train as a normal --batch train on the new goat2.
+# sharded long stage (opt-in, owner 2026-12-05; landing-speed.md section 7 row 10):
+#   scripts/lane-merge.sh --batch --shard local[:<slots>][,<ssh host>...] <train>   (or GOAT2_MERGE_SHARD=<hosts>)
+#   Stage 3's "cargo test -p ..." runs through scripts/lib/shard_gate.py: this machine and each idle shard host (an
+#   ssh destination, e.g. jun@macbookpro2) build the test binaries of the exact candidate (shard hosts in their fixed
+#   ~/Developer/goat2_shard, starting right away, while this machine compiles and runs clippy), then one queue hands
+#   the test binaries out, heaviest first, to every free slot. Same verdict rules: exit code plus the final
+#   "test result:" lines per binary; a shard host's red is rerun here and only this machine's result counts; a lone
+#   red is rerun alone 3 times here (3 green = FLAKE, named, not blamed). A shard host that is busy, low on disk,
+#   unreachable or of another OS is skipped and its binaries run elsewhere. Logs: /tmp/goat2-shard-<sha12>/.
+#   Without --shard the gate is unchanged.
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
 #     "goat2_<lane>: <what>". Conflict with goat2 -> stop (rebase/merge goat2 into your branch first).
 #  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with NO lock held:
 #     - no Rust change (nothing under crates/, no Cargo.toml/Cargo.lock): no cargo at all; pnpm -r typecheck when
-#       TS changed, pnpm check:ratchets, conflict markers;
+#       TS changed, pnpm check:ratchets, the v1 lift check when apps/web/src/v1/ or the lift lists changed, conflict markers;
 #     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
 #       -p <crate> for the touched crates only (root manifests alone: the workspace check, no crate tests);
 #       plus the TS checks above when TS changed too.
+#     Order, cheapest first (owner 2026-12-05): compile (fmt + check; red = gates() exit 3), then the cheap combined
+#     checks (cargo test -p goat2-contracts when goat2-contracts or a crate using it changed, pnpm -r typecheck,
+#     pnpm check:ratchets, the v1 lift check, conflict markers; red = exit 4), then clippy and the long cargo test,
+#     then the Pen and mobile gates (red = exit 1). A red bisect gates prefixes only up to the stage that went red.
 #     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
 #     - origin/goat2 unchanged since the gates -> push the gated commit.
-#     - origin moved, and the new commits and yours touch no common path, no shared manifest
-#       (Cargo.toml/Cargo.lock/package.json/pnpm-lock.yaml/rust-toolchain.toml) and not both crates/goat2-contracts
+#     - origin moved, and the new commits and yours touch no common path, no manifest of the same class on both sides
+#       (Rust: Cargo.toml/Cargo.lock/rust-toolchain.toml; Node: package.json/pnpm-lock.yaml/pnpm-workspace.yaml) and
+#       not both crates/goat2-contracts
 #       -> cherry-pick onto the new origin cleanly and push WITHOUT re-gating, then a post-push compile check.
 #     - otherwise -> release, re-gate on the new origin outside the lock, try again (max 4 rounds).
 #  4. Resets/replants your lane branch on the new goat2 (squash leaves your old commits behind) and pushes it.
@@ -44,12 +75,13 @@ set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
 # Self-hosting safety: scrub ambient GOAT 2 host/agent runtime vars before running gate build/test
 # commands so tests never inherit the running GOAT 2 app's data dir, port, owner id, or helpers.
-# Preserves GOAT2_MERGE_* and disk-preflight threshold variables. Never prints variable values.
+# Preserves GOAT2_MERGE_*, disk-preflight threshold variables and GOAT_V1_LIFT_SOURCE (the GOAT 1 checkout the v1 lift
+# check reads; the check's own error message asks for it). Never prints variable values.
 scrub_self_hosting_env() {
   local name
   while IFS= read -r name; do
     case "$name" in
-      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB) ;;
+      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB|GOAT_V1_LIFT_SOURCE) ;;
       GOAT2_*|GOAT_*|T3CODE_*|T3_ACP_MCP_*|ELECTRON_RUN_AS_NODE) unset "$name" ;;
     esac
   done < <(compgen -e)
@@ -61,14 +93,38 @@ if [ -n "${GOAT2_MERGE_SELF_HOST_ENV_CHECK:-}" ]; then
 fi
 FULL=${GOAT2_MERGE_FULL:-}
 BATCH=""
+PRECHECK=""
+ON_CAND=""; ON_CAND_SET=""; PUBLISH=""; PUBLISH_SET=""
+SHARD=${GOAT2_MERGE_SHARD:-}
 ARGS=()
-for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; --batch) BATCH=1 ;; *) ARGS+=("$a") ;; esac; done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --full-tests) FULL=1 ;;
+    --batch) BATCH=1 ;;
+    --precheck) PRECHECK=1 ;;
+    --on-candidate) ON_CAND_SET=1; ON_CAND=${2:-}; [ $# -gt 1 ] && shift ;;
+    --publish-candidate) PUBLISH_SET=1; PUBLISH=${2:-}; [ $# -gt 1 ] && shift ;;
+    --shard) SHARD=${2:-}; [ $# -gt 1 ] && shift; [ -n "$SHARD" ] || SHARD=" " ;;
+    *) ARGS+=("$1") ;;
+  esac
+  shift
+done
+[ -z "$PRECHECK" ] || [ -n "$BATCH" ] || { echo "usage: --precheck goes with --batch (scripts/train-precheck.sh wraps it)"; exit 2; }
+[ -z "$ON_CAND_SET$PUBLISH_SET" ] || [ -n "$BATCH" ] || { echo "usage: --on-candidate and --publish-candidate go with --batch"; exit 2; }
+[ -z "$SHARD" ] || [ -n "$BATCH" ] || { echo "usage: --shard goes with --batch"; exit 2; }
+[ -z "$SHARD" ] || [[ "$SHARD" =~ ^[A-Za-z0-9@._:-]+(,[A-Za-z0-9@._:-]+)*$ ]] ||
+  { echo "usage: --shard local[:<slots>][,<ssh host>...], e.g. --shard local:2,jun@macbookpro2"; exit 2; }
+[ -z "$PRECHECK" ] || [ -z "$PUBLISH_SET" ] || { echo "usage: --precheck never publishes a candidate (drop --publish-candidate)"; exit 2; }
+[ -z "$ON_CAND_SET" ] || [[ "$ON_CAND" =~ ^[A-Za-z0-9._-]+$ ]] ||
+  { echo "usage: --on-candidate <name of refs/goat2-candidates/<name>, e.g. deskA | commit sha>"; exit 2; }
+[ -z "$PUBLISH_SET" ] || [[ "$PUBLISH" =~ ^[A-Za-z0-9._-]+$ ]] ||
+  { echo "usage: --publish-candidate <name> (letters, digits, . _ -), e.g. deskA"; exit 2; }
 # The train: SRCS[i] is what squash i merges, SQBR[i] its branch, SPECS[i] its "<branch>@<sha>" (batch only).
 SRCS=(); SQBR=(); SPECS=(); WHATS=()
 if [ -n "$BATCH" ]; then
   BR=""; WHAT=""
   [ "${#ARGS[@]}" -ge 2 ] && [ $(( ${#ARGS[@]} % 2 )) -eq 0 ] ||
-    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
+    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch [--precheck] [--publish-candidate <name>] [--on-candidate <name|sha>] goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
   for ((i = 0; i < ${#ARGS[@]}; i += 2)); do
     [[ "${ARGS[$i]}" =~ ^([A-Za-z0-9._/-]+)@([0-9a-f]{7,40})$ ]] && [ -n "${ARGS[$((i + 1))]}" ] ||
       { echo "bad train entry '${ARGS[$i]}' \"${ARGS[$((i + 1))]}\": want <branch>@<sha, 7-40 hex> \"<what>\""; exit 2; }
@@ -89,18 +145,43 @@ cd "$ROOT" || exit 1
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
 ORIG_REF=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 [ -x scripts/disk-preflight.sh ] && { scripts/disk-preflight.sh || exit 1; }
+# --shard: the shard tool next to this script when it runs from a checkout, else origin/goat2's (the desk runs
+# bash <(git show origin/goat2:scripts/lane-merge.sh)); copied once, before any checkout changes the worktree.
+SHARD_TMP=""; SHARD_TOOL=""
+if [ -n "$SHARD" ]; then
+  SHARD_TMP=$(mktemp -d "${TMPDIR:-/tmp}/goat2-shard-tool.XXXXXX") || exit 1
+  here="$(dirname "${BASH_SOURCE[0]}")/lib"
+  if [ -f "$here/shard_gate.py" ]; then cp "$here/shard_gate.py" "$here/shard-weights.json" "$SHARD_TMP/" 2>/dev/null
+  else
+    git fetch -q origin goat2 && git show origin/goat2:scripts/lib/shard_gate.py > "$SHARD_TMP/shard_gate.py" 2>/dev/null &&
+      { git show origin/goat2:scripts/lib/shard-weights.json > "$SHARD_TMP/shard-weights.json" 2>/dev/null || true; } ||
+      { echo "--shard: scripts/lib/shard_gate.py is not on origin/goat2; run lane-merge.sh from a checkout that has it"; rm -rf "$SHARD_TMP"; exit 2; }
+  fi
+  [ -f "$SHARD_TMP/shard_gate.py" ] || { echo "--shard: scripts/lib/shard_gate.py missing next to this script"; rm -rf "$SHARD_TMP"; exit 2; }
+  SHARD_TOOL="$SHARD_TMP/shard_gate.py"
+  echo "sharded long stage: hosts '$SHARD' (this machine always takes part)"
+fi
 
 ME="$BR $$ $(hostname -s)"; [ -n "$BATCH" ] && ME="batch(${SQBR[*]}) $$ $(hostname -s)"
 L=/tmp/goat2-merge.lock; [ -n "${GOAT2_MERGE_DRY:-}" ] && L=/tmp/goat2-merge-dry.lock
 RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
 RLV=""
-SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|[^/]+/[^/]+/package\.json)$'
+# The shared manifests fall in two classes (Desk B 2026-12-05): the fast path is refused only when both sides touch
+# the same class. The Node manifests that Rust tests read count in both: pnpm-lock.yaml, pnpm-workspace.yaml and the
+# helpers' package.json (goat2-engine-sdk tests/support and goat2-host tests/forge_helper run a filtered frozen pnpm
+# install from them; goat2-contracts tests/generated.rs checks the workspace file; goat2-host-service packs the
+# helpers), and packages/secret-redaction/package.json (goat2-secret-redaction asserts its name). Any other
+# package.json moving during a Rust train (or the reverse) changes nothing the other side
+# builds or tests, and the post-push compile check (cargo check + pnpm -r typecheck) still runs after a fast path.
+RUST_MANIFEST='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|pnpm-lock\.yaml|pnpm-workspace\.yaml|apps/[^/]+-helper/package\.json|packages/secret-redaction/package\.json)$'
+NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/package\.json)$'
 
 # Paths no Rust build or test reads (crates include files from pen/, scripts/, packages/secret-redaction/,
 # apps/server/, run apps/*-helper and embed their own *.md, so none of those are here). A goat2 move inside these
-# keeps a cargo pass valid.
-RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|design/)'
-NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""
+# keeps a cargo pass valid. From scripts/ only data no crate reads (checked with rg over crates/): the v1 lift lists
+# and their checker, the Paper board parts and renderer.
+RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
+NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
 # pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
@@ -130,6 +211,73 @@ mobile_gate() {
   grep -Eq '^(apps/mobile/|packages/v1/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   [ -d apps/mobile ] || return 0
   pnpm --filter @goat/mobile test --maxWorkers=6
+}
+# The lifted v1 files must stay GOAT 1's bytes at V1_REF or their recorded adaptation (scripts/v1-lift.py --check, CI
+# Repo Hygiene "v1 lift check"). 475aaf1945c landed a change to a lifted file because this gate did not run it. Runs
+# when the candidate changes the lifted tree, the seam or the lift lists; GOAT 1 comes from ~/Developer/goat (the
+# script's default) or, when that lacks V1_REF, from this repository after fetching the pinned commit as CI does.
+# Returns 2 when GOAT 1 at V1_REF is on neither: the machine cannot run the check, which is not a squash's fault.
+v1_lift_gate() {
+  [ -f scripts/v1-lift.py ] || return 0
+  grep -Eq '^(apps/web/src/v1/|scripts/v1-lift)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  local ref full tried src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}"
+  tried="$src"
+  ref="$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py)"
+  if ! git -C "$src" cat-file -e "$ref^{commit}" 2>/dev/null; then
+    full="$(sed -n 's/^ *V1_LIFT_REF_FULL: *\([0-9a-f]*\)$/\1/p' .github/workflows/ci.yml | head -1)"
+    src="$(git rev-parse --show-toplevel)"
+    git cat-file -e "$ref^{commit}" 2>/dev/null || { [ -n "$full" ] && git fetch -q --no-tags --depth=1 origin "$full"; } ||
+      { echo "v1 lift check: GOAT 1 at $ref is neither in $tried nor fetchable from origin; set GOAT_V1_LIFT_SOURCE to a GOAT 1 checkout that has it"; return 2; }
+  fi
+  GOAT_V1_LIFT_SOURCE="$src" python3 scripts/v1-lift.py --check
+}
+# goat2-contracts generates the wire fixtures and TS bindings; its tests (generated drift, roundtrip, fixture
+# inventory) fail when two squashes that are each fine meet (train 29: a fixture inventory missing identity_read).
+# Needed when goat2-contracts, its generated package, a root manifest or any workspace crate that depends on it
+# (directly or through another crate) changed. $1 = changed paths. If cargo metadata or the scan fails, the answer is
+# "needed": the contracts test then runs (and reports a broken cargo itself) instead of being skipped silently.
+contracts_affected() {
+  [ -f crates/goat2-contracts/Cargo.toml ] || return 1
+  grep -Eq '^(crates/goat2-contracts/|packages/contracts-rs/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/)' <<<"$1" && return 0
+  local verdict
+  verdict=$(cargo metadata --format-version 1 --no-deps | CHANGED="$1" python3 -c '
+import json, os, sys
+meta = json.load(sys.stdin); root = meta["workspace_root"]
+pk = {p["name"]: p for p in meta["packages"]}
+if "goat2-contracts" not in pk: print("no"); sys.exit(0)
+users = {"goat2-contracts"}; grew = True
+while grew:
+    grew = False
+    for n, p in pk.items():
+        if n not in users and any(d.get("name") in users for d in p.get("dependencies", [])):
+            users.add(n); grew = True
+dirs = [os.path.relpath(os.path.dirname(pk[n]["manifest_path"]), root) for n in users]
+changed = [c for c in os.environ["CHANGED"].split("\n") if c]
+print("yes" if any(c == d or c.startswith(d + "/") for c in changed for d in dirs) else "no")
+')
+  [ "$verdict" = no ] && return 1
+  [ "$verdict" = yes ] || echo "contracts scan failed (cargo metadata or python): running the contracts test anyway"
+  return 0
+}
+# The cheap combined checks (owner 2026-12-05): seconds to a few minutes, run right after the compile and before
+# clippy and the long cargo test, so a failure that only shows when branches combine is found in minutes, not after
+# a 50-minute test run. $1 = Rust mode after the no-cargo decision, $2 = scope mode, $3 = changed paths.
+cheap_stage() {
+  echo "cheap combined checks (before clippy and the long tests)"
+  case "$1" in FULL | SHARED | SCOPED)
+    if contracts_affected "$3"; then
+      cargo test -p goat2-contracts ${SKIPARGS[@]+"${SKIPARGS[@]}"} || { echo "cheap check red: cargo test -p goat2-contracts"; return 1; }
+    fi ;;
+  esac
+  # crates/goat2-contracts generates the TS contracts, so a contracts change typechecks the TS side too.
+  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$3" || [ "$2" = FULL ]; then
+    pnpm -r typecheck || { echo "cheap check red: pnpm -r typecheck"; return 1; }
+  fi
+  pnpm check:ratchets || { echo "cheap check red: pnpm check:ratchets"; return 1; }
+  local v=0; v1_lift_gate || v=$?
+  [ "$v" = 2 ] && { echo "cheap check could not run on this machine: v1 lift check"; return 2; }
+  [ "$v" = 0 ] || { echo "cheap check red: v1 lift check"; return 1; }
+  markers || { echo "cheap check red: conflict markers"; return 1; }
 }
 # Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".
 #   FULL   --full-tests / GOAT2_MERGE_FULL=1: whole workspace (fmt, clippy, cargo test --workspace).
@@ -207,18 +355,54 @@ gates() {
   fi
   pnpm install --frozen-lockfile >/dev/null || return 1
   case "$mode" in FULL | SHARED | SCOPED) gate_budget || return 1 ;; esac
-  if [ "$mode" = FULL ]; then
-    echo "gate scope: whole workspace"
-    # Compile first: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
-    cargo fmt --check && cargo check --workspace --all-targets --locked || return 3
-    [ -n "$CHECK_ONLY" ] && return 0
+  if [ "$mode" = FULL ]; then echo "gate scope: whole workspace"
+  elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
+  elif [ "$mode" != HELD ]; then echo "gate scope: no Rust crate touched (cargo skipped)"; fi
+  # --shard: stage 3's tests run through scripts/lib/shard_gate.py. It starts now, so the shard hosts build and run
+  # test binaries while this machine is in stages 1-2 and clippy; this machine's own slots start after clippy (the go
+  # file). A red stage before that stops it (the EXIT trap reaps it and every worker).
+  local shard_pid="" shard_dir="" shard_sel=()
+  if [ -n "$SHARD" ] && [ -z "$CHECK_ONLY$CHEAP_ONLY" ]; then
+    if [ "$mode" = FULL ]; then shard_sel=(--workspace)
+    elif { [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; } && [ -n "$crates" ]; then
+      for c in $crates; do shard_sel+=(--crate "$c"); done
+    fi
+  fi
+  if [ "${#shard_sel[@]}" -gt 0 ]; then
+    shard_dir="/tmp/goat2-shard-$(git rev-parse --short=12 HEAD)"
+    rm -rf "$shard_dir" && mkdir -p "$shard_dir" || return 6
+    python3 "$SHARD_TOOL" run --sha "$(git rev-parse HEAD)" --root "$PWD" --hosts "$SHARD" --out "$shard_dir" \
+      --go-file "$shard_dir/go" "${shard_sel[@]}" -- ${SKIPARGS[@]+"${SKIPARGS[@]:1}"} > "$shard_dir/run.log" 2>&1 &
+    shard_pid=$!
+    trap '[ -n "$shard_pid" ] && { kill -TERM "$shard_pid" 2>/dev/null; wait "$shard_pid" 2>/dev/null; }' EXIT
+    echo "shard: long stage across '$SHARD' starts now (live log: $shard_dir/run.log)"
+  fi
+  # Stage 1, compile: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
+  case "$mode" in FULL | SHARED | SCOPED) cargo fmt --check && cargo check --workspace --all-targets --locked || return 3 ;; esac
+  [ -n "$CHECK_ONLY" ] && return 0
+  # Stage 2, the cheap combined checks (exit 4: the bisect and the train precheck run stages 1-2 only; exit 6: this
+  # machine could not run one of them, which blames no squash).
+  local cs=0; cheap_stage "$mode" "$scope_mode" "$changed" || cs=$?
+  [ "$cs" = 2 ] && return 6
+  [ "$cs" = 0 ] || return 4
+  [ -n "$CHEAP_ONLY" ] && return 0
+  # Stage 3, clippy and the long tests; then the Pen and mobile gates (exit 1).
+  if [ -n "$shard_pid" ]; then
+    if [ "$mode" = FULL ]; then cargo clippy --workspace --all-targets -- -D warnings || return 1
+    else
+      for c in $crates; do pkgs+=(-p "$c"); done
+      cargo clippy "${pkgs[@]}" --all-targets -- -D warnings || return 1
+    fi
+    : > "$shard_dir/go"
+    local sr=0; wait "$shard_pid" || sr=$?
+    shard_pid=""
+    cat "$shard_dir/run.log"
+    # 1 = a red test binary (or the test binaries do not build here); 6 = this machine could not run the stage.
+    [ "$sr" = 0 ] || { [ "$sr" = 6 ] && return 6; return 1; }
+  elif [ "$mode" = FULL ]; then
     cargo clippy --workspace --all-targets -- -D warnings &&
       cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
-  elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then
-    echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
-    cargo fmt --check && cargo check --workspace --all-targets --locked || return 3
-    [ -n "$CHECK_ONLY" ] && return 0
-    if [ -n "$crates" ]; then
+  elif { [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; } && [ -n "$crates" ]; then
       for c in $crates; do pkgs+=(-p "$c"); done
       # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
       # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
@@ -228,17 +412,8 @@ gates() {
       case " $crates " in *" goat2-parity "*) cargo build -q -p goat2-host --bins || return 1 ;; esac
       cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
         cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
-    fi
-  elif [ "$mode" != HELD ]; then
-    echo "gate scope: no Rust crate touched (cargo skipped)"
   fi
-  [ -n "$CHECK_ONLY" ] && return 0
-  # crates/goat2-contracts generates the TS contracts, so a contracts change typechecks the TS side too.
-  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$scope_mode" = FULL ]; then
-    pnpm -r typecheck || return 1
-  fi
-  pnpm check:ratchets || return 1
-  pen_gate && goat_pen_gate && mobile_gate && markers
+  pen_gate && goat_pen_gate && mobile_gate
   )
 }
 lock() {
@@ -260,7 +435,56 @@ release() {
   RLV=""
   if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi
 }
-trap 'release; back' EXIT
+# Desk A (--publish-candidate <name>): the tip this round gates, as refs/goat2-candidates/<name> on origin, so Desk B
+# can gate its next train on top of it. Replaced by the next round, withdrawn when a round ends; never goat2.
+PUB_REF=""; PUBLISHED=""
+if [ -n "$PUBLISH" ]; then PUB_REF="refs/goat2-candidates/$PUBLISH"; [ -n "$DRY" ] && PUB_REF="$PUB_REF-dry"; fi
+publish_cand() {
+  [ -n "$PUB_REF" ] || return 0
+  if git push -q --force origin "$CAND:$PUB_REF" 2>/dev/null; then
+    PUBLISHED=$CAND; echo "candidate published: $PUB_REF = ${CAND:0:11}"
+  else echo "note: could not publish $PUB_REF; Desk B cannot pre-gate on this round"; fi
+}
+unpublish_cand() {
+  [ -n "$PUBLISHED" ] || return 0
+  if git push -q --force-with-lease="$PUB_REF:$PUBLISHED" origin ":$PUB_REF" 2>/dev/null; then
+    echo "candidate withdrawn: $PUB_REF"; PUBLISHED=""
+  elif [ "${1:-}" = final ]; then
+    echo "WARNING: could not withdraw $PUB_REF: if 'git ls-remote origin $PUB_REF' still shows $PUBLISHED, delete it with that lease (git push --force-with-lease=$PUB_REF:$PUBLISHED origin :$PUB_REF); if it shows another sha, another round owns it now, leave it"
+    PUBLISHED=""
+  else
+    echo "note: could not withdraw $PUB_REF now; retrying when the script exits"   # PUBLISHED kept for the EXIT retry
+  fi
+}
+# Desk B (--on-candidate): the gated result counts only if goat2 becomes exactly the candidate it was gated on.
+discard() {
+  echo "DISCARDED: $1. The train gated on candidate ${CAND_TIP:0:11} is dropped; nothing was pushed. Rerun it as a normal --batch train on the current goat2."
+  exit 5
+}
+# Wait while the candidate is still in flight; return when origin/goat2 equals it, discard (exit 5) otherwise. The
+# ref is read before goat2: Desk A pushes goat2 before it withdraws the ref, so a withdrawn ref plus an old goat2
+# means Desk A's round ended without landing this candidate.
+cand_wait() {
+  local waited=0 now ref_now limit=${GOAT2_MERGE_CANDIDATE_WAIT:-5400} poll=${GOAT2_MERGE_CANDIDATE_POLL:-30}
+  [[ "$limit" =~ ^[0-9]+$ && "$poll" =~ ^[1-9][0-9]*$ ]] ||
+    discard "GOAT2_MERGE_CANDIDATE_WAIT / GOAT2_MERGE_CANDIDATE_POLL must be whole seconds"
+  while :; do
+    ref_now=""; [ -n "$CAND_REF" ] && ref_now=$(git ls-remote origin "$CAND_REF" | cut -f1)
+    git fetch -q origin goat2 || discard "could not fetch goat2"
+    now=$(git rev-parse origin/goat2)
+    [ "$now" = "$CAND_TIP" ] && return 0
+    git merge-base --is-ancestor "$now" "$CAND_TIP" ||
+      discard "goat2 moved to ${now:0:11}, which is not the candidate (Desk A landed something else or another push came first)"
+    if [ -n "$CAND_REF" ] && [ "$ref_now" != "$CAND_TIP" ]; then
+      if [ -n "$ref_now" ]; then discard "$CAND_REF now names ${ref_now:0:11}: Desk A replaced the candidate (a new round) and goat2 is still ${now:0:11}"
+      else discard "$CAND_REF was withdrawn and goat2 is still ${now:0:11}: Desk A's round ended without landing the candidate"; fi
+    fi
+    [ "$waited" -ge "$limit" ] && discard "waited ${waited}s and goat2 is still ${now:0:11}, behind the candidate"
+    [ "$waited" = 0 ] && echo "gate green on the candidate; waiting for Desk A to land ${CAND_TIP:0:11} (goat2 is ${now:0:11}; up to ${limit}s, no lock held)"
+    sleep "$poll"; waited=$((waited + poll))
+  done
+}
+trap 'release; unpublish_cand final; back; [ -n "$SHARD_TMP" ] && rm -rf "$SHARD_TMP"' EXIT
 push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
 
 WAIVER=""
@@ -284,6 +508,24 @@ else
     SRCS+=("$full"); MSGS+=("$b: ${WHATS[$i]} (squash of $b@${full:0:11})$WAIVER")
   done
 fi
+# --on-candidate: resolve Desk A's in-flight tip (a published ref name, or a commit sha) and check it is still ahead
+# of goat2; otherwise there is nothing to pre-gate on (exit 5, like a discard: run a normal train).
+CAND_REF=""; CAND_TIP=""
+if [ -n "$ON_CAND_SET" ]; then
+  if [[ "$ON_CAND" =~ ^[0-9a-f]{7,40}$ ]]; then
+    CAND_TIP=$(git rev-parse -q --verify "$ON_CAND^{commit}" 2>/dev/null) ||
+      { git fetch -q origin "$ON_CAND" 2>/dev/null && CAND_TIP=$(git rev-parse -q --verify "$ON_CAND^{commit}" 2>/dev/null); } ||
+      discard "candidate $ON_CAND is not a commit here or on origin"
+  else
+    CAND_REF="refs/goat2-candidates/$ON_CAND"; [ -n "$DRY" ] && CAND_REF="$CAND_REF-dry"
+    git fetch -q origin "$CAND_REF" 2>/dev/null && CAND_TIP=$(git rev-parse FETCH_HEAD) ||
+      discard "origin has no $CAND_REF: no round in flight to pre-gate on"
+  fi
+  git fetch -q origin goat2 || exit 1
+  git merge-base --is-ancestor origin/goat2 "$CAND_TIP" ||
+    discard "candidate ${CAND_TIP:0:11} is not ahead of goat2 $(git rev-parse --short=11 origin/goat2) (stale: Desk A's round already ended)"
+  echo "pre-gating on candidate ${CAND_TIP:0:11}${CAND_REF:+ ($CAND_REF)}, goat2 is $(git rev-parse --short=11 origin/goat2)"
+fi
 
 # Gates went red on the train tip: binary search over prefixes of the train (squashes 1..k) for a k whose prefix is
 # red while 1..k-1 gated green. That is the first red squash when a breakage stays broken; if a later squash repairs
@@ -295,7 +537,9 @@ bisect_train() {
     mid=$(( (lo + hi) / 2 ))
     git checkout -q --detach "${SQUASHES[$((mid - 1))]}" || return 1
     echo "bisect: gating squashes 1..$mid (tip ${SQUASHES[$((mid - 1))]})"
-    if gates; then lo=$mid; else hi=$mid; fi
+    local r=0; gates || r=$?
+    [ "$r" = 6 ] && { echo "bisect stopped: this machine could not run a check on squashes 1..$mid (see above), so no squash is named"; return 1; }
+    if [ "$r" = 0 ]; then lo=$mid; else hi=$mid; fi
   done
   echo "BROKEN BY squash $hi of ${#SQUASHES[@]}: ${SQSPEC[$((hi - 1))]} (squashes 1..$((hi - 1)) gate green; 1..$hi is red, so it breaks alone or together with the squashes before it). goat2 untouched: drop or fix it and rerun the train."
 }
@@ -304,8 +548,10 @@ for round in 1 2 3 4 5 6 7 8; do
   git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
   # GOAT2_MERGE_TEST_BASE (fixture test only) pins the first round's base; later rounds take the current goat2.
   ROUND_BASE=origin/goat2; [ "$round" = 1 ] && ROUND_BASE=${GOAT2_MERGE_TEST_BASE:-origin/goat2}
+  [ -n "$CAND_TIP" ] && ROUND_BASE=$CAND_TIP   # Desk B: the train goes on top of Desk A's candidate (one round only)
   git checkout -q --detach "$ROUND_BASE" || exit 1
   BASE=$(git rev-parse HEAD)
+  [ -n "$PRECHECK" ] && echo "precheck base: goat2 $BASE"   # train-precheck.sh compares it across its iterations
   SQUASHES=(); SQSPEC=()
   for i in "${!SRCS[@]}"; do
     if ! git merge --squash -q "${SRCS[$i]}" >/dev/null 2>&1; then
@@ -318,7 +564,34 @@ for round in 1 2 3 4 5 6 7 8; do
       if [ -z "$BATCH" ]; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
       echo "skip: ${SPECS[$i]} adds nothing on top of goat2 and the squashes before it"; continue
     fi
-    G commit -q -m "$(printf "%b" "${MSGS[$i]}")" || exit 1
+    # Only commits not already reachable from the current train tip are being squashed.
+    credits=$(git log --format='%(trailers:key=Co-authored-by)' "HEAD..${SRCS[$i]}") || exit 1
+    msg=$(printf '%b' "${MSGS[$i]}")
+    msg=$(python3 - "$msg" "$credits" <<'PY'
+import re, sys
+
+message, credits = sys.argv[1:]
+normalized = message.replace('\r\n', '\n')
+# The squash suffix (and optional waiver) was appended after WHAT. Move it out
+# of a final trailer paragraph, leaving the original trailer lines intact.
+suffix = re.search(r' \(squash of [^\n]*\)(?:\n\nOwner test waiver: skipped [^\n]*)?$', normalized)
+trailers = []
+if suffix:
+    before = normalized[:suffix.start()]
+    body, sep, paragraph = before.rpartition('\n\n')
+    if (sep and all(re.fullmatch(r'[A-Za-z-]+: .+', line) for line in paragraph.split('\n'))
+            and any(re.match(r'(?i)^co-authored-by: .+', line) for line in paragraph.split('\n'))):
+        trailers = paragraph.split('\n')
+        message = body + suffix.group()
+for line in credits.splitlines():
+    if line and line.lower() not in {t.lower() for t in trailers}:
+        trailers.append(line)
+if trailers:
+    message += '\n\n' + '\n'.join(trailers)
+print(message, end='')
+PY
+    ) || exit 1
+    G commit -q -m "$msg" || exit 1
     SQUASHES+=("$(git rev-parse HEAD)"); SQSPEC+=("${SPECS[$i]:-$BR}")
   done
   if [ "${#SQUASHES[@]}" -eq 0 ]; then echo "nothing to merge: every branch of the train is already in goat2"; exit 0; fi
@@ -328,28 +601,51 @@ for round in 1 2 3 4 5 6 7 8; do
   if [ -n "$NO_CARGO" ] && [ -n "$(git diff --no-renames --name-only "$CARGO_BASE" "$BASE" | grep -Ev "$RUST_FREE")" ]; then
     NO_CARGO=""; CARGO_BASE=""; echo "goat2 ${BASE:0:11} changed Rust inputs since the cargo pass: full gate"
   fi
-  if [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
+  if [ -n "$PRECHECK" ]; then echo "precheck: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE with the compile and cheap stages only (no lock, no push)"
+  elif [ -n "$CAND_TIP" ]; then echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on candidate $BASE (no lock held)"
+  elif [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
   else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
+  publish_cand
   gates; rc=$?
+  if [ "$rc" = 6 ]; then
+    echo "GATE COULD NOT RUN on $CAND: this machine lacks what a check needs (see above). No squash is blamed and nothing is bisected; fix the machine (e.g. GOAT_V1_LIFT_SOURCE=<a GOAT 1 checkout>) or run on another one."
+    unpublish_cand; git reset -q --hard "$BASE"; exit 1
+  fi
   if [ "$rc" -ne 0 ]; then
     echo "GATE FAILED on $CAND"
+    unpublish_cand   # this round is over: Desk B must not wait for a red tip while the bisect runs
     # A compile failure (exit 3) is bisected with cargo fmt + cargo check only: minutes, not a test run per step.
+    # A cheap-stage failure (exit 4) is bisected with the compile and the cheap combined checks only.
     # The cargo pass behind a no-cargo round covered the whole tip only, so prefixes are gated with cargo again.
     NO_CARGO=""; CARGO_BASE=""
     [ "$rc" = 3 ] && { CHECK_ONLY=1; echo "compile failed: the bisect runs cargo fmt --check + cargo check only"; }
+    [ "$rc" = 4 ] && [ -z "$PRECHECK" ] && { CHEAP_ONLY=1; echo "cheap combined checks failed: the bisect runs the compile and the cheap checks only"; }
     if [ -n "$BATCH" ]; then
       if [ "${#SQUASHES[@]}" -gt 1 ]; then bisect_train
       else echo "BROKEN BY squash 1 of 1: ${SQSPEC[0]}. goat2 untouched."; fi
     fi
     git reset -q --hard "$BASE"; exit 1
   fi
+  if [ -n "$PRECHECK" ]; then
+    echo "PRECHECK GREEN: ${#SQUASHES[@]} squashes (${SQSPEC[*]}) on goat2 ${BASE:0:11}: compile and cheap combined checks pass. No lock taken, nothing pushed."
+    exit 0
+  fi
   [ -z "$NO_CARGO" ] && CARGO_BASE=$BASE   # cargo ran and passed on this base (or the train has no Rust)
+  if [ -n "$CAND_TIP" ]; then
+    # goat2 must become exactly the candidate; then the gated train is a plain fast-forward on it, not re-gated.
+    cand_wait
+    lock
+    NEW=$(git rev-parse origin/goat2)
+    [ "$NEW" = "$BASE" ] || { release; discard "goat2 moved to ${NEW:0:11} while taking the lock"; }
+    push_goat2 || { release; discard "the push was rejected (someone pushed without the lock?)"; }
+    PUSHED=$CAND; FAST=""; release; break
+  fi
 
   lock
   NEW=$(git rev-parse origin/goat2)
   if [ "$NEW" = "$BASE" ]; then
     push_goat2 || { release; echo "push rejected (someone pushed without the lock?), retrying"; continue; }
-    PUSHED=$CAND; FAST=""; release; break
+    PUSHED=$CAND; FAST=""; release; unpublish_cand; break
   fi
   THEIRS=$(git diff --name-only "$BASE" "$NEW" | sort -u)
   MINE=$(git diff --name-only "$BASE" "$CAND" | sort -u)
@@ -357,11 +653,12 @@ for round in 1 2 3 4 5 6 7 8; do
   # cherry-pick below must still apply cleanly (PROVENANCE/structure appends merge as union via .gitattributes).
   OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^docs/|\.md$|(^|/)AGENTS\.md$' || true)
   RISK=""
-  grep -Eq "$SHARED" <<<"$THEIRS" && grep -Eq "$SHARED" <<<"$MINE" && RISK="both touch a manifest/lockfile"
+  grep -Eq "$RUST_MANIFEST" <<<"$THEIRS" && grep -Eq "$RUST_MANIFEST" <<<"$MINE" && RISK="both touch a Rust manifest or a Node manifest Rust tests read"
+  grep -Eq "$NODE_MANIFEST" <<<"$THEIRS" && grep -Eq "$NODE_MANIFEST" <<<"$MINE" && RISK="${RISK:+$RISK; }both touch a Node manifest (package.json/pnpm-lock.yaml/pnpm-workspace.yaml)"
   grep -Eq '^crates/goat2-contracts/' <<<"$THEIRS" && grep -Eq '^crates/goat2-contracts/' <<<"$MINE" && RISK="both touch goat2-contracts"
   # BASE..CAND is the whole train (one commit for a single branch); each squash keeps its own commit.
   if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$BASE..$CAND" >/dev/null && markers; then
-    if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; break; fi
+    if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; unpublish_cand; break; fi
   fi
   git cherry-pick --abort 2>/dev/null; git reset -q --hard
   release
@@ -387,7 +684,7 @@ if grep -Eq '^crates/goat2-host(-[^/]+)?/' <<<"$(git diff --name-only "HEAD~${#S
   else echo "REMINDER: this merge touched goat2-host or a goat2-host-* crate from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p \"goat2-host*\"' on lidge at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
 fi
 if [ -z "$BATCH" ]; then echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
-else echo "MERGED train of ${#SQUASHES[@]} squashes (${SQSPEC[*]}) -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"; fi
+else echo "MERGED train of ${#SQUASHES[@]} squashes (${SQSPEC[*]}) -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${CAND_TIP:+ (gated on candidate ${CAND_TIP:0:11}, which goat2 became: fast-forward, not re-gated)}${DRY:+ [DRY RUN]}"; fi
 
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   echo "post-push compile check on ${PUSHED:0:11}"

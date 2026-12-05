@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam: compact GOAT 1-style safe metadata strip under a `goat_screen_run` row showing
 // the preserved cell title, bound app/tab target chips, action count, receipt step pills,
 // duration badge, and error code badge when present.
@@ -18,6 +19,7 @@ function formatDuration(ms: number): string {
 }
 
 export function ScreenRunMetaStrip({ itemId, expanded = false }: { readonly itemId: string | undefined; readonly expanded?: boolean }) {
+  const t = useWebT();
   const screenRun = use(ToolRowDecorationsContext).get(itemId ?? "")?.screenRun;
   if (screenRun === undefined) return null;
 
@@ -26,7 +28,7 @@ export function ScreenRunMetaStrip({ itemId, expanded = false }: { readonly item
     return <div className="ms-7 mt-1 text-xs text-muted-foreground" data-screen-run-calls="">
       {screenRun.calls.map((call, index) => <div key={index}>
         {call.method} · {call.outcome} · {formatDuration(call.durationMs)}
-        {call.errorCode ? ` · ${call.errorCode} · ${call.errorCode === "screen_paused" ? "Resume computer use before retrying." : "Inspect the error before retrying."}` : ""}
+        {call.errorCode ? ` · ${call.errorCode} · ${t(call.errorCode === "screen_paused" ? "chat.screenResume" : "chat.screenInspect")}` : ""}
       </div>)}
     </div>;
   }

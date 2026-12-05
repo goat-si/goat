@@ -868,6 +868,8 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
             &me,
             goat2_contracts::DecisionAnswerInput {
                 id: item.id.clone(),
+                host: None,
+                text: None,
                 option_id: Some(long_id.clone()),
                 answers: None,
                 decision: None,

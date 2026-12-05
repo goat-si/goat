@@ -8,6 +8,10 @@ import { recordSendTrace } from "./sendTrace.ts";
 
 export type ConnectionState = "connecting" | "open" | "closed";
 
+/** The host refused this device (P1-01.5, GOAT 1 #3472): its token (401) or this page's access (403) at the ticket
+ * endpoint. v1 blocks such a connection for "authentication" or "permission" (useKeptPerComputer.ts:133). */
+export type AccessRefusal = "authentication" | "permission";
+
 export interface Transport {
   /** HTTP base for attachment uploads when the page is not served by the host (the demo host intercepts its own upload path). */
   readonly uploadHttpBase?: string | null;
@@ -15,6 +19,8 @@ export interface Transport {
   onFrame(cb: (frame: HostFrame) => void): () => void;
   onState(cb: (state: ConnectionState) => void): () => void;
   readonly state: ConnectionState;
+  /** Optional: the host refused this device. Told before the state turns closed; reconnecting goes on as before. */
+  onRefusal?(cb: (reason: AccessRefusal) => void): () => void;
   close(): void;
 }
 
@@ -43,6 +49,7 @@ export class WebSocketTransport implements Transport {
   private ws: WebSocket | null = null;
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
+  private refusalCbs = new Set<(reason: AccessRefusal) => void>();
   private backoff = 500;
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -130,6 +137,10 @@ export class WebSocketTransport implements Transport {
 
       // Auth failure (401/403), capacity limit (429), or server error (5xx):
       // never silently leak the long-lived token into the WebSocket query string.
+      if (response.status === 401 || response.status === 403) {
+        const reason: AccessRefusal = response.status === 401 ? "authentication" : "permission";
+        for (const cb of this.refusalCbs) cb(reason);
+      }
       this.setState("closed");
       this.scheduleReconnect();
     } catch {
@@ -217,6 +228,7 @@ export class WebSocketTransport implements Transport {
   }
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+  onRefusal(cb: (reason: AccessRefusal) => void) { this.refusalCbs.add(cb); return () => { this.refusalCbs.delete(cb); }; }
   close() {
     this.closed = true;
     this.connectGen++;

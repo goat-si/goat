@@ -8,6 +8,9 @@
 //! apps/server/src/htmlRender/HtmlRender.ts:51-53, 111-126, 216-316 @916b5ccc1b2.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 /// JavaScript's \s.
 pub(crate) fn js_space(c: char) -> bool {
@@ -310,8 +313,12 @@ fn first_open_tag(scan: &str, name: &[u8]) -> Option<usize> {
     None
 }
 
-/// v1 htmlRender.ts:425-437 bootstrapMarkup and :466-485 injectHtmlRenderBootstrap; bootstrap is
-/// v1's style and script markup.
+/// Clean-slate bootstrap injector & fragment wrapper:
+/// - Full HTML documents (`<!doctype>`, `<html>`, or `<head>`) receive `<meta charset>`,
+///   `<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">`,
+///   and `bootstrap` inside `<head>`.
+/// - Raw HTML fragments are auto-wrapped into a canonical `<!doctype html><html><head>...`
+///   document with `<div id="goat-viz-root">{fragment}</div>`.
 pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
     let scan = blank_non_markup(html);
     let mut markup = String::new();
@@ -319,8 +326,11 @@ pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
         markup.push_str(r#"<meta charset="utf-8">"#);
     }
     if !has_viewport(&scan) {
-        markup.push_str(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#);
+        markup.push_str(
+            r#"<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">"#,
+        );
     }
+    markup.push_str(r#"<meta http-equiv="x-dns-prefetch-control" content="off">"#);
     markup.push_str(bootstrap);
     if let Some(at) = first_open_tag(&scan, b"head") {
         return format!("{}{markup}{}", &html[..at], &html[at..]);
@@ -336,10 +346,12 @@ pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
         let at = close + 1;
         return format!("{}<head>{markup}</head>{}", &html[..at], &html[at..]);
     }
-    format!("<!doctype html><head>{markup}</head>{html}")
+    format!(
+        "<!doctype html><html><head>{markup}</head><body><div id=\"goat-viz-root\">{html}</div></body></html>"
+    )
 }
 
-/// v1 HtmlRender.ts:53 HTML_DOCUMENT_START `/^\s*<(?:!doctype\s+html|html)[\s>]/i`.
+/// True when `text` starts with a full HTML document declaration (`<!doctype html>` or `<html>`).
 pub(crate) fn starts_like_html_document(text: &str) -> bool {
     let b = text.as_bytes();
     let mut i = skip_spaces(text, 0);
@@ -361,133 +373,24 @@ pub(crate) fn starts_like_html_document(text: &str) -> bool {
     b.get(i) == Some(&b'>') || space_len(text, i) > 0
 }
 
-/// v1 HtmlRender.ts:111-126 CSS_SOURCE and rejectViewportHeight: the first viewport-height unit in a stylesheet
-/// or a style attribute (comments skipped, scripts not), as written.
-pub(crate) fn find_viewport_height(html: &str) -> Option<String> {
-    let b = html.as_bytes();
-    let n = b.len();
-    let mut i = 0;
-    while i < n {
-        if b[i] == b'<' {
-            if b[i..].starts_with(b"<!--") {
-                i = find(b, i + 4, b"-->").map_or(n, |p| p + 3);
-                continue;
-            }
-            if starts_ci(b, i, b"<style") && !b.get(i + 6).is_some_and(|c| is_word(*c)) {
-                let (css, end) = match find_byte(b, i + 6, b'>') {
-                    None => ("", n),
-                    Some(gt) => match raw_close(html, gt + 1, b"style") {
-                        Some(end) => {
-                            let close = html[..end].rfind("</").expect("closing tag");
-                            (&html[gt + 1..close], end)
-                        }
-                        None => (&html[gt + 1..], n),
-                    },
-                };
-                if let Some(found) = viewport_unit(css) {
-                    return Some(found);
-                }
-                i = end;
-                continue;
-            }
-        }
-        let sl = space_len(html, i);
-        if sl > 0
-            && starts_ci(b, i + sl, b"style")
-            && let Some((value, end)) = style_attribute(html, i + sl + 5)
-        {
-            if let Some(found) = viewport_unit(value) {
-                return Some(found);
-            }
-            i = end;
-            continue;
-        }
-        i += 1;
+/// True when a local `.html` file looks like an HTML document or fragment (starts with a tag or
+/// HTML comment after whitespace/BOM, with no NUL bytes), rejecting renamed `.env`/key files.
+pub(crate) fn starts_like_html_fragment(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.contains(&0) {
+        return false;
     }
-    None
-}
-
-/// After `style`: `\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))`.
-fn style_attribute(s: &str, p: usize) -> Option<(&str, usize)> {
-    let b = s.as_bytes();
-    let k = skip_spaces(s, p);
-    if b.get(k) != Some(&b'=') {
-        return None;
+    if starts_like_html_document(text) {
+        return true;
     }
-    let k = skip_spaces(s, k + 1);
-    match b.get(k) {
-        Some(&q @ (b'"' | b'\'')) => Some(match find_byte(b, k + 1, q) {
-            Some(c) => (&s[k + 1..c], c + 1),
-            None => (&s[k + 1..], b.len()),
-        }),
-        _ => {
-            let mut e = k;
-            while e < b.len() && b[e] != b'>' && space_len(s, e) == 0 {
-                e += s[e..].chars().next().map_or(1, char::len_utf8);
-            }
-            (e > k).then(|| (&s[k..e], e))
-        }
+    let i = skip_spaces(text, 0);
+    if b.get(i) != Some(&b'<') {
+        return false;
     }
-}
-
-/// v1 HtmlRender.ts:116-117 VIEWPORT_HEIGHT_UNIT
-/// `/(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i`.
-pub(crate) fn viewport_unit(css: &str) -> Option<String> {
-    let b = css.as_bytes();
-    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
-    for p in 0..b.len() {
-        if !(b[p].is_ascii_digit() || b[p] == b'.') {
-            continue;
-        }
-        if p > 0 {
-            let prev = b[p - 1];
-            if is_word(prev) || matches!(prev, b'.' | b'+' | b'/') {
-                continue;
-            }
-            if prev == b'-' && p > 1 && (is_word(b[p - 2]) || b[p - 2] == b'-') {
-                continue;
-            }
-        }
-        let mut k = p;
-        if b[p] == b'.' {
-            if !digit(p + 1) {
-                continue;
-            }
-            k += 1;
-            while digit(k) {
-                k += 1;
-            }
-        } else {
-            while digit(k) {
-                k += 1;
-            }
-            if b.get(k) == Some(&b'.') && digit(k + 1) {
-                k += 1;
-                while digit(k) {
-                    k += 1;
-                }
-            }
-        }
-        if matches!(b.get(k), Some(b's' | b'S' | b'l' | b'L' | b'd' | b'D')) {
-            k += 1;
-        }
-        if !matches!(b.get(k), Some(b'v' | b'V')) {
-            continue;
-        }
-        k += 1;
-        if matches!(b.get(k), Some(b'h' | b'H' | b'b' | b'B')) {
-            k += 1;
-        } else if starts_ci(b, k, b"max") {
-            k += 3;
-        } else {
-            continue;
-        }
-        if b.get(k).is_some_and(|c| is_word(*c) || *c == b'-') {
-            continue;
-        }
-        return Some(css[p..k].to_string());
+    if b[i..].starts_with(b"<!--") {
+        return true;
     }
-    None
+    b.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
 }
 
 /// v1 HTML_TAG_END `(?:[^"'<>]|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)` from p. Memoized by the quote
@@ -765,52 +668,148 @@ fn after_doctype(text: &str, from: usize) -> Option<usize> {
     None
 }
 
+fn chart_runtime_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\b(?:new\s+(?:window\.)?Chart\s*\(|Chart\.register\b|Chart\.defaults\b|GoatViz\b)|(?:cdn\.jsdelivr\.net/npm/chart\.js|cdnjs\.cloudflare\.com/ajax/libs/Chart\.js|unpkg\.com/chart\.js|\bchart(?:\.umd)?(?:\.min)?\.js\b))",
+        )
+        .expect("valid chart runtime regex")
+    })
+}
+
+fn chart_script_url_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:cdn\.jsdelivr\.net/npm/chart\.js|cdnjs\.cloudflare\.com/ajax/libs/Chart\.js|unpkg\.com/chart\.js|\bchart(?:\.umd)?(?:\.min)?\.js\b)",
+        )
+        .expect("valid chart script url regex")
+    })
+}
+
+/// True when `html` references `new Chart(`, `Chart.register`, `Chart.defaults`, `GoatViz`, or
+/// an external Chart.js script URL (case-insensitive). Non-chart pages return `false` so zero
+/// bytes of chart runtime are injected.
+pub fn needs_chart_runtime(html: &str) -> bool {
+    chart_runtime_re().is_match(html)
+}
+
+/// Extract the `src` attribute value from the inner attribute text of an opening `<script ...>` tag.
+fn extract_script_src(attrs: &str) -> Option<&str> {
+    let b = attrs.as_bytes();
+    let n = b.len();
+    let mut i = 0usize;
+    while i < n {
+        i = skip_spaces(attrs, i);
+        if i >= n {
+            break;
+        }
+        if b[i] == b'/' {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < n
+            && space_len(attrs, i) == 0
+            && !matches!(b[i], b'=' | b'/' | b'>' | b'<' | b'"' | b'\'')
+        {
+            i += 1;
+        }
+        if i == name_start {
+            i += 1;
+            continue;
+        }
+        let name = &attrs[name_start..i];
+        let mut j = skip_spaces(attrs, i);
+        if b.get(j) != Some(&b'=') {
+            i = j;
+            continue;
+        }
+        j = skip_spaces(attrs, j + 1);
+        let value = match b.get(j) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let val_start = j + 1;
+                let val_end = find_byte(b, val_start, q).unwrap_or(n);
+                i = (val_end + 1).min(n);
+                &attrs[val_start..val_end]
+            }
+            Some(_) => {
+                let val_start = j;
+                while j < n && space_len(attrs, j) == 0 && b[j] != b'>' {
+                    j += 1;
+                }
+                i = j;
+                let raw = &attrs[val_start..j];
+                if j == n {
+                    raw.strip_suffix('/').unwrap_or(raw)
+                } else {
+                    raw
+                }
+            }
+            None => {
+                i = n;
+                ""
+            }
+        };
+        if name.eq_ignore_ascii_case("src") {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Strip external Chart.js `<script src="...chart(.umd)?(.min)?.js..."></script>` tags offline
+/// so strict `default-src 'none'` CSP emits zero blocked-network console errors while keeping
+/// surrounding HTML and inline `<script>` bodies intact.
+pub fn strip_external_chart_scripts(html: &str) -> String {
+    let b = html.as_bytes();
+    let n = b.len();
+    let mut out = String::with_capacity(n);
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            let end = find(b, i + 4, b"-->").map_or(n, |p| p + 3);
+            i = end;
+            continue;
+        }
+        if starts_ci(b, i + 1, b"script")
+            && !b.get(i + 7).is_some_and(|c| is_word(*c))
+            && let Some(open_end) = closed_tag_end(html, i + 7, false)
+        {
+            let attrs = &html[i + 7..open_end - 1];
+            let self_closing = attrs.trim_end().ends_with('/');
+            let close_end = if self_closing {
+                Some(open_end)
+            } else {
+                raw_close(html, open_end, b"script")
+            };
+            let is_chart_cdn =
+                extract_script_src(attrs).is_some_and(|src| chart_script_url_re().is_match(src));
+            if is_chart_cdn {
+                out.push_str(&html[cursor..i]);
+                let next = close_end.unwrap_or(open_end);
+                cursor = next;
+                i = next;
+                continue;
+            }
+            i = close_end.unwrap_or(n);
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn viewport_units_follow_v1() {
-        for (css, found) in [
-            ("height:100vh", Some("100vh")),
-            ("min-height: -50svh", Some("50svh")),
-            ("x: calc(1.5dvh + 2px)", Some("1.5dvh")),
-            ("width:.5vmax", Some(".5vmax")),
-            ("width:10vmin", None),
-            (".h-100vmax{}", None),
-            ("url(data:image/png;base64,AA+1vhB)", None),
-            ("a1vh", None),
-            ("10vhx", None),
-            ("10VH", Some("10VH")),
-        ] {
-            assert_eq!(viewport_unit(css).as_deref(), found, "{css}");
-        }
-    }
-
-    #[test]
-    fn style_sources_are_stylesheets_and_attributes_outside_comments() {
-        assert_eq!(
-            find_viewport_height("<!-- <style>p{height:100vh}</style> --><p>100vh</p>"),
-            None
-        );
-        assert_eq!(
-            find_viewport_height("<style>p{height:100vh}</style>").as_deref(),
-            Some("100vh")
-        );
-        assert_eq!(
-            find_viewport_height(r#"<div style="min-height: 80dvh">"#).as_deref(),
-            Some("80dvh")
-        );
-        assert_eq!(
-            find_viewport_height("<div style=height:5lvh>").as_deref(),
-            Some("5lvh")
-        );
-        assert_eq!(
-            find_viewport_height(r#"<script>el.innerHTML='<b style="height:9vh">'</script>"#)
-                .as_deref(),
-            Some("9vh")
-        );
-    }
 
     #[test]
     fn local_images_skip_comments_but_not_scripts() {
@@ -838,34 +837,92 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_goes_after_head_outside_inert_content() {
+    fn bootstrap_goes_after_head_or_wraps_raw_fragment() {
         let b = "<B>";
         assert_eq!(
             inject_bootstrap(
                 r#"<!doctype html><html><!-- <head> --><head lang="en"><meta charset=utf-8><meta name="viewport" content="x"></head>"#,
                 b
             ),
-            r#"<!doctype html><html><!-- <head> --><head lang="en"><B><meta charset=utf-8><meta name="viewport" content="x"></head>"#
+            r#"<!doctype html><html><!-- <head> --><head lang="en"><meta http-equiv="x-dns-prefetch-control" content="off"><B><meta charset=utf-8><meta name="viewport" content="x"></head>"#
         );
         assert_eq!(
             inject_bootstrap("<html><body>x</body></html>", b),
-            r#"<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><B></head><body>x</body></html>"#
+            r#"<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body>x</body></html>"#
         );
         assert!(
             inject_bootstrap("<!DOCTYPE html><p>x", b).starts_with("<!DOCTYPE html><head><meta")
         );
-        assert!(inject_bootstrap("<p>x", b).starts_with("<!doctype html><head><meta"));
+        assert_eq!(
+            inject_bootstrap("<p>x</p>", b),
+            r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off"><B></head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#
+        );
         assert!(
             inject_bootstrap("<template><head></template><header>", b)
-                .starts_with("<!doctype html><head>")
+                .starts_with("<!doctype html><html><head>")
         );
     }
 
     #[test]
-    fn html_document_start() {
+    fn html_document_and_fragment_starts() {
         assert!(starts_like_html_document("\u{feff}  <!DOCTYPE  html>"));
         assert!(starts_like_html_document("<html lang=en>"));
         assert!(!starts_like_html_document("<!doctypehtml>"));
         assert!(!starts_like_html_document("SECRET=<html>"));
+        assert!(starts_like_html_fragment("<div class=\"card\">hi</div>"));
+        assert!(starts_like_html_fragment("\u{feff}  <!-- c --><svg></svg>"));
+        assert!(!starts_like_html_fragment("SECRET=<html>"));
+        assert!(!starts_like_html_fragment("<div>\0</div>"));
+    }
+
+    #[test]
+    fn chart_runtime_detection_and_cdn_stripping() {
+        assert!(!needs_chart_runtime(r#"<div class="card">Chart</div>"#));
+        assert!(!needs_chart_runtime(
+            r#"<canvas id="myChart"></canvas><p>See chart.json and flowchart.js</p>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script>new Chart(ctx, {type:'bar'})</script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script>new window.Chart(el, cfg)</script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script>Chart.register(myPlugin)</script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script>Chart.defaults.color = '#fff'</script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script>window.GoatViz.sparkline(el, [1,2,3])</script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>"#
+        ));
+        assert!(needs_chart_runtime(
+            r#"<script src="https://unpkg.com/chart.js@4.4.1/dist/chart.umd.js"></script>"#
+        ));
+
+        let html = concat!(
+            r#"<div class="card">"#,
+            r#"<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>"#,
+            r#"<script defer src='https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js'></script>"#,
+            r#"<script src=https://unpkg.com/chart.js@4></script>"#,
+            r#"<canvas id="c"></canvas>"#,
+            r#"<script>const ex = '<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>'; new Chart(c, {});</script>"#,
+            r#"</div>"#
+        );
+        let stripped = strip_external_chart_scripts(html);
+        assert!(stripped.contains(r#"<canvas id="c"></canvas>"#));
+        assert!(stripped.contains(r#"new Chart(c, {});"#));
+        assert!(stripped.contains(
+            r#"const ex = '<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>';"#
+        ));
+        assert!(!stripped.contains(r#"<div class="card"><script src="#));
+        assert!(!stripped.contains("cdnjs.cloudflare.com"));
+        assert!(!stripped.contains("unpkg.com"));
     }
 }

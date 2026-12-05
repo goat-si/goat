@@ -8,8 +8,11 @@ pub mod auto_update;
 pub mod desktop_app;
 pub mod identity;
 pub mod label;
+pub mod memory;
+pub mod naming;
 pub mod placement;
 pub mod probe;
+pub mod usage;
 pub mod work;
 
 use goat2_contracts::{
@@ -109,6 +112,7 @@ pub fn host_sample(
         heavy_slots: 0,
         pressure,
         admission,
+        folders_not_responding: Vec::new(),
     })
 }
 
@@ -287,6 +291,7 @@ mod tests {
             memory_total_bytes: Some(16 << 30),
             disk_available_bytes: Some(300),
             disk_total_bytes: Some(1000),
+            ..Reading::default()
         }
     }
 
@@ -302,6 +307,20 @@ mod tests {
         // It is a valid lane C frame value.
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<HostSample>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_host_without_a_load_average_is_ranked_by_its_cpu() {
+        // Windows reports no load average: placement takes CPU busy instead of a flat 0.5.
+        let mut r = reading();
+        r.load_per_core = None;
+        r.cpu_utilization = Some(0.89);
+        let s = host_sample(&r, pressure(), disk(), admission()).unwrap();
+        assert_eq!(
+            s.load_per_core, None,
+            "the Machines card still shows no load"
+        );
+        assert_eq!(placement::cpu_as_load(&s), 0.89);
     }
 
     #[test]
@@ -408,8 +427,9 @@ mod tests {
     fn this_machine_reads() {
         let dir = tempfile::tempdir().unwrap();
         let r = probe::read(dir.path());
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
-            assert!(r.load_per_core.is_some());
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+            // Windows has no load average (v1 hostCapacity.ts loadAverageForPlatform).
+            assert_eq!(r.load_per_core.is_some(), cfg!(unix));
             assert!(r.cpu_utilization.is_some_and(|c| (0.0..=1.0).contains(&c)));
             assert!(
                 r.memory_free_ratio()
@@ -421,6 +441,25 @@ mod tests {
             assert!(r.disk_total_bytes >= r.disk_available_bytes);
             assert!(probe::hostname().is_some_and(|h| !h.is_empty()));
         }
+    }
+
+    #[test]
+    fn windows_cpu_ticks_count_idle_inside_kernel_time() {
+        assert_eq!(probe::filetime(5, 0), 5);
+        assert_eq!(probe::filetime(0, 1), 1 << 32);
+        assert_eq!(
+            probe::filetime(u32::MAX, 2),
+            (2 << 32) | u64::from(u32::MAX)
+        );
+        // Kernel time includes idle: total is kernel + user, not idle + kernel + user.
+        let before = probe::windows_cpu_ticks(100, 300, 100).unwrap();
+        assert_eq!(before, (100, 400));
+        // Next read: 60 more idle, 80 more kernel (of which 60 idle), 20 more user -> busy 40 of 100.
+        let after = probe::windows_cpu_ticks(160, 380, 120).unwrap();
+        let busy = probe::utilization(before, after, false).unwrap();
+        assert!((busy - 0.4).abs() < 1e-9, "{busy}");
+        assert_eq!(probe::windows_cpu_ticks(10, 5, 1), None);
+        assert_eq!(probe::windows_cpu_ticks(0, u64::MAX, 1), None);
     }
 
     #[test]

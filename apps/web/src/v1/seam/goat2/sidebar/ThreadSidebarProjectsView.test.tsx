@@ -421,7 +421,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
     );
     expect(rowsOf(host, "repo:proj-alpha").sort()).toEqual(["lane-a", "lane-b", "lane-c", "local-1"]);
     // No separate folder bucket for the remote repository.
-    expect(host.querySelector('[data-project-group="folder:alpha"]')).toBeNull();
+    expect(host.querySelector('[data-project-group^="folder:"]')).toBeNull();
   });
 
   it("keeps a remote lane in its own folder when no project here, or more than one, has that folder", () => {
@@ -431,8 +431,122 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
     );
     expect(rowsOf(host, "repo:proj-alpha")).toEqual([]);
     expect(rowsOf(host, "repo:proj-alpha-2")).toEqual([]);
-    expect(rowsOf(host, "folder:gamma")).toEqual(["lane-a"]);
-    expect(rowsOf(host, "folder:alpha")).toEqual(["lane-b"]);
+    expect(rowsOf(host, "folder:@node-cc13:/home/ubuntu/Developer/gamma")).toEqual(["lane-a"]);
+    expect(rowsOf(host, "folder:@node-cc13:/home/ubuntu/Developer/alpha")).toEqual(["lane-b"]);
+    // A bucket of another machine's threads names that machine.
+    expect(host.querySelector('[data-project-machine="folder:@node-cc13:/home/ubuntu/Developer/gamma"]')?.textContent).toBe("cc-13");
+  });
+
+  // Owner report 2026-12-05: the desktop project list showed every lane worktree folder, "goat2" twice and the home
+  // folders as projects. GOAT 1 counts a linked worktree as its main checkout (AgentSessionScanner.ts:213-250 @
+  // 916b5ccc1b2) and keeps threads outside every project in Scratch, "No project" (projectGrouping.ts:434-435).
+  it("files a project-less thread here under the project that holds its main checkout", () => {
+    const host = render(
+      [
+        makeCard("held", {
+          projectId: null,
+          engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/data/worktrees/alpha/lane-1" },
+          checkout: { mainRoot: "/work/alpha" },
+        }),
+      ],
+      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
+    );
+    expect(rowsOf(host, "repo:proj-alpha")).toEqual(["held"]);
+    expect(host.querySelector('[data-project-group^="folder:"]')).toBeNull();
+  });
+  it("lists one goat2 per machine, named by machine, no worktree or home folder, and one No project", () => {
+    const worktreeCard = (id: string, cwd: string, mainRoot: string | null, machine?: { nodeId: string; name: string }) =>
+      makeCard(id, {
+        projectId: null,
+        ...(machine ? { machine } : {}),
+        engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd },
+        checkout: mainRoot === null ? {} : { mainRoot },
+      });
+    const cursor = { nodeId: "node-cursor", name: "cursor" };
+    const lidge = { nodeId: "node-lidge", name: "lidge" };
+    const host = render(
+      [
+        // This machine: goat2 is not a registered project here.
+        worktreeCard("here-lane", "/Users/jun/Developer/goat2", "/Users/jun/Developer/goat2"),
+        worktreeCard("here-sub", "/Users/jun/.goat2/worktrees/goat2/goat2_ts_web_perf-eee79b306c192e5d", "/Users/jun/Developer/goat2"),
+        worktreeCard("here-home", "/Users/jun", null),
+        worktreeCard("here-codex", "/Users/jun/.codex", null),
+        // Two lane machines.
+        worktreeCard("cursor-sub-1", "/home/ubuntu/.goat2/worktrees/goat2/goat2_w3_cua_perf_recla-f81377ba265f611b", "/home/ubuntu/Developer/goat2", cursor),
+        worktreeCard("cursor-sub-2", "/home/ubuntu/.goat2/worktrees/goat2_pr_host_methods-dd2b66e99e26503b/goat-b1ec2e04-410491561dc6e598", "/home/ubuntu/Developer/goat2", cursor),
+        worktreeCard("cursor-home", "/home/ubuntu", null, cursor),
+        worktreeCard("lidge-sub", "/home/ubuntu/.goat2/worktrees/goat2/goat2_pen_device_refuse-12d77c9cbd9ff855", "/home/ubuntu/Developer/goat2", lidge),
+        // A machine whose host does not report checkouts yet: its home folder is still No project.
+        makeCard("old-host-home", { projectId: null, machine: lidge, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/home/ubuntu" } }),
+      ],
+      [],
+    );
+    const groups = [...host.querySelectorAll<HTMLElement>("[data-project-group]")].map((group) => {
+      const key = group.dataset.projectGroup!;
+      const name = group.querySelector("[data-project-group-toggle] span.truncate")?.textContent ?? "";
+      const machine = group.querySelector("[data-project-machine]")?.textContent ?? null;
+      return { name, machine, rows: rowsOf(host, key).sort() };
+    });
+    expect(groups).toEqual([
+      { name: "goat2", machine: null, rows: ["here-lane", "here-sub"] },
+      { name: "goat2", machine: "cursor", rows: ["cursor-sub-1", "cursor-sub-2"] },
+      { name: "goat2", machine: "lidge", rows: ["lidge-sub"] },
+      { name: "No project", machine: null, rows: ["cursor-home", "here-codex", "here-home", "old-host-home"] },
+    ]);
   });
 });
 
+
+// Owner rule 2026-12-05: a project's Show more lasts while the project stays open and across new threads, and
+// collapsing the project resets it. GOAT 1 keeps it (LegacySidebar.tsx:1382,1391 collapse a project without touching
+// expandedThreadListsByProject, 3518 @916b5ccc1b2); the owner's rule wins here.
+describe("ThreadSidebarProjectsView Show more across a collapse", () => {
+  const idleCards = (count: number) =>
+    Array.from({ length: count }, (_, k) =>
+      makeCard(`idle-${k + 1}`, { title: `Idle ${k + 1}`, updatedAt: new Date(Date.parse("2026-12-01T15:00:00.000Z") - k * 60_000).toISOString() }),
+    );
+  const view = (count: number) => {
+    const { shells, cardByKey } = buildShells(idleCards(count));
+    return createElement(ThreadSidebarProjectsView, {
+      roots: shells,
+      pinnedRows: [],
+      projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
+      scopedKeys: null,
+      cardByKey,
+      activeRootKey: null,
+      sidebarThreadSortOrder: "updated_at",
+      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+      keyOf,
+      sectionOf: () => "settled",
+      renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    });
+  };
+  const rowCount = (host: HTMLElement) => host.querySelectorAll("[data-row-id]").length;
+  const showMore = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-show-more="repo:proj-alpha"]');
+  const showLess = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-show-less="repo:proj-alpha"]');
+  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-group-toggle="repo:proj-alpha"]');
+
+  it("a project opened again after a collapse lists its preview again", () => {
+    const { host } = mount(view(5));
+    expect(rowCount(host)).toBe(2);
+    act(() => showMore(host)?.click());
+    expect(rowCount(host)).toBe(5);
+    expect(showLess(host)).not.toBeNull();
+
+    act(() => toggle(host)?.click());
+    expect(toggle(host)?.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle(host)?.click());
+    expect(toggle(host)?.getAttribute("aria-expanded")).toBe("true");
+    expect(rowCount(host)).toBe(2);
+    expect(showMore(host)?.textContent).toBe("Show 3 more");
+  });
+
+  it("a project shown in full stays in full when a new thread arrives", () => {
+    const { host, rerender } = mount(view(5));
+    act(() => showMore(host)?.click());
+    expect(rowCount(host)).toBe(5);
+    rerender(view(6));
+    expect(rowCount(host)).toBe(6);
+    expect(showLess(host)).not.toBeNull();
+  });
+});

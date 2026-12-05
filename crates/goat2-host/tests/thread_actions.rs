@@ -170,6 +170,12 @@ impl ThreadStore for CountingStore {
         }
         let out = self.inner.append_decided(id, build);
         self.record(id, &out);
+        // The same "write committed, not yet broadcast" hook as append_if: auto-settle commits
+        // via append_decided_with_pr_state -> store.append_decided while holding publish_order(id).
+        let hook = self.after_append_if.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(&self.inner, id);
+        }
         out
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
@@ -1109,6 +1115,28 @@ async fn a_write_racing_the_sweeps_broadcast_reaches_live_subscribers_in_order()
     assert!(worker.join().unwrap(), "the rename succeeded");
     assert!(seqs[0] < seqs[1], "live lines out of order: {seqs:?}");
     assert_eq!(card(&t, &id).title, "renamed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_actor_write_racing_the_sweeps_broadcast_reaches_live_subscribers_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "actor-order", None).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (mut live, _) = t.host.watch_thread(&id);
+    let done = Arc::default();
+    // Right after append_decided_with_pr_state committed the settle, before it was broadcast,
+    // an actor-routed snooze races it outside command_lock.
+    *t.after_append_if.lock().unwrap() =
+        Some(race_write(&t.host, &id, "order-snooze", &done, true));
+    assert_eq!(t.host.sweep_auto_settle_after(Duration::ZERO).await, 1);
+    let seqs = live_seqs(&mut live, 2).await;
+    let worker = done.lock().unwrap().take().expect("the hook ran");
+    assert!(worker.join().unwrap(), "the snooze succeeded");
+    assert_eq!(seqs, vec![2, 3], "live lines out of order: {seqs:?}");
+    let after = card(&t, &id);
+    assert!(after.snoozed_until.is_some());
+    assert_eq!(after.settled_override, Some(SettledOverride::Settled));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2776,28 +2804,36 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
 #[tokio::test]
 async fn deleting_a_thread_whose_engine_is_still_starting_stops_that_start() {
     // P5-T review: a delete during the engine start left the start open (no engine shutdown,
-    // the host's start record kept, host shutdown waited its full budget).
+    // the host's start record kept, host shutdown waited its full budget). Hold the start
+    // explicitly and assert the host's admitted start record settles instead of timing all of
+    // Host::shutdown() against a 1 s wall-clock bound under load.
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
-    t.fake.set_script(FakeScript {
-        auto_finish: false,
-        start_ms: 400,
-        ..FakeScript::default()
-    });
+    t.fake.hold_starts(true);
     let id = start_thread(&t, "starting", Some("go")).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    eventually("the engine is starting", || t.fake.starts_in_flight() == 1).await;
+    assert_eq!(
+        t.host.admitted_starts(),
+        1,
+        "the host recorded the start in flight"
+    );
     assert!(!running(&t, &id), "still starting");
     t.host.delete_thread(&id).await.unwrap();
     assert!(t.host.store().card(&id).is_none());
-    // The start answers after the delete: its engine is shut down, never left running.
+    t.fake.hold_starts(false);
+    // The start answers after the delete: its engine is shut down, its start record is settled,
+    // and it is never left running.
     eventually("the late start was shut down", || shut_down(&t, &id)).await;
-    let started = Instant::now();
-    t.host.shutdown().await;
+    eventually("no start record left open on the host", || {
+        t.host.admitted_starts() == 0
+    })
+    .await;
+    assert_eq!(t.fake.starts_in_flight(), 0, "no start still in flight");
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "no start left open: host shutdown took {:?}",
-        started.elapsed()
+        !running(&t, &id),
+        "deleted thread never became a running session"
     );
+    t.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

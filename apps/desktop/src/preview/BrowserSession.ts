@@ -1,3 +1,4 @@
+import { desktopText, DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
 // Multi-profile / ephemeral incognito browser session manager, cookie/cache clearing, and fail-closed local
 // self-signed HTTPS certificate-error overrides (GOAT 2 Wave 2 Lane W2-H: S2-11 & S2-14).
 // Adapted from GOAT v1 apps/desktop/src/preview/BrowserSession.ts @ 916b5ccc1b2 to plain TypeScript with
@@ -34,9 +35,9 @@ export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = [
  * Every other error keeps Electron's denial.
  */
 export const OVERRIDABLE_CERTIFICATE_ERRORS: ReadonlyMap<string, string> = new Map([
-  ["net::ERR_CERT_AUTHORITY_INVALID", "No trusted authority issued this certificate."],
-  ["net::ERR_CERT_COMMON_NAME_INVALID", "This certificate is not for this address."],
-  ["net::ERR_CERT_DATE_INVALID", "This certificate has expired or is not valid yet."],
+  ["net::ERR_CERT_AUTHORITY_INVALID", DESKTOP_TEXT_EN.certAuthority],
+  ["net::ERR_CERT_COMMON_NAME_INVALID", DESKTOP_TEXT_EN.certName],
+  ["net::ERR_CERT_DATE_INVALID", DESKTOP_TEXT_EN.certDate],
 ]);
 
 export interface BrowserPartitionScope {
@@ -465,20 +466,20 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
       .showMessageBox(
         {
           type: "warning",
-          buttons: ["Trust and Remember", "Cancel"],
+          buttons: [desktopText("certTrust"), desktopText("cancel")],
           defaultId: 1,
           cancelId: 1,
           signal: dismiss.signal,
-          message: `${host} has an untrusted certificate`,
+          message: desktopText("certUntrusted", { host }),
           detail: [
             reason,
             "",
-            `Issued to: ${promptCertificateName(certificate.subjectName)}`,
-            `Issued by: ${promptCertificateName(certificate.issuerName)}`,
-            `Valid: ${promptCertificateDate(certificate.validStart)} – ${promptCertificateDate(certificate.validExpiry)}`,
-            `Fingerprint: ${approval.fingerprint}`,
+            desktopText("certIssuedTo", { name: promptCertificateName(certificate.subjectName) }),
+            desktopText("certIssuedBy", { name: promptCertificateName(certificate.issuerName) }),
+            desktopText("certValid", { start: promptCertificateDate(certificate.validStart), end: promptCertificateDate(certificate.validExpiry) }),
+            desktopText("certFingerprint", { fingerprint: approval.fingerprint }),
             "",
-            "Trust it only if you know this certificate belongs to the site. Clearing this browser profile's cookies forgets it.",
+            desktopText("certWarning"),
           ].join("\n"),
         },
         parentWindow,
@@ -496,8 +497,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
             deps.log?.(`browser session failed to save certificate approval: ${String(error)}`);
             try {
               await deps.showErrorBox(
-                `Could not trust the certificate for ${host}`,
-                "GOAT could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
+                desktopText("certSaveFailed", { host }),
+                desktopText("certSaveFailedDetail"),
               );
             } catch {
               // Ignore error-box failures and keep the certificate denied.
@@ -594,7 +595,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     if (contents.isDestroyed()) return;
     const trust = certificateTrust.get(contents.session);
     const origin = certificateOrigin(url);
-    const reason = OVERRIDABLE_CERTIFICATE_ERRORS.get(error);
+    const reasonKey = error === "net::ERR_CERT_AUTHORITY_INVALID" ? "certAuthority" : error === "net::ERR_CERT_COMMON_NAME_INVALID" ? "certName" : "certDate";
+    const reason = OVERRIDABLE_CERTIFICATE_ERRORS.has(error) ? desktopText(reasonKey) : undefined;
     if (trust === undefined || origin === null || reason === undefined) return;
     const approval: CertificateApproval = {
       origin,

@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Pure derivation helpers mapping GOAT 2 host cards, logs, running items, and agents
 // onto GOAT 1's ComposerBannerStack, ThreadActivityBanners, and ComposerTasksBadge inputs.
 // Adapted from GOAT 1 ChatView.tsx:1027-1052, ChatView.logic.ts:833-880, and
@@ -317,7 +318,7 @@ export function derivePendingBackgroundWorkTasks(input: {
     tasks.push({
       taskId: key,
       kind: "subagent",
-      description: child.title.trim() || "Subagent",
+      description: child.title.trim() || webT("chat.subagent"),
       childThreadId: ThreadId.make(key),
       ...(child.activeRunStartedAt ? { startedAt: child.activeRunStartedAt } : {}),
     });
@@ -329,7 +330,7 @@ export function derivePendingBackgroundWorkTasks(input: {
       const agentChildId = agent.viewThreadId ?? agent.childThreadId;
       if (agentChildId && seenChildIds.has(agentChildId)) continue;
       if (agent.childThreadId && seenChildIds.has(agent.childThreadId)) continue;
-      const label = agent.title?.trim() || agent.task?.trim() || "Subagent";
+      const label = agent.title?.trim() || agent.task?.trim() || webT("chat.subagent");
       tasks.push({
         taskId: agent.key,
         kind: "subagent",
@@ -370,10 +371,10 @@ export function derivePendingBackgroundWorkTasks(input: {
   return tasks;
 }
 
-/** Whether provider work an idle turn left running still holds the turn open (P0 "A running thread looks finished"):
- * GOAT 1 lists such a thread as waiting (threadListView.ts:238-240) and keeps its working row, and stops it from the
- * background-work banner (useThreadLifecycle.tsx:451-500 @ 916b5ccc1b2). Same tasks as that banner; subagents and
- * background tasks hold, commands and monitors only when awaited (backgroundWorkHoldsCompletion). */
+/** Whether provider work an idle turn left running still holds the turn open: GOAT 1 lists such a thread as waiting
+ * (threadListView.ts:238-240), parks its runtime at idle so the timeline shows no live row (models.ts:252-266), and
+ * stops it from the background-work banner (useThreadLifecycle.tsx:451-500 @ 916b5ccc1b2). Same tasks as that banner;
+ * subagents and background tasks hold, commands and monitors only when awaited (backgroundWorkHoldsCompletion). */
 export function pendingBackgroundWorkHoldsTurn(input: Parameters<typeof derivePendingBackgroundWorkTasks>[0]): boolean {
   return backgroundWorkHoldsCompletion(derivePendingBackgroundWorkTasks(input));
 }
@@ -524,7 +525,7 @@ export function deriveChildInputShells(input: {
     entriesByKey.set(key, {
       id: ThreadId.make(key),
       environmentId: envId,
-      title: card.title.trim() || "Subagent thread",
+      title: card.title.trim() || webT("childApprovals.defaultTitle"),
       hasPendingApprovals: isApprovalKind(card.needsYou?.kind),
     });
   }
@@ -539,7 +540,7 @@ export function deriveChildInputShells(input: {
       entriesByKey.set(targetKey, {
         id: ThreadId.make(targetKey),
         environmentId: envId,
-        title: card?.title.trim() || agent.title?.trim() || "Subagent thread",
+        title: card?.title.trim() || agent.title?.trim() || webT("childApprovals.defaultTitle"),
         hasPendingApprovals: isApprovalKind(card?.needsYou?.kind),
       });
     }
@@ -605,25 +606,31 @@ export function extractThreadGoal(card: ThreadCard | null | undefined): Orchestr
 }
 
 /**
- * Forward-compatible reader for a Codex start hold attached to a GOAT 2 card.
+ * Reads a Codex start hold attached to a GOAT 2 card and projects GOAT 1's `presentRunStartHold`
+ * copy (`packages/client-runtime/src/state/threadExecution.ts:666-696` @ origin/dev).
  */
 export function extractThreadStartHold(card: ThreadCard | null | undefined): RunStartHoldPresentation | null {
-  if (!card || !isRecord(card)) return null;
-  const raw = Reflect.get(card, "startHold");
-  if (!isRecord(raw)) return null;
-  const reason = raw.reason;
-  const title = typeof raw.title === "string" ? raw.title : "";
-  const description = typeof raw.description === "string" ? raw.description : "";
+  if (!card || !isRecord(card) || card.fenced !== undefined) return null;
+  const raw = card.startHold;
+  if (!raw || !isRecord(raw)) return null;
+  const reason =
+    raw.reason === "restart_survivor"
+      ? "restart_survivor"
+      : raw.reason === "unowned_turn"
+        ? "unowned_turn"
+        : null;
   const runId = typeof raw.runId === "string" && raw.runId.length > 0 ? raw.runId : null;
-  if (
-    runId === null ||
-    title.length === 0 ||
-    description.length === 0 ||
-    (reason !== "unowned_turn" && reason !== "restart_survivor")
-  ) {
+  const activeRunId = typeof card.activeRunId === "string" && card.activeRunId.length > 0 ? card.activeRunId : null;
+  if (runId === null || runId !== activeRunId || reason === null) {
     return null;
   }
-  const nativeTurnId = typeof raw.nativeTurnId === "string" ? raw.nativeTurnId : undefined;
+  const nativeTurnId =
+    typeof raw.nativeTurnId === "string" && raw.nativeTurnId.length > 0 ? raw.nativeTurnId : undefined;
+  const title = webT(reason === "restart_survivor" ? "composer.holdEarlier" : "composer.holdOther");
+  const key = reason === "restart_survivor"
+    ? nativeTurnId === undefined ? "composer.holdEarlierUnnamed" : "composer.holdEarlierNamed"
+    : nativeTurnId === undefined ? "composer.holdOtherUnnamed" : "composer.holdOtherNamed";
+  const description = webT(key, nativeTurnId === undefined ? undefined : { turn: nativeTurnId });
   return {
     runId: RunId.make(runId),
     reason,

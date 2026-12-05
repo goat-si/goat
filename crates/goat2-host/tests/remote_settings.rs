@@ -1359,6 +1359,8 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             snooze_presets: None,
             snooze_limited_threads: None,
             auto_resume_limited_threads: None,
+            sidebar_auto_settle_on_merge: None,
+            sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
             automatic_runtime_updates: None,
             automatic_server_updates: None,
@@ -1382,6 +1384,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
             memory_semantic_enabled: None,
+            automatic_git_fetch_interval: None,
         })
         .await
         .unwrap();

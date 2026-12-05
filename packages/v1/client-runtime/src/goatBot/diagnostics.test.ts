@@ -150,6 +150,27 @@ describe("diagnoseGoatBot", () => {
     expect(line(healthy({ home: { state: "unclaimed" } }), "home")?.tone).toBe("pending");
   });
 
+  it("reads a machine without Home claims as the home itself: ready, offline or unable", () => {
+    const fixed = { state: "fixed", environmentId: HOME, homeConnected: true, homeSupportsBot: true } as const;
+    expect(diagnoseGoatBot(healthy({ home: fixed })).verdict).toBe("ready");
+    expect(line(healthy({ home: fixed }), "home")).toMatchObject({
+      tone: "ok",
+      text: "Answers on Mac Studio",
+      action: null,
+    });
+    expect(line(healthy({ home: { ...fixed, homeConnected: false } }), "home")).toMatchObject({
+      tone: "error",
+      text: "Home machine is offline (Mac Studio)",
+    });
+    expect(line(healthy({ home: { ...fixed, homeSupportsBot: false } }), "home")?.text).toBe(
+      "Mac Studio can't run GOAT Bot",
+    );
+    // A refused machine without claims is named as refused too.
+    expect(
+      diagnoseGoatBot(healthy({ home: { ...fixed, homeConnected: false }, homeRefused: true })).lines,
+    ).toEqual([expect.objectContaining({ key: "home", text: "GOAT on Mac Studio did not accept this device" })]);
+  });
+
   it("offers another model for the main bot only with permission", () => {
     const broken = healthy({ model: { ...model, available: false } });
     expect(diagnoseGoatBot(broken).verdict).toBe("down");

@@ -15,16 +15,17 @@ use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::TurnStartResult;
 use goat2_host::engine::fake::{FakeEngine, FakeScript, ProbeHold};
-use goat2_host::pressure::{Level, Sample, Sampler, Settings};
+use goat2_host::pressure::{KernelPressure, Level, Sample, Sampler, Settings};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 
 /// A machine whose readings the test sets.
 #[derive(Debug, Default)]
-struct Scripted(Mutex<Sample>);
+struct Scripted(Mutex<Sample>, std::sync::atomic::AtomicUsize);
 
 impl Sampler for Scripted {
     fn sample(&self) -> Sample {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.0.lock().unwrap().clone()
     }
 }
@@ -32,6 +33,11 @@ impl Sampler for Scripted {
 impl Scripted {
     fn set(&self, sample: Sample) {
         *self.0.lock().unwrap() = sample;
+    }
+
+    /// Readings taken so far.
+    fn reads(&self) -> usize {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -338,6 +344,62 @@ async fn elevated_pressure_still_admits_new_runs() {
     eventually("it runs", || running(&t, &id)).await;
 }
 
+/// A Mac's memory is judged by its kernel's pressure level (lane goat2_fleet_macos_memory_pressure):
+/// with 1% of its pages free while the kernel says normal it is only caching and keeps admitting;
+/// the kernel's critical level holds new runs like any critical reading.
+#[tokio::test]
+async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds() {
+    let t = setup().await;
+    t.machine.set(Sample {
+        load_per_core: Some(0.21),
+        memory_free_ratio: Some(0.01),
+        kernel_memory_pressure: Some(KernelPressure::Normal),
+        swap_bytes_per_sec: Some(0.0),
+        macos: true,
+        ..Sample::default()
+    });
+    eventually("the caching reading is read", || {
+        t.host.pressure().load_per_core == Some(0.21)
+    })
+    .await;
+    // Readings are taken and fed one after another, 20 ms apart: once three more were taken, at
+    // least two more were fed, well past the 1 ms sustain, so a level this reading could raise
+    // has risen by now.
+    let seen = t.machine.reads();
+    eventually("three more readings", || t.machine.reads() >= seen + 3).await;
+    let caching = start_thread(&t, "caching").await;
+    eventually("it runs", || running(&t, &caching)).await;
+    assert_eq!(t.host.pressure().level, Level::Ok);
+    assert!(t.host.admits_new_run());
+
+    t.machine.set(Sample {
+        load_per_core: Some(0.2),
+        memory_free_ratio: Some(0.1),
+        kernel_memory_pressure: Some(KernelPressure::Critical),
+        swap_bytes_per_sec: Some(0.0),
+        macos: true,
+        ..Sample::default()
+    });
+    eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    assert_eq!(
+        t.host.pressure().busy_message(),
+        "This Mac is busy: macOS memory pressure critical"
+    );
+    let (slot, hold) = starting_slot_holder(&t).await;
+    let held = start_thread(&t, "held").await;
+    eventually("held by pressure", || {
+        t.host.admission().held_by_pressure == vec![held.clone()]
+    })
+    .await;
+    t.machine.set(calm());
+    eventually("the held run is admitted", || {
+        t.fake.turn_starts_held_by_all() == 2
+    })
+    .await;
+    hold.release();
+    eventually("both run", || running(&t, &slot) && running(&t, &held)).await;
+}
+
 #[tokio::test]
 async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_frame() {
     let t = setup().await;
@@ -378,16 +440,19 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
         remote_thread_commands: false,
         remote_secret_answers: false,
+        decision_free_text: false,
         push: false,
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
+        fleet_usage: false,
         sub_id: "s".into(),
         provider_routes: Vec::new(),
         pressure: value.pressure,
         disk: value.disk,
         admission: value.admission,
+        folders_not_responding: value.folders_not_responding,
         phones: None,
         workspace_files_thread_scope: false,
         remote_panels: false,
@@ -395,6 +460,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_delete_archive: false,
         soft_delete_receipts: None,
         remote_settings: false,
+        keybindings: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -404,6 +470,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         screen_relay_ready: false,
         git_text_generation: false,
         forge: false,
+        vcs_live_status: false,
+        thread_pr_tracking: false,
         git_pull: false,
         secrets: false,
         slack_channel: false,
@@ -411,7 +479,9 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         bot_stall_alerts: false,
         bot_work_ledger: false,
         ssh_connect: false,
+        machine_identity: false,
         dev_import: None,
+        pull_request_methods: Vec::new(),
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");

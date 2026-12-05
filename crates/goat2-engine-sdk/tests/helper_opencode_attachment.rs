@@ -32,6 +32,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("opencode-attachments"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -92,6 +93,11 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "echo-attachment".into(),
                 attachments: vec![
@@ -134,6 +140,11 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("next"),
                 text: "hold-for-steer".into(),
                 attachments: vec![],
@@ -166,6 +177,11 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
             .steer(
                 &turn_id,
                 vec![EngineInput {
+                    authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("steer-one"),
                     text: "unread-steer".into(),
                     attachments: vec![]

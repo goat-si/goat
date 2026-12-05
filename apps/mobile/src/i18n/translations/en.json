@@ -123,6 +123,7 @@
   "7e41870980aee44f": "Try a different search term or health filter.",
   "54f2774b81174152": "Pair machine",
   "e54720cac68f2adb": "All projects",
+  "29d8f46d9cf75b32": "No project",
   "1ef65b647231ff0b": "Filter threads by project",
   "32a8bfef83ff2d97": "Reset thread filters",
   "8d190cce4442185e": "Account menu",
@@ -623,6 +624,8 @@
   "2799d07a911c9711": "Decision inbox",
   "cd5452cc9e13c818": "Project grouping",
   "adc89efee1b73a95": "Thread behavior",
+  "5d4a5fb9d6fd8672": "Plan mode isn't available for this engine on {Machine}. Switch to Build, then send again.",
+  "39588341bc2d7a99": "Build and Plan are available in thread settings when the selected engine supports Plan mode.",
   "55534387a88d7a44": "Follow-ups",
   "b9b1dccabd2ed00d": "Archived threads",
   "0ad20b140afe67ce": "About GOAT 2",
@@ -675,5 +678,11 @@
   "162d9c37ad247ab2": "Loading decisions…",
   "13af5489f852d8a4": "No decisions yet.",
   "3953fa3a717a94cd": "No open decisions.",
-  "2dd4e7a2d23ef17d": "Some decisions are not shown."
+  "2dd4e7a2d23ef17d": "Some decisions are not shown.",
+  "969dfcd5895e718d": "Switching to {provider} next turn",
+  "45e34f3dd9d1d96a": "Stop the current turn and switch to {provider} now",
+  "cd4f72ac92156a60": "Switch now",
+  "874d3705b30da727": "Not signed in",
+  "42a02a4b27828027": "Unavailable",
+  "8bd4debf3479adec": "{provider}, {status}"
 }

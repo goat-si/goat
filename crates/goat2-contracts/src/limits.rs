@@ -97,6 +97,8 @@ pub const CARD_TITLE_MAX_CHARS: usize = 200;
 pub const NEEDS_YOU_SUMMARY_MAX_CHARS: usize = 200;
 /// `ThreadCard.lastExcerpt`, in characters.
 pub const CARD_EXCERPT_MAX_CHARS: usize = 280;
+/// Maximum wire-only linked pull requests projected on one `ThreadCard`.
+pub const CARD_PULL_REQUESTS_MAX: usize = 32;
 /// `child.reported.summary`, in UTF-8 bytes (8 KB).
 pub const CHILD_SUMMARY_MAX_BYTES: usize = 8 * 1024;
 /// Item bodies above this many UTF-8 bytes go to `blobs/<itemId>.txt`.
@@ -328,7 +330,15 @@ pub const MEMORY_RECALL_DEADLINE_MS: u64 = 120;
 pub const MEMORY_HISTORY_GLOBAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS: u64 = 300;
 pub const MEMORY_WATCHER_DEBOUNCE_MS: u64 = 750;
-pub const MEMORY_SEMANTIC_IDLE_UNLOAD_SECS: u64 = 600;
+/// Bekko unloads this long after its last embedding call, even while engine sessions run
+/// (PERF-P0-01: loaded it held 245 MB live on Linux, 600+ MB with ONNX Runtime's arena).
+pub const MEMORY_SEMANTIC_IDLE_UNLOAD_SECS: u64 = 180;
 pub const MEMORY_DREAM_INTERVAL_SECS: u64 = 24 * 3_600;
 pub const MEMORY_DREAM_MIN_SESSIONS: u32 = 5;
 pub const MEMORY_DREAM_MAX_ENTRIES_PER_RUN: usize = 200;
+
+/// Maximum UTF-8 byte budget for a single inline or streaming HTML widget fragment
+/// (aligned with [TOOL_OUTPUT_BLOB_MAX_BYTES]).
+pub const WIDGET_STREAM_MAX_BYTES: usize = 256 * 1024;
+/// Maximum JSON byte budget for widget state persistence (`goat/state-write`).
+pub const WIDGET_STATE_MAX_BYTES: usize = 16 * 1024;

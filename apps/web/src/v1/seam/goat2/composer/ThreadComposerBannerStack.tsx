@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
 // and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
 import { useState, type ReactNode } from "react";
@@ -23,11 +24,11 @@ import {
   branchMismatchBannerItem,
   childInputBannerItem,
   goalBannerItem,
-  runStopBannerItem,
   startHoldBannerItem,
 } from "../../../components/chat/ThreadActivityBanners";
 import { Button } from "../../../components/ui/button";
-import { presentProviderWait } from "./providerWait.ts";
+import { latestActivityAt, presentProviderWait } from "./providerWait.ts";
+import { runStopBannerItem } from "./runStopBannerItem.ts";
 import {
   branchMismatchKey,
   deriveChildInputShells,
@@ -86,20 +87,22 @@ export interface ThreadComposerBannerStackProps {
 }
 
 export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps) {
+  const t = useWebT();
   const [tasksOpen, setTasksOpen] = useState(false);
   const [tasksThreadId, setTasksThreadId] = useState(props.threadId);
   const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
   const [shownBranchMismatchKey, setShownBranchMismatchKey] = useState<string | null>(null);
 
+  const resolvedProviderDriver =
+    props.providerDriver ??
+    props.card.engineRef?.driver ??
+    props.providers?.find((p) => p.instanceId === props.card.engine.providerInstanceId)?.driver ??
+    (props.card.engine.providerInstanceId === "claudeAgent" || props.card.engine.providerInstanceId === "claude"
+      ? "claudeAgent"
+      : props.card.engine.providerInstanceId);
   const tasks = deriveComposerTasksPresentation(props.lines, props.runningItems, props.isRunning, {
     activeRunId: props.activeRunId ?? props.card.activeRunId ?? null,
-    providerDriver:
-      props.providerDriver ??
-      props.card.engineRef?.driver ??
-      props.providers?.find((p) => p.instanceId === props.card.engine.providerInstanceId)?.driver ??
-      (props.card.engine.providerInstanceId === "claudeAgent" || props.card.engine.providerInstanceId === "claude"
-        ? "claudeAgent"
-        : props.card.engine.providerInstanceId),
+    providerDriver: resolvedProviderDriver,
     currentProviderInstanceId: props.card.engine.providerInstanceId,
     currentProviderThreadId: props.card.engineRef?.id ?? null,
     providers: props.providers,
@@ -122,7 +125,14 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   // The run waits on its model (P0 "A turn waits forever when the model never answers"): the
   // cause, attempt and next try; Stop stays on the composer. Retry and Change model once the
   // host gave up.
-  const wait = props.fenced ? null : presentProviderWait(props.card.providerWait);
+  // Hidden when this view already shows the thread working after the host's "since" (a running
+  // tool item, a newer line): the host ends silence with any event.
+  const wait = props.fenced
+    ? null
+    : presentProviderWait(props.card.providerWait, undefined, {
+        itemRunning: Object.values(props.runningItems).some((item) => item.type !== "error"),
+        lastActivityAt: latestActivityAt(props.lines),
+      });
   const waitRunId = props.card.providerWait?.runId;
   if (wait) {
     const { onRetryProviderWait, onChangeModel } = props;
@@ -137,12 +147,12 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
         <>
           {onRetryProviderWait && waitRunId ? (
             <Button size="xs" variant="ghost" onClick={() => onRetryProviderWait(waitRunId)}>
-              Retry
+              {t("status.action.retry")}
             </Button>
           ) : null}
           {onChangeModel ? (
             <Button size="xs" variant="ghost" onClick={onChangeModel}>
-              Change model
+              {t("composer.changeModel")}
             </Button>
           ) : null}
         </>
@@ -150,7 +160,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     });
   }
 
-  if (props.runStop) {
+  if (!props.fenced && props.runStop) {
     items.push(
       runStopBannerItem({
         threadId: v1ThreadId,
@@ -161,11 +171,16 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
         canForceStop: Boolean(props.onForceStop),
         forceStopping: props.forceStopping === true,
         onForceStop: props.onForceStop ?? (() => {}),
+        providerDriver: resolvedProviderDriver,
       }),
     );
   }
 
-  const startHold = props.startHold !== undefined ? props.startHold : extractThreadStartHold(props.card);
+  const startHold = props.fenced
+    ? null
+    : props.startHold !== undefined
+      ? props.startHold
+      : extractThreadStartHold(props.card);
   if (startHold) {
     items.push(
       startHoldBannerItem({

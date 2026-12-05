@@ -18,12 +18,14 @@ import {
   type DeviceAccessorySource,
 } from "./model.ts";
 import { createImportedPhoneScene, loadDeviceModel } from "./modelScene.ts";
+export { preloadDeviceModel } from "./modelScene.ts";
 import { createPhoneScene, phoneDisplayLayout } from "./phoneScene.ts";
 import {
   createAndroidFoldScene,
   DEFAULT_FOLD_INNER_ASPECT,
   isFoldInnerAspect,
 } from "./androidFoldScene.ts";
+import { presentCanvasRgbaSnapshot } from "./frame.ts";
 import { createRenderScheduler } from "./renderScheduler.ts";
 import { createDeviceMotion } from "./deviceMotion.ts";
 import { createDeviceFraming } from "./deviceFraming.ts";
@@ -35,6 +37,7 @@ export interface PhoneViewer {
   readonly setModel: (source: DeviceModelSource | null) => void;
   readonly setAccessory: (source: DeviceAccessorySource | null) => void;
   readonly frameUpdated: () => void;
+  readonly presentFrame: (source: CanvasImageSource, width: number, height: number) => boolean;
   readonly setScreen: (screen: DeviceScreenSize | null, profile?: DeviceShapeProfile) => void;
   readonly setFoldAngle: (angle: number | null) => void;
   readonly resize: (width: number, height: number, pixelRatio: number) => void;
@@ -68,7 +71,7 @@ export function createPhoneViewer(options: {
     canvas: options.canvas,
     alpha: true,
     antialias: true,
-    powerPreference: "low-power",
+    powerPreference: "high-performance",
   });
   renderer.outputColorSpace = SRGBColorSpace;
   const makeTexture = () => {
@@ -82,6 +85,54 @@ export function createPhoneViewer(options: {
   let texture = makeTexture();
   let textureWidth = options.source.width;
   let textureHeight = options.source.height;
+  let directUploaded = false;
+  const flushDirectTextureToCanvas = () => {
+    if (
+      !directUploaded ||
+      textureWidth <= 0 ||
+      textureHeight <= 0 ||
+      options.source.width === 0 ||
+      options.source.height === 0
+    )
+      return;
+    const gl = renderer.getContext();
+    if (gl.isContextLost()) return;
+    const props = renderer.properties.get(texture) as { __webglTexture?: WebGLTexture };
+    const glTexture = props.__webglTexture;
+    if (!glTexture) return;
+    const fb = gl.createFramebuffer();
+    if (!fb) return;
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, glTexture, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return;
+      const pixels = new Uint8Array(textureWidth * textureHeight * 4);
+      gl.readPixels(0, 0, textureWidth, textureHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (presentCanvasRgbaSnapshot(options.source, pixels, textureWidth, textureHeight, true)) {
+        directUploaded = false;
+        return;
+      }
+      const ctx = options.source.getContext("2d");
+      if (!ctx) return;
+      if (options.source.width !== textureWidth || options.source.height !== textureHeight) {
+        options.source.width = textureWidth;
+        options.source.height = textureHeight;
+      }
+      const imageData = ctx.createImageData(textureWidth, textureHeight);
+      const rowBytes = textureWidth * 4;
+      for (let y = 0; y < textureHeight; y++) {
+        const srcStart = (textureHeight - 1 - y) * rowBytes;
+        imageData.data.set(pixels.subarray(srcStart, srcStart + rowBytes), y * rowBytes);
+      }
+      ctx.putImageData(imageData, 0, 0);
+      directUploaded = false;
+    } catch {
+      // Best-effort snapshot for instant 3D -> Flat handoff; next stream frame repaints otherwise.
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fb);
+    }
+  };
   const scene = new Scene();
   const camera = new PerspectiveCamera(32, 1, 0.1, 30);
   camera.position.z = 5.5;
@@ -106,7 +157,12 @@ export function createPhoneViewer(options: {
   let accessory: Awaited<ReturnType<typeof loadDeviceModel>> | null = null;
   let accessoryBounds: Box3 | null = null;
   let foldTurn: { from: number; to: number; startedAt: number } | null = null;
-  const rawAspect = () => options.source.width / options.source.height;
+  const rawAspect = () => {
+    const aspect = options.source.width / options.source.height;
+    return aspect > 1 && (screen?.orientation === "landscape_left" || screen?.orientation === "landscape_right")
+      ? 1 / aspect
+      : aspect;
+  };
   let foldAspect = isFoldInnerAspect(rawAspect()) ? rawAspect() : DEFAULT_FOLD_INNER_ASPECT;
   const createFoldScene = (angle: number, displayLayout = layout) =>
     createAndroidFoldScene(texture, displayLayout, angle, foldAspect);
@@ -136,16 +192,19 @@ export function createPhoneViewer(options: {
   let drawingBuffer = { width: 0, height: 0, pixelRatio: 0 };
 
   let framingAspect: number | null = null;
+  const fitBounds = new Box3();
+  const worldBounds = new Box3();
+  const fitSize = new Vector3();
+  const fitRotation = new Matrix4();
   const fit = (immediate = false) => {
     if (!viewport.width || !viewport.height) return;
     camera.aspect = viewport.width / viewport.height;
-    const bounds = new Box3(
-      new Vector3(-phone.width / 2, -phone.height / 2, 0),
-      new Vector3(phone.width / 2, phone.height / 2, 0),
-    );
+    const bounds = fitBounds;
+    bounds.min.set(-phone.width / 2, -phone.height / 2, 0);
+    bounds.max.set(phone.width / 2, phone.height / 2, 0);
     if (imported && accessoryBounds) bounds.union(accessoryBounds);
-    bounds.applyMatrix4(new Matrix4().makeRotationZ(orientationAngle));
-    const size = bounds.getSize(new Vector3());
+    bounds.applyMatrix4(fitRotation.makeRotationZ(orientationAngle));
+    const size = bounds.getSize(fitSize);
     const aspect = size.x / size.y;
     if (aspect !== framingAspect) {
       framingAspect = aspect;
@@ -153,7 +212,7 @@ export function createPhoneViewer(options: {
     }
     phone.root.updateMatrixWorld(true);
     framing.setBounds(
-      new Box3().setFromObject(phone.root),
+      worldBounds.setFromObject(phone.root),
       (camera.fov * Math.PI) / 360,
       camera.aspect,
       performance.now(),
@@ -283,6 +342,7 @@ export function createPhoneViewer(options: {
     load: loadDeviceModel,
     onError: options.onModelError,
     install(model) {
+      if (disposed) { imported = null; return; }
       const next = disposed
         ? null
         : model
@@ -374,9 +434,32 @@ export function createPhoneViewer(options: {
     },
     frameUpdated() {
       if (disposed) return;
-      updateLayout();
+      if (textureWidth !== options.source.width || textureHeight !== options.source.height) updateLayout();
+      directUploaded = false;
       texture.needsUpdate = true;
       scheduler.invalidate();
+    },
+    presentFrame(source, width, height) {
+      if (disposed || width <= 0 || height <= 0) return false;
+      if (width !== textureWidth || height !== textureHeight) return false;
+      const gl = renderer.getContext();
+      if (gl.isContextLost()) return false;
+      const props = renderer.properties.get(texture) as { __webglTexture?: WebGLTexture };
+      const glTexture = props.__webglTexture;
+      if (!glTexture) return false;
+      try {
+        renderer.state.bindTexture(gl.TEXTURE_2D, glTexture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source as TexImageSource);
+        renderer.state.unbindTexture();
+        directUploaded = true;
+        scheduler.invalidate();
+        return true;
+      } catch {
+        return false;
+      }
     },
     setScreen(next, nextProfile = profile) {
       if (disposed) return;
@@ -423,15 +506,18 @@ export function createPhoneViewer(options: {
       if (disposed) return;
       disposed = true;
       scheduler.dispose();
-      const hadImported = imported !== null;
+      flushDirectTextureToCanvas();
+      scene.remove(phone.root);
+      phone.dispose();
       accessorySlot.dispose();
       modelSlot.dispose();
       options.canvas.removeEventListener("webglcontextlost", contextLost);
-      scene.remove(phone.root);
-      if (!hadImported) phone.dispose();
+      const gl = renderer.getContext();
       texture.dispose();
       renderer.dispose();
-      renderer.forceContextLoss();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!gl.isContextLost()) renderer.forceContextLoss();
+      options.canvas.width = options.canvas.height = 0;
     },
   };
 }

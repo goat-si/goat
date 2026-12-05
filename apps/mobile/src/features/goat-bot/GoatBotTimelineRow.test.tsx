@@ -16,10 +16,14 @@ import {
 } from "../../testing/memoryNativeHarness";
 
 const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFontSize: 16 }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 // Event lines resolve their routine or task against the home's reads, which this test does not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
 // Editing a member from its chat reads secure storage and bot permissions; these tests do not.
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./MobileNewBotNameRow", () => ({
   useMobileBotEditing: () => ({ nameRow: null, editSheet: null, openEdit: undefined }),
 }));
@@ -84,6 +88,8 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./useMobileGoatBotModel", () => ({ useMobileGoatBotModelMenu: () => null }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./GoatBotModelPill", () => ({ GoatBotModelPill: () => null }));
+// The composer is GoatBotScreen.composer.test's; these rows need only its box and Send.
+vi.mock("./GoatBotComposer", () => import("./goatBotComposerTestStub"));
 const clipboard = vi.hoisted(() => ({ copy: vi.fn(async (_text: string) => true) }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: clipboard.copy }));
 // The document sheet slides in unless Reduce Motion is on; this harness has no system setting.
@@ -155,7 +161,7 @@ it("shows time in a same-day pause stamp", async () => {
   expect(view.container.textContent).toMatch(/\d/);
 });
 
-it("ends a person's group with its time and keeps read receipts out of the transcript", async () => {
+it("shows a quiet Read receipt on the latest read user message and keeps unread/earlier receipts quiet", async () => {
   h = createNativeMemoryHarness();
   view = renderNative(
     h,
@@ -165,10 +171,19 @@ it("ends a person's group with its time and keeps read receipts out of the trans
     />,
   );
   await view.render();
-  expect(view.container.textContent).not.toContain("Read");
+  expect(view.container.textContent).toContain("Read");
   expect(view.container.textContent).toMatch(/^Hello.*\d/);
+  // Earlier read messages (showReceipt: false) omit the Read receipt.
+  await view.rerender(
+    <GoatBotTimelineRow
+      {...props}
+      row={user({ state: "read", readAt: "2026-10-12T09:41:00Z" }, false)}
+    />,
+  );
+  expect(view.container.textContent).not.toContain("Read");
   await view.rerender(<GoatBotTimelineRow {...props} row={user({ state: "delivered" }, true)} />);
   expect(view.container.textContent).not.toContain("Delivered");
+  expect(view.container.textContent).not.toContain("Read");
   await view.rerender(<GoatBotTimelineRow {...props} row={user({ state: "sending" }, true)} />);
   expect(view.container.textContent).toContain("Sending…");
   await view.rerender(<GoatBotTimelineRow {...props} row={user({ state: "queued" }, true)} />);

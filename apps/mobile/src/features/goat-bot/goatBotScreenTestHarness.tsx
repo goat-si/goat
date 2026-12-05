@@ -4,7 +4,9 @@ import type { GoatBotActivity, GoatBotRow } from "@goat/client-runtime/goatBot";
 import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import type { ComposerEditorProps } from "../../native/GoatComposerEditor";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -14,6 +16,7 @@ const appearance = vi.hoisted(() => ({
 }));
 const screenSession = vi.hoisted(() => ({
   activity: null as GoatBotActivity | null,
+  liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -35,6 +38,8 @@ const screenSession = vi.hoisted(() => ({
   boundedSnapshots: false,
   environmentId: null as string | null,
   threadId: null as string | null,
+  // The shown conversation's thread shell (its running turn and the provider it runs on).
+  chatShell: null as unknown,
   // Where a message would go; undefined follows the conversation shown.
   sending: undefined as { environmentId: string; threadId: string } | null | undefined,
   // Whether the bot can take messages now; Home opens either way.
@@ -58,9 +63,11 @@ const screenSession = vi.hoisted(() => ({
   // The work list the session keeps for its computer and bot, and what Home was handed of it.
   keptWork: null as unknown,
   homeWork: undefined as unknown,
+  // The connection retry the chat's availability offers (a member's Reconnect machine).
+  retryAvailability: vi.fn(),
 }));
 // Where the screen navigates, and which remote computers a card's work thread can reach.
-const navigation = vi.hoisted(() => ({ dispatch: vi.fn() }));
+const navigation = vi.hoisted(() => ({ dispatch: vi.fn(), navigate: vi.fn() }));
 const remote = vi.hoisted(() => ({ connected: [] as string[] }));
 // Event lines resolve their routine or task against the home's reads, which these tests do not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
@@ -256,6 +263,18 @@ vi.mock("./GoatBotFace", () => ({
     />
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+  useResolveClassNames: () => ({}),
+}));
 vi.mock("./GoatBotShimmerText", () => ({
   GoatBotShimmerText: (props: { label: string; animate: boolean; style?: unknown }) => (
     <span data-sweep={String(props.animate)} data-style={JSON.stringify(props.style)}>
@@ -298,10 +317,39 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeAppearance: appearance.mode,
     appearance: { baseFontSize: appearance.baseFontSize },
+    themeVariables: { "--color-composer-panel": "#1C1C1E", "--color-foreground": "#FFFFFF" },
   }),
+}));
+// The composer's glass pill (shared with a coding thread's composer), as a box the tests can find.
+vi.mock("../threads/ComposerSurface", () => ({
+  ComposerSurface: (props: { children?: ReactNode; style?: unknown }) => (
+    <div data-testid="goat-bot-composer-surface" data-style={JSON.stringify(props.style)}>
+      {props.children}
+    </div>
+  ),
+}));
+// The coding composer's native editor (the bot's message box), as an input the tests can type into.
+// Its Return setting reads the app's preferences: none saved here.
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("../../native/GoatComposerEditor", () => ({
+  ComposerEditor: (props: ComposerEditorProps) => (
+    <input
+      aria-label={
+        props.placeholder?.startsWith("Message ") ? "Message GOAT Bot" : props.placeholder
+      }
+      data-style={JSON.stringify(props.textStyle)}
+      value={props.value}
+      readOnly={props.readOnly === true || props.editable === false}
+      onChange={(event) => props.onChangeText(event.currentTarget.value)}
+    />
+  ),
 }));
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
+  I18nManager: { isRTL: false },
   View: ({
     children,
     style,
@@ -411,6 +459,8 @@ vi.mock("react-native", () => ({
     props.visible ? <div role="dialog">{props.children}</div> : null,
   Image: (props: { accessibilityLabel?: string }) => <img alt={props.accessibilityLabel} />,
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  ActivityIndicator: () => null,
+  Linking: { openSettings: async () => {} },
   Platform: { OS: "ios" },
   Alert: { alert: composer.alert },
   AccessibilityInfo: {
@@ -429,9 +479,25 @@ vi.mock("react-native", () => ({
     },
   },
   findNodeHandle: (node: unknown) => node ?? null,
-  useWindowDimensions: () => ({ width: 393, height: 852 }),
+  useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }),
 }));
 vi.mock("../../components/GoatWordmark", () => ({ GoatWordmark: () => null }));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+// The app-wide voice input (VoiceInputProvider) stands in, idle and available, as a mic to press.
+vi.mock("../voice-input/useVoiceInputController", () => ({
+  useVoiceInputController: () => ({
+    isAvailable: true,
+    state: { phase: "idle", error: null, errorAction: null },
+    audioLevels: { value: [] },
+    elapsedSeconds: 0,
+    isBusy: false,
+    freezesEditor: false,
+    blocksSubmission: false,
+    start: () => {},
+    stop: () => {},
+    cancel: () => {},
+  }),
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 const models = vi.hoisted(() => ({
   main: null as null | Record<string, unknown>,
@@ -498,7 +564,8 @@ vi.mock("./GoatBotComposerAttachments", () => ({
       };
     };
   },
-  GoatBotAttachmentStrip: () => null,
+  GoatBotAttachmentStrip: (props: { attachments: ReadonlyArray<unknown> }) =>
+    props.attachments.length > 0 ? <div aria-label="Attachments" /> : null,
   releaseGoatBotAttachments: picker.release,
 }));
 vi.mock("@legendapp/list/react-native", async () => {
@@ -541,13 +608,33 @@ vi.mock("@react-navigation/elements", async () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => device.focused,
-  useNavigation: () => ({ dispatch: navigation.dispatch }),
+  useNavigation: () => ({ dispatch: navigation.dispatch, navigate: navigation.navigate }),
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
 }));
-vi.mock("react-native-reanimated", () => ({
-  default: { View: (props: { children?: unknown }) => props.children },
-  useAnimatedStyle: (style: () => object) => style(),
-}));
+vi.mock("react-native-reanimated", () => {
+  // Entering and leaving animations chain their settings; the tests draw their end state.
+  const chain: Record<string, unknown> = {};
+  for (const key of ["delay", "duration", "reduceMotion"]) chain[key] = () => chain;
+  const easing = (value: unknown) => value;
+  return {
+    default: { View: (props: { children?: unknown }) => props.children },
+    Easing: { out: easing, inOut: easing, cubic: easing, quad: easing },
+    useAnimatedStyle: (style: () => object) => style(),
+    useSharedValue: <T,>(initial: T) => {
+      const shared = { value: initial, set: (next: T) => void (shared.value = next) };
+      return shared;
+    },
+    withTiming: <T,>(target: T) => target,
+    runOnJS:
+      <A extends unknown[]>(fn: (...args: A) => void) =>
+      (...args: A) =>
+        fn(...args),
+    useReducedMotion: () => false,
+    ReduceMotion: { System: "system" },
+    FadeIn: chain,
+    FadeOut: chain,
+  };
+});
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   useReanimatedKeyboardAnimation: () => ({ progress: { value: 0 } }),
@@ -568,6 +655,13 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
     })),
   }),
 }));
+// S5c-C2: the bot model policy dock reads the session's goat2 methods, stubbed here; GoatBotScreen.modelDock.test
+// sets globalThis.__goatBotRealModelPolicy (in vi.hoisted) to drive the real hook with its own reads mocked.
+vi.mock("./useGoatBotScreenModelPolicy", async (importOriginal) =>
+  (globalThis as { __goatBotRealModelPolicy?: boolean }).__goatBotRealModelPolicy
+    ? await importOriginal()
+    : { useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) },
+);
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
     moveTarget: screenSession.moveTarget,
@@ -589,8 +683,10 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onSend: screenSession.send,
       onAnswer: screenSession.answer,
       onRetryInput: () => {},
+      onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
+      liveStatus: screenSession.liveStatus,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,
@@ -604,6 +700,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       boundedSnapshots: screenSession.boundedSnapshots,
       historyEnvironmentId: screenSession.environmentId,
       threadId: screenSession.threadId,
+      chatShell: screenSession.chatShell,
       sendEnvironmentId:
         screenSession.sending === undefined
           ? screenSession.environmentId

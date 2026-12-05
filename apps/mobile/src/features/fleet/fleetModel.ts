@@ -159,11 +159,12 @@ export function filterAndSortFleetMachines(
   options: {
     readonly query: string;
     readonly filter: FleetHealthFilter;
+    /** Keep the caller's order (Library orders by its own fallback and recent activity). */
+    readonly preserveOrder?: boolean;
   },
 ): ReadonlyArray<FleetMachineSummary> {
   const normalized = options.query.trim().toLowerCase();
-  return machines
-    .filter((machine) => {
+  const matching = machines.filter((machine) => {
       if (!matchesFleetHealthFilter(machine, options.filter)) return false;
       if (normalized.length === 0) return true;
       return (
@@ -171,8 +172,8 @@ export function filterAndSortFleetMachines(
         String(machine.environmentId).toLowerCase().includes(normalized) ||
         (machine.displayUrl?.toLowerCase().includes(normalized) ?? false)
       );
-    })
-    .sort(compareFleetMachines);
+    });
+  return options.preserveOrder ? matching : matching.sort(compareFleetMachines);
 }
 
 export function buildFleetSwitcherListItems(
@@ -183,12 +184,14 @@ export function buildFleetSwitcherListItems(
     readonly pinnedIds: ReadonlyArray<EnvironmentId>;
     readonly recentIds: ReadonlyArray<EnvironmentId>;
     readonly includeAllOption?: boolean;
+    readonly preserveOrder?: boolean;
   },
 ): ReadonlyArray<FleetSwitcherListItem> {
   const counts = computeFleetCounts(machines);
   const filtered = filterAndSortFleetMachines(machines, {
     query: options.query,
     filter: options.filter,
+    preserveOrder: options.preserveOrder,
   });
   const pinnedSet = new Set<string>(options.pinnedIds.slice(0, MAX_PINNED_MACHINES).map(String));
   const items: FleetSwitcherListItem[] = [];
@@ -302,6 +305,10 @@ export interface FleetEnvironmentInput {
   readonly connectionState: string;
   readonly isEnabled?: boolean;
   readonly displayUrl?: string;
+  /** The host-maintained running and waiting counts for a remote fleet machine (its FleetMachineWork), known even
+   * when its threads are not loaded here (docs/lanes/goat2_fleet_scale_100.md M1): a floor under the counts derived
+   * from loaded threads. */
+  readonly hostCounts?: { readonly running: number; readonly waiting: number };
 }
 
 export interface FleetThreadActivityLike {
@@ -442,8 +449,8 @@ export function buildFleetMachineSummaries(
       environmentId: env.environmentId,
       label: env.label,
       status,
-      waitingCount: waitingByEnv.get(id) ?? 0,
-      runningCount: runningByEnv.get(id) ?? 0,
+      waitingCount: Math.max(waitingByEnv.get(id) ?? 0, env.hostCounts?.waiting ?? 0),
+      runningCount: Math.max(runningByEnv.get(id) ?? 0, env.hostCounts?.running ?? 0),
       ...(env.displayUrl !== undefined ? { displayUrl: env.displayUrl } : {}),
       ...(env.isEnabled !== undefined ? { isEnabled: env.isEnabled } : {}),
     };
@@ -698,6 +705,19 @@ export function togglePinFleetMachine(environmentId: EnvironmentId) {
       ...currentFleetUiState,
       pinnedIds: nextPinned,
     },
+    { persist: true, syncSteadyShells: false },
+  );
+}
+
+/** A machine picked for one screen only (Library): it joins Recent without changing the shared selection. */
+export function recordRecentFleetMachine(environmentId: EnvironmentId) {
+  const nextRecent = [
+    environmentId,
+    ...currentFleetUiState.recentIds.filter((id) => id !== environmentId),
+  ].slice(0, MAX_RECENT_MACHINES);
+  if (sameEnvironmentIdList(currentFleetUiState.recentIds, nextRecent)) return;
+  emitFleetUiState(
+    { ...currentFleetUiState, recentIds: nextRecent },
     { persist: true, syncSteadyShells: false },
   );
 }

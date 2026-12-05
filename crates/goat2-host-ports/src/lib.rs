@@ -41,11 +41,15 @@ pub(crate) mod worktree {
     pub(crate) use goat2_host_worktree::*;
 
     pub(crate) mod wiring {
-        pub(crate) use goat2_host_worktree::thread_cwd::resolve_existing_thread_cwd;
+        pub(crate) use goat2_host_worktree::thread_cwd::{
+            WorktreeCwdError, resolve_thread_cwd, thread_cwd_candidate,
+        };
     }
 }
 
 pub(crate) mod server {
+    // Windows keys use goat2_host_kit::owner_acl (verified owner-only DACL) instead.
+    #[cfg(not(windows))]
     pub(crate) use goat2_host_kit::staging::make_staging_private;
 
     #[cfg(test)]

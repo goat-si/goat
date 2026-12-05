@@ -1,8 +1,9 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Compact strip displaying collapsed >= 32KB pasted text chips above the composer editor.
 // Each pill shows its size/line count, lets the user expand/preview or inline it, and lets them remove it.
 import { useState } from "react";
 import { ChevronDownIcon, ChevronRightIcon, FileTextIcon, XIcon } from "../../../components/solar";
-import type { LargePasteChip } from "./largePaste.ts";
+import { formatLargePasteLabel, type LargePasteChip } from "./largePaste.ts";
 
 const PREVIEW_MAX_CHARS = 400;
 
@@ -12,6 +13,7 @@ export function LargePasteStrip(props: {
   readonly onRemove: (id: string) => void;
   readonly onExpandInline?: (id: string) => void;
 }) {
+  const t = useWebT();
   const { pastes, disabled = false, onRemove, onExpandInline } = props;
   const [previewId, setPreviewId] = useState<string | null>(null);
 
@@ -24,9 +26,10 @@ export function LargePasteStrip(props: {
       data-composer-large-pastes="true"
       className="mb-2 flex flex-col gap-1.5"
     >
-      <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label="Collapsed pasted text">
+      <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label={t("composer.collapsedPastedText")}>
         {pastes.map((paste) => {
           const expanded = activePreview?.id === paste.id;
+          const label = formatLargePasteLabel(paste.byteLength, paste.lineCount);
           return (
             <div
               key={paste.id}
@@ -38,11 +41,11 @@ export function LargePasteStrip(props: {
                 type="button"
                 className="inline-flex min-w-0 items-center gap-1 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 aria-expanded={expanded}
-                aria-label={`${expanded ? "Hide" : "Preview"} ${paste.label}`}
+                aria-label={t(expanded ? "composer.hidePreview" : "composer.preview", { label: label })}
                 onClick={() => setPreviewId((current) => (current === paste.id ? null : paste.id))}
               >
                 <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate font-medium">{paste.label}</span>
+                <span className="truncate font-medium">{label}</span>
                 {expanded ? (
                   <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                 ) : (
@@ -54,14 +57,14 @@ export function LargePasteStrip(props: {
                   type="button"
                   data-large-paste-inline={paste.id}
                   className="shrink-0 rounded px-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  title="Expand into editor"
-                  aria-label={`Expand ${paste.label} into editor`}
+                  title={t("composer.expandIntoEditor")}
+                  aria-label={t("composer.expandPaste", { label: label })}
                   onClick={() => {
                     if (previewId === paste.id) setPreviewId(null);
                     onExpandInline(paste.id);
                   }}
                 >
-                  Inline
+                  {t("composer.inline")}
                 </button>
               ) : null}
               {!disabled ? (
@@ -69,7 +72,7 @@ export function LargePasteStrip(props: {
                   type="button"
                   data-large-paste-remove={paste.id}
                   className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                  aria-label={`Remove ${paste.label}`}
+                  aria-label={t("composer.remove", { label: label })}
                   onClick={() => {
                     if (previewId === paste.id) setPreviewId(null);
                     onRemove(paste.id);

@@ -60,6 +60,7 @@ fn factory_with(env: &[(&str, &str)], eager: bool) -> AcpEngineFactory {
 
 fn spec(cwd: &std::path::Path) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "probe".into(),
         engine: EngineConfig {
             interaction_mode: None,

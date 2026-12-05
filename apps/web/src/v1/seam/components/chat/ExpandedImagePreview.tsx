@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 2C): replaces v1 apps/web/src/components/chat/ExpandedImagePreview.tsx @916b5cc.
 // Builds sanitized lightbox previews for markdown media, workspace images, and attachments.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
@@ -88,7 +89,7 @@ export async function resolveMarkdownMediaPreview(input: {
     });
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     src = sanitizeMediaUrl(result.value.relativeUrl + media.srcFragment, kind);
-    if (!src) throw new Error("The host returned an unsafe or invalid media URL.");
+    if (!src) throw new Error(webT("chat.mediaUrlInvalid"));
   }
 
   return {

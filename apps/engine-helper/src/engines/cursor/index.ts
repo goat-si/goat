@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { InteractionUpdate, Run, SDKAgent, CursorAgentPlatform, SDKImage } from "@cursor/sdk";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
-import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, type ProbeParams, type ProbeResult, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
+import { HelperError, type EngineInput, type InitializeParams, type Instructions, type LaunchSpec, type ProbeParams, type ProbeResult, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
 import { containRejections } from "../../rejections.ts";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { classifyCursorRejection } from "./rejections.ts";
@@ -11,6 +11,7 @@ import { CursorProjection } from "./projection.ts";
 import { cursorFailure } from "./errors.ts";
 import { CursorCatalogError, fetchCursorCatalog } from "./catalog.ts";
 import { cursorBackendIdentity } from "./backend.ts";
+import { CURSOR_SDK_VERSION, cursorPlatformUnsupported } from "./platform.ts";
 import { FileCursorCredentialStore, readValidStoredCursorCredentials } from "./credentialStore.ts";
 import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
 import { CursorAuthController, defaultPendingStore } from "./auth.ts";
@@ -61,6 +62,11 @@ function guardDiagnostics(host: EngineHost) {
   });
 }
 async function sdk(): Promise<Sdk> {
+  // A fake SDK (tests) stands in for the native one, so only the real SDK is gated by platform.
+  if (fakeSdkPath("cursor") === undefined) {
+    const unsupported = cursorPlatformUnsupported();
+    if (unsupported !== undefined) throw new HelperError("unsupported", unsupported);
+  }
   const backend = cursorBackendIdentity(process.env.CURSOR_BACKEND_URL);
   if (loadedBackend !== undefined && loadedBackend !== backend) throw new HelperError("unavailable", "Cursor SDK was already loaded for another backend; use a new helper process.");
   loadedBackend ??= backend;
@@ -202,6 +208,8 @@ class CursorSession implements EngineSession {
   private active: { run: Run; projection: CursorProjection; interrupted: boolean; prompt: string; finalized: boolean; cancelPending?: Promise<boolean> } | undefined;
   private starting = false;
   private preamble: string;
+  /** The first accepted turn carried the preamble; withdrawMemory never adds it back. */
+  private preambleSent = false;
   private interruptedPrompt: string | undefined;
   private readonly agent: SDKAgent;
   private readonly params: InitializeParams;
@@ -227,10 +235,17 @@ class CursorSession implements EngineSession {
     // Cursor has no separate persistent system-prompt slot on resumed sessions, so always preserve
     // appendSystemPrompt on the first turn of both fresh and resumed sessions while gating
     // firstMessagePreamble strictly to brand-new sessions.
-    this.preamble = (params.resume !== null
-      ? [params.instructions?.appendSystemPrompt]
-      : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble]
+    this.preamble = this.composePreamble(params.instructions ?? null);
+  }
+  private composePreamble(instructions: Instructions | null) {
+    return (this.params.resume !== null
+      ? [instructions?.appendSystemPrompt]
+      : [instructions?.appendSystemPrompt, instructions?.firstMessagePreamble]
     ).filter(Boolean).join("\n\n");
+  }
+  /** P0-01.8: the next first prompt carries the replacement; nothing to call. */
+  async withdrawMemory(instructions: Instructions | null) {
+    if (!this.preambleSent) this.preamble = this.composePreamble(instructions);
   }
   startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
     // Refused before anything changes, so an overlapping start never replaces the admission shutdown waits for.
@@ -319,7 +334,7 @@ class CursorSession implements EngineSession {
       const active: NonNullable<CursorSession["active"]> = { run, projection, interrupted: false, prompt: message, finalized: false };
       activeRef = active;
       this.active = active;
-      this.preamble = "";
+      this.preamble = ""; this.preambleSent = true;
       if (this.configured === turnSettings) this.configured = undefined;
       this.interruptedPrompt = undefined;
       for (const update of pending) projection.update(update);
@@ -683,12 +698,16 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
     guardDiagnostics(host);
     const checkedAt = host.now();
     let library: Sdk;
-    try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded.", usageClear: true }; }
+    try { library = await sdk(); } catch (error) {
+      const unsupported = error instanceof HelperError && error.code === "unsupported";
+      if (error instanceof HelperError && !unsupported) throw error;
+      return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: unsupported ? error.message : "Cursor SDK could not be loaded.", usageClear: true };
+    }
     const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
     if (!resolved) {
       return {
         installed: true,
-        version: "1.2.0",
+        version: CURSOR_SDK_VERSION,
         status: "error",
         auth: { status: "unauthenticated", canLogout: false },
         models: [],
@@ -716,7 +735,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
           : undefined;
       return {
         installed: true,
-        version: "1.2.0",
+        version: CURSOR_SDK_VERSION,
         status: discovered.length ? "ready" : "warning",
         auth: buildProbeAuth(resolved, user),
         models: discovered,
@@ -738,7 +757,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
               : "Cursor SDK authentication failed. Check CURSOR_API_KEY.";
           return {
             installed: true,
-            version: "1.2.0",
+            version: CURSOR_SDK_VERSION,
             status: "error",
             auth: { status: "unauthenticated", canLogout: resolved.canLogout },
             models: [],
@@ -753,7 +772,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
             : "Cursor needs a paid plan to run in GOAT. Upgrade the account that owns CURSOR_API_KEY or use a key from a paid account.";
           return {
             installed: true,
-            version: "1.2.0",
+            version: CURSOR_SDK_VERSION,
             status: "error",
             auth: { status: "unknown", canLogout: resolved.canLogout },
             models: [],
@@ -766,7 +785,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
       const unauthenticated = cursorFailure(error).auth;
       return {
         installed: true,
-        version: "1.2.0",
+        version: CURSOR_SDK_VERSION,
         status: "error",
         auth: { status: unauthenticated ? "unauthenticated" : "unknown", canLogout: resolved.canLogout },
         models: [],

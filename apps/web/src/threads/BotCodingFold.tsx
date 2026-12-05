@@ -6,6 +6,7 @@
 // a row it draws changed, and it never re-renders Threads or the open timeline.
 import { useId, useState } from "react";
 import { useHostSelector } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
 import { cardsSettled } from "../host/store.ts";
 import { runningBotCodingRows, sameBotCodingRows, type BotCodingRow } from "./botCodingFold.ts";
 import "./botCodingFold.css";
@@ -16,18 +17,19 @@ export function BotCodingFold({ activeThreadId, onOpenThread }: { activeThreadId
   const rows = useHostSelector((s) => runningBotCodingRows(s.state.cards, s.state.bots), sameBotCodingRows);
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
+  const t = useWebT();
   const shown = ready && rows.length > 0;
   // The line starts collapsed each time it comes back (React's adjust-state-while-rendering pattern, no effect).
   if (!shown && expanded) setExpanded(false);
   if (!shown) return null;
   return (
-    <section data-bot-coding-fold="" className="goat2-bot-coding-fold" aria-label="Running bot coding work">
+    <section data-bot-coding-fold="" className="goat2-bot-coding-fold" aria-label={t("threads.botCodingFold.aria")}>
       <button type="button" data-bot-coding-fold-toggle="" className="goat2-bot-coding-fold__toggle"
         aria-expanded={expanded} aria-controls={expanded ? listId : undefined} onClick={() => setExpanded((open) => !open)}>
         <svg className="goat2-bot-coding-fold__chevron" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <span>Bots · {rows.length} running</span>
+        <span>{t("threads.botCodingFold.summary", { count: rows.length })}</span>
       </button>
       {expanded && (
         <ul id={listId} className="goat2-bot-coding-fold__list">
@@ -39,7 +41,8 @@ export function BotCodingFold({ activeThreadId, onOpenThread }: { activeThreadId
 }
 
 function BotCodingFoldRow({ row, active, onOpenThread }: { row: BotCodingRow; active: boolean; onOpenThread: (key: string) => void }) {
-  const meta = [row.botName ?? "Bot", row.machineName].filter((part): part is string => part !== null).join(" · ");
+  const t = useWebT();
+  const meta = [row.botName ?? t("threads.botCodingFold.botFallback"), row.machineName].filter((part): part is string => part !== null).join(" · ");
   return (
     <li>
       <button type="button" data-bot-coding-fold-row="" className="goat2-bot-coding-fold__row" aria-current={active ? "true" : undefined}
