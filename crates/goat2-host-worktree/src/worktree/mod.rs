@@ -20,6 +20,7 @@ pub mod carry;
 pub mod create;
 pub mod default_branch;
 pub mod directory;
+pub mod fs_gate;
 pub mod git;
 pub mod handles;
 pub mod home_path;

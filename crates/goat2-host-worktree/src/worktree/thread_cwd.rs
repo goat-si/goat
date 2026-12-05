@@ -49,6 +49,7 @@ pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, Worktree
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            super::fs_gate::maybe_block(std::path::Path::new(wt));
             return match std::fs::metadata(wt) {
                 Ok(meta) if meta.is_dir() => match std::fs::read_dir(wt) {
                     Ok(_) => Ok(wt.to_owned()),
