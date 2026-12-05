@@ -2206,6 +2206,8 @@ pub struct LiveFleetBackend {
     data_dir: Option<PathBuf>,
     /// HOME the runtime probe and updates see (tests only).
     runtime_home: Option<PathBuf>,
+    /// Folders searched for OpenCodex.app; None: /Applications and ~/Applications (tests only).
+    runtime_app_dirs: Option<Vec<PathBuf>>,
     /// Each checked runtime row's install identity and version, by (target id, row): an update
     /// runs only against the install that was checked (NEVER locked across `.await`).
     checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
@@ -2241,6 +2243,7 @@ impl LiveFleetBackend {
             desktop_app_path: None,
             data_dir: None,
             runtime_home: None,
+            runtime_app_dirs: None,
             checked_installs: Mutex::new(HashMap::new()),
             running_updates: Arc::new(Mutex::new(HashSet::new())),
             update_wait: Duration::from_secs(240),
@@ -2279,6 +2282,14 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_runtime_home(mut self, home: PathBuf) -> Self {
         self.runtime_home = Some(home);
+        self
+    }
+
+    /// Sets the folders the runtime probe searches for OpenCodex.app (fixture layouts in tests).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_runtime_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.runtime_app_dirs = Some(dirs);
         self
     }
 
@@ -2609,7 +2620,11 @@ impl LiveFleetBackend {
             .as_ref()
             .filter(|_| target.is_local)
             .map(|dir| dir.join(runtime_install::RECORD_FILE));
-        let script = runtime_install::probe_script(record.as_deref(), target.is_local);
+        let script = runtime_install::probe_script(
+            record.as_deref(),
+            target.is_local,
+            self.runtime_app_dirs.as_deref(),
+        );
         let out = self
             .run_runtime_script(target, &script, self.command_timeout)
             .await?;
