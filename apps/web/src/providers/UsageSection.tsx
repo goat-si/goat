@@ -1,9 +1,16 @@
 // Settings > Providers: an instance's live limits. With the same account on other machines (lane
 // goat2_p6_fleet_usage), each window shows the freshest reading wherever it was read, and the machines that use it.
-import type { FleetLimitRow } from "@goat2/usage-model";
+import { READING_STALE_AFTER_MS, type FleetLimitRow } from "@goat2/usage-model";
 import type { ServerProviderEntry } from "./wire.ts";
 import { ago } from "./view.ts";
 import { FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
+
+/** The fleet view's age rule for this machine's own reading: ended session, or older than five minutes. */
+function localStale(usage: NonNullable<ServerProviderEntry["usage"]>, observedAt: string | undefined, now: number): boolean {
+  if (usage.status === "stale") return true;
+  const at = Date.parse(observedAt ?? usage.checkedAt);
+  return !Number.isFinite(at) || now - at > READING_STALE_AFTER_MS;
+}
 
 function validIsoTime(value: string | undefined): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
@@ -71,7 +78,7 @@ export function UsageSection({ e, now, fleet = null }: { e: ServerProviderEntry;
         stale: w.stale,
       }))
     : Array.isArray(usage.windows)
-      ? usage.windows.map((w) => ({ id: w.id, label: w.label, usedPercent: w.usedPercent, resetsAt: w.resetsAt, from: null, stale: usage.status === "stale" }))
+      ? usage.windows.map((w) => ({ id: w.id, label: w.label, usedPercent: w.usedPercent, resetsAt: w.resetsAt, from: null, stale: localStale(usage, w.observedAt, now) }))
       : [];
   if (windows.length === 0) return null;
 

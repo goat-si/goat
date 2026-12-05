@@ -12,7 +12,7 @@ import type {
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
 import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
 import { V1I18n } from "../i18n.tsx";
-import { readUsagePagePreferences } from "../../../components/usage/usagePagePreferences.ts";
+import { readUsagePagePreferences, saveUsagePagePreferences } from "../../../components/usage/usagePagePreferences.ts";
 import {
   aggregateThreadTokenUsage,
   asV1DriverKind,
@@ -962,6 +962,52 @@ describe("V1UsageScreen fleet limits (lane goat2_p6_fleet_usage)", () => {
     expect(window.hasAttribute("data-stale")).toBe(true);
     expect(window.textContent).toContain("As of 40 min ago · cc-04");
     expect(row.textContent).toContain("offline");
+  });
+  it("ages readings while open: one fresh at mount is greyed five minutes later without a new frame", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      vi.setSystemTime(NOW);
+      const screen = mountScreen({
+        entries: [],
+        providersRefused: null,
+        cards: {},
+        fleetMachines: [machineUsage("b", "cc-04", { accountKey: KEY, accountLabel: "d•••@example.com", checkedAt: new Date(NOW).toISOString() })],
+        onRefreshProviders: async () => {},
+        onOpenThread: () => {},
+      });
+      await screen.render();
+      const row = () => screen.host.querySelector(`[data-usage-fleet-row="${KEY}"]`)!;
+      expect(row().hasAttribute("data-stale")).toBe(false);
+      await act(async () => {
+        vi.advanceTimersByTime(6 * 60_000);
+      });
+      expect(row().hasAttribute("data-stale")).toBe(true);
+      expect(row().textContent).toContain("As of 6 min ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers a filter for a provider only another machine reports, and a reset when it is hidden", async () => {
+    saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits", hiddenProviders: ["grok"] });
+    const grokOnly: FleetMachineUsage = {
+      ...machineUsage("b", "cc-04", { accountKey: KEY, accountLabel: "d•••@example.com" }),
+      providers: [{ instanceId: "grok", driver: "grok", usage: { providerInstanceId: "grok", checkedAt: CHECKED_AT, windows: [{ id: "daily", kind: "other", label: "Daily", usedPercent: 10 }] } }],
+    };
+    const screen = mountScreen({
+      entries: [],
+      providersRefused: null,
+      cards: {},
+      fleetMachines: [grokOnly],
+      onRefreshProviders: async () => {},
+      onOpenThread: () => {},
+      now: NOW,
+    });
+    await screen.render();
+    expect(screen.host.textContent).toContain("All providers are currently filtered out.");
+    const reset = [...screen.host.querySelectorAll("button")].find((b) => b.textContent === "Reset filters")!;
+    await act(async () => reset.click());
+    expect(screen.host.querySelector('[data-usage-fleet-section="grok"]')).not.toBeNull();
   });
 });
 

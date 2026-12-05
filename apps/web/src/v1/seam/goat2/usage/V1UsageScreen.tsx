@@ -1,6 +1,6 @@
 // GOAT 2 Usage Dashboard: calm, focused Remaining (live rate limits) and Tokens & cost views
 // backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FleetMachineUsage, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
 import { buildFleetLimits, type UsageLedgerRange, type UsageLedgerSnapshot } from "@goat2/usage-model";
@@ -20,12 +20,30 @@ import {
   buildLedgerDailyChartSeries,
   buildQuotaView,
   driverToUsageProviderKind,
+  PROVIDER_ORDER,
   isSafeOverrideKey,
   readLocalPriceOverrides,
   selectLedgerBucket,
   writeLocalPriceOverrides,
 } from "./usageData";
 import "./usage.css";
+
+/** How often the page re-reads the clock while open, so reading ages and the five-minute grey stay true. */
+export const USAGE_CLOCK_TICK_MS = 30_000;
+
+function withFleetProviders(
+  present: ReadonlyArray<UsageProviderKind>,
+  fleetMachines: ReadonlyArray<FleetMachineUsage> | null,
+): UsageProviderKind[] {
+  const all = new Set<UsageProviderKind>(present);
+  for (const machine of fleetMachines ?? []) {
+    for (const provider of machine.providers) {
+      const kind = driverToUsageProviderKind(provider.driver);
+      if (kind !== null) all.add(kind);
+    }
+  }
+  return PROVIDER_ORDER.filter((kind) => all.has(kind));
+}
 
 export interface V1UsageScreenProps {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
@@ -84,6 +102,13 @@ export function V1UsageScreen({
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const [refreshTickNow, setRefreshTickNow] = useState<number>(() => fixedNow ?? Date.now());
   const now = fixedNow ?? refreshTickNow;
+  // ratchet-allow react-effect-hooks -- age readings while the page is open: a fleet reading greys after five minutes
+  // even when no new frame arrives (or the host is unreachable).
+  useEffect(() => {
+    if (fixedNow !== undefined) return;
+    const timer = window.setInterval(() => setRefreshTickNow(Date.now()), USAGE_CLOCK_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [fixedNow]);
 
   const [tab, setTab] = useState<UsageTab>(() =>
     readUsagePagePreferences().metric === "limits" ? "remaining" : "tokens",
@@ -184,7 +209,11 @@ export function V1UsageScreen({
   };
 
   const hasLedger = usageLedger !== null;
-  const presentProviders = availableUsageProvidersWithLedger(entries, cards, usageLedger);
+  // Providers only another machine reports still get a filter choice (and a reset when hidden).
+  const presentProviders = withFleetProviders(
+    availableUsageProvidersWithLedger(entries, cards, usageLedger),
+    fleetMachines,
+  );
   const hasActiveFilter = presentProviders.some((kind) => hiddenProviders.has(kind));
   const quotaView = buildQuotaView(entries ?? [], now, hiddenProviders);
   const fleetSections =

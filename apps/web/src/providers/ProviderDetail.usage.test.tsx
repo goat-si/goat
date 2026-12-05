@@ -180,4 +180,18 @@ describe("ProviderDetail UsageSection", () => {
     expect(fleetRowFor("cursor", undefined, [], NOW)).toBeNull();
   });
 
+  it("greys this machine's own reading once it is older than five minutes, like the fleet view", () => {
+    const old = renderToStaticMarkup(
+      <UsageSection
+        e={entryWithUsage({
+          providerInstanceId: "cursor",
+          checkedAt: "2026-11-30T11:50:00.000Z",
+          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 10 }],
+        })}
+        now={NOW}
+      />,
+    );
+    expect(old).toContain("var(--goat2-status-idle");
+    expect(old).toContain("Stale");
+  });
 });

@@ -83,8 +83,24 @@ describe("FleetUsageFeedController", () => {
     h.controller.onClosed();
     expect(h.feeds.at(-1)?.machines?.length).toBe(1);
     h.controller.onOpen();
+    // Nothing is sent until the new connection's host_status says it serves the feed.
+    expect(h.sent.filter((f) => f.type === "subscribe_fleet_usage")).toHaveLength(1);
+    h.status(true);
     expect(h.sent.at(-1)).toEqual({ type: "subscribe_fleet_usage", subId: "fu-2" });
     expect(h.feeds.at(-1)?.machines?.length).toBe(1);
+  });
+
+  it("never subscribes after reconnecting to a host that does not serve the feed", () => {
+    const h = harness();
+    h.controller.onOpen();
+    h.controller.watch((f) => h.feeds.push(f));
+    h.status(true);
+    h.controller.onFrame({ type: "fleet_usage", subId: "fu-1", seq: 1, machines: [machine("a", 1)] });
+    h.controller.onClosed();
+    h.controller.onOpen();
+    h.status(false);
+    expect(h.sent.filter((f) => f.type === "subscribe_fleet_usage")).toHaveLength(1);
+    expect(h.feeds.at(-1)?.state).toBe("unsupported");
   });
   it("subscribes when the host already said it serves the feed before the first view watched", () => {
     const sent: ClientFrame[] = [];

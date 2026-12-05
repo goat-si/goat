@@ -65,12 +65,13 @@ export class FleetUsageFeedController {
   onOpen() {
     this.open = true;
     this.subId = null;
-    if (this.watchers.size > 0 && this.served === true) this.subscribe();
+    // The new connection's host_status decides (it may be another or an older host): subscribe once it says so.
   }
 
   onClosed() {
     this.open = false;
     this.subId = null;
+    this.served = null;
   }
 
   /** True when the frame was this feed's. */
