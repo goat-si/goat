@@ -17,13 +17,23 @@ const leases = new Map<string, DesktopTabLease>();
 const pendingTabOperations = new Map<string, Promise<void>>();
 const hibernatedDefaults = new Map<string, { zoomFactor: number; audioMuted: boolean; colorScheme: DesktopPreviewColorScheme }>();
 
-const createDesktopTabDefaults = async (
-  tabId: string,
-  serverTab?: { readonly threadId: string; readonly tabId: string },
-) => ({
-  ...(hibernatedDefaults.get(tabId) ?? browserDefaultTabState(await resolveBrowserDefaults())),
-  ...(serverTab === undefined ? {} : { serverTab }),
-});
+export function forgetHibernatedTabDefaults(tabId: string): void {
+  hibernatedDefaults.delete(tabId);
+}
+
+const createDesktopTab = async (tabId: string, serverTab?: { readonly threadId: string; readonly tabId: string }) => {
+  const bridge = previewBridge;
+  if (!bridge) return;
+  const saved = hibernatedDefaults.get(tabId);
+  const defaults = saved ?? browserDefaultTabState(await resolveBrowserDefaults());
+  await bridge.createTab(tabId, {
+    zoomFactor: defaults.zoomFactor,
+    colorScheme: defaults.colorScheme,
+    ...(serverTab === undefined ? {} : { serverTab }),
+  });
+  if (saved?.audioMuted) await bridge.setAudioMuted(tabId, true);
+  if (hibernatedDefaults.get(tabId) === saved) hibernatedDefaults.delete(tabId);
+};
 
 const enqueueDesktopTabOperation = (
   tabId: string,
@@ -77,7 +87,7 @@ export function acquireDesktopTab(
       reservation: null,
       hibernated: false,
       // Include defaults at creation to avoid painting a frame at 100%/system.
-      ready: enqueueDesktopTabOperation(tabId, async () => previewBridge?.createTab(tabId, await createDesktopTabDefaults(tabId, serverTab))),
+      ready: enqueueDesktopTabOperation(tabId, () => createDesktopTab(tabId, serverTab)),
     } satisfies DesktopTabLease);
   if (current.closeTimer !== null) window.clearTimeout(current.closeTimer);
   current.references += 1;
@@ -90,7 +100,7 @@ export function acquireDesktopTab(
       current.version += 1;
       if (current.hibernated) {
         current.hibernated = false;
-        current.ready = enqueueDesktopTabOperation(tabId, async () => previewBridge?.createTab(tabId, await createDesktopTabDefaults(tabId, serverTab)));
+        current.ready = enqueueDesktopTabOperation(tabId, () => createDesktopTab(tabId, serverTab));
       }
       const reservation = current.reservation;
       if (reservation) void previewBridge?.requestIdleTabCloseCancel(tabId, reservation.id, reservation.version);
@@ -115,7 +125,7 @@ export function acquireDesktopTab(
           result = await bridge.finishIdleTabClose(tabId, id, version);
           committed = result;
           if (result && !canRemainHibernated(version)) {
-            const ready = bridge.createTab(tabId, await createDesktopTabDefaults(tabId, serverTab));
+            const ready = createDesktopTab(tabId, serverTab);
             current.ready = ready;
             await ready;
             onStaleFinish();
@@ -124,7 +134,10 @@ export function acquireDesktopTab(
           }
           if (result) current.hibernated = true;
         } finally {
-          if (!committed) await bridge.cancelIdleTabClose(tabId, id, version);
+          if (!committed) {
+            hibernatedDefaults.delete(tabId);
+            await bridge.cancelIdleTabClose(tabId, id, version);
+          }
           current.reservation = null;
         }
       });
@@ -139,8 +152,8 @@ export function acquireDesktopTab(
         const latest = leases.get(tabId);
         if (!latest || latest.references > 0) return;
         leases.delete(tabId);
-        hibernatedDefaults.delete(tabId);
         if (latest.hibernated) return;
+        hibernatedDefaults.delete(tabId);
         void enqueueDesktopTabOperation(tabId, async () => {
           await stopBrowserRecording(tabId).catch(() => null);
           await previewBridge?.closeTab(tabId);

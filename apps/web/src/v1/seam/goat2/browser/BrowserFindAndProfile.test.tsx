@@ -330,9 +330,8 @@ describe("V1BrowserTab Cmd+F Find and Ask button", () => {
 });
 
 describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel, and Goat2BrowserHost", () => {
-  it("hibernates the least recently used guests above the twelve-webview cap", async () => {
+  it.each([10, 14])("keeps the eight most recently used guests out of %i after the request grace period", async (count) => {
     vi.useFakeTimers();
-    const now = Date.now();
     const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
     const client = {
       getSnapshot: () => snapshot,
@@ -341,7 +340,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
       setDocumentHidden: () => undefined,
       watchSettings: () => () => undefined,
     };
-    const tabIds = Array.from({ length: 14 }, (_, index) => `cap-${String(index).padStart(2, "0")}`);
+    const tabIds = Array.from({ length: count }, (_, index) => `cap-${String(index).padStart(2, "0")}`);
     for (const tabId of tabIds) {
       openGoat2BrowserTab(ref, tabId, `https://example.test/${tabId}`);
       useRightPanelStore.getState().openBrowser(ref, tabId);
@@ -363,7 +362,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
       });
     }
     cleanups.push(() => { for (const lease of leases) lease.release(); });
-    expect(row.querySelectorAll("webview")).toHaveLength(14);
+    expect(row.querySelectorAll("webview")).toHaveLength(count);
 
     for (const [index, tabId] of tabIds.entries()) {
       const runtime = goat2RuntimeTabId(ref, tabId);
@@ -392,20 +391,21 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
           controller: "none",
           capturing: false,
           unresponsive: false,
-          updatedAt: new Date(now).toISOString(),
+          updatedAt: new Date().toISOString(),
         } as never);
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(1);
       });
     }
 
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    await vi.waitFor(() => expect(finishIdleByTab.size).toBe(2));
+    await vi.waitFor(() => expect(finishIdleByTab.size).toBe(count - 8));
     const evicted = [...finishIdleByTab.keys()];
+    expect(evicted.toSorted()).toEqual(tabIds.slice(0, count - 8).map((tabId) => goat2RuntimeTabId(ref, tabId)).toSorted());
     await act(async () => {
       for (const finish of finishIdleByTab.values()) finish();
       await Promise.resolve();
     });
-    await vi.waitFor(() => expect(row.querySelectorAll("webview")).toHaveLength(12));
+    await vi.waitFor(() => expect(row.querySelectorAll("webview")).toHaveLength(8));
     for (const runtime of evicted) {
       const tabId = tabIds.find((candidate) => goat2RuntimeTabId(ref, candidate) === runtime)!;
       expect([...row.querySelectorAll("webview")].some((element) => element.getAttribute("data-preview-tab") === runtime)).toBe(false);
@@ -506,9 +506,27 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
     await vi.waitFor(() => expect(bridgeCalls.some(([name, , defaults]) => name === "createTab" &&
       (defaults as { zoomFactor?: number }).zoomFactor === 1.75 &&
-      (defaults as { audioMuted?: boolean }).audioMuted === true &&
       (defaults as { colorScheme?: string }).colorScheme === "dark")).toBe(true));
+    await vi.waitFor(() => expect(bridgeCalls).toContainEqual(["setAudioMuted", goat2RuntimeTabId(ref, "warm-race"), true]));
     expect(row.querySelector("webview")).not.toBeNull();
+  });
+
+  it("forgets hibernated defaults when the browser surface is closed", async () => {
+    vi.useFakeTimers();
+    const { lease } = await mountRaceGuest({ zoomFactor: 1.75, audioMuted: true, colorScheme: "dark" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await vi.waitFor(() => expect(finishIdle).toBeTypeOf("function"));
+    await act(async () => { finishIdle?.(); await Promise.resolve(); await vi.advanceTimersByTimeAsync(100); });
+    await act(async () => { useRightPanelStore.getState().closeSurface(ref, "browser:warm-race"); });
+    await act(async () => {
+      openGoat2BrowserTab(ref, "warm-race", "https://example.test/");
+      useRightPanelStore.getState().openBrowser(ref, "warm-race");
+      lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30);
+    });
+    await vi.waitFor(() => expect(bridgeCalls.some(([name, , defaults]) => name === "createTab" &&
+      (defaults as { zoomFactor?: number }).zoomFactor === 1 &&
+      (defaults as { colorScheme?: string }).colorScheme === "system")).toBe(true));
+    expect(bridgeCalls.some(([name]) => name === "setAudioMuted")).toBe(false);
   });
 
   it("restores the evicted guest URL and document scroll after remount", async () => {
