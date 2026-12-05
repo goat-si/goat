@@ -352,4 +352,53 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].path.ends_with("/2.0"));
     }
+
+    #[tokio::test]
+    async fn host_candidates_never_authorize_acp_packages() {
+        use std::{collections::BTreeMap, sync::Arc};
+        let scratch = tempfile::tempdir().unwrap();
+        let data = scratch.path();
+        let receipts = data.join("caches/acp-registry/package-installs");
+        let bin = data.join("tools/agent/1.0/python/bin");
+        fs::create_dir_all(&receipts).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("agent"), "fixture").unwrap();
+        let manager = "/manager/uv";
+        let digest = format!("{:x}", Sha256::digest(format!("uvx\0{manager}").as_bytes()));
+        let receipt = serde_json::json!({"agentId":"agent", "agentVersion":"1.0", "distribution":"uvx", "packageSpec":"agent==1.0", "managerPath":manager, "binDirectory":bin, "executablePath":bin.join("agent")});
+        fs::write(
+            receipts.join(format!("agent-{}.json", &digest[..16])),
+            receipt.to_string(),
+        )
+        .unwrap();
+        let store = Arc::new(crate::store::LaneAStore::open(data).unwrap().0);
+        let host = crate::core::Host::open_with_factories(
+            crate::core::HostOptions::new(
+                data.to_path_buf(),
+                1,
+                "test".into(),
+                data.display().to_string(),
+            ),
+            store,
+            BTreeMap::new(),
+            crate::stall::StallRecorder::open(data).unwrap(),
+        )
+        .unwrap();
+        let inventory = super::super::storage_cleanup::candidates(&host)
+            .await
+            .unwrap();
+        let row = inventory
+            .items
+            .iter()
+            .find(|row| row.kind == "acp_package")
+            .unwrap();
+        assert!(!row.eligible);
+        assert!(row.bytes.is_none());
+        assert!(
+            super::super::storage_cleanup::resolve_selection(&host, &[row.item_id.clone()])
+                .await
+                .is_err()
+        );
+        host.shutdown().await;
+    }
 }
