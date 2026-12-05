@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Git pull に失敗しました。",
   "forge.threadPrLoadFailed": "スレッドのプルリクエストを読み込めませんでした。",
   "forge.prLoadFailed": "プルリクエストを読み込めませんでした。",
-  "forge.providersLoadFailed": "forge プロバイダーを読み込めませんでした。"
+  "forge.providersLoadFailed": "forge プロバイダーを読み込めませんでした。",
+  "sideChat.numbered": "サイド {number}"
 }

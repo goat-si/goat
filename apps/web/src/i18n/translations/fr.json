@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Échec de git pull.",
   "forge.threadPrLoadFailed": "Impossible de charger la pull request du fil.",
   "forge.prLoadFailed": "Impossible de charger la pull request.",
-  "forge.providersLoadFailed": "Impossible de charger les fournisseurs forge."
+  "forge.providersLoadFailed": "Impossible de charger les fournisseurs forge.",
+  "sideChat.numbered": "Discussion parallèle {number}"
 }

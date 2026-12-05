@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Git pull failed.",
   "forge.threadPrLoadFailed": "Could not load thread pull request.",
   "forge.prLoadFailed": "Could not load pull request.",
-  "forge.providersLoadFailed": "Could not load forge providers."
+  "forge.providersLoadFailed": "Could not load forge providers.",
+  "sideChat.numbered": "Side {number}"
 }

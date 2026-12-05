@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Git 拉取失败。",
   "forge.threadPrLoadFailed": "无法加载线程拉取请求。",
   "forge.prLoadFailed": "无法加载拉取请求。",
-  "forge.providersLoadFailed": "无法加载 forge 提供商。"
+  "forge.providersLoadFailed": "无法加载 forge 提供商。",
+  "sideChat.numbered": "侧聊 {number}"
 }

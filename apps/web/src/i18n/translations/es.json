@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Falló git pull.",
   "forge.threadPrLoadFailed": "No se pudo cargar la pull request del hilo.",
   "forge.prLoadFailed": "No se pudo cargar la pull request.",
-  "forge.providersLoadFailed": "No se pudieron cargar los proveedores de forge."
+  "forge.providersLoadFailed": "No se pudieron cargar los proveedores de forge.",
+  "sideChat.numbered": "Chat lateral {number}"
 }

@@ -2,6 +2,7 @@
 // agents, and side-chat tabs (showing "Side N · <parent title>" tooltips, "Open as a full thread",
 // "New side chat", unread dots, and an optional bottom-left overlay slot for SpacesChip).
 import { useWebT, webT } from "../../../i18n/index";
+import { sideChatNumber } from "../goat2/sideChat/sideChatTabs";
 import {
   LAUNCHER_SHORTCUT_BLOCKING_LAYERS,
   useRightPanelNewShortcut,
@@ -487,8 +488,12 @@ function surfaceTitle(
       return `#${surface.number}`;
     case "pull-requests":
       return webT("nav.pullRequests");
-    case "side-chat":
-      return "title" in surface && surface.title ? surface.title : webT("sideChat.label");
+    case "side-chat": {
+      const title = "title" in surface ? surface.title : undefined;
+      if (!title) return webT("sideChat.label");
+      const number = sideChatNumber(title);
+      return number === null ? title : webT("sideChat.numbered", { number });
+    }
     case "device":
       return surface.title ?? surface.target?.name ?? webT("settings.memory.sync.columnDevice");
     case "preview": {

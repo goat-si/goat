@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Git Pull fehlgeschlagen.",
   "forge.threadPrLoadFailed": "Pull Request des Threads konnte nicht geladen werden.",
   "forge.prLoadFailed": "Pull Request konnte nicht geladen werden.",
-  "forge.providersLoadFailed": "Forge-Anbieter konnten nicht geladen werden."
+  "forge.providersLoadFailed": "Forge-Anbieter konnten nicht geladen werden.",
+  "sideChat.numbered": "Nebenchat {number}"
 }

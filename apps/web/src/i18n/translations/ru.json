@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Ошибка git pull.",
   "forge.threadPrLoadFailed": "Не удалось загрузить pull request треда.",
   "forge.prLoadFailed": "Не удалось загрузить pull request.",
-  "forge.providersLoadFailed": "Не удалось загрузить провайдеры forge."
+  "forge.providersLoadFailed": "Не удалось загрузить провайдеры forge.",
+  "sideChat.numbered": "Боковой чат {number}"
 }

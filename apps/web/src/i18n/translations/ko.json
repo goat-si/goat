@@ -4743,5 +4743,6 @@
   "forge.gitPullError": "Git pull에 실패했어요.",
   "forge.threadPrLoadFailed": "스레드의 풀 리퀘스트를 불러오지 못했어요.",
   "forge.prLoadFailed": "풀 리퀘스트를 불러오지 못했어요.",
-  "forge.providersLoadFailed": "forge 제공자를 불러오지 못했어요."
+  "forge.providersLoadFailed": "forge 제공자를 불러오지 못했어요.",
+  "sideChat.numbered": "사이드 {number}"
 }
