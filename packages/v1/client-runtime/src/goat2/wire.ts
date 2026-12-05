@@ -25,6 +25,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   appearance_updated: true,
   attention: true,
   bot_changed: true,
+  bot_proposal_changed: true,
   bot_removed: true,
   card_changed: true,
   card_removed: true,

@@ -402,6 +402,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host supports bot proposal review commands.
+    fn serves_bot_proposals(&self) -> bool {
+        false
+    }
     /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
     /// built without it (test doubles).
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

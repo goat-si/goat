@@ -22480,6 +22480,10 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
+        "botProposals": {
+          "description": "This host supports listing and resolving bot proposals.",
+          "type": "boolean"
+        },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"

@@ -7145,6 +7145,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// This host supports listing and resolving bot proposals.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_proposals: bool,
         /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
         /// importable state. Absent on Dev hosts or when no Dev data dir exists.
         #[serde(

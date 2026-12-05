@@ -556,6 +556,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
 #[tokio::test]
 async fn bot_proposal_retry_accept_and_dismiss() {
     let t = setup_quiet().await;
+    assert!(WsHost::serves_bot_proposals(&t.host));
     let (_, thread) = bot(&t);
     say(&t, &thread, "proposal-start", "propose a helper").await;
     let me = caller(&t, &thread).await;

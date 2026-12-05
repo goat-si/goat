@@ -224,6 +224,10 @@ remoteThreadContext?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * This host supports listing and resolving bot proposals.
+ */
+botProposals?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
