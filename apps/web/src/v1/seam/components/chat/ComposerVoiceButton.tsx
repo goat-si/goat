@@ -1,15 +1,22 @@
 import { webT } from "../../../../i18n/index.ts";
 // Seam: replaces v1 apps/web/src/components/chat/ComposerVoiceButton.tsx with an honest,
 // accessible GOAT 2 microphone button wired to GET /api/speech/status & POST /api/speech/transcribe.
+// When the host has a speech engine but no model yet (status `catalog`), the button opens the voice model dialog, and a
+// right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat/contracts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { VoiceModelDialog } from "../../speech/VoiceModelDialog.tsx";
 
 export interface ComposerSpeechCapability {
   readonly backendAttached: boolean;
   readonly state: "ready" | "unavailable";
   readonly reason?: string;
+  /** The host manages local speech models (GET /api/speech/catalog). */
+  readonly catalog?: boolean;
+  /** The host has its speech engine (the bundled speech helper). */
+  readonly helperAvailable?: boolean;
 }
 
 export interface SpeechTranscribeRequest {
@@ -81,6 +88,8 @@ function parseCapability(raw: unknown): ComposerSpeechCapability | null {
     backendAttached: record["backendAttached"],
     state: record["state"],
     ...(reason !== undefined ? { reason } : {}),
+    ...(record["catalog"] === true ? { catalog: true } : {}),
+    ...(record["helperAvailable"] === true ? { helperAvailable: true } : {}),
   };
 }
 
@@ -225,6 +234,7 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
   const webT = useWebT();
   const tooltipId = useId();
   const [tooltipVisible, setTooltipVisible] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
   const state = useComposerSpeechCapability(props.speechStatusOverride);
 
   const isChecking = state.phase === "idle" || state.phase === "loading";
@@ -232,15 +242,20 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
     state.phase === "resolved" &&
     state.capability.state === "ready" &&
     state.capability.backendAttached;
-  const isInteractive = isReady && !props.disabled;
+  const managesModels = state.phase === "resolved" && state.capability.catalog === true && state.capability.helperAvailable === true;
+  const needsModel = managesModels && !isReady;
+  const isInteractive = (isReady || needsModel) && !props.disabled;
+  const local = isLocalHost(hostHttpBase());
 
   const tooltipText = isChecking
     ? webT("composer.voice.checkingTooltip")
     : isReady
       ? webT("composer.voice.readyTooltip")
-      : webT("composer.voice.unavailableTooltip");
+      : needsModel
+        ? webT("composer.voice.needsModelTooltip")
+        : webT("composer.voice.unavailableTooltip");
 
-  const voiceStateAttr = isChecking ? "checking" : isReady ? "ready" : "unavailable";
+  const voiceStateAttr = isChecking ? "checking" : isReady ? "ready" : needsModel ? "needs-model" : "unavailable";
 
   return (
     <span
@@ -266,7 +281,18 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
             setTooltipVisible(true);
             return;
           }
+          if (needsModel) {
+            setTooltipVisible(false);
+            setModelsOpen(true);
+            return;
+          }
           props.onClick();
+        }}
+        onContextMenu={(event) => {
+          if (!managesModels || props.disabled) return;
+          event.preventDefault();
+          setTooltipVisible(false);
+          setModelsOpen(true);
         }}
         style={{
           display: "inline-flex",
@@ -329,8 +355,30 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
           }}
         >
           {tooltipText}
+          {managesModels && isReady ? (
+            <span style={{ display: "block", opacity: 0.7 }}>{webT("composer.voice.manageHint")}</span>
+          ) : null}
         </span>
+      ) : null}
+      {modelsOpen ? (
+        <VoiceModelDialog
+          open
+          local={local}
+          onOpenChange={setModelsOpen}
+          onModelsChanged={() => void refreshComposerSpeechCapability()}
+        />
       ) : null}
     </span>
   );
+}
+
+/** The host runs on this computer when the page reaches it over loopback (the desktop app). */
+function isLocalHost(base: string | null): boolean {
+  if (!base) return false;
+  try {
+    const name = new URL(base).hostname;
+    return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
+  } catch {
+    return false;
+  }
 }

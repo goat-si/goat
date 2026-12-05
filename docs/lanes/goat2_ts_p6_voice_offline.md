@@ -77,6 +77,11 @@ stdin/stdout JSON lines, one request at a time:
 ## Status
 
 - S1 LANDED `a04941caa3d` (light check APPROVE @ `fe21db9eb` after one P1 round).
+- S2 LANDED `f52bc73a30d` (light check APPROVE @ `047ef488b`); its two P2s (audio bounded before decoding, serialized
+  replies capped at 1,000,000 characters as GOAT 1 `native.ts:10-12`) are fixed in S4.
+- S4: the microphone opens the model dialog when the host reports `catalog` and `helperAvailable` but no model;
+  right-click opens it any time (GOAT 1 has a right-click menu whose other items, the per-environment routing, do not
+  apply to GOAT 2's one local host).
 - S2: the helper was run end to end on Linux with `moonshine-streaming-tiny` (50 MB, SHA-256 checked) and whisper.cpp's
   public `samples/jfk.wav`: live previews every second, final "And so, my fellow Americans, ask not what your country
   can do for you, ask what you can do for your country." in about 1.2 s on CPU, from the staged 68 MB tree alone.
