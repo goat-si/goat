@@ -3,6 +3,7 @@
  * monotonic lease fencing with TTL self-expiry, credential verification, tier rate-limited
  * outbound delivery with partial-failure reporting, and clean shutdown.
  */
+import { routeSlackInteraction } from "./agentRouting.ts";
 import type { SlackAttachmentPolicy } from "./attachments.ts";
 import { deliverSlackOutboundMessage, SlackAckHandoffGate } from "./handoff.ts";
 import {
@@ -52,7 +53,9 @@ import {
   SlackApiError,
   SlackAuthError,
   SlackLeaseFenceError,
+  slackWebApiContextWithQueue,
   type SlackAuthInfo,
+  type SlackWebApiContext,
 } from "./webApi.ts";
 
 export {
@@ -106,6 +109,11 @@ export interface SlackSocketSidecarOptions {
   readonly isTrackedThread?: (channelId: string, threadTs: string) => boolean;
   readonly attachmentPolicy?: SlackAttachmentPolicy;
   readonly allowExternalUsers?: boolean;
+  /**
+   * Emit `agent_session_stopped`, `surface_opened` and `interaction` events. Off by default: until
+   * the host handles them, these envelopes are ACKed and dropped exactly as before.
+   */
+  readonly emitAgentEvents?: boolean;
   readonly maxChunkChars?: number;
   readonly maxReplyChunks?: number;
   readonly maxEnvelopeDedupSize?: number;
@@ -151,6 +159,7 @@ export class SlackSocketSidecar {
   private lastError: string | undefined = undefined;
   private disconnectedReason: string | undefined = undefined;
   private connectInFlight: Promise<void> | null = null;
+  private readonly emitAgentEvents: boolean;
 
   constructor(options: SlackSocketSidecarOptions) {
     if (!Number.isSafeInteger(options.initialLeaseSeq) || options.initialLeaseSeq < 1) {
@@ -191,6 +200,7 @@ export class SlackSocketSidecar {
       Math.max(1, options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS),
       Math.max(1, options.maxEnvelopeDedupSize ?? DEFAULT_MAX_ENVELOPE_DEDUP),
     );
+    this.emitAgentEvents = options.emitAgentEvents === true;
     this.reconnectPolicy = {
       initialDelayMs: options.reconnect?.initialDelayMs ?? DEFAULT_RECONNECT_INITIAL_MS,
       maxDelayMs: options.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_MS,
@@ -418,6 +428,35 @@ export class SlackSocketSidecar {
   }
 
   /**
+   * Runs Web API calls for the host under the active lease: every HTTP attempt goes through the
+   * tier rate limiter (HTTP 429 Retry-After pauses and retries) and re-checks the lease fence,
+   * so a stale or lost lease never reaches Slack.
+   */
+  async callWebApi<T>(leaseSeq: number, run: (ctx: SlackWebApiContext) => Promise<T>): Promise<T> {
+    this.assertActiveLease(leaseSeq);
+    const ctx = slackWebApiContextWithQueue(
+      {
+        fetchImpl: this.fetchImpl,
+        apiBaseUrl: this.apiBaseUrl,
+        botToken: this.botToken,
+        isShutdown: () => this.state === "lease_lost" || this.state === "stopped",
+        shutdownReason: () => this.disconnectedReason,
+      },
+      this.rateLimiter,
+      () => this.assertActiveLease(leaseSeq),
+    );
+    return run(ctx);
+  }
+
+  /**
+   * Throws unless `leaseSeq` is the active, unexpired lease (for work that ends outside a Web API
+   * call, e.g. publishing a downloaded file).
+   */
+  assertLease(leaseSeq: number): void {
+    this.assertActiveLease(leaseSeq);
+  }
+
+  /**
    * Gracefully shuts down the sidecar, closing the WebSocket, cancelling timers,
    * and aborting any queued outbound requests. Idempotent.
    */
@@ -580,6 +619,9 @@ export class SlackSocketSidecar {
       case "events_api":
         void this.handleEventsApiEnvelope(socket, envelope, envelopeId);
         return;
+      case "interactive":
+        this.handleInteractiveEnvelope(socket, envelope, envelopeId);
+        return;
       default:
         if (envelopeId !== undefined) {
           const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
@@ -612,6 +654,25 @@ export class SlackSocketSidecar {
         const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
         this.sendAck(socket, envelopeId);
         this.emit({ type: "ack", envelopeId, duplicate });
+      }
+      return;
+    }
+
+    if (decision.kind === "agent_session_stopped" || decision.kind === "surface_opened") {
+      // ACK first: these are signals, not messages; the host acts on them and Slack must not
+      // redeliver them while it does. Slack retries carry the same event_id.
+      if (envelopeId !== undefined) {
+        const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
+        this.sendAck(socket, envelopeId);
+        this.emit({ type: "ack", envelopeId, duplicate });
+      }
+      if (this.handoffGate.recordEventId(decision.notice.eventId)) return;
+      if (!this.emitAgentEvents) return;
+      const scope = { connectionId: this.connectionId, leaseSeq: this.lease.leaseSeq };
+      if (decision.kind === "agent_session_stopped") {
+        this.emit({ type: "agent_session_stopped", ...scope, ...decision.notice });
+      } else {
+        this.emit({ type: "surface_opened", ...scope, ...decision.notice });
       }
       return;
     }
@@ -680,6 +741,32 @@ export class SlackSocketSidecar {
     const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
     this.sendAck(socket, envelopeId);
     this.emit({ type: "ack", envelopeId, duplicate });
+  }
+
+  /**
+   * Interactive envelopes are ACKed at once (Slack wants an answer within 3 s), deduped by
+   * `envelope_id`, and a valid `block_actions` click is emitted as an `interaction` event; the
+   * host decides server-side whether the click may act.
+   */
+  private handleInteractiveEnvelope(
+    socket: SlackWebSocketLike,
+    envelope: Record<string, unknown>,
+    envelopeId: string | undefined,
+  ): void {
+    if (envelopeId === undefined) return;
+    const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
+    this.sendAck(socket, envelopeId);
+    this.emit({ type: "ack", envelopeId, duplicate });
+    if (duplicate || !this.emitAgentEvents) return;
+    const decision = routeSlackInteraction(envelope.payload, this.routingConfig);
+    if (decision.kind !== "interaction") return;
+    this.emit({
+      type: "interaction",
+      connectionId: this.connectionId,
+      leaseSeq: this.lease.leaseSeq,
+      envelopeId,
+      ...decision.interaction,
+    });
   }
 
   private async handoffInbound(inbound: SlackInboundEnvelope): Promise<void> {

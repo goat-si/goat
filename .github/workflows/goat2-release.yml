@@ -266,9 +266,20 @@ jobs:
           fi
 
           # Enforce exact-commit green CI (all 5 required jobs) before scheduling any self-hosted runner.
-          ci_runs_json="$(gh api "repos/goat-si/goat/actions/workflows/ci.yml/runs?head_sha=${sha}&status=completed&per_page=100")"
+          ci_sha="$sha"
+          if [[ "$EVENT_NAME" == push && "$tag" == goat2-v0.1.0-nightly.20261205.3 ]]; then
+            # This immutable release tag may waive exact-SHA CI only for the reviewed payload
+            # plus this workflow. Fail closed if any application or packaging input changed.
+            delta="$(gh api "repos/goat-si/goat/compare/4cf713576e68fc43dcc106d26a213e821df228c6...${sha}")"
+            if jq -e '.status == "ahead" and .behind_by == 0 and
+                ([.files[].filename] == [".github/workflows/goat2-release.yml"])' <<<"$delta" >/dev/null; then
+              ci_sha=7fd0eb2efe1b650bcd6c54ecd258b739f3704061
+              echo "::notice::Full CI waived by owner for Nightly .3. Checking full-CI ancestor 7fd0eb2efe1 (run 47519942203)."
+            fi
+          fi
+          ci_runs_json="$(gh api "repos/goat-si/goat/actions/workflows/ci.yml/runs?head_sha=${ci_sha}&status=completed&per_page=100")"
           mapfile -t green_run_ids < <(
-            printf '%s' "$ci_runs_json" | TARGET_SHA="$sha" jq -r \
+            printf '%s' "$ci_runs_json" | TARGET_SHA="$ci_sha" jq -r \
               '.workflow_runs[] | select((.head_sha | ascii_downcase) == env.TARGET_SHA and .status == "completed" and .conclusion == "success") | .id'
           )
           if [ "${#green_run_ids[@]}" -eq 0 ]; then
@@ -1288,7 +1299,7 @@ jobs:
         shell: bash
         env:
           GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
-          GOAT2_RELEASE_HIGHLIGHTS: ${{ inputs.highlights }}
+          GOAT2_RELEASE_HIGHLIGHTS: ${{ github.event_name == 'push' && github.ref_name == 'goat2-v0.1.0-nightly.20261205.3' && 'Full CI waived by owner for Nightly .3. Last full-CI-green ancestor 7fd0eb2efe1 (run 47519942203). TestFlight (review pending) https://testflight.apple.com/join/zJ5YWq8h' || inputs.highlights }}
         run: |
           set -euo pipefail
           node scripts/release/publish-release.ts \

@@ -6,6 +6,8 @@ import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import {
   closeThreadRightPanelTab,
+  moveWorkspaceFocus,
+  toggleThreadRightPanelMaximized,
   confirmDialog,
   copyThreadReferenceMarkdown,
   getThreadConfirmations,
@@ -245,6 +247,16 @@ export function dispatchDailyShortcut(
       else deps.setUi((s) => ({ panelOpen: !s.panelOpen }));
       return true;
 
+    case "maximize_right_panel":
+      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(cur.ui.threadId)) return false;
+      event.preventDefault();
+      return true;
+
+    case "workspace_focus":
+      if (!moveWorkspaceFocus(action.direction, event === FORWARDED_EVENT ? "panel" : undefined)) return false;
+      event.preventDefault();
+      return true;
+
     case "toggle_diff":
       if (cur.ui.mode !== "threads") return false;
       event.preventDefault();
@@ -424,6 +436,46 @@ export function dispatchDailyShortcut(
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
       return true;
 
+    case "cycle_composer_host": {
+      if (cur.ui.mode !== "threads" || cur.ui.threadId !== null) return false;
+      const trigger = findVisibleButton(doc, 'button[data-composer-shortcut~="composer.host"]:not(:disabled)', '[data-slot="composer-shell"]');
+      if (!trigger || !trigger.closest('[data-new-thread-machine-picker]')) return false;
+      event.preventDefault();
+      trigger.dispatchEvent(new Event("goat2:cycle-composer-host", { bubbles: true }));
+      return true;
+    }
+
+    case "open_inbox":
+      event.preventDefault();
+      deps.setUi({ mode: "inbox" });
+      return true;
+
+    case "next_needs_answer": {
+      if (!doc || (cur.ui.mode !== "threads" && cur.ui.mode !== "bots")) return false;
+      const panes = Array.from(doc.querySelectorAll<HTMLElement>("[data-goat2-composer]"));
+      const focused = doc.activeElement;
+      const splitArea = focused?.closest("[data-split-thread-pane], [data-split-main]");
+      const current = panes.findIndex((pane) => pane.contains(focused) || splitArea?.contains(pane));
+      const ordered = [...panes.slice(current + 1), ...panes.slice(0, current + 1)];
+      for (const pane of ordered) {
+        const drawer = pane.querySelector<HTMLElement>('[data-chat-composer-top-drawer="true"]');
+        if (!drawer || drawer.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+        const controls = drawer.querySelectorAll<HTMLElement>(
+          'input:not(:disabled), textarea:not(:disabled), button:not(:disabled), [contenteditable="true"]',
+        );
+        const target = Array.from(controls).find((control) =>
+          !control.closest('[hidden], [inert], [aria-hidden="true"]') &&
+          (typeof control.checkVisibility !== "function" || control.checkVisibility({ visibilityProperty: true })),
+        );
+        if (!target) continue;
+        target.focus();
+        if (doc.activeElement !== target) continue;
+        event.preventDefault();
+        return true;
+      }
+      return false;
+    }
+
     case "open_composer_control": {
       // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
       // the person is in (else the first composer showing it) gets focus and a click.
@@ -497,6 +549,11 @@ const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "sidebar.toggleActivity",
   "rightPanel.toggle",
   "rightPanel.close",
+  "rightPanel.toggleMaximized",
+  "workspace.focusNext",
+  "workspace.focusPrevious",
+  "inbox.open",
+  "workspace.nextNeedsAnswer",
   "view.reopenClosed",
 ]);
 

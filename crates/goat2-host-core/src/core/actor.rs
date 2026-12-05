@@ -88,6 +88,7 @@ mod native_skill_author_tests {
             created_by,
             sender_thread_id: sender.map(ThreadId::from),
             creation_source: None,
+            model_override: None,
         }
     }
 
@@ -705,6 +706,8 @@ pub struct NewInput {
     pub request_hash: Option<String>,
     /// The durable lower boundary of the target incarnation for checked admission.
     pub target_boundary: Option<ThreadCursor>,
+    /// `send_input.modelOverride`, admitted by the command (bot model policy).
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// Why an actor refused a request.
@@ -1246,6 +1249,7 @@ mod compact_input_classification_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
     fn engine(q: &QueuedInput) -> crate::engine::EngineInput {
@@ -1736,6 +1740,12 @@ struct Actor {
     /// A bot provider switch requested while the bot thread was busy: running work keeps its
     /// current model, and the switch is applied as soon as the thread becomes idle.
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
+    /// The deferred switch's last logged refusal, so a retry that refuses the same way logs
+    /// nothing (as [crate::bot::models] reports a catalog pass's refusal once).
+    deferred_switch_refusal: Option<(
+        goat2_contracts::ModelSelection,
+        crate::bot::models::ModelRefusal,
+    )>,
 }
 
 impl Drop for Actor {
@@ -1822,6 +1832,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
+        deferred_switch_refusal: None,
     };
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
@@ -2226,6 +2237,10 @@ impl Actor {
     /// The next run's inputs before the continuation rule: the input a queued start picked,
     /// alone, else [take_batch].
     fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        alone_with_override(self.policy_batch(pending))
+    }
+
+    fn policy_batch(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
         match &self.start_only {
             Some(only) => pending
                 .iter()
@@ -3617,6 +3632,11 @@ impl Actor {
         {
             mode = InputMode::Followup;
         }
+        // A one-reply model override starts its own run on that model: never steered into a
+        // running turn, which runs on the thread's model.
+        if input.model_override.is_some() && mode == InputMode::Steer {
+            mode = InputMode::Followup;
+        }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
         let releases_hold = !automatic
@@ -3649,6 +3669,7 @@ impl Actor {
             source: input.source,
             request_hash: input.request_hash,
             starts_run,
+            model_override: input.model_override.clone(),
         };
         if accepted.kind == Some(InputKind::MergeBack)
             && (input.target_boundary.is_none()
@@ -3874,6 +3895,7 @@ impl Actor {
             source: input.from.clone(),
             attachments: input.attachments,
             context_records: input.context_records,
+            model_override: input.model_override,
         };
         let mut run_id = None;
         match mode {
@@ -4447,6 +4469,7 @@ impl Actor {
                     source: None,
                     request_hash: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 Vec::new(),
                 true,
@@ -4648,6 +4671,7 @@ impl Actor {
                 }
                 match request {
                     Ok(request) => {
+                        let managed_root = request.project_root.clone();
                         if let Some(pid) = project_id.as_ref()
                             && matches!(
                                 request.strategy,
@@ -4671,6 +4695,14 @@ impl Actor {
                                 if let crate::worktree::prepare::PrepareProgress::Created(created) =
                                     progress
                                 {
+                                    if let Err(error) = crate::worktree::managed_record::insert(
+                                        &data_dir,
+                                        std::path::Path::new(&created.path),
+                                        &managed_root,
+                                        id.as_str(),
+                                    ) {
+                                        tracing::warn!(%error, "could not record managed worktree ownership");
+                                    }
                                     let _ = created_tx
                                         .send(Msg::PreparationCreated(generation, created));
                                 }
@@ -4814,6 +4846,8 @@ impl Actor {
                     source: None,
                     request_hash: None,
                     target_boundary: None,
+                    // Its one-reply model goes with it; the send checks it again.
+                    model_override: accepted.model_override,
                 },
                 Vec::new(),
                 false,
@@ -5243,16 +5277,22 @@ impl Actor {
             Ok(Some(valid)) => valid,
             Ok(None) => return false,
             Err(refusal) => {
-                tracing::warn!(
-                    thread = %self.id,
-                    target = %selection.instance_id,
-                    model = %selection.model,
-                    refusal = ?refusal,
-                    "deferred bot provider switch waits: {refusal}"
-                );
+                if first_report(
+                    &mut self.deferred_switch_refusal,
+                    (selection.clone(), refusal.clone()),
+                ) {
+                    tracing::warn!(
+                        thread = %self.id,
+                        target = %selection.instance_id,
+                        model = %selection.model,
+                        refusal = ?refusal,
+                        "deferred bot provider switch waits: {refusal}"
+                    );
+                }
                 return false;
             }
         };
+        self.deferred_switch_refusal = None;
         if card.engine.provider_instance_id == selection.instance_id {
             self.deferred_bot_switch = None;
             if card.engine.model_selection != selection {
@@ -5526,6 +5566,13 @@ impl Actor {
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // Bot model policy: a reply whose model cannot run fails before an engine starts for it
+        // (begin_run checks again right before the send).
+        if let Err((reason, unavailable)) = self.turn_model(&card).await {
+            self.fail_before_send_with(permit, &reason, unavailable)
+                .await;
             return;
         }
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
@@ -6302,7 +6349,109 @@ impl Actor {
     /// The engine never got the inputs: record a failed run whose inputs wait behind a resend
     /// request (resend or drop), visible and kept across a restart, so they are not retried in a
     /// loop. Resend is safe: nothing reached the engine.
+    /// The bot model policy for the run starting now ([crate::bot::model_policy]): None runs the
+    /// thread's own model as it is; Some((selection, None)) runs the thread's own model as the
+    /// catalog verified it (its resolved slug); Some((selection, Some(why))) runs this one reply on
+    /// a one-reply override or an approved backup, after the Pool brain fence confirmed this
+    /// machine answers for the thread. Err is why nothing may be sent, with the model refusal
+    /// when it is one.
+    async fn turn_model(
+        &self,
+        card: &ThreadCard,
+    ) -> Result<
+        Option<(
+            goat2_contracts::ModelSelection,
+            Option<goat2_contracts::FallbackReason>,
+        )>,
+        (String, Option<Box<goat2_contracts::ModelUnavailable>>),
+    > {
+        use crate::bot::model_policy;
+        let batch = self.batch_from(&self.pending());
+        if batch.is_empty() || (self.held && self.start_only.is_none()) {
+            return Ok(None);
+        }
+        let model_override = batch[0].model_override.as_ref();
+        if !model_policy::enabled(&self.host) {
+            return match model_override {
+                Some(_) => Err((
+                    "The bot model policy is off on this host, so this reply's model override was not sent.".to_owned(),
+                    None,
+                )),
+                None => Ok(None),
+            };
+        }
+        let host = &self.host;
+        let own = &card.engine.model_selection;
+        let plan = match model_override {
+            Some(model_override) => {
+                model_policy::plan_override(own, model_override, |s| model_policy::check(host, s))
+                    .map(|(selection, why)| Some((selection, Some(why))))
+            }
+            None => match (card.kind == ThreadKind::Bot)
+                .then(|| crate::bot::registry::bot_of_thread(host, &self.id))
+                .flatten()
+            {
+                Some(bot) => model_policy::plan_bot_turn(
+                    own,
+                    &bot.default_model_selection,
+                    &bot.approved_fallbacks,
+                    |s| model_policy::check(host, s),
+                ),
+                None => Ok(None),
+            },
+        };
+        match plan {
+            Ok(Some((selection, None))) => Ok(Some((selection, None))),
+            Ok(Some(plan)) => {
+                // The Pool's quorum fence (pool_brain): a reply on another model is still this
+                // thread's reply, sent only while this machine answers for it.
+                crate::bot::output_allowed(host, &self.id)
+                    .await
+                    .map_err(|why| (why, None))?;
+                Ok(Some(plan))
+            }
+            Ok(None) => Ok(None),
+            Err(unavailable) => Err((model_policy::describe(&unavailable), Some(unavailable))),
+        }
+    }
+
+    /// `run.accepted.actualExecution` with the bot model policy on: what the live session
+    /// accepted ([crate::bot::model_policy::actual_execution]).
+    fn actual_execution(
+        &self,
+        settings: &TurnSettings,
+        fallback_reason: Option<goat2_contracts::FallbackReason>,
+    ) -> Option<Box<goat2_contracts::ActualExecution>> {
+        if !crate::bot::model_policy::enabled(&self.host) {
+            return None;
+        }
+        let provider = &self.session.as_ref()?.provider_instance_id;
+        let machine = self
+            .host
+            .inner
+            .machine
+            .get()
+            .and_then(|m| m.as_ref().ok())
+            .map(|m| m.node_id.clone());
+        Some(Box::new(crate::bot::model_policy::actual_execution(
+            &settings.model_selection,
+            provider,
+            machine,
+            fallback_reason,
+        )))
+    }
+
     async fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
+        self.fail_before_send_with(permit, reason, None).await;
+    }
+
+    /// [Self::fail_before_send] recording the model refusal it failed on (bot model policy).
+    async fn fail_before_send_with(
+        &mut self,
+        permit: RunPermit,
+        reason: &str,
+        unavailable: Option<Box<goat2_contracts::ModelUnavailable>>,
+    ) {
         let batch = self.batch_from(&self.pending());
         let selected = self.start_only.take().is_some();
         // Nothing left to run (the person cancelled the inputs while the engine was starting):
@@ -6331,13 +6480,18 @@ impl Actor {
                 generation: self.host.inner.opts.host_generation,
                 engine_ref: None,
             }),
-            start_failed_hold(&run_id),
+            match &unavailable {
+                // The bot model policy refused the model: say so, not that the engine failed.
+                Some(_) => model_refused_hold(&run_id),
+                None => start_failed_hold(&run_id),
+            },
             LogEvent::RunFinished(RunFinished {
                 stopped_by: None,
                 token_usage: None,
                 run_id: run_id.clone(),
                 outcome: RunOutcome::Failed,
                 reason: Some(reason.to_owned()),
+                model_unavailable: unavailable,
             }),
         ]);
         if selected
@@ -6547,6 +6701,16 @@ impl Actor {
             self.fail_before_send(permit, &reason).await;
             return;
         }
+        // Bot model policy: this reply's model (the thread's, a one-reply override or an approved
+        // backup), checked right before the send; nothing is sent when it cannot run.
+        let turn_model = match self.turn_model(&card).await {
+            Ok(plan) => plan,
+            Err((reason, unavailable)) => {
+                self.fail_before_send_with(permit, &reason, unavailable)
+                    .await;
+                return;
+            }
+        };
         let mut batch = self.batch_from(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
         let selected = self.start_only.take().is_some();
@@ -6654,9 +6818,13 @@ impl Actor {
                 );
             }
         }
+        let (turn_selection, fallback_reason) = match turn_model {
+            Some((selection, reason)) => (selection, reason),
+            None => (card.engine.model_selection.clone(), None),
+        };
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
-            model_selection: card.engine.model_selection.clone(),
+            model_selection: turn_selection,
             runtime_mode: card.engine.runtime_mode.clone(),
             interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
                 goat2_contracts::ProviderInteractionMode::Plan
@@ -7348,6 +7516,7 @@ impl Actor {
                         driver,
                         id: turn_id.clone(),
                     },
+                    actual_execution: self.actual_execution(&settings, fallback_reason.clone()),
                 })];
                 events.extend(delivered(DeliveryOutcome::Accepted));
                 if let Some(handoff_item) = handoff_completed {
@@ -7479,6 +7648,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Interrupted,
                     reason: Some("stopped".to_owned()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 self.set_held(true);
@@ -7509,6 +7679,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Failed,
                     reason: Some(reason.clone()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
@@ -7543,6 +7714,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Failed,
                     reason: Some(MEMORY_WITHDRAWN_RESTART.to_owned()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
@@ -7564,6 +7736,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Failed,
                     reason: Some(reason.clone()),
+                    model_unavailable: None,
                 }));
                 events.extend(input_ids.iter().map(|id| {
                     LogEvent::InputChanged(InputChanged {
@@ -7619,6 +7792,7 @@ impl Actor {
                         run_id,
                         outcome: RunOutcome::Failed,
                         reason: Some(reason),
+                        model_unavailable: None,
                     }));
                     events
                 })
@@ -9110,6 +9284,7 @@ impl Actor {
             outcome: outcome.clone(),
             reason,
             token_usage: run.usage.clone(),
+            model_unavailable: None,
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
@@ -10172,6 +10347,7 @@ impl Actor {
                 source: None,
                 request_hash: None,
                 target_boundary: None,
+                model_override: None,
             })
         } else if crate::bot::asks::is_agent_ask(&request)
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
@@ -10211,6 +10387,7 @@ impl Actor {
                 source: None,
                 request_hash: None,
                 target_boundary: None,
+                model_override: None,
             })
         } else {
             None
@@ -10607,6 +10784,12 @@ impl Actor {
                             factory.capabilities().turns.supports_active_steering
                         });
                 let q = pending.iter().find(|q| q.input_id == input_id);
+                if q.is_some_and(|q| q.model_override.is_some()) {
+                    return Err(Refusal::new(
+                        Reason::InvalidRequest,
+                        "This message runs on its own model for one reply, so it cannot be steered into the running turn.",
+                    ));
+                }
                 super::queue_policy::promote(
                     q,
                     super::queue_policy::PromoteState {
@@ -10976,6 +11159,39 @@ const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5
 /// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
 /// provider after it. A turn on a session that carries frozen memory checks that session's
 /// policy too: the engine may send the session's instructions with the turn.
+/// Whether `now` differs from the refusal reported last (and remember it): a retry that is
+/// refused the same way is reported once.
+fn first_report<T: PartialEq>(last: &mut Option<T>, now: T) -> bool {
+    if last.as_ref() == Some(&now) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[cfg(test)]
+mod first_report_tests {
+    #[test]
+    fn a_refusal_is_reported_once_until_it_changes() {
+        let mut last = None;
+        assert!(super::first_report(&mut last, ("cursor", "provider off")));
+        assert!(!super::first_report(&mut last, ("cursor", "provider off")));
+        assert!(super::first_report(&mut last, ("cursor", "model gone")));
+        assert!(!super::first_report(&mut last, ("cursor", "model gone")));
+        last = None;
+        assert!(super::first_report(&mut last, ("cursor", "model gone")));
+    }
+}
+
+/// A one-reply model override runs alone: the batch is that input alone when it comes first, or
+/// stops before it (as a continuation does).
+fn alone_with_override(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+    if let Some(at) = batch.iter().position(|q| q.model_override.is_some()) {
+        batch.truncate(at.max(1));
+    }
+    batch
+}
+
 struct MemorySendGate {
     host: Host,
     thread: ThreadId,
@@ -11101,6 +11317,7 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         source: None,
         request_hash: None,
         target_boundary: None,
+        model_override: None,
     }
 }
 
@@ -11117,6 +11334,15 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// or was declined). Written before that run's run.finished in the same append: the store then
 /// holds the run's still-queued inputs behind it (structure: Fold resend rule), and the person
 /// chooses resend (safe, nothing was sent) or drop.
+fn model_refused_hold(run_id: &RunId) -> LogEvent {
+    let mut hold = start_failed_hold(run_id);
+    if let LogEvent::RequestOpened(request) = &mut hold {
+        request.summary =
+            "The model could not run here, so nothing was sent. Retry or drop?".to_owned();
+    }
+    hold
+}
+
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
         response_mode: None,
@@ -11301,6 +11527,7 @@ mod authored_input_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
 
@@ -11779,6 +12006,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     starts_run,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -11998,6 +12226,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     starts_run: true,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -12019,6 +12248,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     starts_run: true,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -12112,6 +12342,7 @@ mod fork_guard_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         };
         let refusal = host
             .command(send(ids[0].clone(), "cursor-plan-input"))
@@ -12259,6 +12490,7 @@ mod fork_guard_tests {
                     source: Some(source.clone()),
                     request_hash: Some(hash.clone()),
                     target_boundary: Some(boundary.clone()),
+                    model_override: None,
                 },
                 reply,
             ))
@@ -12294,6 +12526,7 @@ mod fork_guard_tests {
                     source: Some(source.clone()),
                     request_hash: Some(hash.clone()),
                     target_boundary: Some(boundary),
+                    model_override: None,
                 },
                 reply,
             ))
@@ -12336,6 +12569,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 reply,
             ))
@@ -12473,6 +12707,7 @@ mod fork_guard_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -12631,6 +12866,7 @@ mod external_mcp_session_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -12729,6 +12965,7 @@ mod external_mcp_session_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13091,6 +13328,7 @@ mod switch_blocker_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13131,6 +13369,7 @@ mod switch_blocker_tests {
             }),
             instructions: None,
             exclude_shared_memory: None,
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -13298,6 +13537,7 @@ mod switch_blocker_tests {
                     client_request_id: "engine-scratch-1".into(),
                     caller_run: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 tx,
             )
@@ -13390,6 +13630,7 @@ mod switch_blocker_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13511,6 +13752,7 @@ mod switch_blocker_tests {
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -13695,6 +13937,7 @@ kind: project
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -13839,6 +14082,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14005,6 +14249,7 @@ kind: project
             mode,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         };
         host.command(send(
             "withdraw-in-1",
@@ -14203,6 +14448,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         };
         host.command(send("ceiling-in-1")).await.unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -14342,6 +14588,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14661,6 +14908,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14737,6 +14985,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14780,6 +15029,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14883,6 +15133,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -15248,6 +15499,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -15428,6 +15680,7 @@ kind: project
                             client_request_id: req,
                             caller_run: None,
                             target_boundary: None,
+                            model_override: None,
                         },
                         tx,
                     )
