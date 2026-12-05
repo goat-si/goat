@@ -1221,6 +1221,14 @@ async fn steering_by_prompt_from_1_5() {
             .unwrap();
             assert_eq!(outcome, TurnOutcome::Done);
             assert!(answer_text(&events).contains("steered: also this"));
+            assert!(events.iter().any(|event| matches!(
+                event,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Completed,
+                    input_ids,
+                    ..
+                } if !input_ids.is_empty()
+            )));
         }
         run.handle.session.shutdown().await;
     }

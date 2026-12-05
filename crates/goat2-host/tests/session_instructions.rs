@@ -368,13 +368,16 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
     else {
         panic!("steered thread.send should succeed");
     };
-    let steered_texts: Vec<String> = fake
+    let (steered_ids, steered_texts): (Vec<String>, Vec<String>) = fake
         .calls()
         .into_iter()
         .find_map(|c| match c {
             FakeCall::Steer {
-                thread_id, texts, ..
-            } if thread_id == child_id => Some(texts),
+                thread_id,
+                input_ids,
+                texts,
+                ..
+            } if thread_id == child_id => Some((input_ids, texts)),
             _ => None,
         })
         .expect("expected live steer on child");
@@ -385,7 +388,19 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
     );
     assert!(steered_texts[0].ends_with("Steer while running"));
 
-    // Finish child's first turn so follow-up thread.send runs as a second turn cleanly.
+    // Report the steer read before finishing turn 1 so follow-up thread.send runs as turn 2 cleanly.
+    let child_turn = fake.active_turn(&child_id).unwrap();
+    fake.emit(
+        &child_id,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id: child_turn,
+            input_ids: steered_ids
+                .into_iter()
+                .map(goat2_contracts::InputId::new)
+                .collect(),
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    );
     fake.finish_turn(&child_id, "first done");
 
     // Follow-up inter-agent `thread.send` also gets sender attribution.

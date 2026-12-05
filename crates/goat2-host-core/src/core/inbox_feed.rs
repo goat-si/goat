@@ -186,7 +186,8 @@ pub(crate) fn touches_inbox(event: &LogEvent) -> bool {
         | LogEvent::RequestResolved(_)
         | LogEvent::InputChanged(_)
         | LogEvent::InputDelivered(_)
-        | LogEvent::InputSteering(_) => true,
+        | LogEvent::InputSteering(_)
+        | LogEvent::InputSteerRead(_) => true,
         LogEvent::ItemCompleted(done) => matches!(
             done.item.body,
             TurnItemBody::UserInputRequest { .. } | TurnItemBody::ApprovalRequest { .. }

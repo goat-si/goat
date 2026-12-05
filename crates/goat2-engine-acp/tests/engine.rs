@@ -1213,6 +1213,14 @@ async fn steering_flavor_sends_a_second_prompt() {
     let (events, outcome) = until_finished(&mut handle).await;
     assert_eq!(outcome, TurnOutcome::Done);
     assert!(answer_text(&events).contains("steered: faster"));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::SteerUpdated {
+            status: goat2_engine_api::SteerStatus::Completed,
+            input_ids,
+            ..
+        } if !input_ids.is_empty()
+    )));
     handle.session.shutdown().await;
 }
 

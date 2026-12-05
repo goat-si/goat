@@ -968,6 +968,7 @@ export function projectGoat2Thread(
       case "input.changed":
       case "input.delivered":
       case "input.steering":
+      case "input.steer_read":
         break;
       case "run.started": {
         currentRunId = line.runId;

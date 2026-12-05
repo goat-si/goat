@@ -334,6 +334,10 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (entry) pendingSteers.set(line.inputId, { runId: line.runId, input: entry });
         break;
       }
+      case "input.steer_read": {
+        steeredInputs.delete(line.inputId);
+        break;
+      }
       case "input.delivered": {
         starting.delete(line.inputId);
         if (line.outcome === "accepted") {

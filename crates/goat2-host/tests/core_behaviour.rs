@@ -7995,6 +7995,265 @@ async fn accepted_unread_steer_is_held_after_restart() {
 }
 
 #[tokio::test]
+async fn accepted_read_steers_are_not_held_after_restart_while_unread_is_held() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, unread_id) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "read-vs-unread-steers", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let turn_id = t.fake.active_turn(&id).unwrap();
+
+            // 20 steers that the engine accepts AND marks read (SteerStatus::Completed).
+            for idx in 0..20 {
+                let input_id = send(
+                    &t,
+                    &id,
+                    &format!("read-steer-{idx}"),
+                    &format!("read steer {idx}"),
+                    InputMode::Steer,
+                )
+                .await
+                .input_id
+                .unwrap();
+                eventually("steer accepted", || {
+                    t.host.store().fold(&id).is_some_and(|f| {
+                        f.steered_inputs
+                            .iter()
+                            .any(|input| input.input_id == input_id)
+                    })
+                })
+                .await;
+                t.fake.emit(
+                    &id,
+                    goat2_host::engine::EngineEvent::SteerUpdated {
+                        turn_id: turn_id.clone(),
+                        input_ids: vec![input_id.clone()],
+                        status: goat2_host::engine::SteerStatus::Completed,
+                    },
+                );
+                eventually("steer durably marked read", || {
+                    t.host.store().fold(&id).is_some_and(|f| {
+                        !f.steered_inputs
+                            .iter()
+                            .any(|input| input.input_id == input_id)
+                    })
+                })
+                .await;
+            }
+
+            // 1 accepted steer that has NOT been read by the engine when the host crashes.
+            let unread_id = send(&t, &id, "still-unread", "still unread", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("unread steer accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs.len() == 1 && f.steered_inputs[0].input_id == unread_id
+                })
+            })
+            .await;
+            (id, unread_id)
+        })
+    });
+
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.steered_inputs.is_empty());
+    assert!(fold.pending_steers.is_empty());
+    let held_ids: Vec<&str> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+        .collect();
+    assert_eq!(
+        held_ids,
+        vec![unread_id.as_str()],
+        "only the 1 accepted-but-unread steer should be held after restart, never the 20 read steers"
+    );
+    let resend_req = fold
+        .open_requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Resend)
+        .expect("resend request open for the 1 unread steer")
+        .request_id
+        .clone();
+    // Resending queues only that 1 unread steer and starts a single turn with it.
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r-resend-only-unread".into(),
+            client_request_id: "resend-only-unread".into(),
+            thread_id: id.clone(),
+            request_id: resend_req,
+            outcome: RequestOutcome::Resend,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .unwrap();
+    eventually("resent turn started with only the 1 unread steer", || {
+        t.fake.calls().iter().any(|call| {
+            matches!(call, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &id && input_ids == &[unread_id.to_string()])
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accepted_steer_without_consumption_evidence_on_clean_turn_finished_is_held_and_survives_restart()
+ {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, unconfirmed_id) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "unconfirmed-clean-finish", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let unconfirmed_id = send(
+                &t,
+                &id,
+                "unconfirmed-steer",
+                "never echoed by engine",
+                InputMode::Steer,
+            )
+            .await
+            .input_id
+            .unwrap();
+            eventually("steer accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs
+                        .iter()
+                        .any(|input| input.input_id == unconfirmed_id)
+                })
+            })
+            .await;
+            // Clean TurnFinished with NO SteerUpdated(Completed) consumption evidence.
+            t.fake.finish_turn(&id, "done without reading steer");
+            eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+            let log = events(&t, &id);
+            assert!(
+                !log.iter().any(|e| matches!(
+                    e,
+                    LogEvent::InputSteerRead(r) if r.input_id == unconfirmed_id
+                )),
+                "unconfirmed steer must never be silently marked input.steer_read on clean TurnFinished"
+            );
+            let fold = t.host.store().fold(&id).unwrap();
+            assert!(fold.steered_inputs.is_empty());
+            let held_ids: Vec<&str> = fold
+                .held_inputs
+                .iter()
+                .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+                .collect();
+            assert_eq!(held_ids, vec![unconfirmed_id.as_str()]);
+            assert_eq!(
+                fold.open_requests
+                    .iter()
+                    .filter(|r| r.kind == RequestKind::Resend)
+                    .count(),
+                1
+            );
+            (id, unconfirmed_id)
+        })
+    });
+
+    // After host restart, the unconfirmed steer remains held behind the single resend request.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    let held_ids: Vec<&str> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+        .collect();
+    assert_eq!(held_ids, vec![unconfirmed_id.as_str()]);
+    assert_eq!(
+        fold.open_requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Resend)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn torn_batch_crash_before_run_finished_keeps_read_steer_and_holds_unread_steer() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, read_id, unread_id) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "crash-before-run-finished", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let turn_id = t.fake.active_turn(&id).unwrap();
+
+            // Steer A: accepted AND confirmed read before crash.
+            let read_id = send(&t, &id, "steer-a", "steer A read", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("steer A accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs
+                        .iter()
+                        .any(|input| input.input_id == read_id)
+                })
+            })
+            .await;
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::SteerUpdated {
+                    turn_id,
+                    input_ids: vec![read_id.clone()],
+                    status: goat2_host::engine::SteerStatus::Completed,
+                },
+            );
+            eventually("steer A durably read", || {
+                t.host
+                    .store()
+                    .fold(&id)
+                    .is_some_and(|f| f.steered_inputs.is_empty())
+            })
+            .await;
+
+            // Steer B: accepted-but-unread when the host crashes before RunFinished.
+            let unread_id = send(&t, &id, "steer-b", "steer B unread", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("steer B accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs.len() == 1 && f.steered_inputs[0].input_id == unread_id
+                })
+            })
+            .await;
+            (id, read_id, unread_id)
+        })
+    });
+
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.steered_inputs.is_empty());
+    assert!(fold.pending_steers.is_empty());
+    let held_ids: Vec<&str> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+        .collect();
+    assert_eq!(held_ids, vec![unread_id.as_str()]);
+    assert!(
+        !held_ids.contains(&read_id.as_str()),
+        "confirmed read steer A must stay read across crash before RunFinished"
+    );
+    assert_eq!(
+        fold.open_requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Resend)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restart() {
     let keep = tempfile::tempdir().unwrap();
     let path = keep.path().to_path_buf();

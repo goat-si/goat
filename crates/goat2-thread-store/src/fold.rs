@@ -391,6 +391,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 fold.pending_steers.push(input);
             }
         }
+        // The engine confirmed it consumed an accepted steer during the active run: remove it
+        // from steeredInputs so a later crash/restart does not treat it as unread.
+        LogEvent::InputSteerRead(e) => {
+            fold.steered_inputs.retain(|q| q.input_id != e.input_id);
+        }
         LogEvent::ThreadChanged(e) => {
             if let Some(registration) = &e.child_registration {
                 fold.running_child_registrations

@@ -511,6 +511,17 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
     expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
     s = run(s, ev(line(10, "2026-11-30T01:00:06Z", { type: "input.delivered", inputId: "q3", runId: "r1", as: "steer", outcome: "declined" })));
     expect(deriveThread(s.threads.t).queued.map((q) => [q.inputId, q.mode])).toEqual([["q2", "followup"], ["q3", "followup"]]);
+
+    // input.steer_read retires an accepted steer so a later declined does not requeue it.
+    s = run(
+      s,
+      ev(accepted(11, "q4", "read steer", "steer")),
+      ev(line(12, "2026-11-30T01:00:07Z", { type: "input.steering", inputId: "q4", runId: "r1" })),
+      ev(line(13, "2026-11-30T01:00:08Z", { type: "input.delivered", inputId: "q4", runId: "r1", as: "steer", outcome: "accepted" })),
+      ev(line(14, "2026-11-30T01:00:09Z", { type: "input.steer_read", inputId: "q4", runId: "r1" })),
+      ev(line(15, "2026-11-30T01:00:10Z", { type: "input.delivered", inputId: "q4", runId: "r1", as: "steer", outcome: "declined" })),
+    );
+    expect(deriveThread(s.threads.t).queued.map((q) => [q.inputId, q.mode])).toEqual([["q2", "followup"], ["q3", "followup"]]);
   });
 
   it("reconciles held inputs on unknown delivery and request.resolved resend vs dropped", () => {

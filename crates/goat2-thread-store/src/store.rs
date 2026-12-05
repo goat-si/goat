@@ -944,6 +944,145 @@ mod rc2_machine_tests {
         assert!(report.settled.is_empty());
         assert_eq!(store.fold(&id).unwrap().unwrap(), fold);
     }
+
+    #[test]
+    fn restart_with_twenty_read_steers_one_unread_and_one_pending_resends_only_unread_and_pending()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("restart-read-vs-unread-steers");
+        let run = RunId::new("run");
+        let cached: CardFile = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        let created = ThreadCreated {
+            kind: ThreadKind::User,
+            title: "test".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: cached.card.engine,
+            follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
+        };
+        let input = |id: &str| {
+            LogEvent::InputAccepted(InputAccepted {
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                input_id: InputId::new(id),
+                from: InputSource::User,
+                mode: InputMode::Steer,
+                text: id.into(),
+                attachments: vec![],
+                context_records: vec![],
+                client_request_id: id.into(),
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: false,
+                model_override: None,
+            })
+        };
+        let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        store.create_thread(Some(id.clone()), created).unwrap();
+        let mut events = vec![
+            input("turn"),
+            LogEvent::RunStarted(RunStarted {
+                run_id: run.clone(),
+                input_ids: vec![InputId::new("turn")],
+                generation: 1,
+                engine_ref: None,
+            }),
+            LogEvent::InputDelivered(InputDelivered {
+                input_id: InputId::new("turn"),
+                run_id: run.clone(),
+                delivered_as: DeliveredAs::Turn,
+                outcome: DeliveryOutcome::Accepted,
+            }),
+        ];
+        for idx in 0..20 {
+            let sid = format!("read-{idx}");
+            events.push(input(&sid));
+            events.push(LogEvent::InputSteering(InputSteering {
+                input_id: InputId::new(&sid),
+                run_id: run.clone(),
+            }));
+            events.push(LogEvent::InputDelivered(InputDelivered {
+                input_id: InputId::new(&sid),
+                run_id: run.clone(),
+                delivered_as: DeliveredAs::Steer,
+                outcome: DeliveryOutcome::Accepted,
+            }));
+            events.push(LogEvent::InputSteerRead(InputSteerRead {
+                input_id: InputId::new(&sid),
+                run_id: run.clone(),
+            }));
+        }
+        // One accepted steer the engine has NOT read yet + one in-flight pending steer.
+        events.push(input("unread-steer"));
+        events.push(LogEvent::InputSteering(InputSteering {
+            input_id: InputId::new("unread-steer"),
+            run_id: run.clone(),
+        }));
+        events.push(LogEvent::InputDelivered(InputDelivered {
+            input_id: InputId::new("unread-steer"),
+            run_id: run.clone(),
+            delivered_as: DeliveredAs::Steer,
+            outcome: DeliveryOutcome::Accepted,
+        }));
+        events.push(input("pending-only"));
+        events.push(LogEvent::InputSteering(InputSteering {
+            input_id: InputId::new("pending-only"),
+            run_id: run.clone(),
+        }));
+        store.append(&id, events).unwrap();
+        testing::crash(store);
+
+        let (store, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        assert_eq!(report.settled.len(), 1);
+        let fold = store.fold(&id).unwrap().unwrap();
+        assert!(fold.steered_inputs.is_empty());
+        assert!(fold.pending_steers.is_empty());
+        assert_eq!(fold.held_inputs.len(), 1);
+        assert_eq!(
+            fold.held_inputs[0]
+                .inputs
+                .iter()
+                .map(|q| q.input_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["unread-steer", "pending-only"]
+        );
+
+        let out = store
+            .append(
+                &id,
+                vec![LogEvent::RequestResolved(RequestResolved {
+                    request_id: RequestId::new("resend:run"),
+                    outcome: RequestOutcome::Resend,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                })],
+            )
+            .unwrap();
+        assert!(out.fold.held_inputs.is_empty());
+        assert_eq!(
+            out.fold
+                .queued_inputs
+                .iter()
+                .map(|q| q.input_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["unread-steer", "pending-only"]
+        );
+    }
 }
 
 /// card.json of a folder: `Ok(None)` when it is missing or not a valid v1 card file (a cache miss);
@@ -1204,12 +1343,68 @@ impl Store {
                     }
                 })
                 .collect();
-            // An accepted steer has no durable acknowledgement that the child read it. Record
-            // its uncertain delivery before finishing the dead run, so replay creates the same
-            // resend hold as a steer that was still in its send window.
-            events.extend(slot.fold.steered_inputs.iter().map(|input| {
+            // Legacy logs written before `input.steer_read` may have accepted steers whose
+            // user-message echo is already persisted in the active run's log. Recover those as
+            // `input.steer_read` so restart does not re-hold already-read steers, and group any
+            // remaining unconfirmed steers + pending steers into ONE resend hold per thread.
+            let echoed_steers = if !slot.fold.steered_inputs.is_empty() {
+                store.recover_echoed_steers(&slot, &run_id)?
+            } else {
+                std::collections::HashSet::new()
+            };
+            let mut unconfirmed_steers = Vec::new();
+            for input in &slot.fold.steered_inputs {
+                if echoed_steers.contains(&input.input_id) {
+                    events.push(LogEvent::InputSteerRead(InputSteerRead {
+                        input_id: input.input_id.clone(),
+                        run_id: run_id.clone(),
+                    }));
+                } else {
+                    unconfirmed_steers.push(input.input_id.clone());
+                }
+            }
+            let unresolved_count = unconfirmed_steers.len() + slot.fold.pending_steers.len();
+            let resend_id = fold::resend_request_id(&run_id);
+            if unresolved_count > 1
+                && !slot
+                    .fold
+                    .open_requests
+                    .iter()
+                    .any(|r| r.request_id == resend_id)
+            {
+                events.push(LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
+                    computer_use_app: None,
+                    opened_at: None,
+                    request_id: resend_id,
+                    run_id: Some(run_id.clone()),
+                    item_id: None,
+                    kind: RequestKind::Resend,
+                    summary: goat2_contracts::text::clamp_chars(
+                        &format!(
+                            "{unresolved_count} earlier messages may not have been read. Resend unread or drop all?"
+                        ),
+                        goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS,
+                    ),
+                    context: None,
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
+                    handoff: None,
+                    code_cell_approval: None,
+                }));
+            }
+            // Any remaining accepted steer has no durable read confirmation and no recorded
+            // user-message echo: record its uncertain delivery before finishing the dead run so
+            // replay groups it into the single resend hold alongside any pending steers.
+            events.extend(unconfirmed_steers.into_iter().map(|input_id| {
                 LogEvent::InputDelivered(InputDelivered {
-                    input_id: input.input_id.clone(),
+                    input_id,
                     run_id: run_id.clone(),
                     delivered_as: DeliveredAs::Steer,
                     outcome: DeliveryOutcome::KnownUnknown,
@@ -1249,6 +1444,99 @@ impl Store {
 
     fn threads_dir(&self) -> PathBuf {
         self.root.join(THREADS_DIR)
+    }
+
+    /// Scan the active run in `slot`'s hot log for persisted `TurnItemBody::UserMessage` echoes
+    /// matching legacy accepted steers (runs written before `input.steer_read` existed). Each
+    /// recorded echo is consumed at most once, matching by exact `message_id`/`item_id` ==
+    /// `input_id` first and then by exact non-empty text appearing after the steer's acceptance
+    /// sequence in the same `run_id`.
+    fn recover_echoed_steers(
+        &self,
+        slot: &Slot,
+        run_id: &RunId,
+    ) -> Result<std::collections::HashSet<InputId>> {
+        if slot.len <= slot.header_end || slot.fold.steered_inputs.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let file = log::open_read(&slot.log_path())?;
+        struct UserEcho {
+            seq: u64,
+            item_id: String,
+            message_id: String,
+            text: String,
+            used: bool,
+        }
+        let mut accepted_seq: HashMap<InputId, u64> = HashMap::new();
+        let mut echoes: Vec<UserEcho> = Vec::new();
+        log::scan_back(&file, slot.header_end, slot.len, |_, raw| -> Result<bool> {
+            let Ok(Parsed::Event(line)) = line::decode(raw) else {
+                return Ok(true);
+            };
+            match &line.event {
+                LogEvent::RunStarted(rs) if &rs.run_id == run_id => return Ok(false),
+                LogEvent::Checkpoint(cp) if cp.fold.active_run_id.as_ref() != Some(run_id) => {
+                    return Ok(false);
+                }
+                LogEvent::InputDelivered(d)
+                    if &d.run_id == run_id
+                        && d.delivered_as == DeliveredAs::Steer
+                        && d.outcome == DeliveryOutcome::Accepted =>
+                {
+                    accepted_seq.entry(d.input_id.clone()).or_insert(line.seq);
+                }
+                LogEvent::ItemCompleted(ic) if &ic.run_id == run_id => {
+                    if let TurnItemBody::UserMessage {
+                        message_id, text, ..
+                    } = &ic.item.body
+                    {
+                        echoes.push(UserEcho {
+                            seq: line.seq,
+                            item_id: ic.item.id.to_string(),
+                            message_id: message_id.to_string(),
+                            text: text.trim().to_owned(),
+                            used: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+            Ok(true)
+        })?;
+        // scan_back walks newest -> oldest; reverse to forward chronological order.
+        echoes.reverse();
+
+        let mut echoed = std::collections::HashSet::new();
+        // Pass 1: exact ID match (`message_id` or `item_id` == `input_id`).
+        for steer in &slot.fold.steered_inputs {
+            if let Some(echo) = echoes.iter_mut().find(|e| {
+                !e.used
+                    && (e.message_id == steer.input_id.as_str()
+                        || e.item_id == steer.input_id.as_str())
+            }) {
+                echo.used = true;
+                echoed.insert(steer.input_id.clone());
+            }
+        }
+        // Pass 2: exact non-empty text match appearing after the steer was accepted.
+        for steer in &slot.fold.steered_inputs {
+            if echoed.contains(&steer.input_id) {
+                continue;
+            }
+            let needle = steer.text.trim();
+            if needle.is_empty() {
+                continue;
+            }
+            let min_seq = accepted_seq.get(&steer.input_id).copied().unwrap_or(0);
+            if let Some(echo) = echoes
+                .iter_mut()
+                .find(|e| !e.used && e.seq > min_seq && e.text == needle)
+            {
+                echo.used = true;
+                echoed.insert(steer.input_id.clone());
+            }
+        }
+        Ok(echoed)
     }
 
     fn thread_dir(&self, id: &ThreadId) -> PathBuf {
@@ -3094,6 +3382,21 @@ impl Store {
                     ));
                 }
             }
+            // Engine read confirmation for an accepted steer of the active run.
+            LogEvent::InputSteerRead(e) => {
+                if fold.active_run_id.as_ref() != Some(&e.run_id) {
+                    return invalid(format!(
+                        "input.steer_read into {} which is not the active run",
+                        e.run_id
+                    ));
+                }
+                if !fold.steered_inputs.iter().any(|q| q.input_id == e.input_id) {
+                    return invalid(format!(
+                        "input.steer_read for {} which is not an accepted steer",
+                        e.input_id
+                    ));
+                }
+            }
             LogEvent::ThreadChanged(e) => {
                 if let Some(result) = &e.last_title_regeneration {
                     let matching = e
@@ -3360,6 +3663,8 @@ impl Store {
                         && !already_open
                         && !fold.active_run_reached_engine
                         && fold.active_run_input_ids.is_empty()
+                        && fold.steered_inputs.is_empty()
+                        && fold.pending_steers.is_empty()
                     {
                         return invalid(format!(
                             "resend request for run {run}, which has no inputs left to hold"

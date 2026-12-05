@@ -252,6 +252,10 @@ fn inherited_context(
                 runs.insert(e.run_id.clone());
                 inputs.insert(e.input_id.clone());
             }
+            LogEvent::InputSteerRead(e) => {
+                runs.insert(e.run_id.clone());
+                inputs.insert(e.input_id.clone());
+            }
             LogEvent::RequestOpened(e) => {
                 runs.extend(e.run_id.iter().cloned());
             }
