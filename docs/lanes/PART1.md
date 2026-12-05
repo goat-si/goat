@@ -126,6 +126,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      on top of Desk A's in-flight tip and lands it as a fast-forward, without re-gating, only if goat2 becomes exactly
      that candidate; otherwise it prints DISCARDED, pushes nothing (exit 5) and reruns as a normal train
      (landing-speed.md 4.8). Flake rule unchanged: isolated 3x rerun, then `GOAT2_MERGE_SKIP_TESTS` + a deflake lane.
+     **Sharded long stage (owner 2026-12-05, opt-in):** `--batch --shard local:2[,jun@macbookpro2]` runs the long
+     test stage as one queue over two slots on the desk and every idle shard Mac (same verdict rules; a lone red is
+     rerun alone 3x on the desk itself; landing-speed.md 4.4 and section 7 row 10).
   4. **Push early when others depend on you.** A lane whose work other lanes build on pushes its branch as soon as
      the shared part is stable, so dependents start from it; after it lands they rebase onto goat2.
   5. **Do not wait for CI on a base that is red for a recorded reason** (the failing job and the lane fixing it are
