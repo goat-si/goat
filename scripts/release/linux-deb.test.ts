@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { it } from "node:test";
 import * as rt from "./release-types.ts";
 import { buildLinuxDeb } from "./linux-deb.ts";
+import { packagePlatformRelease } from "./package-platform-release.ts";
+import { verifyPlatformArtifacts } from "./verify-release-artifacts.ts";
+import { seedCrossPlatformRepo } from "./platform-package-fixture.ts";
+import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
 
 it("builds channel-specific Debian packages with a root-owned sandbox and desktop launcher", { skip: process.platform !== "linux" }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "goat2-deb-test-"));
@@ -41,5 +45,35 @@ it("builds channel-specific Debian packages with a root-owned sandbox and deskto
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("verifies the Debian package emitted by the platform packager", { skip: process.platform !== "linux" }, async () => {
+  const work = await mkdtemp(join(tmpdir(), "goat2-packaged-deb-"));
+  try {
+    const fixture = await seedCrossPlatformRepo(work, "linux", "x64");
+    const outputDir = join(work, "out");
+    const release = { arch: "x64", platform: "linux", channel: "nightly", version: "1.2.3-nightly.20261205.2", sha: "a".repeat(40) } as const;
+    const runner: rt.CommandRunner = async (program, args, options) => {
+      if (program === process.execPath && args[0]?.endsWith("/pack-app-asar.ts")) {
+        packDirectoryToAsar(args[1]!, args[2]!);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      // The fixture's architecture-correct ELF headers have no executable code.
+      const versionOutput: Record<string, string> = { node: "v" + rt.GOAT2_SERVER_NODE_VERSION, "goat2-pen": "pen " + release.version, "goat2-host": release.version, goat2: release.version, hc: "0.1.22" };
+      const mocked = versionOutput[basename(program)];
+      if (program.startsWith("/") && mocked !== undefined) return { exitCode: 0, stdout: mocked, stderr: "" };
+      return rt.defaultCommandRunner(program, args, options);
+    };
+    await packagePlatformRelease({ ...release, ...fixture, publicKeyFile: fixture.pubKeyFile, outputDir }, runner);
+    const report = await verifyPlatformArtifacts({ ...release, dir: outputDir, expectPublicKeyFile: fixture.pubKeyFile, reportPath: join(work, "report.json") }, runner);
+    assert.ok(report.ok);
+    assert.deepEqual(report.inputs.map(input => input.name).sort(), [
+      rt.cliArchiveFileName("linux", "x64"),
+      rt.desktopPackageFileName("nightly", release.version, release.sha.slice(0, 12), "linux", "x64"),
+      rt.linuxDebFileName("nightly", release.version, release.sha.slice(0, 12), "x64"),
+    ].sort());
+  } finally {
+    await rm(work, { recursive: true, force: true });
   }
 });
