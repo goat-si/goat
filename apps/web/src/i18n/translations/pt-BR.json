@@ -58,6 +58,7 @@
   "app.loading": "Carregando…",
   "app.loadingBots": "Carregando bots…",
   "app.disconnectedBots": "Sem conexão com o host do GOAT. As mensagens que você enviar aguardam aqui até a conexão ser restabelecida.",
+  "app.deviceRefused": "O GOAT não aceitou este dispositivo.",
   "app.hostRefused": "O host não aceitou isso.",
   "app.errorBoundary.title": "Algo deu errado",
   "app.errorBoundary.description": "O GOAT encontrou um erro inesperado ao renderizar esta tela. Recarregue o aplicativo ou tente recuperar sem perder seu espaço de trabalho salvo.",

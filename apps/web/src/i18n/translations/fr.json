@@ -58,6 +58,7 @@
   "app.loading": "Chargement…",
   "app.loadingBots": "Chargement des bots…",
   "app.disconnectedBots": "Non connecté à l’hôte GOAT. Les messages que vous envoyez attendent ici jusqu’à la connexion.",
+  "app.deviceRefused": "GOAT n’a pas accepté cet appareil.",
   "app.hostRefused": "L’hôte n’a pas accepté cette demande.",
   "app.errorBoundary.title": "Un problème est survenu",
   "app.errorBoundary.description": "GOAT a rencontré une erreur inattendue lors de l’affichage de cette vue. Rechargez l’application ou essayez de la récupérer sans perdre votre espace de travail enregistré.",

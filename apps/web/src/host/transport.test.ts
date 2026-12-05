@@ -162,6 +162,34 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     transport.close();
   });
 
+  // P1-01.5 (GOAT 1 #3472/#3473): the host refusing this device is told apart from a passing failure (v1 blocks the
+  // connection for authentication or permission and the client hides what it cached, useKeptPerComputer.ts:133-134).
+  it.each([
+    [401, "authentication"],
+    [403, "permission"],
+  ] as const)("tells its listeners the host refused this device when the ticket answers %i", async (status, reason) => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(status, { error: "no" })));
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    const refusals: string[] = [];
+    transport.onRefusal((r) => refusals.push(r));
+    await until(() => transport.state === "closed", "the refusal to close the transport");
+    expect(refusals).toEqual([reason]);
+    expect(FakeSocket.instances).toHaveLength(0);
+    transport.close();
+  });
+
+  it.each([429, 500, 503])("a %i from the ticket is no refusal (guard)", async (status) => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(status, { error: "busy" })));
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    const refusals: string[] = [];
+    transport.onRefusal((r) => refusals.push(r));
+    await until(() => transport.state === "closed", "the failure to close the transport");
+    expect(refusals).toEqual([]);
+    transport.close();
+  });
+
   it("never leaks ?token= on network failure and schedules backoff reconnect", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeSocket);

@@ -58,6 +58,7 @@
   "app.loading": "読み込み中…",
   "app.loadingBots": "ボットを読み込み中…",
   "app.disconnectedBots": "GOAT ホストに接続されていません。送信したメッセージは、接続されるまでここで待機します。",
+  "app.deviceRefused": "GOAT はこのデバイスを受け入れませんでした。",
   "app.hostRefused": "ホストがこれを受け付けませんでした。",
   "app.errorBoundary.title": "問題が発生しました",
   "app.errorBoundary.description": "このビューの描画中に GOAT で予期しないエラーが発生しました。アプリを再読み込みするか、保存済みのワークスペースを失わずに復旧を試してください。",

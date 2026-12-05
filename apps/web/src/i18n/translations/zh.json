@@ -58,6 +58,7 @@
   "app.loading": "正在加载…",
   "app.loadingBots": "正在加载机器人…",
   "app.disconnectedBots": "未连接到 GOAT 主机。你发送的消息会在此等待，连接后发出。",
+  "app.deviceRefused": "GOAT 未接受此设备。",
   "app.hostRefused": "主机未接受此请求。",
   "app.errorBoundary.title": "出了点问题",
   "app.errorBoundary.description": "GOAT 在渲染此视图时遇到意外错误。你可以重新加载应用，或尝试恢复，已保存的工作区不会丢失。",

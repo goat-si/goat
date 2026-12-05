@@ -241,7 +241,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
   const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
-  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
+  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }));
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
   const splitThreadId = ui.splitThreadId;
@@ -700,7 +700,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     responsiveRightPanel.closeOverlay();
     requestAnimationFrame(() => restoreSplitFocus(splitOriginMessage.current));
   };
-  const botRightPanelContent = bot && (responsiveRightPanel.effectiveOpen || (ui.splitThreadId && ui.panelOpen))
+  // P1-04.1 (GOAT 1 #3367): the panel stays mounted, in one place in the tree, across the docked/sheet breakpoint, so a
+  // typed search or an open tab survives the window crossing it (v1 goatBotLayout.ts:212-246 keeps an open Home open).
+  // Narrowing hides an open docked panel instead of covering the chat with its sheet (it is open by default here, unlike
+  // v1's Home); opening it shows the sheet as left. Widening with the sheet open docks it.
+  const botPanelShown = responsiveRightPanel.effectiveOpen || Boolean(ui.splitThreadId && ui.panelOpen);
+  const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
+  const botRightPanelContent = bot && (botPanelShown || botPanelKept)
     ? (splitThreadId
         ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
         : ui.panelThreadId
@@ -716,9 +722,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               onOpenRoutines={() => leaveBotFor({ mode: "routines" })}
               onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: "slack" } })} />)
     : null;
-  const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen && !ui.splitThreadId ? (
+  const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
+  const botRightPanel = !botRightPanelContent ? null : (
     <>
-      <div
+      {botPanelSheet ? <div
         data-right-panel-scrim=""
         aria-hidden="true"
         onClick={responsiveRightPanel.closeOverlay}
@@ -729,10 +736,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           position: "absolute",
           zIndex: 35,
         }}
-      />
+      /> : null}
       <div
-        data-right-panel-overlay="true"
-        style={{
+        data-right-panel-overlay={botPanelSheet ? "true" : undefined}
+        hidden={!botPanelShown}
+        style={!botPanelShown ? { display: "none" } : !botPanelSheet ? { display: "contents" } : {
           backgroundColor: "var(--goat2-canvas, #FFFFFF)",
           bottom: 0,
           boxShadow: "var(--goat2-shadow-dialog)",
@@ -747,7 +755,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         {botRightPanelContent}
       </div>
     </>
-  ) : botRightPanelContent;
+  );
   const mainArea = bot
     ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
@@ -948,9 +956,11 @@ function botRowsEqual(a: BotRowData[], b: BotRowData[]): boolean {
 function Disconnected() {
   const webT = useWebT();
   const connection = useHostSelector((s) => s.connection, Object.is);
+  // P1-01.5: a host that refused this device shows nothing it sent and says why (v1 availability.ts:89).
+  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   return (
     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      {connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}
+      {refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}
     </div>
   );
 }
@@ -1060,6 +1070,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
+    // Kept answers belong to this bot's thread on its machine (its answers still route as before).
+    draftScope: bot.threadId && bot.card?.machine ? `${bot.card.machine.nodeId}:${bot.threadId}` : bot.threadId,
     openRequests: thread.openRequests,
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,

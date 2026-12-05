@@ -58,6 +58,7 @@
   "app.loading": "Cargando…",
   "app.loadingBots": "Cargando bots…",
   "app.disconnectedBots": "Sin conexión con el host de GOAT. Los mensajes que envíes esperarán aquí hasta que se conecte.",
+  "app.deviceRefused": "GOAT no aceptó este dispositivo.",
   "app.hostRefused": "El host no aceptó esto.",
   "app.errorBoundary.title": "Algo salió mal",
   "app.errorBoundary.description": "GOAT encontró un error inesperado al mostrar esta vista. Recarga la app o intenta recuperarla sin perder tu espacio de trabajo guardado.",

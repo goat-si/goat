@@ -2,7 +2,7 @@
 // Below 768px (`(max-width: 767px)`), the inline second sidebar auto-collapses without mutating the persisted
 // desktop `ui.sidebarOpen` preference. Toggling the sidebar while narrow opens it as an overlay drawer dismissed
 // by Escape, backdrop click, or toggling again; widening back >= 768px restores desktop `ui.sidebarOpen`.
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { isImeComposingEvent } from "./ime.ts";
 
 export const NARROW_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -31,6 +31,8 @@ export interface ResponsiveSidebarState {
   readonly overlayOpen: boolean;
   /** Either inline or overlay sidebar is currently visible. */
   readonly effectiveOpen: boolean;
+  /** The overlay was opened and not yet closed, including the render in which the window widens past it. */
+  readonly overlayHeld: boolean;
   /** Toggles overlay when narrow, or persisted desktop `ui.sidebarOpen` when >= 768px. */
   readonly toggle: () => void;
   /** Opens the narrow overlay drawer without touching desktop preference. */
@@ -42,12 +44,17 @@ export interface ResponsiveSidebarState {
 export function useResponsiveSidebar(
   desktopOpen: boolean,
   onToggleDesktop: () => void,
+  /** Called when the window widens while the overlay is open (the bot's right panel stays open docked, P1-04.1). */
+  onWidenFromOverlay?: () => void,
 ): ResponsiveSidebarState {
   const isNarrow = useNarrowViewport();
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const crossing = useRef({ overlayOpen, onWidenFromOverlay });
+  crossing.current = { overlayOpen, onWidenFromOverlay };
 
   // Crossing the 768px threshold in either direction resets transient overlay state while keeping desktopOpen intact.
   useEffect(() => {
+    if (!isNarrow && crossing.current.overlayOpen) crossing.current.onWidenFromOverlay?.();
     setOverlayOpen(false);
   }, [isNarrow]);
 
@@ -87,6 +94,7 @@ export function useResponsiveSidebar(
     inlineOpen,
     overlayOpen: effectiveOverlayOpen,
     effectiveOpen: inlineOpen || effectiveOverlayOpen,
+    overlayHeld: overlayOpen,
     toggle,
     openOverlay,
     closeOverlay,

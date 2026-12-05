@@ -854,6 +854,8 @@ export type V1DockResolve = { readonly requestId: string } & (
  */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
+  /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
+  readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;

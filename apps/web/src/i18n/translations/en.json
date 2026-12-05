@@ -58,6 +58,7 @@
   "app.loading": "Loading…",
   "app.loadingBots": "Loading bots…",
   "app.disconnectedBots": "Not connected to GOAT host. Messages you send wait here until it connects.",
+  "app.deviceRefused": "GOAT did not accept this device.",
   "app.hostRefused": "The host did not take this.",
   "app.errorBoundary.title": "Something went wrong",
   "app.errorBoundary.description": "GOAT encountered an unexpected error while rendering this view. Reload the app or try recovering without losing your saved workspace.",

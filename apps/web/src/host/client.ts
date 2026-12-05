@@ -13,7 +13,7 @@ import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from 
 import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "./remoteThreadContextCapability.ts";
 import { getWebLocale } from "../i18n/index.ts";
 import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import type { AccessRefusal, ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
@@ -165,8 +165,15 @@ export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
 export interface CacheStorage {
   load(): CacheSnapshot | null;
   save(snapshot: CacheSnapshot): void;
+  /** Drops what is cached (a host that refused this device, P1-01.5). */
+  clear?(): void;
+  /** The refusal remembered across restarts, offline too, until the host accepts this device again. */
+  refusal?(): AccessRefusal | null;
+  setRefusal?(reason: AccessRefusal | null): void;
 }
 const CACHE_LINES = 60;
+/** A remote thread's subscribe waits for its card to name the machine (subscribeThreadView). */
+const REMOTE_MACHINE_UNAVAILABLE = "Remote machine is unavailable.";
 
 /** What changed in the cards since a card watcher last ran (HostClient.watchCards): the ids of cards the host changed or
  * removed one by one, or all = true when anything else moved (a reset, a full sync, the bots, the connection or the
@@ -225,6 +232,17 @@ export const localStorageCache = (key = "goat2.cards.v1", debounceMs = LOCAL_STO
 
   return {
     load() { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
+    clear() {
+      pending = null;
+      writeNow();
+      try { localStorage.removeItem(key); } catch { /* ignore */ }
+    },
+    refusal() {
+      try { const v = localStorage.getItem(key + ".refused"); return v === "authentication" || v === "permission" ? v : null; } catch { return null; }
+    },
+    setRefusal(reason) {
+      try { if (reason) localStorage.setItem(key + ".refused", reason); else localStorage.removeItem(key + ".refused"); } catch { /* ignore */ }
+    },
     save(s) {
       pending = s;
       if (debounceMs <= 0) {
@@ -272,6 +290,8 @@ export interface HostSnapshot {
   intentionallyClosed?: boolean;
   /** Cards shown come from the last session's cache until cards_caught_up. */
   fromCache: boolean;
+  /** The host refused this device (P1-01.5): nothing it sent or the cache held is shown until it accepts it again. */
+  accessRefused?: AccessRefusal | null;
   outbox: ReturnType<Outbox["list"]>;
   /** Fake host in use (verification / demo); the UI marks it. */
   demo: string | null;
@@ -538,7 +558,10 @@ export class HostClient {
     this.transport = transport;
     this.cache = opts.cache;
     this.outbox = new Outbox(opts.outbox, newId);
-    const cached = opts.cache?.load() ?? null;
+    // A refusal remembered from an earlier run hides the cache, offline too (GOAT 1 #3473).
+    const refusedAtStart = opts.cache?.refusal?.() ?? null;
+    if (refusedAtStart) opts.cache?.clear?.();
+    const cached = refusedAtStart ? null : (opts.cache?.load() ?? null);
     const state = emptyState();
     if (cached) {
       // A cache written before machine-scoped keys (L1 S2) holds remote cards under their bare id: re-key them so a
@@ -562,7 +585,7 @@ export class HostClient {
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
-    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
+    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, accessRefused: refusedAtStart, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
     this.outbox.subscribe(() => {
       const sending = this.outbox.list().some((entry) => entry.status === "sending");
       if (this.outboxSending && !sending) this.outboxLastSendEnd = Date.now();
@@ -622,6 +645,7 @@ export class HostClient {
     });
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
+    transport.onRefusal?.((reason) => this.onRefusal(reason));
     if (transport.state === "open") this.onState("open");
     else if (transport.state === "closed") this.memoryFeed.onClosed();
   }
@@ -820,10 +844,29 @@ export class HostClient {
 
   private send(frame: ClientFrame) { this.transport.send(frame); }
 
+  /** P1-01.5 (GOAT 1 #3472): the host refused this device. What it showed (cards, Bot chats, roster previews) leaves the
+   * screen now and the cache, and the refusal is remembered until the host accepts this device (onState "open"). Like
+   * v1's refuseConnection (keptPerComputerStore.ts:170-178): purge what was kept and start the reads over. */
+  private onRefusal(reason: AccessRefusal) {
+    if (this.cardPublishTimer !== null) { clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.cardPublishFrame);
+    this.cardPublishFrame = null;
+    this.cardDraft = null;
+    this.fullSync = null;
+    this.closedThreads = [];
+    this.cache?.setRefusal?.(reason);
+    this.cache?.clear?.();
+    this.set({ state: emptyState(), fromCache: false, accessRefused: reason });
+  }
+
   private onState(s: ConnectionState) {
     if (this.cardDraft) this.publishCards();
     if (s === "open" || s === "connecting") {
       this.intentionallyClosed = false;
+    }
+    if (s === "open" && this.snapshot.accessRefused) {
+      this.cache?.setRefusal?.(null);
+      this.set({ accessRefused: null });
     }
     const prev = this.snapshot;
     const everConnected = prev.everConnected === true || s === "open";
@@ -939,6 +982,8 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
+    if (this.snapshot.accessRefused) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
@@ -1399,7 +1444,22 @@ export class HostClient {
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
       this.saveCache();
       this.flushOutbox();
+      this.subscribeViewsWaitingForTheirMachine();
     }
+  }
+
+  /** Watched remote threads whose subscribe waited for their card's machine (a refusal emptied the cards, P1-01.5):
+   * their cards are back once the feed has caught up, so they subscribe on their machine now. */
+  private subscribeViewsWaitingForTheirMachine() {
+    if (this.cardDraft) this.publishCards();
+    const s = this.snapshot.state;
+    let threads: Record<string, ThreadView> | null = null;
+    for (const [threadId, view] of Object.entries(s.threads)) {
+      if (view.subscriptionError !== REMOTE_MACHINE_UNAVAILABLE || !view.subId || !this.watched.has(threadId)) continue;
+      if (!s.cards[threadId]?.machine) continue;
+      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null });
+    }
+    if (threads) this.setState({ ...this.snapshot.state, threads });
   }
 
   /** The no-cursor subscription's answer (see fullSync). True when the frame is handled here. */
@@ -1461,7 +1521,7 @@ export class HostClient {
   }
 
   private saveCache() {
-    if (!this.cache) return;
+    if (!this.cache || this.snapshot.accessRefused) return;
     const allCards = this.snapshot.state.cards;
     const cardList = Object.values(allCards);
     let cards: Record<string, ThreadCard>;
@@ -1522,7 +1582,7 @@ export class HostClient {
     if (next.cursor) this.resumedSubs.add(view.subId);
     const parts = threadKeyParts(next.threadId);
     const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
-    if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
+    if (parts && !machine) return { ...next, subscriptionError: REMOTE_MACHINE_UNAVAILABLE };
     // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line.
     this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, ...(machine ? { machine } : {}) });
     return next;

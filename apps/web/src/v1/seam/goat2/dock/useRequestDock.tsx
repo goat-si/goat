@@ -8,6 +8,7 @@
 //   aside and comes back when no question is active (v1 keeps the prompt apart from the pending answer); a
 //   choice-only question disables the input; placeholders are v1 composerPlaceholder; initialAnswer seeds the draft
 //   (v1 seedUserInputDraftAnswers);
+// - typed answers and the message set aside outlive the chat across a task switch (keptDocks.ts, GOAT 1 #3474);
 // - while a sign-in request is active, a dedicated confirmation drawer lets the person continue (outcome: accept)
 //   or cancel (outcome: cancel) with NO answers payload so credentials are never logged into the thread log;
 // - the composer's primary button is v1 ComposerPrimaryActions (Previous / Next question / Submit answer(s));
@@ -40,6 +41,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
+import { keptDocks, type DockDrafts } from "./keptDocks.ts";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner.tsx";
 import { ComposerPendingApprovalPanel } from "../../../components/chat/ComposerPendingApprovalPanel.tsx";
 import { ComposerPendingApprovalActions } from "../../../components/chat/ComposerPendingApprovalActions.tsx";
@@ -89,6 +91,8 @@ export type Goat2ResolveRequest = { readonly requestId: string } & (
 
 export interface V1RequestDockInput {
   readonly threadId: string | null;
+  /** Where typed answers are kept across a remount; the thread id when absent (a remote thread adds its machine). */
+  readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<Goat2OpenRequest>;
   readonly requestItems: Readonly<Record<string, TurnItem>>;
   /** Sends resolve_request; resolves to an error message, or null when the host accepted it. */
@@ -147,7 +151,7 @@ export interface V1RequestDock {
   readonly resumeComputerUsePause?: () => void;
 }
 
-type Drafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
+type Drafts = DockDrafts;
 type UserInputQueueKind = "secret" | "handoff" | "signin" | "decision" | "resend" | "question" | "request";
 type DockQueueKind = "permission" | "resume" | "approval" | UserInputQueueKind;
 type DockQueueEntry =
@@ -204,15 +208,30 @@ function openDefaultComputerUseSettings(): void {
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
+  const keepKey = input.draftScope ?? threadId;
+  const [kept] = useState(() => (keepKey === null ? undefined : keptDocks.get(keepKey)));
+  const loadedKey = useRef(keepKey);
   const hostClient = useOptionalHostClient();
   const t = useWebT();
   const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems);
   const queue = buildUnifiedDockQueue(dock);
-  const [drafts, setDrafts] = useState<Drafts>({});
+  const [drafts, setDrafts] = useState<Drafts>(() => kept?.drafts ?? {});
   const draftsRef = useRef<Drafts>(drafts);
   draftsRef.current = drafts;
-  const [indexes, setIndexes] = useState<Record<string, number>>({});
+  const [indexes, setIndexes] = useState<Record<string, number>>(() => kept?.indexes ?? {});
+  const shownMode = useRef<string | null>(kept?.shownMode ?? null);
+  const message = useRef<string | null>(kept?.message ?? null);
+  // The same mounted chat now shows another thread (a bot's new session): that thread's own kept answers, never the
+  // previous one's written under its key (review P2 on 6899cd256). Who owns the composer text (shownMode, the message
+  // set aside) stays: the composer is the chat's, and leaving the old question still brings the message back.
+  if (loadedKey.current !== keepKey) {
+    loadedKey.current = keepKey;
+    const next = keepKey === null ? undefined : keptDocks.get(keepKey);
+    draftsRef.current = next?.drafts ?? {};
+    setDrafts(draftsRef.current);
+    setIndexes(next?.indexes ?? {});
+  }
   const [selection, setSelection] = useState<{
     readonly threadId: string | null;
     readonly requestId: string | null;
@@ -275,12 +294,17 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     suspended || isSpecialDrawer
       ? "suspended"
       : requestKey && activeQuestion
-        ? `${requestKey}:${activeQuestion.id}`
+        ? `${keepKey ?? ""}|${requestKey}:${activeQuestion.id}` // another thread's question is another owner
         : null;
-  const shownMode = useRef<string | null>(null);
-  const message = useRef<string | null>(null);
   // ratchet-allow react-effect-hooks -- swaps composer draft buffer when entering/leaving an active pending question
   useEffect(() => {
+    swapComposerText();
+    // After every commit: what this dock holds now is what a remount finds (#3474).
+    if (keepKey !== null) {
+      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current });
+    }
+  });
+  function swapComposerText() {
     const prev = shownMode.current;
     if (prev === mode) return;
     shownMode.current = mode;
@@ -292,7 +316,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     }
     if (message.current === null) message.current = prev === null ? draft : "";
     setDraft(activeQuestion ? (answers[activeQuestion.id]?.customAnswer ?? "") : "");
-  });
+  }
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
   useEffect(() => {
     checkSeqRef.current += 1;

@@ -58,6 +58,7 @@
   "app.loading": "불러오는 중…",
   "app.loadingBots": "봇을 불러오는 중…",
   "app.disconnectedBots": "GOAT 호스트에 연결되지 않았어요. 보낸 메시지는 연결될 때까지 여기서 기다려요.",
+  "app.deviceRefused": "GOAT가 이 기기를 받아들이지 않았어요.",
   "app.hostRefused": "호스트가 이 요청을 처리하지 못했어요.",
   "app.errorBoundary.title": "문제가 생겼어요",
   "app.errorBoundary.description": "화면을 표시하는 중 예기치 않은 오류가 생겼어요. 앱을 새로고침하거나 저장된 작업 공간을 유지한 채 다시 시도해보세요.",
