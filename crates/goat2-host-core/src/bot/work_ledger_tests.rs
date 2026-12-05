@@ -1408,6 +1408,7 @@ fn filler(host: &Host, thread: &ThreadId, n: usize) {
     let lines = (0..n)
         .map(|i| {
             LogEvent::UserNotified(goat2_contracts::UserNotified {
+                routine_missed: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: format!("working {i}"),

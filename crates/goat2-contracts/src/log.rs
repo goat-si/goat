@@ -1161,6 +1161,7 @@ crate::open_enum! {
     pub enum NotifyKind {
     Ack => "ack",
     Result => "result",
+    Notice => "notice",
     }
 }
 
@@ -1174,6 +1175,18 @@ pub struct UserNotified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<NotificationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub routine_missed: Option<RoutineMissed>,
+}
+
+/// A scheduled bot routine that did not run while the host was away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineMissed {
+    pub scheduled_task_id: String,
+    pub title: String,
+    pub due_at: String,
 }
 
 /// Fold state beyond the card: what a reader (or the store after a crash) needs to continue
@@ -1648,6 +1661,7 @@ crate::open_enum! {
     Session => "session",
     Fallback => "fallback",
     Fixed => "fixed",
+    Routine => "routine",
     }
 }
 

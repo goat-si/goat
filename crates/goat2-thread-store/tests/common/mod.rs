@@ -200,6 +200,7 @@ pub fn child_reported(child: &str, epoch: &Epoch) -> LogEvent {
 
 pub fn notified(text: &str) -> LogEvent {
     LogEvent::UserNotified(UserNotified {
+        routine_missed: None,
         run_id: None,
         kind: NotifyKind::Result,
         text: text.into(),

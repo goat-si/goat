@@ -1,5 +1,11 @@
 # Provenance
 
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-host-ports/src/scheduled_tasks/store.rs` | `apps/server/src/scheduledTasks/Schedule.ts:72-80` @ `916b5ccc1b2` | Adapted missed-firing handling; GOAT 2 uses the coordinator's half-period grace clamped to two minutes through two hours and records one skipped occurrence. |
+| `crates/goat2-contracts/src/scheduled_task.rs`, `crates/goat2-host-core/src/scheduled_tasks/` | `packages/contracts/src/scheduledTask.ts:197-275`, `apps/server/src/scheduledTasks/scheduledBotRoutines.ts` @ `916b5ccc1b2` | Run views and bot routine binding adapted to Rust; `check_in` derives from the host's bot session and `work` is not yet supported. |
+| `crates/goat2-contracts/src/log.rs`, `crates/goat2-host-core/src/scheduled_tasks/runner.rs` | `apps/server/src/scheduledTasks/Schedule.ts:72-80` @ `916b5ccc1b2` | New GOAT 2 notice on an existing `user.notified` event for a missed bot routine. |
+
 ## GOAT 1 import and attribution
 
 GOAT 2 restarted its history at [`3971402e59e`](https://github.com/goat-si/goat/commit/3971402e59ea2e08ffb6be1611f39ff10da85c3a); later lifts include the mobile import [`c8e1ace3556`](https://github.com/goat-si/goat/commit/c8e1ace35560922d3c40a32fd9668f2e47dbc1fb). To trace a carried file, inspect the import and its source pin, then run `git log origin/dev -- <GOAT 1 path>` on the GOAT 1 `dev` branch. Paths can move during a lift; check the recorded provenance for the corresponding source path.

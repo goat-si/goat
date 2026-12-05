@@ -2374,7 +2374,8 @@
           "enum": [
             "session",
             "fallback",
-            "fixed"
+            "fixed",
+            "routine"
           ],
           "type": "string"
         },
@@ -2388,7 +2389,8 @@
         {
           "enum": [
             "ack",
-            "result"
+            "result",
+            "notice"
           ],
           "type": "string"
         },
@@ -3281,6 +3283,26 @@
         "kind",
         "label",
         "reason"
+      ],
+      "type": "object"
+    },
+    "RoutineMissed": {
+      "description": "A scheduled bot routine that did not run while the host was away.",
+      "properties": {
+        "dueAt": {
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "dueAt"
       ],
       "type": "object"
     },
@@ -5982,6 +6004,16 @@
       "properties": {
         "kind": {
           "$ref": "#/$defs/NotifyKind"
+        },
+        "routineMissed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineMissed"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "runId": {
           "anyOf": [

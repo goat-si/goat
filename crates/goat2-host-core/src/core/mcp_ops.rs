@@ -6347,7 +6347,7 @@ impl McpHost for Host {
             creator_cwd,
         };
         match self.inner.scheduled_tasks.create_task(req) {
-            Ok(view) => SurfaceResult::ok(view),
+            Ok(view) => SurfaceResult::ok(crate::scheduled_tasks::view_for_host(self, view)),
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -6378,7 +6378,9 @@ impl McpHost for Host {
             .scheduled_tasks
             .list_tasks(Some(filter_project.as_str()))
         {
-            Ok(tasks) => SurfaceResult::ok(json!({ "tasks": tasks })),
+            Ok(tasks) => SurfaceResult::ok(
+                json!({ "tasks": tasks.into_iter().map(|view| crate::scheduled_tasks::view_for_host(self, view)).collect::<Vec<_>>() }),
+            ),
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -6576,7 +6578,7 @@ impl McpHost for Host {
             creator_runtime_mode: updated_creator_runtime_mode,
         };
         match self.inner.scheduled_tasks.update_task(req) {
-            Ok(view) => SurfaceResult::ok(view),
+            Ok(view) => SurfaceResult::ok(crate::scheduled_tasks::view_for_host(self, view)),
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -6754,6 +6756,7 @@ impl McpHost for Host {
         match self.append(
             &caller.thread_id,
             vec![LogEvent::UserNotified(UserNotified {
+                routine_missed: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: args.kind.clone(),
                 text: args.text.clone(),
@@ -12114,6 +12117,7 @@ mod paging_tests {
             seq,
             at: "2026-12-01T12:00:00Z".into(),
             event: LogEvent::UserNotified(UserNotified {
+                routine_missed: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: "x".repeat(payload_len),
@@ -12748,6 +12752,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    routine_missed: None,
                     run_id: Some(caller.run_id.clone()),
                     kind: NotifyKind::Ack,
                     text: format!("note-{n}"),
@@ -12924,6 +12929,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    routine_missed: None,
                     run_id: Some(RunId::new(run_name)),
                     kind: NotifyKind::Ack,
                     text: format!("message-{idx}-{}", "x".repeat(40)),
@@ -13796,6 +13802,7 @@ mod mcp3b_contract_tests {
                 .append(
                     &card.id,
                     vec![LogEvent::UserNotified(UserNotified {
+                        routine_missed: None,
                         run_id: None,
                         kind: NotifyKind::Ack,
                         text: answer.into(),

@@ -22,8 +22,15 @@ use super::{
     ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
 };
 
-/// Maximum catch-up grace window for fixed-time schedules (12 hours).
-const MAX_FIXED_TIME_GRACE_MS: i64 = 12 * 60 * 60 * 1000;
+const MIN_CATCH_UP_GRACE_MS: i64 = 2 * 60 * 1000;
+const MAX_CATCH_UP_GRACE_MS: i64 = 2 * 60 * 60 * 1000;
+
+/// A firing skipped during a claim, for host-side notification.
+#[derive(Debug, Clone)]
+pub struct MissedFiring {
+    pub task: TaskRecord,
+    pub due_at_ms: i64,
+}
 
 /// Clamp legacy pre-existing interval schedules below `MIN_INTERVAL_MS` up to the minimum cadence
 /// so tasks saved before the 1-minute floor cannot spin on claim or tick.
@@ -37,19 +44,18 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
 }
 
 /// Compute the half-period catch-up grace window for a due scheduled task.
-/// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
-/// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
+/// Overdue firings outside this window are recorded as missed instead of dispatched.
 pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
     let schedule = effective_schedule(schedule);
     match &schedule {
         StoredSchedule::Interval { every_ms } => {
-            let half = (every_ms / 2).max(1);
-            Some(i64::try_from(half).unwrap_or(i64::MAX))
+            let half = i64::try_from(every_ms / 2).unwrap_or(i64::MAX);
+            Some(half.clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
         }
         StoredSchedule::FixedTime { .. } => {
             let following_ms = compute_next_run_ms(&schedule, due_at_ms)?;
             let gap = following_ms.saturating_sub(due_at_ms);
-            Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
+            Some((gap / 2).clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
         }
         StoredSchedule::Webhook { .. } => None,
     }
@@ -575,9 +581,17 @@ impl ScheduleStore {
 
     /// Atomically claim all enabled tasks with `next_run_at_ms <= now_ms` by advancing their
     /// `next_run_at_ms` in a single SQLite transaction BEFORE returning eligible tasks for dispatch.
-    /// Tasks overdue beyond their half-period catch-up grace window have `next_run_at_ms` advanced
-    /// forward silently without firing, preventing overdue bursts after sleep or restart.
+    /// Tasks outside the catch-up window are recorded as missed and advanced without firing.
     pub fn claim_due_tasks(&mut self, now_ms: i64) -> Result<Vec<TaskRecord>, ScheduleError> {
+        self.claim_due_tasks_with_missed(now_ms)
+            .map(|(eligible, _)| eligible)
+    }
+
+    /// Claim due firings and return skipped firings to the host for notification.
+    pub fn claim_due_tasks_with_missed(
+        &mut self,
+        now_ms: i64,
+    ) -> Result<(Vec<TaskRecord>, Vec<MissedFiring>), ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!(
             "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
@@ -595,6 +609,7 @@ impl ScheduleStore {
             }
         }
         let mut eligible = Vec::new();
+        let mut missed = Vec::new();
         for mut task in due {
             let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
             let effective = effective_schedule(&task.schedule);
@@ -609,13 +624,36 @@ impl ScheduleStore {
 
             let overdue_ms = now_ms.saturating_sub(due_at_ms);
             if catch_up_grace_ms(&effective, due_at_ms)
-                .is_some_and(|grace_ms| overdue_ms <= grace_ms)
+                .is_some_and(|grace_ms| overdue_ms < grace_ms)
             {
                 eligible.push(task);
+            } else if !effective.is_webhook() {
+                let record = LastRunRecord {
+                    firing_id: goat2_host_kit::util::new_id("missed"),
+                    run_id: None,
+                    thread_id: None,
+                    status: "missed".into(),
+                    dispatch_status: "missed".into(),
+                    requested_at: format_rfc3339_ms(due_at_ms),
+                    dispatched_at: None,
+                    completed_at: None,
+                    error: None,
+                    notification_suppressed: None,
+                    nothing_to_do: None,
+                };
+                task.recent_runs.insert(0, record);
+                task.recent_runs.truncate(MAX_RECENT_RUNS);
+                let json = serde_json::to_string(&task.recent_runs).map_err(ser_err)?;
+                tx.execute(
+                    "UPDATE scheduled_tasks SET recent_runs_json = ?2 WHERE id = ?1",
+                    params![task.id, json],
+                )
+                .map_err(db_err)?;
+                missed.push(MissedFiring { task, due_at_ms });
             }
         }
         tx.commit().map_err(db_err)?;
-        Ok(eligible)
+        Ok((eligible, missed))
     }
 
     /// Record that a firing was accepted/dispatched into a thread.

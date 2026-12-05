@@ -240,6 +240,10 @@ remoteThreadContext?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * This host records missed routine firings and emits their notices.
+ */
+routineMissed?: boolean,
+/**
  * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
  * Omitted when false, as a host before this field sends.
  */

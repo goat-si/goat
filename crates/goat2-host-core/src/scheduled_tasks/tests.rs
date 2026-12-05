@@ -978,6 +978,21 @@ fn interval_below_min_is_rejected_at_validation_create_and_update() {
 }
 
 #[test]
+fn catch_up_grace_is_bounded_and_uses_half_the_period() {
+    use goat2_host_ports::scheduled_tasks::store::catch_up_grace_ms;
+    let grace = |every_ms| catch_up_grace_ms(&StoredSchedule::Interval { every_ms }, 0).unwrap();
+    assert_eq!(grace(60_000), 120_000);
+    assert_eq!(grace(600_000), 300_000);
+    assert_eq!(grace(86_400_000), 7_200_000);
+    let fixed = StoredSchedule::FixedTime {
+        time_of_day: "09:00".into(),
+        weekdays: None,
+    };
+    let due = compute_next_run_ms(&fixed, 1_796_153_400_000).unwrap();
+    assert_eq!(catch_up_grace_ms(&fixed, due), Some(7_200_000));
+}
+
+#[test]
 fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
     let mut store = ScheduleStore::open_in_memory().unwrap();
     let t0 = 1_796_153_400_000_i64;
@@ -1011,18 +1026,15 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         updated_at_ms: t0,
     };
 
-    // Task A: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.
-    // Overdue by exactly 30_000 -> MUST fire.
+    // One millisecond inside the 2-minute floor fires; the boundary is missed.
     store
         .insert_task(&make_task("sched_within", 60_000, due_at))
         .unwrap();
-    // Task B: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.
-    // Make it due 1 ms earlier so at due_at + 30_000 it is overdue by 30_001 -> MUST skip and advance.
     store
         .insert_task(&make_task("sched_stale", 60_000, due_at - 1))
         .unwrap();
 
-    let now = due_at + 30_000;
+    let now = due_at + 119_999;
     let claimed = store.claim_due_tasks(now).unwrap();
     let ids: Vec<&str> = claimed.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, vec!["sched_within"]);
@@ -1032,6 +1044,76 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
     assert_eq!(within.next_run_at_ms, Some(now + 60_000));
     let stale = store.get_task("sched_stale").unwrap().unwrap();
     assert_eq!(stale.next_run_at_ms, Some(now + 60_000));
+    assert_eq!(stale.recent_runs.len(), 1);
+    assert_eq!(stale.recent_runs[0].status, "missed");
+    assert_eq!(stale.recent_runs[0].dispatch_status, "missed");
+    assert_eq!(
+        stale.recent_runs[0].requested_at,
+        format_rfc3339_ms(due_at - 1)
+    );
+    assert_eq!(stale.recent_runs[0].thread_id, None);
+    assert_eq!(stale.recent_runs[0].run_id, None);
+    assert_eq!(stale.recent_runs[0].error, None);
+    assert_eq!(stale.last_run_status, LastRunStatus::Never);
+    assert_eq!(stale.run_count, 0);
+    assert!(!stale.to_view().recent_runs_incomplete);
+    assert!(store.claim_due_tasks(now).unwrap().is_empty());
+    let half_now = now + 1_000_000;
+    store
+        .insert_task(&make_task("half_inside", 600_000, half_now - 299_999))
+        .unwrap();
+    store
+        .insert_task(&make_task("half_boundary", 600_000, half_now - 300_000))
+        .unwrap();
+    let (half_claimed, half_missed) = store.claim_due_tasks_with_missed(half_now).unwrap();
+    assert!(half_claimed.iter().any(|t| t.id == "half_inside"));
+    assert!(half_missed.iter().any(|t| t.task.id == "half_boundary"));
+    let cap_now = half_now + 10_000_000;
+    store
+        .insert_task(&make_task("cap_inside", 86_400_000, cap_now - 7_199_999))
+        .unwrap();
+    store
+        .insert_task(&make_task("cap_boundary", 86_400_000, cap_now - 7_200_000))
+        .unwrap();
+    let (cap_claimed, cap_missed) = store.claim_due_tasks_with_missed(cap_now).unwrap();
+    assert!(cap_claimed.iter().any(|t| t.id == "cap_inside"));
+    assert!(cap_missed.iter().any(|t| t.task.id == "cap_boundary"));
+    let mut old = make_task("sched_outage", 600_000, due_at);
+    old.run_count = 1;
+    old.last_run_status = LastRunStatus::Succeeded;
+    old.last_run = Some(LastRunRecord {
+        firing_id: "old".into(),
+        run_id: None,
+        thread_id: None,
+        status: "completed".into(),
+        dispatch_status: "accepted".into(),
+        requested_at: format_rfc3339_ms(t0),
+        dispatched_at: None,
+        completed_at: None,
+        error: None,
+        notification_suppressed: None,
+        nothing_to_do: None,
+    });
+    old.recent_runs.push(old.last_run.clone().unwrap());
+    store.insert_task(&old).unwrap();
+    let late = due_at + 20 * 600_000;
+    let (_, missed) = store.claim_due_tasks_with_missed(late).unwrap();
+    assert_eq!(
+        missed
+            .iter()
+            .filter(|m| m.task.id == "sched_outage")
+            .count(),
+        1
+    );
+    let saved = store.get_task("sched_outage").unwrap().unwrap();
+    assert_eq!(saved.recent_runs[0].requested_at, format_rfc3339_ms(due_at));
+    assert_eq!(saved.last_run, old.last_run);
+    assert_eq!(saved.run_count, 1);
+    assert!(!saved.to_view().recent_runs_incomplete);
+    let mut truncated = saved.clone();
+    truncated.recent_runs.retain(|run| run.status == "missed");
+    assert!(truncated.to_view().recent_runs_incomplete);
+    assert!(store.claim_due_tasks(late).unwrap().is_empty());
 }
 
 #[test]
@@ -1967,6 +2049,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
     };
     let notified = |run: &str| {
         LogEvent::UserNotified(UserNotified {
+            routine_missed: None,
             run_id: Some(RunId::new(run)),
             kind: NotifyKind::Result,
             text: "done".into(),

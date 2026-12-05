@@ -37,6 +37,41 @@ const MAX_TICK_SLEEP: Duration = Duration::from_secs(5);
 /// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
 const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;
 
+fn notify_missed(host: &Host, missed: Vec<super::store::MissedFiring>) {
+    for item in missed {
+        let Some(thread) = item.task.bound_thread_id.as_deref().map(ThreadId::new) else {
+            continue;
+        };
+        if !crate::bot::registry::is_bot_thread(host, &thread) {
+            continue;
+        }
+        let Some(due) = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(item.due_at_ms)
+        else {
+            tracing::warn!(task_id = %item.task.id, "invalid missed routine time");
+            continue;
+        };
+        let text = format!(
+            "Missed the {} run of \"{}\" (GOAT was off).",
+            due.with_timezone(&chrono::Local).format("%H:%M"),
+            item.task.title
+        );
+        let event = LogEvent::UserNotified(UserNotified {
+            run_id: None,
+            kind: NotifyKind::Notice,
+            text,
+            source: Some(NotificationSource::Routine),
+            routine_missed: Some(goat2_contracts::RoutineMissed {
+                scheduled_task_id: item.task.id.clone(),
+                title: item.task.title,
+                due_at: format_rfc3339_ms(item.due_at_ms),
+            }),
+        });
+        if let Err(err) = host.append(&thread, vec![event]) {
+            tracing::warn!(%err, task_id = %item.task.id, "failed to append missed routine notice");
+        }
+    }
+}
+
 /// In-flight scheduled task firing tracked for recursive-create prevention and manual coalescing.
 #[derive(Debug, Clone)]
 struct ActiveScheduledRun {
@@ -725,10 +760,13 @@ impl ScheduledTaskService {
     /// awaiting admission. Returns how many firings were dispatched.
     #[cfg(test)]
     pub(crate) async fn fire_due_for_test(&self, host: &Host, now_ms: i64) -> usize {
-        let claimed = {
+        let (claimed, missed) = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            store.claim_due_tasks(now_ms).expect("claim due tasks")
+            store
+                .claim_due_tasks_with_missed(now_ms)
+                .expect("claim due tasks")
         };
+        notify_missed(host, missed);
         let count = claimed.len();
         for task in claimed {
             let _ = self.dispatch_task(host, task, now_ms).await;
@@ -1257,16 +1295,17 @@ nothing_to_do: None,
             if let Some(next_ms) = earliest
                 && next_ms <= now_ms
             {
-                let claimed = {
+                let (claimed, missed) = {
                     let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                    match store.claim_due_tasks(now_ms) {
+                    match store.claim_due_tasks_with_missed(now_ms) {
                         Ok(tasks) => tasks,
                         Err(err) => {
                             tracing::warn!(%err, "scheduled tasks ticker failed to claim due tasks");
-                            Vec::new()
+                            (Vec::new(), Vec::new())
                         }
                     }
                 };
+                notify_missed(&host, missed);
 
                 for task in claimed {
                     if host.is_shutting_down() {
@@ -1968,6 +2007,7 @@ async fn finish_watched_run(
             )
         };
         let event = LogEvent::UserNotified(UserNotified {
+            routine_missed: None,
             run_id: run_id.cloned(),
             kind: NotifyKind::Result,
             text,
