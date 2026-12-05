@@ -529,6 +529,9 @@ async fn host_remove_worktree_with_path_inner(
                 )));
             }
             RemovalOutcome::Removed { snapshot_ref, .. } => {
+                if let Err(error) = super::managed_record::retire(data_dir, &facts.entry.path) {
+                    tracing::warn!(%error, "could not retire managed worktree ownership");
+                }
                 notes.push(note(format!("A snapshot was saved as {snapshot_ref}.")));
             }
             RemovalOutcome::Retained {

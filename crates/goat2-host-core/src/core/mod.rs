@@ -1982,6 +1982,20 @@ impl Host {
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
         let started = Instant::now();
+        for card in self.inner.store.cards() {
+            if let Some(workspace) = &card.workspace
+                && workspace.managed
+                && let Some(path) = &workspace.worktree_path
+                && let Err(error) = crate::worktree::managed_record::insert(
+                    &self.inner.opts.data_dir,
+                    std::path::Path::new(path),
+                    std::path::Path::new(&workspace.root),
+                    card.id.as_str(),
+                )
+            {
+                tracing::warn!(%error, "could not backfill managed worktree ownership");
+            }
+        }
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.

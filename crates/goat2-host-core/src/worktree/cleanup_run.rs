@@ -1033,6 +1033,11 @@ pub async fn run(
             .await;
             match outcome {
                 RemovalOutcome::Removed { snapshot_ref, .. } => {
+                    if let Err(error) =
+                        super::managed_record::retire(&host.inner.opts.data_dir, &path)
+                    {
+                        tracing::warn!(%error, "could not retire managed worktree ownership");
+                    }
                     counts.removed += 1;
                     let mut e = entry(StorageCleanupOutcome::Removed, reason);
                     e.snapshot_ref = Some(text(snapshot_ref));

@@ -791,6 +791,45 @@ mod inventory_tests {
     use super::*;
     use crate::worktree::inventory::*;
 
+    #[tokio::test]
+    async fn recorded_projectless_worktree_excludes_handmade_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let data = dir.path().join("data");
+        let git = Git::default();
+        let managed = make(&git, &root, &data, "owned").await;
+        let sibling = dir.path().join("handmade");
+        sh(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "handmade",
+                sibling.to_str().unwrap(),
+                "main",
+            ],
+        );
+        super::super::managed_record::insert(&data, &managed, &root, "thread").unwrap();
+        let ctx = InventoryContext {
+            managed_records: super::super::managed_record::load(&data).unwrap(),
+            ..Default::default()
+        };
+        let listed = scan(&git, &ctx, None).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].entry.path, managed);
+        assert!(listed[0].entry.managed);
+        assert!(scan_one(&git, &ctx, &managed).await.unwrap().is_some());
+        assert!(scan_one(&git, &ctx, &sibling).await.is_err());
+        assert!(scan_one(&git, &ctx, &root).await.is_err());
+        super::super::managed_record::retire(&data, &managed).unwrap();
+        assert!(
+            super::super::managed_record::load(&data)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     fn thread(id: &str, path: &Path, busy: bool, unfinished: bool) -> BoundThread {
         BoundThread {
             thread_id: id.into(),
@@ -858,6 +897,7 @@ mod inventory_tests {
             ],
             project_roots: vec![root.clone()],
             managed_roots: vec![data.join("worktrees")],
+            managed_records: Vec::new(),
         };
 
         let preview = cleanup_preview(&git, &ctx, None).await.unwrap();
@@ -996,6 +1036,7 @@ mod inventory_fix_tests {
             threads: Vec::new(),
             project_roots: vec![root.clone()],
             managed_roots: vec![data.join("worktrees")],
+            managed_records: Vec::new(),
         };
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
         let preview = cleanup_preview(&git, &ctx, None).await;
