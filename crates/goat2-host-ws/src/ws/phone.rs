@@ -851,6 +851,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::GetTurnItem { .. }
+        | ClientFrame::VcsCommits { .. }
         | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
         | ClientFrame::VcsDiffFileContents { .. }
@@ -875,12 +876,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SearchThreads { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
-        | ClientFrame::ListScheduledTasks { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        | ClientFrame::ListScheduledTasks { .. }
+        | ClientFrame::ListBotWork { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // orchestration:operate (includes remote-thread writes routed to bound peers)
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::WorkStallWait { .. }
         | ClientFrame::StopHeldTurn { .. }
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
@@ -1046,6 +1049,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
+        | ClientFrame::SetMachineEnabled { .. }
         | ClientFrame::ScreenTabReply { .. }
         | ClientFrame::PermissionGuideReply { .. }
         | ClientFrame::ScreenTabEvent { .. }

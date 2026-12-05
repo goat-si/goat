@@ -246,9 +246,22 @@ export interface SlackOutboundMessage {
   readonly unfurlLinks?: boolean;
   readonly unfurlMedia?: boolean;
   readonly formatMrkdwn?: boolean;
+  /**
+   * Posts the reply as one Block Kit `markdown` block (with a plain `text` fallback) when it fits
+   * Slack's 12,000-character markdown budget; falls back to classic chunked mrkdwn when it does
+   * not fit or Slack rejects the block.
+   */
+  readonly useMarkdownBlock?: boolean;
+  /** `chat:write.customize` overrides. */
+  readonly username?: string;
+  readonly iconUrl?: string;
+  readonly iconEmoji?: string;
 }
 
 export type SlackDeliveryOutcome = "delivered" | "partial_unknown";
+
+/** How a delivered reply was rendered: one markdown block, or classic mrkdwn text chunks. */
+export type SlackMessageFormat = "markdown_block" | "mrkdwn";
 
 export interface SlackOutboundDeliveredResult {
   readonly ok: true;
@@ -260,6 +273,9 @@ export interface SlackOutboundDeliveredResult {
   readonly messageTsList: ReadonlyArray<string>;
   readonly firstTs: string;
   readonly chunksSent: number;
+  readonly format?: SlackMessageFormat;
+  /** Why a requested markdown block fell back to mrkdwn (a Slack error code or `markdown_too_long`). */
+  readonly markdownFallback?: string;
 }
 
 export interface SlackOutboundPartialResult {
@@ -299,10 +315,73 @@ export interface SlackSidecarStatus {
   readonly disconnectedReason?: string;
 }
 
+/**
+ * The user pressed Stop on an agent session (or Slack ended a runaway one). Slack does not move
+ * the session out of `processing` itself: the host cancels the work, then sets a status.
+ */
+export interface SlackAgentSessionStoppedNotice {
+  readonly teamId: string;
+  readonly channelId: string;
+  readonly threadTs?: string;
+  readonly userId?: string;
+  readonly eventId: string;
+  /** Streaming messages Slack stopped (may be empty). */
+  readonly streamingMessageTs: ReadonlyArray<string>;
+}
+
+export type SlackSurfaceKind = "agent_messages_tab" | "assistant_thread";
+
+/** A user opened the agent's Messages tab, or a legacy Assistant thread started. */
+export interface SlackSurfaceOpenedNotice {
+  readonly surface: SlackSurfaceKind;
+  readonly teamId: string;
+  readonly channelId: string;
+  readonly threadTs?: string;
+  readonly userId: string;
+  readonly eventId: string;
+  /** The channel the user was viewing when they opened an Assistant thread, when Slack says. */
+  readonly contextChannelId?: string;
+}
+
+/**
+ * One validated `block_actions` click. The host checks actor, workspace, channel, thread and
+ * expiry against what it posted before acting on it.
+ */
+export interface SlackInteractionNotice {
+  readonly kind: "block_actions";
+  readonly teamId: string;
+  readonly userId: string;
+  readonly channelId: string;
+  readonly messageTs: string;
+  readonly threadTs?: string;
+  readonly actionId: string;
+  readonly value: string;
+  readonly blockId?: string;
+  readonly actionTs?: string;
+  readonly triggerId: string;
+}
+
+interface SlackConnectionScoped {
+  readonly connectionId: string;
+  readonly leaseSeq: number;
+}
+
+export type SlackAgentSessionStoppedEvent = SlackConnectionScoped &
+  SlackAgentSessionStoppedNotice & { readonly type: "agent_session_stopped" };
+
+export type SlackSurfaceOpenedEvent = SlackConnectionScoped &
+  SlackSurfaceOpenedNotice & { readonly type: "surface_opened" };
+
+export type SlackInteractionEvent = SlackConnectionScoped &
+  SlackInteractionNotice & { readonly type: "interaction"; readonly envelopeId: string };
+
 export type SlackSidecarEvent =
   | { readonly type: "status"; readonly status: SlackSidecarStatus }
   | { readonly type: "inbound"; readonly envelope: SlackInboundEnvelope }
   | { readonly type: "ack"; readonly envelopeId: string; readonly duplicate: boolean }
+  | SlackAgentSessionStoppedEvent
+  | SlackSurfaceOpenedEvent
+  | SlackInteractionEvent
   | {
       readonly type: "disconnect_notice";
       readonly connectionId: string;
@@ -376,6 +455,10 @@ export interface SlackHttpResponse {
   readonly headers: SlackHttpHeadersLike;
   text(): Promise<string>;
   json(): Promise<unknown>;
+  /** Raw body bytes (file downloads). */
+  arrayBuffer?(): Promise<ArrayBuffer>;
+  /** Streaming body (file downloads read it with a byte cap). */
+  readonly body?: ReadableStream<Uint8Array> | null;
 }
 
 export interface SlackHttpRequestInit {
@@ -383,6 +466,8 @@ export interface SlackHttpRequestInit {
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
   readonly signal?: AbortSignal;
+  /** File downloads pass `manual` so every redirect target is checked before it is followed. */
+  readonly redirect?: "follow" | "manual" | "error";
 }
 
 export type SlackHttpFetch = (

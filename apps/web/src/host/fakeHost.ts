@@ -2028,6 +2028,8 @@ export class FakeHost implements Transport {
         return frame.machine.nodeId === "demo-local"
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
+      case "set_machine_enabled":
+        return this.fail("not_available", "This machine setting is not available in the demo.");
       case "terminal_open_tui":
         return this.openTui(frame);
       case "terminal_list":
@@ -2854,6 +2856,8 @@ export class FakeHost implements Transport {
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
+      case "work_stall_wait":
+      case "list_bot_work":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "stop_computer_use": {

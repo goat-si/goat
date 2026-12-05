@@ -1,5 +1,10 @@
 import type { DraftComposerAttachment } from "../../lib/composerImages";
-import { pickComposerFiles, pickComposerMedia } from "../../lib/composerImages";
+import {
+  convertPastedImagesToAttachments,
+  discardPastedImages,
+  pickComposerFiles,
+  pickComposerMedia,
+} from "../../lib/composerImages";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import * as Dialog from "../../components/ui/Dialog";
 import type { EnvironmentId } from "@goat/contracts";
@@ -25,6 +30,13 @@ export function releaseGoatBotAttachments(attachments: ReadonlyArray<DraftCompos
   );
 }
 
+/** Deletes the native editor's copies of images pasted where the message takes none. */
+export function discardGoatBotPaste(uris: ReadonlyArray<string>) {
+  void discardPastedImages(uris).catch((error) =>
+    console.warn("[goat-bot] could not delete pasted images", error),
+  );
+}
+
 /** What a pick of photos or files needs from the screen it adds to. */
 export interface GoatBotAttachmentPickTarget {
   readonly existingCount: number;
@@ -44,37 +56,67 @@ export interface GoatBotAttachmentPickTarget {
 }
 
 /**
- * Picks photos or files for the GOAT Bot message being written. A pick that answers after its
- * screen has gone is released, not added, and reports no end to that screen.
+ * Brings files into the GOAT Bot message being written: a pick or a paste. Files that arrive after
+ * the chat stopped taking them are released, not added, and report no end to that chat.
  */
+async function takeIn(
+  target: GoatBotAttachmentPickTarget,
+  failureTitle: string,
+  read: () => Promise<{
+    readonly picked: ReadonlyArray<DraftComposerAttachment>;
+    readonly error: string | null | undefined;
+  }>,
+) {
+  const signal = target.getLifetime();
+  if (!signal || signal.aborted) return;
+  // Until the files are read, a photo may still be converted: the box is not empty.
+  target.onIntake?.(1);
+  await read()
+    .then(
+      ({ picked, error }) => {
+        if (signal.aborted) {
+          releaseGoatBotAttachments(picked);
+          return;
+        }
+        const refused = picked.length > 0 ? target.onPicked(picked, signal) : null;
+        const message = error ?? refused;
+        if (message) Dialog.alert(failureTitle, message);
+      },
+      (cause: unknown) => {
+        if (signal.aborted) return;
+        Dialog.alert(failureTitle, cause instanceof Error ? cause.message : "Try again.");
+      },
+    )
+    .finally(() => {
+      if (!signal.aborted) target.onIntake?.(-1);
+    });
+}
+
+/** Picks photos or files for the GOAT Bot message being written. */
 export function goatBotAttachmentPick(target: GoatBotAttachmentPickTarget) {
-  return async (kind: "media" | "files") => {
-    const signal = target.getLifetime();
-    if (!signal || signal.aborted) return;
-    // Until the picker returns, a photo may still be read or converted: the box is not empty.
-    target.onIntake?.(1);
-    await pickAttachments(kind, target.existingCount, target.maxUploadBytes ?? undefined)
-      .then(
-        ({ picked, error }) => {
-          if (signal.aborted) {
-            releaseGoatBotAttachments(picked);
-            return;
-          }
-          const refused = picked.length > 0 ? target.onPicked(picked, signal) : null;
-          const message = error ?? refused;
-          if (message) Dialog.alert("Could not attach file", message);
-        },
-        (cause: unknown) => {
-          if (signal.aborted) return;
-          Dialog.alert(
-            "Could not attach file",
-            cause instanceof Error ? cause.message : "Try again.",
-          );
-        },
-      )
-      .finally(() => {
-        if (!signal.aborted) target.onIntake?.(-1);
-      });
+  return (kind: "media" | "files") =>
+    takeIn(target, "Could not attach file", () =>
+      pickAttachments(kind, target.existingCount, target.maxUploadBytes ?? undefined),
+    );
+}
+
+/**
+ * Adds images pasted into the message box, fitted under the image limit as a coding thread's paste
+ * is (convertPastedImagesToAttachments); the message's file limit applies as for a pick.
+ */
+export function goatBotAttachmentPaste(target: GoatBotAttachmentPickTarget) {
+  return async (uris: ReadonlyArray<string>) => {
+    if (uris.length === 0) return;
+    // A chat that stopped taking files reads nothing; the pasted copies go.
+    const lifetime = target.getLifetime();
+    if (!lifetime || lifetime.aborted) {
+      discardGoatBotPaste(uris);
+      return;
+    }
+    await takeIn(target, "Could not paste images", async () => {
+      const result = await convertPastedImagesToAttachments({ uris });
+      return { picked: result.attachments, error: result.error };
+    });
   };
 }
 

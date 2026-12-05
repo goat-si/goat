@@ -20,11 +20,10 @@ import {
   __resetComposerTriggerCachesForTests,
   type WorkspacePathSearchPort,
 } from "./useComposerTriggerSources.ts";
-import { createAppChipAttrs } from "./composerChipNodes.tsx";
+import { COMPOSER_CHIP_EXTENSIONS, createAppChipAttrs } from "./composerChipNodes.tsx";
 import { parseMarkdownToTiptapContent, serializeComposerDoc } from "./composerMarkdown.ts";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { COMPOSER_CHIP_EXTENSIONS } from "./composerChipNodes.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -113,6 +112,56 @@ function createPathPort(): WorkspacePathSearchPort {
 }
 
 describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q)", () => {
+  it.each([false, true])("suppresses popup while typing unfinished code (rich=%s)", (richTextEnabled) => {
+    let editorHandle: ComposerEditorHandle | null = null;
+    function Harness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({ cwd: "/repo", threadId: "code", sideChatAvailable: false, canFork: false, editorRef: ref });
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access", onRuntimeModeChange: null, picker: createElement("div"), send: createElement("button"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open, triggerKind: triggers.trigger?.kind ?? null, items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex, isLoading: triggers.isLoading, emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex, onSelect: triggers.selectItem, onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (instance) => { ref.current = instance; editorHandle = instance; },
+          value, placeholder: "Ask anything", richTextEnabled, onChange: setValue, onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent, onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+    act(() => root.render(createElement(Harness)));
+    const menu = () => document.querySelector('[data-composer-trigger-menu="true"]');
+    function typeAfter(prefix: string, trigger: string) {
+      setText(editorHandle, "");
+      typeText(editorHandle, prefix);
+      typeText(editorHandle, trigger);
+      return menu();
+    }
+    for (const trigger of ["@", "$", "#", "/"]) {
+      expect(typeAfter("", trigger), `outside ${trigger}`).not.toBeNull();
+      for (const prefix of [
+        "`code ", "```\ncode ", "> ```\n> code ", "- ```\n  code ",
+        "- ```\n  code\n\n  ", "> - ```\n>   code\n>   ", "- > ```\n  > code\n  > ",
+      ]) {
+        expect(typeAfter(prefix, trigger), `${prefix}${trigger}`).toBeNull();
+      }
+      for (const prefix of ["`code` ", "\\`text ", "```\ncode\n```\n", "`unfinished\n\nprose ", "```\n`\n```\nprose "]) {
+        setText(editorHandle, prefix);
+        typeText(editorHandle, trigger);
+        expect(menu(), `${prefix}${trigger}`).not.toBeNull();
+      }
+      for (const prefix of [
+        "- ```\n  code\nprose ", "> - ```\n>   code\n> prose ",
+        "- > ```\n  > code\nprose ", "- - ```\n    code\n  prose ",
+      ]) {
+        expect(typeAfter(prefix, trigger), prefix).not.toBeNull();
+      }
+    }
+  });
+
   it("sends the current text when Enter follows a trigger query change before the menu rerenders", () => {
     let editorHandle: ComposerEditorHandle | null = null;
     const submitted: string[] = [];

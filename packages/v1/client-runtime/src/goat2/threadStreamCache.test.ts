@@ -279,6 +279,23 @@ describe("IncrementalThreadStreamCache parity with projectGoat2Thread", () => {
     expect(r2AnsStartEntry!.item.id).toBe("goat2-run:run-2:ans-1");
     expect(r2AnsStartEntry!.message?.id).toBe("goat2-run:run-2:ans-1");
 
+    // Re-sync mid-stream (e.g., reconnect / loadEarlier / child-card snapshot) when Run 2 reuses Run 1's messageId:
+    // cache must stay bound to Run 2's scoped message ID, never Run 1's historical message ID.
+    cache.sync(state, projectGoat2Thread(state));
+    state = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId: TID,
+      itemId: "ans-1",
+      offset: "Run 2 partial".length,
+      streamKind: "assistant_text",
+      text: " + delta",
+    }).state;
+    const r2ResyncedDelta = cache.flushDirty(state, new Set(["ans-1"]));
+    expect(r2ResyncedDelta).toHaveLength(1);
+    assertEntryParity(state, r2ResyncedDelta[0]!, "ans-1", "run-2");
+    expect(r2ResyncedDelta[0]!.message?.id).toBe("goat2-run:run-2:ans-1");
+
     const r2AnsDone: TurnItem = {
       ...baseItem("ans-1", 6, "run-2", "completed"),
       type: "assistant_message",
@@ -296,5 +313,10 @@ describe("IncrementalThreadStreamCache parity with projectGoat2Thread", () => {
     assertEntryParity(state, r2AnsDoneEntry, "ans-1", "run-2");
     expect(r2AnsDoneEntry!.item.id).toBe("goat2-run:run-2:ans-1");
     expect(r2AnsDoneEntry!.message?.id).toBe("goat2-run:run-2:ans-1");
+
+    // Re-sync after completion must also map completedMsgIds to Run 2's scoped message ID.
+    cache.sync(state, projectGoat2Thread(state));
+    const r2AnsReplay = cache.projectItemCompleted(state, "run-2", r2AnsDone);
+    expect(r2AnsReplay?.message?.id).toBe("goat2-run:run-2:ans-1");
   });
 });

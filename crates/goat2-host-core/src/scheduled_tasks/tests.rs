@@ -1967,6 +1967,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
     };
     let notified = |run: &str| {
         LogEvent::UserNotified(UserNotified {
+            stall: None,
             run_id: Some(RunId::new(run)),
             kind: NotifyKind::Result,
             text: "done".into(),
@@ -1981,6 +1982,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
             stopped_by: None,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         })
     };
     store

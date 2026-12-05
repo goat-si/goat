@@ -66,6 +66,8 @@ const NAMED_COMMAND_LABELS: Record<NamedCommand, string> = {
   "files.copyContents": msg("Files: Copy Contents"),
   "projectSearch.toggle": msg("Project Search: Toggle"),
   "usage.open": msg("Usage: Toggle"),
+  "inbox.open": msg("Inbox: Open"),
+  "workspace.nextNeedsAnswer": msg("Workspace: Next Needs Answer"),
   "notes.new": msg("Notes: New"),
   "notes.toggleList": msg("Notes: Toggle List"),
   "theme.select": msg("Theme: Select"),

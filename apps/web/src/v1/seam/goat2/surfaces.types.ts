@@ -1382,7 +1382,13 @@ export declare function useV1ThreadComposerState(input: {
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
 /** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
-export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
+export declare const V1BotMarkdown: ComponentType<{
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly streamingId?: string;
+  readonly threadId?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+}>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
@@ -1391,6 +1397,7 @@ export declare function setGoat2InboxSource(source: {
   readonly connected: boolean;
   readonly waiting: ReadonlyArray<string>;
   readonly unwatched?: ReadonlyArray<string>;
+  readonly outdated?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
@@ -1871,3 +1878,8 @@ export declare function getSidebarRowLayout(): SidebarRowLayout;
 export declare function setSidebarRowLayout(layout: SidebarRowLayout): void;
 export declare function useSidebarRowLayout(): SidebarRowLayout;
 export declare function resolveSidebarRowVariant(section: "priority" | "pinned" | "active" | "settled" | "snoozed", parentVariant: "card" | "slim" | undefined, layout: SidebarRowLayout): "card" | "slim";
+
+export declare function startWorkspaceFocus(): () => void;
+export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolean;
+export declare function workspaceAreaProps(name: string, order: number, label?: string): { "data-workspace-area": string; "data-workspace-order": number; "aria-label"?: string; role?: "region"; tabIndex: -1 };
+export declare function toggleThreadRightPanelMaximized(threadId: string | null): boolean;

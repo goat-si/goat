@@ -8,6 +8,7 @@ pub use goat2_host_worktree::*;
 pub mod cleanup_run;
 pub mod inventory;
 pub mod ownership_receipt;
+pub mod managed_record;
 pub mod remove_host;
 pub mod restore;
 pub mod storage_candidates;

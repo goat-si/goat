@@ -209,8 +209,13 @@ export function ViewedImagesTimelineRow({
 }) {
   const { threadRef, workspaceRoot, onImageExpand } = use(TimelineRowCtx);
   if (!threadRef) return null;
+  const toolImages = row.toolImages ?? [];
   return (
-    <div className="flex flex-wrap items-start gap-2 px-0.5" data-image-gallery>
+    <div
+      className="flex flex-wrap items-start gap-2 px-0.5"
+      data-image-gallery=""
+      data-turn-media-gallery=""
+    >
       {row.paths.map((path) => {
         const image = resolveViewedImageAsset(path, {
           threadId: threadRef.threadId,
@@ -229,6 +234,22 @@ export function ViewedImagesTimelineRow({
           />
         ) : null;
       })}
+      {toolImages.map((img) => (
+        <ChatMarkdownAssetImage
+          key={`${img.threadId}:${img.itemId}:${img.index}`}
+          environmentId={threadRef.environmentId}
+          resource={{
+            _tag: "tool-output-image",
+            threadId: img.threadId,
+            itemId: img.itemId,
+            index: img.index,
+          }}
+          alt={img.label}
+          workspaceRoot={workspaceRoot}
+          maxHeightRem={16}
+          onImageExpand={onImageExpand}
+        />
+      ))}
     </div>
   );
 }

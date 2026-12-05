@@ -1410,7 +1410,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::TerminalInput { .. }
                                 | ClientFrame::TerminalResize { .. }
                                 | ClientFrame::SubscribeWorkspace { .. }
-                                | ClientFrame::VcsDiff { .. }
+                                | ClientFrame::VcsCommits { .. }
+        | ClientFrame::VcsDiff { .. }
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
@@ -1483,7 +1484,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             if matches!(
                                 frame,
-                                ClientFrame::VcsDiff { .. }
+                                ClientFrame::VcsCommits { .. }
+                                    | ClientFrame::VcsDiff { .. }
                                     | ClientFrame::VcsPatch { .. }
                                     | ClientFrame::VcsDiffFileContents { .. }
                             ) {
@@ -1719,13 +1721,28 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::Pong { .. } => {}
                             // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
-                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, .. } => {
+                            ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
+                                    let answer=crate::checkpoint::serve_commits(store.as_ref(),&svc,&thread_id,run_id.as_ref()).await;
                                     tx.wait_drained().await;
-                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    match answer { Ok(list) => send(&tx,HostFrame::VcsCommits { machine: None,req_id,thread_id,list }), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, commit_sha, .. } => {
+                                if let Err((code,message)) = crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref()) { error(&tx,None,Some(req_id),code,message); continue; }
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = if let Some(sha) = commit_sha.as_deref() {
+                                        crate::checkpoint::serve_commit_diff(store.as_ref(),&svc,&thread_id,run_id.as_ref(),sha,ignore_whitespace.unwrap_or(true)).await
+                                    } else {
+                                        crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await.ok_or(("thread_not_found", "no such thread".to_owned()))
+                                    };
+                                    tx.wait_drained().await;
+                                    match answer { Ok(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
                                     drop(slot);
                                 });
                             }
@@ -3071,8 +3088,14 @@ async fn host_status(
                         slack_channel: host.serves_slack_channel(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
+                        // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
+                        bot_stall_alerts: host.serves_bot_stall_alerts(),
+                        // lane goat2_p7_host_events S5: bot work rows.
+                        bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // lane goat2_p7_host_events S1: update_bot.tools is kept.
+                        bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
@@ -3110,6 +3133,7 @@ async fn host_status(
                         } else {
                             Vec::new()
                         },
+                        bot_model_policy: host.bot_model_policy(),
                     },
                 );
                 last = Some(current);
@@ -3542,7 +3566,7 @@ async fn cards(
         answer_sent: Vec::new(),
         whole_next: true,
     };
-    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
     client.refold(&host, remote.as_ref(), &tx, &sub_id);
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
@@ -3645,6 +3669,17 @@ async fn cards(
                         },
                     );
                 }
+                Some(Ok(CardUpdate::BotWorkChanged { bot_id, rows })) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotWorkChanged {
+                            sub_id: sub_id.clone(),
+                            bot_id: bot_id.clone(),
+                            rows: (*rows).clone(),
+                        },
+                    );
+                }
                 Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
                     client.flush_held(&tx, &sub_id);
                     send(
@@ -3680,7 +3715,7 @@ async fn cards(
             if let Some(r) = remote.as_mut() {
                 r.rx = r.hub.subscribe();
             }
-            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
             client.refold(&host, remote.as_ref(), &tx, &sub_id);
             tx.burst_done();
         } else if remote_lag && let Some(r) = remote.as_mut() {
@@ -4417,12 +4452,19 @@ impl CardsClient {
         let Some(fold) = self.fold.as_mut() else {
             return;
         };
+        let mut deferred = Vec::new();
         let mut all: Vec<goat2_contracts::ThreadCard> = host
             .store()
             .cards_after(None)
             .cards
             .into_iter()
-            .map(|card| host.serve_card(card))
+            .map(|card| {
+                let (card, unknown) = host.serve_snapshot_card(card);
+                if unknown {
+                    deferred.push(card.id.clone());
+                }
+                card
+            })
             .collect();
         if let Some(r) = remote {
             for m in r.hub.answer(None).machines {
@@ -4439,6 +4481,7 @@ impl CardsClient {
         fold.reset(all.iter(), &sent);
         self.release_unfolded(tx, sub_id);
         self.send_folds(tx, sub_id);
+        host.refresh_snapshot_cards(deferred);
     }
 
     /// `set_cards_open`: threads that stop being folded get their newest version now.
@@ -4551,13 +4594,14 @@ fn flush_push(tx: &Tx, sub_id: &str, client: &mut CardsClient, remote: Option<&m
 /// `cards_reset`. Then `bot_removed` for bots the client may still show that are gone (bots have no
 /// cursor), every bot, and `cards_caught_up` with the store's cursor, which becomes the client's.
 /// `tx` is the whole-burst sender: like the first snapshot, the answer may exceed the cap once.
-fn cards_answer(
+async fn cards_answer(
     host: &Arc<dyn WsHost>,
     tx: &Tx,
     sub_id: &str,
     client: &mut CardsClient,
     mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
+    let resuming = client.cursor.is_some();
     let read = host.store().cards_after(client.cursor.as_ref());
     client.whole_next = true;
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
@@ -4593,17 +4637,35 @@ fn cards_answer(
                 .collect()
         })
         .unwrap_or_default();
+    // Known cards carry only cardSeq. A same-sequence unread or runtime refresh
+    // may have completed after the client disconnected.
+    let refreshed: HashSet<_> = if known_local.is_empty() {
+        HashSet::new()
+    } else {
+        host.read_refreshed_since(0)
+            .into_iter()
+            .chain(host.overlaid_threads())
+            .collect()
+    };
     let mut present: HashSet<ThreadId> = HashSet::new();
+    // A combined remote answer takes its remote snapshot in this same burst. Keep it
+    // synchronous so a remote catch-up cannot overtake a local overflow recovery.
+    let stream_local = remote.is_none() && read.cards.len() >= 32;
+    let mut sent = 0usize;
+    let mut deferred = Vec::new();
     for card in read.cards {
         if !known_local.is_empty() {
             present.insert(card.id.clone());
         }
         if seen.fresh(&card.id, card.card_seq) {
-            let card = host.serve_card(card);
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
             if client.fold.is_some() {
                 client.answer_sent.push(card.clone());
             }
-            if known_local.get(&card.id) == Some(&card.card_seq) {
+            if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
                 continue;
             }
             send(
@@ -4613,6 +4675,11 @@ fn cards_answer(
                     card: Box::new(card),
                 },
             );
+            // Let the socket writer deliver the first usable card while we encode the rest.
+            if stream_local && sent.is_multiple_of(32) {
+                tokio::task::yield_now().await;
+            }
+            sent += 1;
         }
     }
     let mut gone_known: Vec<&ThreadId> = known_local
@@ -4648,11 +4715,15 @@ fn cards_answer(
             && let Some(card) = store.card(&id)
             && seen.has(&card.id, card.card_seq)
         {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
             send(
                 tx,
                 HostFrame::CardChanged {
                     sub_id: sub_id.to_owned(),
-                    card: Box::new(host.serve_card(card)),
+                    card: Box::new(card),
                 },
             );
         }
@@ -4663,6 +4734,7 @@ fn cards_answer(
     }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
+    let serves_work = host.serves_bot_work_ledger();
     let mut gone: Vec<BotId> = client.bots.difference(&current).cloned().collect();
     gone.sort();
     for bot_id in gone {
@@ -4675,6 +4747,11 @@ fn cards_answer(
         );
     }
     for bot in bots {
+        // S5 review R1 P1: rows a lagged or reset subscription missed come back with the answer
+        // (live changes are sent once, only when a bot's rows change). An empty list is sent too,
+        // so rows that left the ledger during the lag are cleared.
+        let rows = serves_work.then(|| host.bot_work_rows(&bot.bot_id));
+        let bot_id = bot.bot_id.clone();
         send(
             tx,
             HostFrame::BotChanged {
@@ -4682,6 +4759,16 @@ fn cards_answer(
                 bot: Box::new(bot),
             },
         );
+        if let Some(rows) = rows {
+            send(
+                tx,
+                HostFrame::BotWorkChanged {
+                    sub_id: sub_id.to_owned(),
+                    bot_id,
+                    rows,
+                },
+            );
+        }
     }
     // The store's cursor, read under its lock: the answer covers every change up to it, a
     // deletion included. The newest card's seq would sit below a later deletion, and every
@@ -4710,6 +4797,17 @@ fn cards_answer(
             }
         }
     }
+    // A resumed client can already hold cards that are absent from this delta. After a host
+    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
+    if resuming {
+        for card in host.store().cards_after(None).cards {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id);
+            }
+        }
+    }
+    host.refresh_snapshot_cards(deferred);
     seen
 }
 
@@ -6464,6 +6562,12 @@ mod tests {
     struct Fake {
         store: Arc<LaneAStore>,
         cards: broadcast::Sender<CardUpdate>,
+        /// What [WsHost::bots] answers (none unless a test sets them).
+        bot_list: std::sync::Mutex<Vec<BotProfile>>,
+        /// What [WsHost::bot_work_rows] answers per bot.
+        work_rows: std::sync::Mutex<HashMap<BotId, Vec<goat2_contracts::BotWorkRow>>>,
+        /// What [WsHost::serves_bot_work_ledger] answers.
+        serves_work: std::sync::atomic::AtomicBool,
         lines: broadcast::Sender<ThreadLive>,
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
@@ -6592,7 +6696,18 @@ mod tests {
             }
         }
         fn bots(&self) -> Vec<BotProfile> {
-            vec![]
+            self.bot_list.lock().unwrap().clone()
+        }
+        fn serves_bot_work_ledger(&self) -> bool {
+            self.serves_work.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn bot_work_rows(&self, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow> {
+            self.work_rows
+                .lock()
+                .unwrap()
+                .get(bot_id)
+                .cloned()
+                .unwrap_or_default()
         }
         fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
             self.cards.subscribe()
@@ -6810,6 +6925,9 @@ mod tests {
         let host = Arc::new(Fake {
             store,
             cards,
+            bot_list: Default::default(),
+            work_rows: Default::default(),
+            serves_work: std::sync::atomic::AtomicBool::new(false),
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
@@ -7225,6 +7343,69 @@ mod tests {
             "{bad}"
         );
     }
+    /// S5 review R1 P1: a cards answer (a new subscription, or one answered again after a lag or
+    /// an overflow) carries each bot's work rows, so a missed bot_work_changed comes back.
+    #[tokio::test]
+    async fn a_cards_answer_carries_the_bots_work_rows() {
+        let (_dir, host, url) = setup().await;
+        let bot = BotProfile {
+            bot_id: "b".into(),
+            name: "Ops".into(),
+            purpose: "test".into(),
+            face: goat2_contracts::BotFace {
+                shape: "round".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            role: goat2_contracts::BotRole::Member,
+            session_thread_id: "t".into(),
+            default_model_selection: test_selection(),
+            instructions: None,
+            archived_at: None,
+            exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
+            tools: None,
+        };
+        let idle = BotProfile {
+            bot_id: "c".into(),
+            session_thread_id: "t2".into(),
+            ..bot.clone()
+        };
+        host.bot_list.lock().unwrap().extend([bot, idle]);
+        host.serves_work
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let row: goat2_contracts::BotWorkRow = serde_json::from_value(json!({
+            "workKey": "deploy", "threadId": "w1", "title": "Deploy",
+            "state": "waiting_for_you", "since": "2027-01-15T08:00:00.000Z"
+        }))
+        .unwrap();
+        host.work_rows
+            .lock()
+            .unwrap()
+            .insert(BotId::new("b"), vec![row]);
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        let mut frames = Vec::new();
+        loop {
+            let frame = read(&mut ws).await;
+            let done = frame["type"] == "cards_caught_up";
+            frames.push(frame);
+            if done {
+                break;
+            }
+        }
+        let work = frames
+            .iter()
+            .find(|f| f["type"] == "bot_work_changed" && f["botId"] == "b")
+            .unwrap_or_else(|| panic!("no bot_work_changed in {frames:?}"));
+        assert_eq!(work["rows"][0]["state"], "waiting_for_you");
+        // A bot with no rows gets its empty list, clearing rows a lagged client still shows.
+        let idle = frames
+            .iter()
+            .find(|f| f["type"] == "bot_work_changed" && f["botId"] == "c")
+            .unwrap_or_else(|| panic!("no empty bot_work_changed in {frames:?}"));
+        assert_eq!(idle["rows"], json!([]));
+    }
     #[tokio::test]
     async fn cards_initial_live_and_epoch_reset() {
         let (_dir, host, url) = setup().await;
@@ -7252,6 +7433,7 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["card"]["title"], "next");
         let bot = BotProfile {
+            tools: None,
             bot_id: "b".into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -7266,6 +7448,7 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -9157,6 +9340,7 @@ mod tests {
                     attachments: Vec::new(),
                     client_request_id: "large".into(),
                     starts_run: false,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -9318,6 +9502,7 @@ mod tests {
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 })],
             )
             .unwrap();
@@ -9342,6 +9527,7 @@ mod tests {
                             outcome: goat2_contracts::RunOutcome::Completed,
                             reason: None,
                             token_usage: None,
+                            model_unavailable: None,
                         }),
                     ],
                 )
@@ -9446,6 +9632,7 @@ mod tests {
             outcome: goat2_contracts::RunOutcome::Interrupted,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         }));
         store.append(&id, events).unwrap().lines
     }
@@ -10655,6 +10842,9 @@ mod tests {
         let host = Arc::new(Fake {
             store,
             cards,
+            bot_list: Default::default(),
+            work_rows: Default::default(),
+            serves_work: std::sync::atomic::AtomicBool::new(false),
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
@@ -11235,6 +11425,7 @@ mod tests {
 
     fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         BotProfile {
+            tools: None,
             bot_id: bot_id.into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -11249,6 +11440,7 @@ mod tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         }
     }
 
@@ -14255,6 +14447,7 @@ mod tests {
                     name: name.into(),
                 },
                 state: goat2_contracts::MachineState::Online,
+                enabled: None,
                 path: Some(goat2_contracts::MachinePath::Direct),
                 direct_route: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),

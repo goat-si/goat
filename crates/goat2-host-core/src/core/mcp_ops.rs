@@ -184,6 +184,17 @@ fn storage_receipt(
     Ok(json!({"requestId":request, "status":status, "results":results}))
 }
 
+/// Whether a thread's fold has nothing in flight for a reply wait: no run, and no input queued,
+/// held for a resend, steering, steered, or starting a run.
+fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
+    fold.active_run_id.is_none()
+        && fold.queued_inputs.is_empty()
+        && fold.held_inputs.is_empty()
+        && fold.pending_steers.is_empty()
+        && fold.steered_inputs.is_empty()
+        && fold.starting_input_ids.is_empty()
+}
+
 fn internal(e: impl std::fmt::Display) -> SurfaceResult {
     err(ErrorCode::Internal, "internal", e.to_string())
 }
@@ -602,10 +613,18 @@ impl Host {
         let Some(card) = self.inner.store.card(thread_id) else {
             return false;
         };
+        self.supplied_card_in_plan_mode(&card)
+    }
+
+    /// Evaluate the exact card being served, without reloading its fold from the store.
+    pub(crate) fn supplied_card_in_plan_mode(&self, card: &ThreadCard) -> bool {
+        if !self.inner.opts.plan_mode_enabled {
+            return false;
+        }
         if let Some(mode) = &card.engine.interaction_mode {
             return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
         }
-        if crate::core::is_plan_mode_card(&card) {
+        if crate::core::is_plan_mode_card(card) {
             return true;
         }
         self.inner
@@ -952,6 +971,280 @@ impl Host {
         SurfaceResult::ok(crate::api::run_watch_reply(target, ended.ok(), card))
     }
 
+    /// Lines of `thread` after `after` (a reply wait's reads; runs in spawn_blocking).
+    async fn log_after(
+        &self,
+        thread: &ThreadId,
+        after: u64,
+    ) -> Result<Vec<goat2_contracts::LogLine>, Box<SurfaceResult>> {
+        let store = self.inner.store.clone();
+        let id = thread.clone();
+        let read = tokio::task::spawn_blocking(move || store.read_after(&id, after)).await;
+        let failure = match read {
+            Ok(Ok(lines)) => return Ok(lines),
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        Err(Box::new(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "log_unreadable",
+            format!("cannot read the thread log: {failure}"),
+            true,
+        )))
+    }
+
+    /// Adds `thread.send`'s `baselineSeq` to a send's result: the log sequence just before
+    /// `input`'s `input.accepted` line, looked for after `from` first (a send reads only what it just
+    /// wrote), then in the whole log. A log that cannot be read leaves `baselineUnavailable` with
+    /// the reason instead; the send itself stands.
+    pub(crate) async fn add_baseline(
+        &self,
+        value: &mut serde_json::Value,
+        thread: &ThreadId,
+        input: &goat2_contracts::InputId,
+        from: u64,
+    ) {
+        let find = |lines: &[goat2_contracts::LogLine]| {
+            lines.iter().find_map(|l| match &l.event {
+                LogEvent::InputAccepted(a) if &a.input_id == input => Some(l.seq.saturating_sub(1)),
+                _ => None,
+            })
+        };
+        if from > 0
+            && let Ok(lines) = self.log_after(thread, from).await
+            && let Some(seq) = find(&lines)
+        {
+            value["baselineSeq"] = json!(seq);
+            return;
+        }
+        let reason = match self.log_after(thread, 0).await {
+            Ok(lines) => match find(&lines) {
+                Some(seq) => {
+                    value["baselineSeq"] = json!(seq);
+                    return;
+                }
+                None => "the message's line was not found in the thread log".to_owned(),
+            },
+            Err(e) => match *e {
+                SurfaceResult::Error { error } => error.message,
+                _ => "the thread log could not be read".to_owned(),
+            },
+        };
+        value["baselineUnavailable"] = json!(reason);
+    }
+
+    /// Reply mode of `thread.wait` (docs/lanes/goat2_mcp_reply_delivery.md S1): follows `target`'s
+    /// log until the run that answers `after_seq` / `input` ends, a request it waits on is open,
+    /// the thread is idle or `timeout` passes. It only watches: a parent keeps its child's wake.
+    pub(crate) async fn wait_reply(
+        &self,
+        target: &ThreadId,
+        after_seq: u64,
+        input: Option<goat2_contracts::InputId>,
+        return_reply: bool,
+        timeout: Duration,
+    ) -> Result<goat2_contracts::ThreadReplyWait, Box<SurfaceResult>> {
+        use crate::api::{ReplyWaitState, ThreadLive};
+        use tokio::sync::broadcast::error::RecvError;
+        // Subscribe first: a line written after the log read is in `live`, an earlier one in the log.
+        let (mut live, _) = self.watch(target);
+        let mut watch = crate::api::ReplyWatch::new(after_seq, input);
+        let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
+        let waited = tokio::time::timeout(timeout, async {
+            let mut check_log = true;
+            let mut closed = false;
+            loop {
+                let quiet = closed || (!busy() && live.is_empty());
+                if std::mem::take(&mut check_log) || quiet {
+                    for line in self.log_after(target, watch.last_seq()).await? {
+                        if let Some(end) = watch.feed(&line) {
+                            return Ok(ReplyWaitState::End(end));
+                        }
+                    }
+                    if watch.needs_human().is_some() {
+                        return Ok(ReplyWaitState::NeedsHuman);
+                    }
+                    if closed {
+                        return Ok(ReplyWaitState::Idle);
+                    }
+                    // Idle only from one snapshot of the thread taken after the read: no line
+                    // landed since (else read it first), no run, and nothing queued, held (a
+                    // queue held by Stop or a resend is not busy), steering or starting.
+                    if quiet {
+                        match self.inner.store.card_and_fold(target) {
+                            Some((card, _)) if card.applied_seq > watch.last_seq() => {
+                                check_log = true;
+                                continue;
+                            }
+                            Some((_, fold)) if !fold_is_idle(&fold) || busy() => {}
+                            _ => return Ok(ReplyWaitState::Idle),
+                        }
+                    }
+                }
+                match live.recv().await {
+                    // A gap (a line published before this one was missed): read the log instead.
+                    Ok(ThreadLive::Line(line)) if line.seq > watch.last_seq() + 1 => {
+                        check_log = true
+                    }
+                    Ok(ThreadLive::Line(line)) => {
+                        if let Some(end) = watch.feed(&line) {
+                            return Ok(ReplyWaitState::End(end));
+                        }
+                        if watch.needs_human().is_some() {
+                            return Ok(ReplyWaitState::NeedsHuman);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => check_log = true,
+                    Err(RecvError::Closed) => closed = true,
+                }
+            }
+        })
+        .await;
+        let state = match waited {
+            Ok(Ok(state)) => state,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => ReplyWaitState::TimedOut,
+        };
+        Ok(watch.result(target, state, return_reply))
+    }
+
+    /// A reply wait on a thread of this machine, for a local caller or a peer: checks the reply
+    /// arguments, defaults `afterSeq` (with an input, the whole log, so the input's run is found even
+    /// if it already ended; without one, the thread's current end) and bounds the wait.
+    pub(crate) async fn reply_wait_on(
+        &self,
+        card: &ThreadCard,
+        args: &ThreadWaitArgs,
+    ) -> SurfaceResult {
+        if args.run_id.is_some() || args.until_delegated_work_settled.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "afterSeq, inputId and returnReply cannot be combined with runId or untilDelegatedWorkSettled",
+            );
+        }
+        if args
+            .input_id
+            .as_ref()
+            .is_some_and(|id| id.as_str().trim().is_empty())
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "inputId must not be empty",
+            );
+        }
+        let after_seq = args.after_seq.unwrap_or(if args.input_id.is_some() {
+            0
+        } else {
+            card.applied_seq
+        });
+        let max = self.inner.opts.max_wait;
+        let timeout = args
+            .timeout_ms
+            .map_or(max, |ms| Duration::from_millis(ms).min(max));
+        match self
+            .wait_reply(
+                &card.id,
+                after_seq,
+                args.input_id.clone(),
+                args.return_reply == Some(true),
+                timeout,
+            )
+            .await
+        {
+            Ok(reply) => match serde_json::to_value(reply) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(e) => internal(e),
+            },
+            Err(e) => *e,
+        }
+    }
+
+    /// `thread.wait` in reply mode: local, or on the peer that holds the thread.
+    async fn thread_wait_reply(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
+                .await;
+        }
+        let card = match self.readable_local_thread(&args.thread_id) {
+            Ok(c) if c.id != caller.thread_id => c,
+            Ok(_) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "cannot wait on itself",
+                );
+            }
+            Err(e) => return *e,
+        };
+        // Give up the run slot before the wait: the watched thread may need it to start.
+        let parked = self.park_caller(caller);
+        let result = self.reply_wait_on(&card, &args).await;
+        if let Some(parked) = parked {
+            parked.resume().await;
+        }
+        result
+    }
+
+    /// `thread.send {waitForReply}`: the send's result plus `reply` for its own input, or
+    /// `replyUnavailable` saying why there is none. The send stands whatever the wait does.
+    async fn attach_reply(
+        &self,
+        caller: &Caller,
+        host: Option<String>,
+        timeout_ms: Option<u64>,
+        mut sent: SurfaceResult,
+    ) -> SurfaceResult {
+        let SurfaceResult::Ok { value, .. } = &mut sent else {
+            return sent;
+        };
+        let thread_id = value["threadId"].as_str().map(ThreadId::new);
+        let input_id = value["inputId"].as_str().map(goat2_contracts::InputId::new);
+        let baseline = value["baselineSeq"].as_u64();
+        let (Some(thread_id), Some(input_id), Some(baseline)) = (thread_id, input_id, baseline)
+        else {
+            let why = match value["baselineUnavailable"].as_str() {
+                Some(reason) => format!(
+                    "The message was sent, but its log position could not be read ({reason}), so there is no reply wait: read the thread with thread.read."
+                ),
+                None => "The machine that took the message did not return baselineSeq (it runs an older GOAT 2), so there is no reply wait: read the thread with thread.read.".to_owned(),
+            };
+            value["reply"] = serde_json::Value::Null;
+            value["replyUnavailable"] = json!(why);
+            return sent;
+        };
+        let wait = ThreadWaitArgs {
+            thread_id,
+            timeout_ms,
+            host,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(baseline),
+            input_id: Some(input_id),
+            return_reply: Some(true),
+        };
+        match self.thread_wait_reply(caller, wait).await {
+            SurfaceResult::Ok { value: reply, .. } => value["reply"] = reply,
+            SurfaceResult::Error { error } => {
+                value["reply"] = serde_json::Value::Null;
+                value["replyUnavailable"] = json!(error.message);
+            }
+            SurfaceResult::NeedsHuman { .. } => {
+                value["reply"] = serde_json::Value::Null;
+                value["replyUnavailable"] =
+                    json!("The reply wait needs a person first: read the thread with thread.read.");
+            }
+        }
+        sent
+    }
+
     fn mcp_fork_target(
         &self,
         caller: &Caller,
@@ -1018,8 +1311,9 @@ impl Host {
 
     /// Atomically applies an outside client's `pin` / `unpin` / `archive` / `unarchive` action
     /// under the target thread's card write lock (`append_decided`) so a concurrent runtime-mode
-    /// raise can never race past the client's ceiling.
-    fn apply_outside_client_organize(
+    /// raise can never race past the client's ceiling. A peer's `thread.organize` with `host`
+    /// runs here too, under the caller's ceiling (remote_dispatch `handle_remote_organize`).
+    pub(crate) fn apply_outside_client_organize(
         &self,
         id: &ThreadId,
         action: goat2_contracts::ThreadOrganizeInput,
@@ -1036,6 +1330,37 @@ impl Host {
                 "not_allowed",
                 "restore the bot before unarchiving its session thread",
             );
+        }
+        // An archive or unarchive of a main thread also changes its side chats, which are threads
+        // with their own runtime mode: each one the cascade would change must be within the ceiling
+        // too, or nothing is changed. The cascade checks each again under its own card lock.
+        if matches!(action, In::Archive { .. } | In::Unarchive { .. })
+            && let Some(main) = self.inner.store.card(id)
+            && main.side_chat_of.is_none()
+        {
+            let archiving = matches!(action, In::Archive { .. });
+            if let Some(side) = self.inner.store.cards().into_iter().find(|side| {
+                side.side_chat_of.as_ref() == Some(id)
+                    && if archiving {
+                        side.archived_at.is_none()
+                    } else {
+                        main.archived_at.is_some() && side.archived_at == main.archived_at
+                    }
+                    && crate::bot::routing::exceeds(ceiling, &side.engine.runtime_mode)
+            }) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Side chat {} of thread {} runs in {} mode, above caller ceiling {}; nothing was changed.",
+                        side.id,
+                        id,
+                        side.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                    false,
+                );
+            }
         }
         let mut refused: Option<SurfaceResult> = None;
         let mut noop = false;
@@ -1129,6 +1454,12 @@ impl Host {
         if let Err(error) = written {
             return internal(error);
         }
+        // An archive closes the thread's terminals and releases its devices, as a person's archive
+        // does (commands `archive_thread`); a cascade closes its side chats' too.
+        let mut closed: Vec<ThreadId> = Vec::new();
+        if !noop && matches!(action, In::Archive { .. }) {
+            closed.push(id.clone());
+        }
         if !noop && let Some((archived, stamp)) = archive_side_chats {
             let sides: Vec<ThreadCard> = self
                 .inner
@@ -1140,35 +1471,45 @@ impl Host {
             if archived {
                 if let Some(at) = stamp {
                     for side in sides {
-                        if side.archived_at.is_none() {
-                            let _ = self.append(
-                                &side.id,
-                                vec![LogEvent::ThreadChanged(Box::new(
-                                    goat2_contracts::ThreadChanged {
-                                        archived_at: Some(Some(at.clone())),
-                                        ..Default::default()
-                                    },
-                                ))],
-                            );
+                        // A side chat raised above the ceiling since the check is left alone.
+                        let appended = self.append_decided(&side.id, |card| {
+                            if card.archived_at.is_some()
+                                || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                            {
+                                return Vec::new();
+                            }
+                            vec![LogEvent::ThreadChanged(Box::new(
+                                goat2_contracts::ThreadChanged {
+                                    archived_at: Some(Some(at.clone())),
+                                    ..Default::default()
+                                },
+                            ))]
+                        });
+                        if matches!(appended, Ok(Some(_))) {
+                            closed.push(side.id);
                         }
                     }
                 }
             } else if let Some(at) = stamp {
                 for side in sides {
-                    if side.archived_at.as_ref() == Some(&at) {
-                        let _ = self.append(
-                            &side.id,
-                            vec![LogEvent::ThreadChanged(Box::new(
-                                goat2_contracts::ThreadChanged {
-                                    archived_at: Some(None),
-                                    ..Default::default()
-                                },
-                            ))],
-                        );
-                    }
+                    let _ = self.append_decided(&side.id, |card| {
+                        if card.archived_at.as_ref() != Some(&at)
+                            || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                        {
+                            return Vec::new();
+                        }
+                        vec![LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                archived_at: Some(None),
+                                ..Default::default()
+                            },
+                        ))]
+                    });
                 }
             }
         }
+        super::commands::spawn_release_thread_devices(self, closed.clone());
+        super::commands::spawn_close_thread_terminals(self, closed);
         match self.inner.store.card(id) {
             Some(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
             None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
@@ -1731,6 +2072,7 @@ impl Host {
                     new_id("call")
                 )
             }),
+            model_override: None,
         };
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
@@ -4575,6 +4917,7 @@ impl McpHost for Host {
                     attachments: Vec::new(),
                     mode: None,
                     client_request_id: start_key,
+                    model_override: None,
                 };
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
@@ -4806,6 +5149,7 @@ impl McpHost for Host {
             attachments: Vec::new(),
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
+            model_override: None,
         };
         // Never fires for a child made above: bot_of_thread matches a bot's session thread
         // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).
@@ -4874,7 +5218,22 @@ impl McpHost for Host {
         }
     }
 
-    async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
+    async fn thread_send(&self, caller: &Caller, mut args: ThreadSendArgs) -> SurfaceResult {
+        // waitForReply (lane goat2_mcp_reply_delivery S1): send without it, so the fence and any
+        // child reservation end with the send, then wait for the reply to that input.
+        if args.wait_for_reply == Some(true) {
+            args.wait_for_reply = None;
+            let (host, timeout_ms) = (args.host.clone(), args.wait_timeout_ms.take());
+            let sent = Box::pin(self.thread_send(caller, args)).await;
+            return self.attach_reply(caller, host, timeout_ms, sent).await;
+        }
+        if args.wait_timeout_ms.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "waitTimeoutMs needs waitForReply: true",
+            );
+        }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
@@ -4965,12 +5324,14 @@ impl McpHost for Host {
             None => None,
         };
         if let Some(input_id) = found {
-            return SurfaceResult::ok(json!({
+            let mut value = json!({
                 "threadId": child.id,
                 "inputId": input_id,
                 "messageId": input_id,
                 "deduplicated": true,
-            }));
+            });
+            self.add_baseline(&mut value, &child.id, &input_id, 0).await;
+            return SurfaceResult::ok(value);
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
         // GOAT 1 checks the target's runtime mode on every send, a parent's to its own child
@@ -5126,6 +5487,7 @@ impl McpHost for Host {
                 .or(foreign.then_some(goat2_contracts::InputMode::Steer)),
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
+            model_override: None,
         };
         // Every sender carries a ceiling the target actor checks under its own lock: a thread its
         // own runtime mode, an outside client its token's (none for a read-only token).
@@ -5146,18 +5508,29 @@ impl McpHost for Host {
                 ceiling
             }
         };
+        // Where to look for this input's line afterwards (`baselineSeq`).
+        let before_send = self
+            .inner
+            .store
+            .card(&child.id)
+            .map_or(0, |c| c.applied_seq);
         let admit = ask(self, &child.id, |tx| {
             Msg::InputWithCeiling(input, ceiling, tx)
         })
         .await;
         match admit {
-            Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
-                "threadId": child.id,
-                "inputId": input_id,
-                "messageId": input_id,
-                "steeredInto": run_id,
-                "runId": run_id,
-            })),
+            Ok(InputAck { input_id, run_id }) => {
+                let mut value = json!({
+                    "threadId": child.id,
+                    "inputId": input_id,
+                    "messageId": input_id,
+                    "steeredInto": run_id,
+                    "runId": run_id,
+                });
+                self.add_baseline(&mut value, &child.id, &input_id, before_send)
+                    .await;
+                SurfaceResult::ok(value)
+            }
             Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => {
                 SurfaceResult::err(
                     ErrorCode::PermissionDenied,
@@ -5685,6 +6058,9 @@ impl McpHost for Host {
                 "runId must not be empty",
             );
         }
+        if args.reply_mode() {
+            return self.thread_wait_reply(caller, args).await;
+        }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
@@ -5694,7 +6070,9 @@ impl McpHost for Host {
             return err(
                 ErrorCode::Unavailable,
                 "not_supported",
-                format!("Remote thread.wait on host '{peer_host}' is not available yet"),
+                format!(
+                    "Remote thread.wait on host '{peer_host}' waits only for a reply: pass afterSeq (thread.send's baselineSeq), inputId or returnReply"
+                ),
             );
         }
         let card = match self.readable_local_thread(&args.thread_id) {
@@ -6826,6 +7204,7 @@ impl McpHost for Host {
         match self.append(
             &caller.thread_id,
             vec![LogEvent::UserNotified(UserNotified {
+                stall: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: args.kind.clone(),
                 text: args.text.clone(),
@@ -6966,6 +7345,24 @@ impl McpHost for Host {
         caller: &Caller,
         args: &goat2_contracts::ThreadOrganizeInput,
     ) -> Result<(), crate::api::SurfaceError> {
+        // A thread on another machine is authorized there (its launch binding, or a full peer),
+        // as for thread.interrupt and thread.send.
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host().map(|h| h.as_str()),
+        ) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "invalid host",
+                    false,
+                ));
+            }
+        }
         self.organize_target(caller, args)
             .map(|_| ())
             .map_err(refusal)
@@ -6982,6 +7379,19 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         use crate::thread_actions::OrganizeOp;
         use goat2_contracts::ThreadOrganizeInput as In;
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host().map(|h| h.as_str()),
+        ) {
+            Ok(Some(peer_host)) => {
+                return crate::mcp::remote_dispatch::thread_organize_remote(
+                    self, caller, &peer_host, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let (id, own) = match self.organize_target(caller, &args) {
             Ok(target) => target,
             Err(error) => return *error,
@@ -7656,6 +8066,7 @@ impl McpHost for Host {
             mode: goat2_contracts::InputMode::Steer,
             attachments: Some(args.attachments.into_iter().map(Into::into).collect()),
             workspace_strategy: None,
+            model_override: None,
         };
         let reply = super::commands::handle_merge_back_for(
             self,
@@ -9576,6 +9987,7 @@ impl McpHost for Host {
         };
         let result = match ask(self, &card.id, |tx| Msg::CancelTask {
             reason: reason.clone(),
+            stopped_by: None,
             reply: tx,
         })
         .await
@@ -10777,6 +11189,7 @@ mod handoff_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             })],
         )
         .unwrap();
@@ -11131,6 +11544,7 @@ mod handoff_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             })],
         )
         .unwrap();
@@ -12337,6 +12751,7 @@ mod paging_tests {
             last_activity_at: None,
             latest_run_completed_at: None,
             latest_run_outcome: None,
+            latest_run_reason: None,
             last_snooze_wake_at: None,
             updated_at: updated_at.into(),
             epoch: Epoch::new("ep-1"),
@@ -12357,6 +12772,7 @@ mod paging_tests {
             start_hold: None,
             run_stop: None,
             repository_key: None,
+            checkout: None,
             handoff_pending: None,
             bot_work_kind: None,
         }
@@ -12397,6 +12813,7 @@ mod paging_tests {
             seq,
             at: "2026-12-01T12:00:00Z".into(),
             event: LogEvent::UserNotified(UserNotified {
+                stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: "x".repeat(payload_len),
@@ -13031,6 +13448,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    stall: None,
                     run_id: Some(caller.run_id.clone()),
                     kind: NotifyKind::Ack,
                     text: format!("note-{n}"),
@@ -13208,6 +13626,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    stall: None,
                     run_id: Some(RunId::new(run_name)),
                     kind: NotifyKind::Ack,
                     text: format!("message-{idx}-{}", "x".repeat(40)),
@@ -13288,6 +13707,7 @@ mod mcp3b_contract_tests {
                     reason: None,
                     stopped_by: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -13303,6 +13723,9 @@ mod mcp3b_contract_tests {
                     host: None,
                     run_id: Some(RunId::new("run_missing")),
                     until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -13322,6 +13745,9 @@ mod mcp3b_contract_tests {
                     host: None,
                     run_id: Some(run_done.clone()),
                     until_delegated_work_settled: Some(true),
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -13704,6 +14130,7 @@ mod mcp3b_contract_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13727,6 +14154,7 @@ mod mcp3b_contract_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14290,6 +14718,7 @@ mod mcp3b_contract_tests {
                 .append(
                     &card.id,
                     vec![LogEvent::UserNotified(UserNotified {
+                        stall: None,
                         run_id: None,
                         kind: NotifyKind::Ack,
                         text: answer.into(),
@@ -14818,6 +15247,7 @@ mod mcp3b_contract_tests {
                     attachments: Vec::new(),
                     mode: None,
                     client_request_id: "race-send-1".into(),
+                    model_override: None,
                 },
                 ceiling.clone(),
                 in_tx,
@@ -14872,6 +15302,7 @@ mod mcp3b_contract_tests {
             goat2_contracts::ThreadOrganizeInput::Pin {
                 thread_id: Some(target.id.clone()),
                 client_request_id: None,
+                host: None,
             },
             &ceiling,
         );
@@ -14977,6 +15408,7 @@ mod mcp3b_contract_tests {
                             attachments: Vec::new(),
                             mode: None,
                             client_request_id: req,
+                            model_override: None,
                         },
                         tx,
                     ),

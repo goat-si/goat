@@ -10,7 +10,7 @@ apps/web/src/browser/browserSurfaceStore.ts
 adapted:apps/web/src/browser/HostedBrowserWebview.tsx 32b9873f9079e0be012985da7295691edd9ff9321b0e2d9dac5c5d0e1121d61e  # GOAT 2 browser2150 + perf1800 + verdict92 + F49: hibernation, recovery, scroll restore, slow-loading notice, and fixed agent viewport without device controls
 apps/web/src/browser/hostedBrowserWebviewStyle.ts
 apps/web/src/browser/webviewCrashRecovery.ts
-adapted:apps/web/src/browser/desktopTabLifetime.ts de399af499b626eb21099350b0a784b75379be819204cd497e882d2caa3368c6  # GOAT 2 browser2150: reserved idle close, cancellation and restored defaults
+adapted:apps/web/src/browser/desktopTabLifetime.ts 0be26b86f535ceaef3d4ccbb2ab8b710c08fd662e31826a785953fc1eb8b0507  # GOAT 2 browser2150: reserved idle close, cancellation and restored defaults
 apps/web/src/browser/previewRuntimeTabId.ts
 apps/web/src/browser/browserViewportLayout.ts
 apps/web/src/browser/BrowserDeviceToolbar.tsx
@@ -35,7 +35,7 @@ apps/web/src/browser/browserSurfaceStore.test.ts
 apps/web/src/browser/hostedBrowserWebviewStyle.test.ts
 apps/web/src/browser/browserViewportLayout.test.ts
 apps/web/src/browser/previewRuntimeTabId.test.ts
-adapted:apps/web/src/browser/desktopTabLifetime.test.ts a34e2d94a44a8aef74f43e077fc51ff8a6512d80c431660b38d07092ac15a7ce  # GOAT 2 browser2150: idle close race coverage and timer isolation
+adapted:apps/web/src/browser/desktopTabLifetime.test.ts 9d292f3f025a1887ba001fc263deae7eb4d28ddb662e38e0165047c66be30c23  # GOAT 2 browser2150: idle close race coverage and timer isolation
 apps/web/src/components/preview/browserAddressSuggestions.test.ts
 # v1 browser test (vitest browser project): the adapted compositor keeps v1's size, letterbox and idle-frame behaviour.
 apps/web/src/browser/recordingCompositor.browser.test.ts

@@ -24,6 +24,8 @@ type Props = {
 const editor = vi.hoisted(() => ({
   props: null as ComposerEditorProps | null,
   handle: { focus: vi.fn(), blur: vi.fn(), setSelection: vi.fn() },
+  // Pasted images the composer refused, whose native copies it deletes.
+  discarded: vi.fn(),
 }));
 // Settings > Keyboard, as the app's preferences atom reads it.
 const preferences = vi.hoisted(() => ({
@@ -148,6 +150,7 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithAlpha: () => "#000" }));
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachmentStrip: () => <div data-testid="attachment-strip" />,
+  discardGoatBotPaste: editor.discarded,
 }));
 vi.mock("./GoatBotModelPill", () => ({
   GoatBotModelPill: (props: { menu: { accessibilityLabel: string }; iconOnly?: boolean }) => (
@@ -244,6 +247,7 @@ async function draw(
     attachments?: ReadonlyArray<DraftComposerAttachment>;
     editable?: boolean;
     inputRef?: RefObject<ComposerEditorHandle | null>;
+    onPasteImages?: (uris: ReadonlyArray<string>) => void;
   } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -271,6 +275,7 @@ async function draw(
         attachments={props.attachments}
         environmentId={null}
         onRemoveAttachment={() => {}}
+        onPasteImages={options.onPasteImages}
         paddingStyle={undefined}
       />
     );
@@ -471,4 +476,32 @@ it("follows the Return setting and pastes copied GOAT context as text at the car
     editor.props?.onPasteContext?.({ ...paste, value: "Look at @report.pdf please" }),
   );
   expect(chat.box()?.value).toBe("Look at @report.pdf please");
+});
+
+it("hands images pasted into the box to the chat's files while the box takes input, and deletes refused ones", async () => {
+  editor.discarded.mockClear();
+  const pasted = vi.fn();
+  const chat = await draw({ initial: "Look", onPasteImages: pasted });
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/one.png"]));
+  expect(pasted).toHaveBeenCalledWith(["file:///paste/one.png"]);
+  expect(editor.discarded).not.toHaveBeenCalled();
+  // While dictation holds the box, a pasted image is not taken.
+  voice.state = { phase: "recording", error: null, errorAction: null };
+  await chat.rerender();
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/two.png"]));
+  expect(pasted).toHaveBeenCalledTimes(1);
+  expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/two.png"]);
+  await unmount?.();
+  voice.state = { phase: "idle", error: null, errorAction: null };
+  // A chat that takes no messages now takes no pasted images either.
+  await draw({ editable: false, onPasteImages: pasted });
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/three.png"]));
+  expect(pasted).toHaveBeenCalledTimes(1);
+  expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/three.png"]);
+  await unmount?.();
+  // A chat whose computer takes no files takes no pasted image; the editor's copy goes.
+  await draw();
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/four.png"]));
+  expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/four.png"]);
+  expect(pasted).toHaveBeenCalledTimes(1);
 });
