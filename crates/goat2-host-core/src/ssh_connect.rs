@@ -1,7 +1,7 @@
 //! Add a machine over SSH on this host: the fleet side of [goat2_host_service::ssh::connect] (a Pen join code from
 //! this machine's Pen node, the install on the remote, this fleet's Pen members) and the host's one connector.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 

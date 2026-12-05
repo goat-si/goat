@@ -1004,6 +1004,44 @@ fn windows_a_ssh_folder_other_accounts_may_change_is_refused() {
     assert!(!owner_only(&hosts_dir(&home)) && !owner_only(&pin_path(&home, alias)));
 }
 
+/// R1 of the stack review, Windows: names match without regard to case, so a pin another account may change saved
+/// as <alias>.KNOWN_HOSTS (the file GOAT opens as <alias>.known_hosts) is checked like any other entry: refused, and
+/// its key is never trusted.
+#[cfg(windows)]
+#[test]
+fn windows_a_pin_under_another_case_is_checked_too() {
+    use win::*;
+    let root = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    let home = profile(root.path(), "case");
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    let hosts = hosts_dir(&home);
+    // An older loose folder: Everyone may change it (this entry is not inherited by the files already in it).
+    icacls(&hosts, &["/grant", "*S-1-1-0:M"]);
+    // Another account replaced the pin under another case, with its own key, and may still change it.
+    std::fs::remove_file(pin_path(&home, alias)).unwrap();
+    let upper = hosts.join(format!("{alias}.KNOWN_HOSTS"));
+    std::fs::write(
+        &upper,
+        format!("{alias} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n"),
+    )
+    .unwrap();
+    icacls(&upper, &["/grant", "*S-1-1-0:M"]);
+    assert!(
+        pin_path(&home, alias).exists(),
+        "the same file under GOAT's name"
+    );
+    match secure_all(&home) {
+        Err(PinError::Conflict(m)) => assert!(m.contains("could have changed"), "{m}"),
+        other => panic!("a foreign-writable pin under another case must be refused, got {other:?}"),
+    }
+    match verify_managed(&home, alias, &ResolvedSsh::default()) {
+        Err(PinError::Conflict(m)) => assert!(m.contains("could have changed"), "{m}"),
+        other => panic!("its key must never be trusted, got {other:?}"),
+    }
+    assert!(!owner_only(&upper), "left as it was");
+}
+
 /// Windows: the check before every ssh looks at the profile folder Windows OpenSSH reads, never HOME or USERPROFILE
 /// (delta review of e15c2e5495c5, P1: with HOME set elsewhere, e.g. by Git Bash, it checked another tree than the
 /// one ssh reads). Runs this test binary again as a child with HOME and USERPROFILE pointing at other folders.

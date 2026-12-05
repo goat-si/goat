@@ -286,9 +286,10 @@ mod windows_acl {
         Ok(true)
     }
 
-    /// goat2-hosts is GOAT's: created owner-only (when `create`), or checked and made owner-only. Every pin and conf
-    /// in it (`*.conf`, `*.known_hosts`: what ssh's Include and GOAT read) is opened and pinned (no rename or delete
-    /// while held), refused when another account may change it, and made owner-only; only then is the folder made
+    /// goat2-hosts is GOAT's: created owner-only (when `create`), or checked and made owner-only. Every entry in it
+    /// (pins, confs, the lock, anything else: see [managed_entries]) must be a plain file; each is opened and pinned
+    /// (no rename or delete while held), refused when another account may change it, and made owner-only; only then
+    /// is the folder made
     /// owner-only, while every one of those handles is still held. A file added while the folder still let others
     /// add one shows up when the folder is listed again with all handles held and nobody else able to add: the
     /// call is then refused. False when missing and not created.
@@ -330,21 +331,35 @@ mod windows_acl {
         Ok(true)
     }
 
-    /// The pins and confs in `dir`, sorted.
+    /// Every entry in `dir`, sorted, whatever its name and case: Windows matches names without regard to case
+    /// (`<alias>.KNOWN_HOSTS` is the pin GOAT opens as `<alias>.known_hosts`, `*.CONF` matches ssh's Include), so
+    /// no such entry is left out; one that is not a plain file is refused. Only a writer's temp file is left out
+    /// ([is_goat_temp]): opening it, even for a moment, would block its rename into place. Such a name is read by
+    /// neither ssh nor GOAT, and once the folder is owner-only nobody else can rename one into a name that is; one
+    /// renamed into a new name before that shows up in the second listing.
     fn managed_entries(dir: &Path) -> Result<Vec<std::path::PathBuf>, PinError> {
         let mut out = Vec::new();
         for entry in std::fs::read_dir(dir).map_err(|e| unusable(dir, e))? {
             let path = entry.map_err(|e| unusable(dir, e))?.path();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if name.ends_with(".conf") || name.ends_with(".known_hosts") {
+            if !is_goat_temp(&path) {
                 out.push(path);
             }
         }
         out.sort();
         Ok(out)
+    }
+
+    /// A temp file [crate::ssh::host_key::write_private] makes beside its target (`.<name>.goat2-<16 hex>`): it
+    /// matches neither ssh's `*.conf` Include nor a pin GOAT reads, in any case.
+    fn is_goat_temp(path: &Path) -> bool {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        name.starts_with('.')
+            && name.rsplit_once(".goat2-").is_some_and(|(_, suffix)| {
+                suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            })
     }
 
     #[cfg(test)]
