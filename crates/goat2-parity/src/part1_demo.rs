@@ -1247,15 +1247,25 @@ fn c2(ctx: &Ctx) -> Result<Criterion, String> {
 }
 
 /// Criterion 3: A message into a running thread, sent with the card's followUpMode as the composer does:
-/// a person thread steers into the running turn, a bot thread queues it as the next run.
+/// a person steers, a bot requests followup but is effectively steered, and an explicit
+/// followup on a non-bot starts a second run.
 fn c3(ctx: &Ctx) -> Result<Criterion, String> {
     let (steer_rec, steer_texts) = ctx.recording("live_steer_applied")?;
     let (queue_rec, queue_texts) = ctx.recording("followup_queued_in_order")?;
     let person = sessions(&steer_rec).remove(0);
-    let bot = remap(&sessions(&queue_rec).remove(0), 40, &HashSet::new());
+    let mut bot = remap(&sessions(&steer_rec).remove(0), 40, &HashSet::new());
+    // The bot fast tier decorates its first human input; compare the entire engine input.
+    let hint = "[Quick message: if this conversation already answers it, reply now with one goat_send_to_user {kind: \"result\"} and no other tool calls.]";
+    for record in &mut bot {
+        if record["type"] == "expect_outbound" && record["frame"]["method"] == "turn/start" {
+            record["frame"]["params"]["input"][0]["text"] =
+                json!(format!("{hint}\n\n{}", steer_texts[0]));
+        }
+    }
+    let queued = remap(&sessions(&queue_rec).remove(0), 41, &HashSet::new());
     let (data, fake, ws) = ctx.dir("c3")?;
     let tp = fake.join("transcript.ndjson");
-    write_transcript(&tp, &steer_rec[0], &[person, bot], &ws)?;
+    write_transcript(&tp, &steer_rec[0], &[person, bot, queued], &ws)?;
     let env = HostEnv {
         data: &data,
         fake: &fake,
@@ -1275,18 +1285,21 @@ fn c3(ctx: &Ctx) -> Result<Criterion, String> {
     )?;
     host.subscribe(&p)?;
     host.wait_for("run.accepted", &p, |l| l["type"] == "run.accepted")?;
-    let person_mode = host
-        .cards
-        .get(&p)
-        .and_then(|c| c["followUpMode"].as_str())
-        .unwrap_or("")
-        .to_owned();
-    let mode = if person_mode == "steer" {
-        InputMode::Steer
-    } else {
-        InputMode::Followup
-    };
-    let sent = send_input(&mut host, "c3-person-2", &p, &steer_texts[1], mode)?;
+    if !host.pump(WAIT, |h| {
+        h.cards
+            .get(&p)
+            .is_some_and(|c| c["followUpMode"] == "steer")
+    }) {
+        return Err("person's steer card did not arrive".into());
+    }
+    let person_mode = host.cards[&p]["followUpMode"].clone();
+    let sent = send_input(
+        &mut host,
+        "c3-person-2",
+        &p,
+        &steer_texts[1],
+        InputMode::Steer,
+    )?;
     let input = sent["inputId"].as_str().unwrap_or("").to_owned();
     host.wait_for("input.delivered", &p, |l| {
         l["type"] == "input.delivered" && l["inputId"] == input.as_str()
@@ -1305,63 +1318,127 @@ fn c3(ctx: &Ctx) -> Result<Criterion, String> {
         "c3-bot",
         ThreadKind::Bot,
         Some(&bot_id),
+        &model_of(&steer_rec[0]),
+        &ws,
+        Some(&steer_texts[0]),
+    )?;
+    host.subscribe(&b)?;
+    host.wait_for("run.accepted", &b, |l| l["type"] == "run.accepted")?;
+    if !host.pump(WAIT, |h| {
+        h.cards
+            .get(&b)
+            .is_some_and(|c| c["followUpMode"] == "followup")
+    }) {
+        return Err("bot's followup card did not arrive".into());
+    }
+    let bot_mode = host.cards[&b]["followUpMode"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let sent = send_input(
+        &mut host,
+        "c3-bot-2",
+        &b,
+        &steer_texts[1],
+        InputMode::Followup,
+    )?;
+    let bot_input = sent["inputId"].as_str().unwrap_or("").to_owned();
+    host.wait_for("bot input.delivered", &b, |l| {
+        l["type"] == "input.delivered" && l["inputId"] == bot_input.as_str()
+    })?;
+    let bot_accepted = host
+        .events(&b)
+        .into_iter()
+        .find(|l| l["type"] == "input.accepted" && l["inputId"] == bot_input.as_str())
+        .unwrap_or(Value::Null);
+    let bot_delivery = host
+        .events(&b)
+        .into_iter()
+        .find(|l| l["type"] == "input.delivered" && l["inputId"] == bot_input.as_str())
+        .unwrap_or(Value::Null);
+    release(&fake, 2);
+    host.wait_for("bot run.finished", &b, |l| l["type"] == "run.finished")?;
+
+    let q = start_thread(
+        &mut host,
+        "c3-queued",
+        ThreadKind::User,
+        None,
         &model_of(&queue_rec[0]),
         &ws,
         Some(&queue_texts[0]),
     )?;
-    host.subscribe(&b)?;
-    host.wait_for("run.accepted", &b, |l| l["type"] == "run.accepted")?;
-    let bot_mode = host
-        .cards
-        .get(&b)
-        .and_then(|c| c["followUpMode"].as_str())
-        .unwrap_or("")
-        .to_owned();
-    let mode = if bot_mode == "followup" {
-        InputMode::Followup
-    } else {
-        InputMode::Steer
-    };
-    let sent = send_input(&mut host, "c3-bot-2", &b, &queue_texts[1], mode)?;
-    let bot_input = sent["inputId"].as_str().unwrap_or("").to_owned();
-    host.wait_for("input.accepted", &b, |l| {
-        l["type"] == "input.accepted" && l["inputId"] == bot_input.as_str()
+    host.subscribe(&q)?;
+    host.wait_for("queued run.accepted", &q, |l| l["type"] == "run.accepted")?;
+    let sent = send_input(
+        &mut host,
+        "c3-queued-2",
+        &q,
+        &queue_texts[1],
+        InputMode::Followup,
+    )?;
+    let queued_input = sent["inputId"].as_str().unwrap_or("").to_owned();
+    host.wait_for("queued input.accepted", &q, |l| {
+        l["type"] == "input.accepted" && l["inputId"] == queued_input.as_str()
     })?;
-    let _ = host.pump(Duration::from_millis(300), |_| false);
-    let steered_into_run1 = host.has(&b, |l| {
-        l["type"] == "input.delivered" && l["inputId"] == bot_input.as_str() && l["as"] == "steer"
-    });
-    release(&fake, 3);
-    if !host.pump(WAIT, |h| h.count(&b, "run.finished") == 2) {
-        return Err("bot thread: second run did not finish".into());
+    release(&fake, 4);
+    if !host.pump(WAIT, |h| h.count(&q, "run.finished") == 2) {
+        return Err("queued thread: second run did not finish".into());
     }
-    let runs: Vec<Value> = host
-        .events(&b)
+    let queued_runs: Vec<Value> = host
+        .events(&q)
         .into_iter()
         .filter(|l| l["type"] == "run.started")
         .collect();
-    let second_takes_it = runs
+    let second_takes_it = queued_runs
         .get(1)
-        .is_some_and(|r| r["inputIds"] == json!([bot_input]));
+        .is_some_and(|r| r["inputIds"] == json!([queued_input]));
     let person_log: Vec<Value> = host.events(&p).iter().map(brief).collect();
     let bot_log: Vec<Value> = host.events(&b).iter().map(brief).collect();
+    let queue_log: Vec<Value> = host.events(&q).iter().map(brief).collect();
+    let bot_runs = host.count(&b, "run.started");
+    let bot_completed = host.has(&b, |l| {
+        l["type"] == "run.finished" && l["outcome"] == "completed"
+    });
+    let queue_completed = host
+        .events(&q)
+        .iter()
+        .filter(|l| l["type"] == "run.finished" && l["outcome"] == "completed")
+        .count()
+        == 2;
     host.stop()?;
-    let mm = mismatches(&fake_reports(&fake));
+    let reports = fake_reports(&fake);
+    let mm = mismatches(&reports);
+    let consumed = reports.len() == 3
+        && reports.iter().all(|r| {
+            r["significantTotal"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && r["significantConsumed"].as_u64() == Some(n))
+        });
     let person_ok = person_mode == "steer"
         && person_delivery["as"] == "steer"
         && person_delivery["outcome"] == "accepted"
         && person_runs == 1;
-    let bot_ok = bot_mode == "followup" && !steered_into_run1 && second_takes_it;
+    let bot_ok = bot_mode == "followup"
+        && bot_accepted["mode"] == "steer"
+        && bot_delivery["as"] == "steer"
+        && bot_delivery["outcome"] == "accepted"
+        && bot_runs == 1
+        && bot_completed;
     Ok(Criterion {
         n: 3,
-        title: "Extra message into a running thread follows the fixed default (steer for a person, followup for a bot)",
-        pass: person_ok && bot_ok && mm.is_empty(),
+        title: "Running thread input: person steer, bot followup overridden to steer, explicit user followup queued",
+        pass: person_ok
+            && bot_ok
+            && second_takes_it
+            && queue_completed
+            && mm.is_empty()
+            && consumed,
         summary: format!(
-            "person thread: default {person_mode}, delivered as {} ({}) into the running turn, 1 run; bot thread: default {bot_mode}, not steered, became run 2 after run 1: {second_takes_it}",
-            person_delivery["as"].as_str().unwrap_or("?"),
-            person_delivery["outcome"].as_str().unwrap_or("?")
+            "person default {person_mode}: accepted steer in {person_runs} run; bot default {bot_mode}, requested followup, recorded mode {}, effective {} ({}), {bot_runs} completed run: {bot_completed}; user explicit followup starts second run: {second_takes_it}, both completed: {queue_completed}",
+            bot_accepted["mode"], bot_delivery["as"], bot_delivery["outcome"]
         ),
-        evidence: json!({"person": {"thread": p, "followUpMode": person_mode, "delivery": person_delivery, "runs": person_runs, "log": person_log}, "bot": {"thread": b, "botId": bot_id, "followUpMode": bot_mode, "secondRunInputs": runs.get(1).map(|r| r["inputIds"].clone()), "log": bot_log}, "fakeMismatches": mm}),
+        evidence: json!({"person": {"thread": p, "followUpMode": person_mode, "delivery": person_delivery, "runs": person_runs, "log": person_log}, "bot": {"thread": b, "botId": bot_id, "followUpMode": bot_mode, "requestedMode": "followup", "recordedInput": brief(&bot_accepted), "delivery": bot_delivery, "runs": bot_runs, "completed": bot_completed, "log": bot_log}, "queuedUser": {"thread": q, "requestedMode": "followup", "secondRunInputs": queued_runs.get(1).map(|r| r["inputIds"].clone()), "bothCompleted": queue_completed, "log": queue_log}, "fakeMismatches": mm, "fakeConsumed": consumed, "fakeReports": reports}),
     })
 }
 
