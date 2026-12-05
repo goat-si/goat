@@ -37,12 +37,132 @@ pub fn sandbox_tag() -> &'static str {
     }
 }
 
-/// Generate a fresh per-spawn random AppContainer name (`Goat2.Cell.<32-hex>`).
-/// Fixed AppContainer profile names are forbidden (W1): they would keep one writable package folder
-/// and one `AppContainerNamedObjects\<SID>` directory shared by every cell. Each spawn therefore
-/// registers its own random profile and deletes it when the child's Job Object is dropped.
+/// Prefix of every AppContainer profile GOAT registers for a cell. A sweep only ever deletes
+/// profiles with this prefix and a well-formed owner.
+pub const PROFILE_PREFIX: &str = "Goat2.Cell.";
+
+/// The host process that registered a cell profile: its pid and its creation time (a Windows
+/// FILETIME; 0 on other platforms). The creation time tells a live owner from a later, unrelated
+/// process that reused the pid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProfileOwner {
+    pub pid: u32,
+    pub started: u64,
+}
+
+impl ProfileOwner {
+    /// This process.
+    pub fn current() -> Self {
+        static CURRENT: std::sync::OnceLock<ProfileOwner> = std::sync::OnceLock::new();
+        *CURRENT.get_or_init(|| ProfileOwner {
+            pid: std::process::id(),
+            started: current_process_started(),
+        })
+    }
+}
+
+#[cfg(windows)]
+fn current_process_started() -> u64 {
+    platform::process_started(std::process::id()).unwrap_or(0)
+}
+
+#[cfg(not(windows))]
+fn current_process_started() -> u64 {
+    0
+}
+
+/// Generate a fresh per-spawn random AppContainer name owned by this process
+/// (Goat2.Cell.<pid>.<16-hex start time>.<16-hex random>, 55 characters at most; the limit
+/// is 64). Fixed AppContainer profile names are forbidden (W1): they would keep one writable
+/// package folder and one AppContainerNamedObjects\<SID> directory shared by every cell. Each
+/// spawn therefore registers its own random profile and deletes it when the child's Job Object
+/// is dropped; the owner in the name lets a later host start delete the profiles of a host that
+/// crashed before its guards ran ([platform::sweep_stale_profiles]).
 pub fn random_appcontainer_name() -> String {
-    format!("Goat2.Cell.{}", uuid::Uuid::new_v4().simple())
+    appcontainer_name_for(ProfileOwner::current())
+}
+
+/// A per-spawn profile name for this owner.
+pub fn appcontainer_name_for(owner: ProfileOwner) -> String {
+    use rand::RngCore;
+    format!(
+        "{PROFILE_PREFIX}{}.{:016x}.{:016x}",
+        owner.pid,
+        owner.started,
+        rand::rng().next_u64()
+    )
+}
+
+/// The owner of a GOAT cell profile name, or None for any other name (including names without
+/// an owner). Profile names are case-insensitive; the package folder holds the name in lower case.
+pub fn profile_owner(name: &str) -> Option<ProfileOwner> {
+    let head = name.get(..PROFILE_PREFIX.len())?;
+    if !head.eq_ignore_ascii_case(PROFILE_PREFIX) {
+        return None;
+    }
+    let mut parts = name[PROFILE_PREFIX.len()..].split('.');
+    let (pid, started, random) = (parts.next()?, parts.next()?, parts.next()?);
+    let hex16 = |p: &str| p.len() == 16 && p.bytes().all(|b| b.is_ascii_hexdigit());
+    if parts.next().is_some() || !hex16(started) || !hex16(random) {
+        return None;
+    }
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(ProfileOwner {
+        pid: pid.parse().ok()?,
+        started: u64::from_str_radix(started, 16).ok()?,
+    })
+}
+
+/// The GOAT cell profiles a sweep deletes: those whose owning host process is gone (no process
+/// with that pid and start time), and this process's own profiles that no live cell holds. A
+/// profile owned by another live host process is never touched, nor is any name without the
+/// GOAT prefix and owner.
+pub fn stale_profiles<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    me: ProfileOwner,
+    live: &std::collections::HashSet<String>,
+    owner_alive: impl Fn(ProfileOwner) -> bool,
+) -> Vec<String> {
+    let mut stale: Vec<String> = Vec::new();
+    for name in names {
+        let take = match profile_owner(name) {
+            Some(owner) if owner == me => !live.iter().any(|l| l.eq_ignore_ascii_case(name)),
+            Some(owner) => !owner_alive(owner),
+            None => false,
+        };
+        if take && !stale.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+            stale.push(name.to_owned());
+        }
+    }
+    stale
+}
+
+/// One sweep: what was deleted and what failed (left registered, so the next sweep retries it).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SweepReport {
+    pub deleted: Vec<String>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Delete each stale profile with the given delete step; a failure is reported and the profile
+/// stays registered for the next sweep.
+pub fn sweep_profiles<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    me: ProfileOwner,
+    live: &std::collections::HashSet<String>,
+    owner_alive: impl Fn(ProfileOwner) -> bool,
+    mut delete: impl FnMut(&str) -> Result<(), String>,
+) -> SweepReport {
+    let mut report = SweepReport::default();
+    for name in stale_profiles(names, me, live, owner_alive) {
+        match delete(&name) {
+            Ok(()) => report.deleted.push(name),
+            Err(err) => report.failed.push((name, err)),
+        }
+    }
+    report
 }
 
 /// Build the cell's Windows `CREATE_UNICODE_ENVIRONMENT` block: `SystemRoot` plus
@@ -505,8 +625,8 @@ pub mod platform {
     use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, FALSE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-        SetHandleInformation, TRUE, WAIT_TIMEOUT,
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, FALSE, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE, SetHandleInformation, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Security::{
         FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
@@ -536,9 +656,9 @@ pub mod platform {
     use windows_sys::Win32::System::Threading::{
         BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
         DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
-        PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
-        TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        GetCurrentProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
     const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
@@ -700,12 +820,20 @@ pub mod platform {
         }
     }
 
-    /// Guard for the child's Job Object: calls `TerminateJobObject` + `CloseHandle` on `kill()` / `Drop`.
-    /// It also owns the child's per-spawn AppContainer profile, deleted after the job is terminated.
+    /// Guard for the child's Job Object: calls TerminateJobObject + CloseHandle on kill() / Drop.
+    /// It also owns the child's per-spawn AppContainer profile and a handle to the child process:
+    /// on drop it terminates the job, waits (bounded) for the child to exit, and only then deletes
+    /// the profile. A child that has not exited in time, or a delete that fails, leaves the
+    /// profile on the retry list (see [AppContainerProfile]).
     pub struct WinJobGuard {
         handle: HANDLE,
         profile: Option<AppContainerProfile>,
+        child: Option<OwnedHandle>,
     }
+
+    /// How long dropping a job guard waits for its terminated child to exit before it leaves the
+    /// profile for a later retry.
+    const CHILD_EXIT_WAIT_MS: u32 = 2_000;
 
     unsafe impl Send for WinJobGuard {}
     unsafe impl Sync for WinJobGuard {}
@@ -728,11 +856,37 @@ pub mod platform {
                 }
             }
         }
+
+        /// Keep a handle to the child so drop can wait for its exit.
+        fn watch_child(&mut self, process: HANDLE) -> io::Result<()> {
+            let mut dup: HANDLE = ptr::null_mut();
+            // SAFETY: duplicates a valid process handle within this process.
+            let ok = unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    process,
+                    GetCurrentProcess(),
+                    &mut dup,
+                    0,
+                    FALSE,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            };
+            if ok == 0 || dup.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            self.child = Some(OwnedHandle(dup));
+            Ok(())
+        }
     }
 
     impl Drop for WinJobGuard {
         fn drop(&mut self) {
             self.terminate();
+            // SAFETY: valid owned process handle.
+            let exited = self.child.take().is_none_or(|child| unsafe {
+                WaitForSingleObject(child.raw(), CHILD_EXIT_WAIT_MS) == WAIT_OBJECT_0
+            });
             if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
                 // SAFETY: owned valid handle.
                 unsafe {
@@ -740,17 +894,31 @@ pub mod platform {
                 }
                 self.handle = ptr::null_mut();
             }
-            // The profile goes only after the job (and so the child) was terminated.
-            drop(self.profile.take());
+            // The profile goes only after the child exited; otherwise it waits for a retry.
+            if let Some(profile) = self.profile.take() {
+                if exited {
+                    drop(profile);
+                } else {
+                    tracing::warn!(
+                        profile = %profile.name(),
+                        "a terminated screen cell had not exited; its AppContainer profile is kept for a retry"
+                    );
+                    profile.defer();
+                }
+            }
         }
     }
 
-    /// A per-spawn AppContainer profile registered with `CreateAppContainerProfile`, deleted on drop.
+    /// A per-spawn AppContainer profile registered with CreateAppContainerProfile, deleted on drop
+    /// together with its storage (%LOCALAPPDATA%\Packages\<name>).
     ///
-    /// `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` needs a registered
-    /// profile: a SID from `DeriveAppContainerSidFromAppContainerName` alone (no profile) makes
-    /// process creation fail with `ERROR_FILE_NOT_FOUND` (os error 2), which was every screen cell
-    /// on Windows (`helper_unavailable`).
+    /// CreateProcessW with PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES needs a registered
+    /// profile: a SID from DeriveAppContainerSidFromAppContainerName alone (no profile) makes
+    /// process creation fail with ERROR_FILE_NOT_FOUND (os error 2), which was every screen cell
+    /// on Windows (helper_unavailable).
+    ///
+    /// A delete that fails is recorded and retried before the next profile is created, and by
+    /// every sweep; a profile left by a crashed host is deleted by the next host start's sweep.
     pub struct AppContainerProfile {
         name: Vec<u16>,
         sid: OwnedSid,
@@ -761,13 +929,16 @@ pub mod platform {
     unsafe impl Sync for AppContainerProfile {}
 
     impl AppContainerProfile {
-        /// Registers a fresh random 0-capability profile (`Goat2.Cell.<32-hex>`).
+        /// Registers a fresh random 0-capability profile owned by this process.
         pub fn create() -> io::Result<Self> {
             Self::create_named(&random_appcontainer_name())
         }
 
-        /// Registers the profile `name`; fails when it already exists.
+        /// Registers the profile with this name; fails when it already exists.
         pub(super) fn create_named(name: &str) -> io::Result<Self> {
+            retry_pending_deletes();
+            // Marked live before it exists, so a concurrent sweep in this process never takes it.
+            live_profiles().insert(name.to_owned());
             let name_w = to_wide_nul(OsStr::new(name));
             let display_w = to_wide_nul(OsStr::new("GOAT screen cell"));
             let mut sid_raw: PSID = ptr::null_mut();
@@ -783,6 +954,7 @@ pub mod platform {
                 )
             };
             if hr < 0 || sid_raw.is_null() {
+                live_profiles().remove(name);
                 // A random name never exists already; any failure (ERROR_ALREADY_EXISTS included)
                 // is fail-closed, so a cell never joins another cell's profile.
                 return Err(io::Error::other(format!(
@@ -804,16 +976,351 @@ pub mod platform {
         fn sid(&self) -> PSID {
             self.sid.0
         }
+
+        /// Leave the profile registered and put it on the retry list.
+        fn defer(self) {
+            let name = self.name();
+            pending_deletes().insert(name.clone());
+            live_profiles().remove(&name);
+            std::mem::forget(self);
+        }
     }
 
     impl Drop for AppContainerProfile {
         fn drop(&mut self) {
-            // SAFETY: valid NUL-terminated UTF-16 name. Best effort: a failure leaves one empty
-            // per-spawn profile behind, never one shared by later cells.
-            unsafe {
-                DeleteAppContainerProfile(self.name.as_ptr());
+            let name = self.name();
+            if let Err(err) = delete_profile(&name) {
+                tracing::warn!(
+                    profile = %name,
+                    error = %err,
+                    "could not delete a cell AppContainer profile; it is retried later"
+                );
+                pending_deletes().insert(name.clone());
+            }
+            live_profiles().remove(&name);
+        }
+    }
+
+    /// Names of the profiles this process registered and has not deleted yet.
+    fn live_profiles() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+        static LIVE: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+            std::sync::LazyLock::new(Mutex::default);
+        LIVE.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Profiles of this process whose delete failed or was put off; retried before the next
+    /// profile is created and by every sweep.
+    fn pending_deletes() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+        static PENDING: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+            std::sync::LazyLock::new(Mutex::default);
+        PENDING.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Retry the recorded deletes; what still fails stays on the list.
+    pub fn retry_pending_deletes() {
+        let names: Vec<String> = pending_deletes().iter().cloned().collect();
+        for name in names {
+            if delete_profile(&name).is_ok() {
+                pending_deletes().remove(&name);
             }
         }
+    }
+
+    /// Test support: the names waiting for a retried delete.
+    #[doc(hidden)]
+    pub fn pending_deletes_for_test() -> Vec<String> {
+        pending_deletes().iter().cloned().collect()
+    }
+
+    /// The profile's storage folder, %LOCALAPPDATA%\Packages\<name>.
+    pub fn profile_storage_dir(name: &str) -> Option<std::path::PathBuf> {
+        let local = std::env::var_os("LOCALAPPDATA")?;
+        Some(Path::new(&local).join("Packages").join(name))
+    }
+
+    /// Delete the profile registration and its storage folder. A registration that is already
+    /// gone counts as deleted (a retry after a partial delete); a storage folder that cannot be
+    /// removed is an error, so the name is retried.
+    fn delete_profile(name: &str) -> io::Result<()> {
+        // HRESULT_FROM_WIN32 of ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_NOT_FOUND.
+        const GONE: [u32; 3] = [0x8007_0002, 0x8007_0003, 0x8007_0490];
+        let name_w = to_wide_nul(OsStr::new(name));
+        // SAFETY: valid NUL-terminated UTF-16 name.
+        let hr = unsafe { DeleteAppContainerProfile(name_w.as_ptr()) };
+        if hr < 0 && !GONE.contains(&(hr as u32)) {
+            return Err(io::Error::other(format!(
+                "DeleteAppContainerProfile failed: HRESULT 0x{:08x}",
+                hr as u32
+            )));
+        }
+        if let Some(dir) = profile_storage_dir(name)
+            && dir.exists()
+        {
+            std::fs::remove_dir_all(&dir).map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("profile storage {}: {err}", dir.display()),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// GOAT cell profiles registered for this user: the monikers in the AppContainer mappings
+    /// registry key and the package folders under %LOCALAPPDATA%\Packages that carry the GOAT
+    /// prefix (either source alone finds a profile).
+    pub fn registered_profile_names() -> io::Result<Vec<String>> {
+        let from_registry = registry_profile_names();
+        let from_folders = package_folder_names();
+        if let (Err(registry), Err(folders)) = (&from_registry, &from_folders) {
+            return Err(io::Error::other(format!(
+                "registry: {registry}; package folders: {folders}"
+            )));
+        }
+        let mut names: Vec<String> = Vec::new();
+        for name in from_registry
+            .into_iter()
+            .flatten()
+            .chain(from_folders.into_iter().flatten())
+        {
+            if profile_owner(&name).is_some()
+                && !names.iter().any(|n| n.eq_ignore_ascii_case(&name))
+            {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    fn package_folder_names() -> io::Result<Vec<String>> {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))?;
+        let entries = match std::fs::read_dir(Path::new(&local).join("Packages")) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        Ok(entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect())
+    }
+
+    /// Monikers under HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\
+    /// CurrentVersion\AppContainer\Mappings\<SID>.
+    fn registry_profile_names() -> io::Result<Vec<String>> {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
+            RegGetValueW, RegOpenKeyExW,
+        };
+        const ERROR_FILE_NOT_FOUND: u32 = 2;
+        const ERROR_NO_MORE_ITEMS: u32 = 259;
+        struct KeyGuard(HKEY);
+        impl Drop for KeyGuard {
+            fn drop(&mut self) {
+                // SAFETY: key opened below.
+                unsafe {
+                    RegCloseKey(self.0);
+                }
+            }
+        }
+        let path = to_wide_nul(OsStr::new(
+            r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings",
+        ));
+        let mut raw: HKEY = ptr::null_mut();
+        // SAFETY: NUL-terminated path, valid out pointer.
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut raw) };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let key = KeyGuard(raw);
+        let moniker_w = to_wide_nul(OsStr::new("Moniker"));
+        let mut names = Vec::new();
+        for index in 0u32.. {
+            let mut sid_buf = [0u16; 256];
+            let mut sid_len = sid_buf.len() as u32;
+            // SAFETY: writable buffer of sid_len characters; the optional outputs are null.
+            let status = unsafe {
+                RegEnumKeyExW(
+                    key.0,
+                    index,
+                    sid_buf.as_mut_ptr(),
+                    &mut sid_len,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            let mut subkey: Vec<u16> = sid_buf[..sid_len as usize].to_vec();
+            subkey.push(0);
+            let mut buf = [0u16; 256];
+            let mut len = std::mem::size_of_val(&buf) as u32;
+            // SAFETY: NUL-terminated subkey and value names, writable buffer of len bytes.
+            let status = unsafe {
+                RegGetValueW(
+                    key.0,
+                    subkey.as_ptr(),
+                    moniker_w.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            if status == 0 {
+                let chars = (len as usize / 2).min(buf.len());
+                names.push(
+                    String::from_utf16_lossy(&buf[..chars])
+                        .trim_end_matches('\0')
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(names)
+    }
+
+    /// The creation time (FILETIME) of the running process with this pid, or None when no such
+    /// process runs or it cannot be queried.
+    pub fn process_started(pid: u32) -> Option<u64> {
+        match owner_query(pid) {
+            OwnerQuery::Running(started) => started,
+            OwnerQuery::Gone | OwnerQuery::Unknown => None,
+        }
+    }
+
+    enum OwnerQuery {
+        /// Running, with its creation time when it could be read.
+        Running(Option<u64>),
+        Gone,
+        /// Exists but this user may not open it.
+        Unknown,
+    }
+
+    fn owner_query(pid: u32) -> OwnerQuery {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, GetLastError};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: a plain query; the handle is closed by OwnedHandle.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+        if handle.is_null() {
+            // SAFETY: reads this thread's last error.
+            return if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+                OwnerQuery::Gone
+            } else {
+                OwnerQuery::Unknown
+            };
+        }
+        let handle = OwnedHandle(handle);
+        let mut code = 0u32;
+        // SAFETY: valid process handle and out pointer.
+        if unsafe { GetExitCodeProcess(handle.raw(), &mut code) } != 0 && code != STILL_ACTIVE {
+            return OwnerQuery::Gone;
+        }
+        let zero = || FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+        // SAFETY: valid process handle and out pointers.
+        let ok = unsafe {
+            GetProcessTimes(
+                handle.raw(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        OwnerQuery::Running(
+            (ok != 0).then(|| {
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+            }),
+        )
+    }
+
+    /// Whether the host that owns a profile still runs: a process with its pid and its start
+    /// time. A process this user may not open, or whose start time cannot be read, counts as
+    /// the owner (its profiles are left alone).
+    pub fn owner_alive(owner: ProfileOwner) -> bool {
+        match owner_query(owner.pid) {
+            OwnerQuery::Running(Some(started)) => started == owner.started,
+            OwnerQuery::Running(None) | OwnerQuery::Unknown => true,
+            OwnerQuery::Gone => false,
+        }
+    }
+
+    /// Delete GOAT cell profiles (registration and storage) left by hosts that are gone, and
+    /// this process's own profiles no live cell holds (failed or put-off deletes included). A
+    /// failure is reported and retried by the next sweep.
+    pub fn sweep_stale_profiles() -> io::Result<SweepReport> {
+        let names = registered_profile_names()?;
+        let live = live_profiles().clone();
+        let report = super::sweep_profiles(
+            names.iter().map(String::as_str),
+            ProfileOwner::current(),
+            &live,
+            owner_alive,
+            |name| delete_profile(name).map_err(|e| e.to_string()),
+        );
+        {
+            let mut pending = pending_deletes();
+            for name in &report.deleted {
+                pending.retain(|p| !p.eq_ignore_ascii_case(name));
+            }
+        }
+        for (name, err) in &report.failed {
+            tracing::warn!(profile = %name, error = %err, "could not delete a stale cell AppContainer profile; the next sweep retries it");
+        }
+        Ok(report)
+    }
+
+    /// Test support: register a GOAT-named profile and drop its guard without deleting it, as a
+    /// host that crashed right after creating it would leave it.
+    #[doc(hidden)]
+    pub fn leak_profile_for_test(name: &str) -> io::Result<()> {
+        let profile = AppContainerProfile::create_named(name)?;
+        live_profiles().remove(name);
+        std::mem::forget(profile);
+        Ok(())
+    }
+
+    /// Test support: whether `name` is registered (creating it fails while it exists).
+    #[doc(hidden)]
+    pub fn profile_exists_for_test(name: &str) -> bool {
+        AppContainerProfile::create_named(name).is_err()
+    }
+
+    /// What Host::start runs on Windows: delete cell profiles a crashed host left behind (see
+    /// [sweep_stale_profiles]), then [run_first_run_probe].
+    pub async fn start_time_probe(
+        probe_state: &SandboxProbeState,
+        helper_path: &Path,
+        deadline: std::time::Duration,
+    ) -> Result<(), String> {
+        match tokio::task::spawn_blocking(sweep_stale_profiles).await {
+            Ok(Ok(report)) if !report.deleted.is_empty() => tracing::info!(
+                count = report.deleted.len(),
+                "deleted cell AppContainer profiles left by an earlier host"
+            ),
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "could not sweep stale cell AppContainer profiles")
+            }
+            Err(err) => tracing::warn!(error = %err, "cell AppContainer profile sweep panicked"),
+        }
+        run_first_run_probe(probe_state, helper_path, deadline).await
     }
 
     struct OwnedSid(PSID);
@@ -931,6 +1438,7 @@ pub mod platform {
         let guard = WinJobGuard {
             handle: job,
             profile: None,
+            child: None,
         };
 
         // Strictly NO `JOB_OBJECT_LIMIT_BREAKAWAY_OK` or `SILENT_BREAKAWAY_OK`.
@@ -1310,6 +1818,12 @@ pub mod platform {
             )
         };
 
+        // The job guard waits for this child's exit before it deletes the profile.
+        if let Err(err) = job.watch_child(process_handle.raw()) {
+            job.terminate();
+            return Err(err);
+        }
+
         // 5. Pre-flight verification BEFORE resuming the child or sending any frame (fail-closed).
         if let Err(err) = verify_child_sandbox(process_handle.raw(), job.raw()) {
             job.terminate();
@@ -1658,10 +2172,79 @@ mod tests {
         let b = random_appcontainer_name();
         assert_ne!(a, b);
         for name in [&a, &b] {
-            let suffix = name.strip_prefix("Goat2.Cell.").expect("prefix");
-            assert_eq!(suffix.len(), 32);
-            assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(name.starts_with("Goat2.Cell."), "{name}");
+            assert_eq!(profile_owner(name), Some(ProfileOwner::current()));
         }
+        let widest = ProfileOwner {
+            pid: u32::MAX,
+            started: u64::MAX,
+        };
+        let name = appcontainer_name_for(widest);
+        assert!(name.len() <= 64, "{name}");
+        assert_eq!(profile_owner(&name), Some(widest));
+        assert_eq!(profile_owner(&name.to_lowercase()), Some(widest));
+        for foreign in [
+            "Microsoft.Windows.Photos",
+            "Goat2.Cell.0123456789abcdef0123456789abcdef",
+            "Goat2.Cell.12.0123456789abcdef",
+            "Goat2.Cell.12.0123456789abcdef.0123456789abcdeg",
+            "Goat2.Cell.x.0123456789abcdef.0123456789abcdef",
+            "Goat2.Cell.12.0123456789abcdef.0123456789abcdef.extra",
+        ] {
+            assert_eq!(profile_owner(foreign), None, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn sweep_takes_gone_hosts_profiles_and_own_idle_ones_and_retries_failures() {
+        let owner = |pid, started| ProfileOwner { pid, started };
+        let me = owner(100, 7);
+        let crashed = appcontainer_name_for(owner(200, 5));
+        let other_live_host = appcontainer_name_for(owner(300, 9));
+        // The pid of a crashed host reused by an unrelated process started later.
+        let reused_pid = appcontainer_name_for(owner(300, 1));
+        let mine_live = appcontainer_name_for(me);
+        let mine_idle = appcontainer_name_for(me);
+        let live: std::collections::HashSet<String> = [mine_live.clone()].into();
+        let crashed_folder = crashed.to_lowercase();
+        let mine_live_folder = mine_live.to_lowercase();
+        let names = [
+            crashed.as_str(),
+            crashed_folder.as_str(),
+            other_live_host.as_str(),
+            reused_pid.as_str(),
+            mine_live_folder.as_str(),
+            mine_idle.as_str(),
+            "Microsoft.Windows.Photos",
+        ];
+        let alive = |o: ProfileOwner| o == owner(300, 9);
+        assert_eq!(
+            stale_profiles(names, me, &live, alive),
+            vec![crashed.clone(), reused_pid.clone(), mine_idle.clone()]
+        );
+
+        // A delete that fails is reported, and the next sweep (the name is still registered)
+        // retries it.
+        let first = sweep_profiles(names, me, &live, alive, |name| {
+            if name == crashed {
+                Err("storage in use".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(first.deleted, vec![reused_pid.clone(), mine_idle.clone()]);
+        assert_eq!(
+            first.failed,
+            vec![(crashed.clone(), "storage in use".to_owned())]
+        );
+        let left = [
+            crashed.as_str(),
+            other_live_host.as_str(),
+            mine_live.as_str(),
+        ];
+        let second = sweep_profiles(left, me, &live, alive, |_| Ok(()));
+        assert_eq!(second.deleted, vec![crashed]);
+        assert!(second.failed.is_empty());
     }
 
     #[test]
@@ -1824,6 +2407,134 @@ mod tests {
             .expect("the profile was deleted with the job, so the name is free again");
         drop(again);
         drop(second);
+    }
+
+    /// Spawn a stand-in host process that proves it started (its first output line) and then
+    /// waits until it is killed; returns it with the owner its profiles would carry.
+    #[cfg(windows)]
+    fn stand_in_host() -> (std::process::Child, ProfileOwner) {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let mut host = Command::new("cmd")
+            .args(["/Q", "/C", "echo ready& ping -n 3600 127.0.0.1 >NUL"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the stand-in host");
+        let mut line = String::new();
+        BufReader::new(host.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "ready");
+        let started = platform::process_started(host.id()).expect("stand-in host start time");
+        let owner = ProfileOwner {
+            pid: host.id(),
+            started,
+        };
+        (host, owner)
+    }
+
+    #[cfg(windows)]
+    fn has(names: &[String], name: &str) -> bool {
+        names.iter().any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// A host that crashed (killed before its profile guards ran) leaves its cell profiles and
+    /// their storage; the next host start's sweep deletes them, and never touches the profiles
+    /// of a host that still runs.
+    #[cfg(windows)]
+    #[test]
+    fn windows_next_start_removes_the_profiles_of_a_crashed_host() {
+        let (mut host, owner) = stand_in_host();
+        assert!(platform::owner_alive(owner));
+        let crashed_host_profile = appcontainer_name_for(owner);
+        platform::leak_profile_for_test(&crashed_host_profile).unwrap();
+        let storage = platform::profile_storage_dir(&crashed_host_profile).unwrap();
+        assert!(storage.exists(), "{}", storage.display());
+        let found = platform::registered_profile_names().unwrap();
+        assert!(has(&found, &crashed_host_profile), "{found:?}");
+
+        // While that host runs, its profile stays.
+        let report = platform::sweep_stale_profiles().unwrap();
+        assert!(!has(&report.deleted, &crashed_host_profile), "{report:?}");
+        assert!(platform::profile_exists_for_test(&crashed_host_profile));
+
+        // The host crashes: hard kill, no cleanup. The next start's sweep removes the profile
+        // and its storage.
+        host.kill().unwrap();
+        host.wait().unwrap();
+        assert!(!platform::owner_alive(owner));
+        let report = platform::sweep_stale_profiles().unwrap();
+        assert!(has(&report.deleted, &crashed_host_profile), "{report:?}");
+        assert!(!platform::profile_exists_for_test(&crashed_host_profile));
+        assert!(!storage.exists(), "{}", storage.display());
+    }
+
+    /// A delete that fails (a file in the profile's storage is held open) is recorded: the
+    /// profile is retried before the next profile is created, and by the next sweep.
+    #[cfg(windows)]
+    #[test]
+    fn windows_failed_profile_delete_is_retried() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = |name: &str| {
+            let dir = platform::profile_storage_dir(name).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(dir.join("held.bin"))
+                .unwrap()
+        };
+
+        // Dropping a profile whose storage cannot be removed puts it on the retry list.
+        let profile = platform::AppContainerProfile::create().unwrap();
+        let name = profile.name();
+        let file = hold(&name);
+        drop(profile);
+        assert!(has(&platform::pending_deletes_for_test(), &name));
+        assert!(platform::profile_storage_dir(&name).unwrap().exists());
+        drop(file);
+        // The next profile creation retries it.
+        let next = platform::AppContainerProfile::create().unwrap();
+        assert!(!has(&platform::pending_deletes_for_test(), &name));
+        assert!(!platform::profile_storage_dir(&name).unwrap().exists());
+        drop(next);
+
+        // A stale profile the sweep cannot delete is reported and deleted by the next sweep.
+        let idle = random_appcontainer_name();
+        platform::leak_profile_for_test(&idle).unwrap();
+        let file = hold(&idle);
+        let report = platform::sweep_stale_profiles().unwrap();
+        assert!(
+            report
+                .failed
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case(&idle)),
+            "{report:?}"
+        );
+        drop(file);
+        let report = platform::sweep_stale_profiles().unwrap();
+        assert!(has(&report.deleted, &idle), "{report:?}");
+        assert!(!platform::profile_storage_dir(&idle).unwrap().exists());
+        assert!(!platform::profile_exists_for_test(&idle));
+    }
+
+    /// A sweep while a cell runs keeps that cell's profile; the cell's end deletes it.
+    #[cfg(windows)]
+    #[test]
+    fn windows_sweep_keeps_the_profile_of_a_running_cell() {
+        let helper = crate::screen::test_support::ensure_helper();
+        let child = platform::spawn_sandboxed(&helper).expect("sandboxed spawn");
+        let name = child.job.profile_name().expect("profile");
+        let report = platform::sweep_stale_profiles().unwrap();
+        assert!(!has(&report.deleted, &name), "{report:?}");
+        assert!(platform::profile_exists_for_test(&name));
+        drop(child);
+        assert!(!platform::profile_exists_for_test(&name));
+        assert!(!platform::profile_storage_dir(&name).unwrap().exists());
     }
 
     #[test]

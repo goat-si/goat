@@ -176,7 +176,8 @@ pub type SandboxProbeRunner = Arc<
         + Sync,
 >;
 
-/// The platform's start-time probe: Windows runs the AppContainer first-run probe (once per helper
+/// The platform start-time probe: Windows sweeps cell profiles left by a crashed host, then runs
+/// the AppContainer first-run probe (once per helper
 /// SHA-256 and OS build, bounded by [crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE]);
 /// Linux and macOS apply their sandbox inside the helper and start no probe.
 fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
@@ -184,7 +185,7 @@ fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
     {
         Some(Arc::new(|state, helper| {
             Box::pin(async move {
-                crate::screen::win_sandbox::platform::run_first_run_probe(
+                crate::screen::win_sandbox::platform::start_time_probe(
                     &state,
                     &helper,
                     crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE,
