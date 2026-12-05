@@ -1009,6 +1009,7 @@ export class HostClient {
       for (const watch of this.vcsBranchWatches) this.subscribeVcsBranchWatch(watch);
       for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
+      if (this.snapshot.state.botProposals) this.setState({ ...this.snapshot.state, botProposals: {} });
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.usageSubId = null;
@@ -3283,6 +3284,7 @@ export class HostClient {
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** host_status.botTools (goat2_p7_host_events S1): the host keeps BotProfile.tools and takes update_bot.tools. */
+  watchBotProposalsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botProposals"); }
   watchBotToolsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botTools"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(

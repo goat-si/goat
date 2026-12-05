@@ -1,5 +1,6 @@
 // Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
+import type { BotProposal } from "@goat2/contracts-rs";
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
@@ -118,6 +119,7 @@ export interface HostState {
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
+  botProposals?: Record<string, BotProposal>;
   threads: Record<string, ThreadView>;
   /**
    * Live output of unfinished tool items (text_append command_output / file_change_output), by threadId then itemId.
@@ -470,7 +472,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
         return none({ ...state, cards, cardCursor, cardsResets, machinesReplaying });
       }
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
+      return none({ ...state, cards: {}, bots: {}, botProposals: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
     }
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -500,6 +502,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
       return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: [] });
+    case "bot_proposal_changed":
+      if (frame.subId !== state.cardsSubId) return none(state);
+      return none({ ...state, botProposals: { ...state.botProposals, [frame.proposal.proposalId]: frame.proposal } });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       if (state.bots[frame.bot.botId] === frame.bot) return none(state);
