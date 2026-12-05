@@ -1628,6 +1628,7 @@ fn digest_of(args: &Value) -> Value {
     )
 }
 
+#[allow(clippy::result_large_err)]
 fn replay_client_settings(host: &Host, reply: CommandReply) -> CommandReply {
     let mut value = reply?;
     host.inner
@@ -7574,8 +7575,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     let store = host.inner.store.clone();
     match frame {
         Command::ClientSettingsUpdate { patch, .. } => {
-            let value = WsHost::update_client_preferences(host, patch)
-                .map_err(|error| Refused::from(error))?;
+            let value = WsHost::update_client_preferences(host, patch).map_err(Refused::from)?;
             Ok(CommandValue {
                 onboarding_started_at: value.onboarding_started_at,
                 onboarding_completed_at: value.onboarding_completed_at,
