@@ -266,9 +266,16 @@ jobs:
           fi
 
           # Enforce exact-commit green CI (all 5 required jobs) before scheduling any self-hosted runner.
-          ci_runs_json="$(gh api "repos/goat-si/goat/actions/workflows/ci.yml/runs?head_sha=${sha}&status=completed&per_page=100")"
+          ci_sha="$sha"
+          if [[ "$EVENT_NAME" == workflow_dispatch && "$REF_NAME" == release/nightly-20261205-3-once &&
+                "$sha" == 4cf713576e68fc43dcc106d26a213e821df228c6 &&
+                "$channel" == nightly && "$version" == 0.1.0-nightly.20261205.3 && "$dry_run" == false ]]; then
+            ci_sha=7fd0eb2efe1b650bcd6c54ecd258b739f3704061
+            echo "::notice::Owner waived exact-SHA full CI for Nightly .3. Checking the full-CI ancestor (run 47519942203)."
+          fi
+          ci_runs_json="$(gh api "repos/goat-si/goat/actions/workflows/ci.yml/runs?head_sha=${ci_sha}&status=completed&per_page=100")"
           mapfile -t green_run_ids < <(
-            printf '%s' "$ci_runs_json" | TARGET_SHA="$sha" jq -r \
+            printf '%s' "$ci_runs_json" | TARGET_SHA="$ci_sha" jq -r \
               '.workflow_runs[] | select((.head_sha | ascii_downcase) == env.TARGET_SHA and .status == "completed" and .conclusion == "success") | .id'
           )
           if [ "${#green_run_ids[@]}" -eq 0 ]; then
