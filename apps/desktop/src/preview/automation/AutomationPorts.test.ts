@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "../Manager.ts";
+import { eventFrame } from "../../screen/ScreenRelay.ts";
 import { deadlineClock, DispatchExpiredError, type AgentTabRef, type AutomationEvent, type CdpLease } from "./AutomationPort.ts";
 import { createAutomationPorts, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
 
@@ -125,6 +126,34 @@ function harness(openWaitMs = 1000) {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
 const id = (seq: number) => `${E}.host-1:${seq}`;
+
+test("relay owner frames never contain page metadata for any source or controller", async () => {
+  const h = harness();
+  const events: AutomationEvent[] = [];
+  const port = h.ports.portFor(THREAD);
+  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  h.setSources(echoPage("field-secret"));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/private", title: "Private" } });
+  await opening;
+  await flush();
+  h.setSources({ ...echoPage("field-secret"), cookies: [], cookiesComplete: false });
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/fail", title: "Failure" } });
+  await flush();
+  const page = echoPage("field-secret");
+  h.setSources({ ...page, frameTree: { ...page.frameTree, childFrames: [{ frame: { id: "child", url: "https://other.test/" } }] } });
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/child", title: "Child" } });
+  await flush();
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });
+  await flush();
+  const unknown = { kind: "state", ref: { threadId: THREAD, tabId: runtime, generation: 1 }, surfaceGeneration: 1, controller: "unknown", nav: { phase: "idle", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent;
+  const frames = [...events, unknown].map((event) => eventFrame(THREAD, event, true)).filter((frame) => frame?.type === "screen_tab_event" && frame.kind === "state");
+  assert.ok(frames.some((frame) => frame?.controller === "agent"));
+  assert.ok(frames.some((frame) => frame?.controller === "human"));
+  assert.ok(frames.some((frame) => frame?.controller === "unknown"));
+  assert.ok(frames.every((frame) => !("title" in frame!) && !("url" in frame!)), "owner relay frames must never contain title or URL");
+});
 
 test("cookie source failure withholds metadata while retaining the agent owner", async () => {
   const h = harness();
