@@ -15,6 +15,7 @@
 import { useSyncExternalStore } from "react";
 import type {
   ForgeProviderStatus,
+  GitActionProgressEvent,
   GitActionResult,
   GitInitResult,
   GitPullResult,
@@ -30,211 +31,28 @@ import type {
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
-import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
+import {
+  clearCachedLiveGitStatus,
+  getCachedLiveGitStatus,
+  getWorkspaceMutationRevision,
+  normalizeWorkspaceKey,
+  notifyWorkspaceMutation,
+  resolveScopeMachineNodeId,
+  subscribeWorkspaceMutation,
+  useWorkspaceMutationRevision,
+  WORKSPACE_MUTATION_DEBOUNCE_MS,
+} from "./vcsLiveWatch.ts";
 
-export const WORKSPACE_MUTATION_DEBOUNCE_MS = 250;
-
-type MutationListener = () => void;
-type SubscribeFn = (onStoreChange: MutationListener) => () => void;
-
-interface ClientWorkspaceWatchEntry {
-  refCount: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  readonly close: () => void;
-}
-
-const mutationRevisions = new Map<string, number>();
-const mutationListeners = new Map<string, Set<MutationListener>>();
-const clientWatches = new WeakMap<HostClient, Map<string, ClientWorkspaceWatchEntry>>();
-const clientSubscribeCache = new WeakMap<HostClient, Map<string, SubscribeFn>>();
-const localSubscribeCache = new Map<string, SubscribeFn>();
-const noopMutationSubscribe: SubscribeFn = () => () => {};
-
-function normalizeWorkspaceKey(cwd: string, machineNodeId?: string | null): string {
-  const normalized = cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
-  return machineNodeId ? `remote:${machineNodeId}:${normalized}` : normalized;
-}
-
-function resolveScopeMachineNodeId(
-  client: HostClient | null | undefined,
-  scope?: string | WorkspaceFileScope | null,
-): { readonly scopeObj?: WorkspaceFileScope; readonly machineNodeId?: string } {
-  if (!scope) return {};
-  const scopeObj: WorkspaceFileScope = typeof scope === "string" ? { threadId: scope } : scope;
-  if (scopeObj.machine?.nodeId) {
-    return { scopeObj, machineNodeId: scopeObj.machine.nodeId };
-  }
-  const threadId = scopeObj.threadId;
-  if (!threadId) return { scopeObj };
-  const parts = threadKeyParts(threadId);
-  if (parts) return { scopeObj, machineNodeId: parts.nodeId };
-  if (client && typeof client.getSnapshot === "function") {
-    const card = findThreadCard(client.getSnapshot().state.cards, threadId);
-    if (card?.machine?.nodeId) {
-      return { scopeObj: { threadId, machine: card.machine }, machineNodeId: card.machine.nodeId };
-    }
-  }
-  return { scopeObj };
-}
-
-/** Current monotonic workspace mutation revision for `cwd` (0 before any save, git action, or workspace_changed). */
-export function getWorkspaceMutationRevision(
-  cwd: string | null | undefined,
-  machineNodeId?: string | null,
-): number {
-  if (!cwd) return 0;
-  return mutationRevisions.get(normalizeWorkspaceKey(cwd, machineNodeId)) ?? 0;
-}
-
-/** Bumps the workspace mutation revision for `cwd` and notifies Changes/Git subscribers. */
-export function notifyWorkspaceMutation(
-  cwd: string | null | undefined,
-  machineNodeId?: string | null,
-): number {
-  if (!cwd) return 0;
-  const key = normalizeWorkspaceKey(cwd, machineNodeId);
-  const next = (mutationRevisions.get(key) ?? 0) + 1;
-  mutationRevisions.set(key, next);
-  const listeners = mutationListeners.get(key);
-  if (listeners) {
-    for (const listener of [...listeners]) listener();
-  }
-  return next;
-}
-
-function retainClientWatch(
-  client: HostClient,
-  cwd: string,
-  scope?: WorkspaceFileScope,
-  machineNodeId?: string,
-): () => void {
-  const key = normalizeWorkspaceKey(cwd, machineNodeId);
-  let byKey = clientWatches.get(client);
-  if (byKey === undefined) {
-    byKey = new Map();
-    clientWatches.set(client, byKey);
-  }
-  let entry = byKey.get(key);
-  if (entry === undefined) {
-    const scheduleBump = () => {
-      if (!entry || entry.timer !== null) return;
-      entry.timer = setTimeout(() => {
-        if (!entry) return;
-        entry.timer = null;
-        notifyWorkspaceMutation(cwd, machineNodeId);
-      }, WORKSPACE_MUTATION_DEBOUNCE_MS);
-    };
-    const watch =
-      typeof client.watchWorkspace === "function"
-        ? client.watchWorkspace(
-            cwd,
-            [""],
-            (frame) => {
-              if (frame.type === "workspace_changed") scheduleBump();
-            },
-            scope,
-          )
-        : null;
-    const stopAny =
-      typeof client.onWorkspaceChanged === "function"
-        ? client.onWorkspaceChanged((changedCwd, changedScope) => {
-            if (normalizeWorkspaceKey(changedCwd, changedScope?.machine?.nodeId) === key) scheduleBump();
-          })
-        : null;
-    entry = {
-      refCount: 0,
-      timer: null,
-      close: () => {
-        if (entry && entry.timer !== null) {
-          clearTimeout(entry.timer);
-          entry.timer = null;
-        }
-        stopAny?.();
-        watch?.close();
-      },
-    };
-    byKey.set(key, entry);
-  }
-  entry.refCount += 1;
-  const active = entry;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    active.refCount -= 1;
-    if (active.refCount <= 0) {
-      active.close();
-      if (byKey.get(key) === active) byKey.delete(key);
-    }
-  };
-}
-
-/** Subscribes to workspace mutations for `cwd` (saves, git actions, and debounced `workspace_changed` when `client` is given). */
-export function subscribeWorkspaceMutation(
-  cwd: string,
-  listener: MutationListener,
-  client?: HostClient | null,
-  scope?: string | WorkspaceFileScope | null,
-): () => void {
-  const { scopeObj, machineNodeId } = resolveScopeMachineNodeId(client, scope);
-  const key = normalizeWorkspaceKey(cwd, machineNodeId);
-  let listeners = mutationListeners.get(key);
-  if (listeners === undefined) {
-    listeners = new Set();
-    mutationListeners.set(key, listeners);
-  }
-  listeners.add(listener);
-  const releaseWatch = client ? retainClientWatch(client, cwd, scopeObj, machineNodeId) : null;
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0 && mutationListeners.get(key) === listeners) {
-      mutationListeners.delete(key);
-    }
-    releaseWatch?.();
-  };
-}
-
-function stableMutationSubscriber(
-  client: HostClient | null,
-  cwd: string | null,
-  scope?: string | WorkspaceFileScope | null,
-): SubscribeFn {
-  if (!cwd) return noopMutationSubscribe;
-  const { scopeObj, machineNodeId } = resolveScopeMachineNodeId(client, scope);
-  const key = `${normalizeWorkspaceKey(cwd, machineNodeId)}\0${scopeObj?.threadId ?? ""}`;
-  if (client === null) {
-    const existing = localSubscribeCache.get(key);
-    if (existing !== undefined) return existing;
-    const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, null, scopeObj);
-    localSubscribeCache.set(key, sub);
-    return sub;
-  }
-  let byKey = clientSubscribeCache.get(client);
-  if (byKey === undefined) {
-    byKey = new Map();
-    clientSubscribeCache.set(client, byKey);
-  }
-  const existing = byKey.get(key);
-  if (existing !== undefined) return existing;
-  const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, client, scopeObj);
-  byKey.set(key, sub);
-  return sub;
-}
-
-/** Reactive workspace mutation counter for `cwd`: bumps on Files tab saves, git actions, and debounced `workspace_changed`. */
-export function useWorkspaceMutationRevision(
-  client: HostClient | null,
-  cwd: string | null,
-  scope?: string | WorkspaceFileScope | null,
-): number {
-  const { machineNodeId } = resolveScopeMachineNodeId(client, scope);
-  return useSyncExternalStore(
-    stableMutationSubscriber(client, cwd, scope),
-    () => getWorkspaceMutationRevision(cwd, machineNodeId),
-    () => 0,
-  );
-}
+export {
+  getCachedLiveGitStatus,
+  getWorkspaceMutationRevision,
+  notifyWorkspaceMutation,
+  subscribeWorkspaceMutation,
+  useWorkspaceMutationRevision,
+  WORKSPACE_MUTATION_DEBOUNCE_MS,
+};
 
 export type {
   ForgeProviderStatus,
@@ -324,7 +142,10 @@ export interface ForgePort {
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
   initGit(input: Omit<CommandBody<"git_init">, "type">): Promise<GitInitResult>;
   publishRepository?(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId?: string): Promise<PublishRepositoryResult>;
-  runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
+  runGitAction(
+    input: ForgeGitActionInput,
+    options?: { readonly onProgress?: (event: GitActionProgressEvent) => void },
+  ): Promise<GitActionResult>;
   pullGit?(input: Omit<CommandBody<"git_pull">, "type">): Promise<GitPullResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
@@ -567,13 +388,38 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async getGitStatus(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      if (input.includePr !== true && input.refreshUpstream !== true) {
+        const cachedLive = getCachedLiveGitStatus(
+          client,
+          input.cwd,
+          machineNodeId,
+          input.includeBranchChanges === true,
+        );
+        if (cachedLive !== null) {
+          return cachedLive;
+        }
+      }
       // Include the cwd's mutation revision so a post-mutation refresh never joins a stale
       // pre-mutation in-flight read; omit threadId on local-only reads so panel + toolbar coalesce.
       const mutRev = getWorkspaceMutationRevision(input.cwd, machineNodeId);
       const scopeThread = machineNodeId || input.includePr ? (input.threadId ?? "") : "";
-      const key = `git_status:${machineNodeId ?? "local"}:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:m${mutRev}`;
+      const key = `git_status:${machineNodeId ?? "local"}:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:${input.includeBranchChanges ? "1" : "0"}:${input.refreshUpstream ? "1" : "0"}:m${mutRev}`;
       return coalesced(key, async () => {
-        const result = await client.gitStatus(input);
+        const useUpstreamRpc =
+          input.refreshUpstream === true &&
+          typeof client.vcsRefreshUpstream === "function" &&
+          client.hasVcsLiveStatusCapability?.() === true;
+        const result = useUpstreamRpc
+          ? await client.vcsRefreshUpstream({
+              cwd: input.cwd,
+              ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+              ...(input.includePr !== undefined ? { includePr: input.includePr } : {}),
+              ...(input.includeBranchChanges !== undefined
+                ? { includeBranchChanges: input.includeBranchChanges }
+                : {}),
+              ...(input.machine !== undefined ? { machine: input.machine } : {}),
+            })
+          : await client.gitStatus(input);
         if (!result.ok) {
           throw toForgeReadError(result.error, "Could not load Git status.");
         }
@@ -593,26 +439,25 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const result = await client.gitInit(input);
       if (!result.ok) throw new Error(result.error?.message ?? "Git initialization failed.");
       if (!result.value?.gitInit) throw new Error("Invalid git_init response from host.");
+      clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId));
       return result.value.gitInit;
     },
     async publishRepository(input, clientRequestId) {
       if (!enabled) throw unavailableError();
-      const result = await client.publishRepository(input, clientRequestId);
-      if (!result.ok) throw new Error(result.error?.message ?? "Repository publishing failed.");
-      if (!result.value?.publishRepository) throw new Error("Invalid publish_repository response from host.");
-      return result.value.publishRepository;
+      try {
+        const result = await client.publishRepository(input, clientRequestId);
+        if (!result.ok) throw new Error(result.error?.message ?? "Repository publishing failed.");
+        if (!result.value?.publishRepository) throw new Error("Invalid publish_repository response from host.");
+        return result.value.publishRepository;
+      } finally { clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId)); }
     },
-    async runGitAction(input) {
+    async runGitAction(input, options) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
-      const result = await client.gitRunAction(input);
-      if (!result.ok) {
-        throw new Error(result.error?.message ?? "Git action failed.");
-      }
+      const result = await client.gitRunAction(input, undefined, options);
+      if (!result.ok) throw new Error(result.error?.message ?? "Git action failed.");
       const gitAction = result.value?.gitAction;
-      if (!gitAction) {
-        throw new Error("Invalid git_run_action response from host.");
-      }
+      if (!gitAction) throw new Error("Invalid git_run_action response from host.");
       if (input.action !== "commit") {
         if (input.threadId !== undefined) {
           threadCache.delete(scopedThreadCacheKey(input.threadId, machineNodeId));
@@ -626,6 +471,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           prCache.delete(scopedPrCacheKey(pullRequestKey(summaryToRef(gitAction.pr.summary)), machineNodeId));
         }
       }
+      clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, machineNodeId));
       notify();
       notifyWorkspaceMutation(input.cwd, machineNodeId);
       return gitAction;
@@ -639,6 +485,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!result.value?.gitPull) throw new Error("Invalid git_pull response from host.");
       threadCache.clear();
       prCache.clear();
+      clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, machineNodeId));
       notify();
       notifyWorkspaceMutation(input.cwd, machineNodeId);
       return result.value.gitPull;

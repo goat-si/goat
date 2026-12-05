@@ -20,15 +20,38 @@ const box = vi.hoisted(
 vi.mock("react-native", () => ({
   Platform: platform,
   View: box("view"),
-  Text: (props: Props) => <span>{props.children}</span>,
-  Pressable: (props: Props & { onPress?: () => void }) => (
-    <button data-class={props.className} onClick={props.onPress}>
+  ScrollView: box("scroll"),
+  Text: (props: Props & { numberOfLines?: number }) => (
+    <span data-class={props.className} data-lines={props.numberOfLines}>
+      {props.children}
+    </span>
+  ),
+  TextInput: () => null,
+  Pressable: (
+    props: Props & { onPress?: () => void; accessibilityLabel?: string; disabled?: boolean },
+  ) => (
+    <button
+      data-class={props.className}
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
       {props.children}
     </button>
   ),
 }));
+vi.mock("react-native-reanimated", () => {
+  const chain = { duration: () => chain };
+  return {
+    default: { View: box("animated") },
+    FadeIn: chain,
+    useReducedMotion: () => false,
+  };
+});
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../settings/appearance/useScaledTextRole", () => ({ useScaledTextRole: () => ({}) }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
+}));
 vi.mock("../../components/ui/AndroidAnchoredMenu", () => ({
   AndroidAnchoredMenu: (props: Props & { children: (open: () => void) => ReactNode }) =>
     box("android-menu")({ ...props, children: props.children(() => {}) }),
@@ -47,22 +70,49 @@ const menu = {
   select: () => {},
 };
 
-it("lets the model menu shrink so a long model name truncates and Send stays in the row", async () => {
+async function draw(element: ReactNode) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(element));
+  return { container, unmount: () => act(async () => root.unmount()) };
+}
+
+it("lets the model menu shrink so a long model name truncates and Send stays in the row", async () => {
   for (const os of ["android", "ios"] as const) {
     platform.OS = os;
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    await act(async () => root.render(<GoatBotModelPill menu={menu} />));
-    const wrapper = container.querySelector(`[data-box="${os}-menu"]`);
+    const view = await draw(<GoatBotModelPill menu={menu} />);
+    const wrapper = view.container.querySelector(`[data-box="${os}-menu"]`);
     expect(wrapper, os).not.toBeNull();
     expect(JSON.parse(wrapper?.getAttribute("data-style") ?? "null"), os).toMatchObject({
       flexShrink: 1,
       minWidth: 0,
     });
-    // Every box between the wrapper and the label shrinks too, down to the one-line label.
-    for (const node of container.querySelectorAll("button, [data-box=view]"))
-      expect(node.getAttribute("data-class"), os).toContain("shrink");
-    await act(async () => root.unmount());
+    // The coding composer's inline control: a capped box whose one-line name gives way.
+    const capped = wrapper?.querySelector('[data-box="animated"]');
+    expect(JSON.parse(capped?.getAttribute("data-style") ?? "null"), os).toMatchObject({
+      maxWidth: 132,
+    });
+    const name = view.container.querySelector("[data-lines]");
+    expect(name?.textContent, os).toBe(menu.label);
+    expect(name?.getAttribute("data-lines"), os).toBe("1");
+    expect(name?.closest('[data-box="animated"][data-class="shrink"]'), os).not.toBeNull();
+    await view.unmount();
   }
+});
+
+it("gives the name the row once the box has risen above it, as a coding thread's model does", async () => {
+  platform.OS = "ios";
+  const view = await draw(<GoatBotModelPill menu={menu} wide />);
+  const capped = view.container.querySelector('[data-box="ios-menu"] [data-box="animated"]');
+  expect(JSON.parse(capped?.getAttribute("data-style") ?? "null")).toMatchObject({ maxWidth: "100%" });
+  await view.unmount();
+});
+
+it("draws a model that cannot change as a dimmed control with no menu", async () => {
+  platform.OS = "ios";
+  const view = await draw(<GoatBotModelPill menu={{ ...menu, opens: false }} />);
+  expect(view.container.querySelector('[data-box="ios-menu"]')).toBeNull();
+  expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="GOAT Bot model"]')?.disabled).toBe(true);
+  await view.unmount();
 });

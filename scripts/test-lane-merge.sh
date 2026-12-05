@@ -494,6 +494,49 @@ PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" 
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_c@$C" "goat2_v1@$V1"
 expect "env: the precheck reports an error, not an offender" 1 "^PRECHECK ERROR: lane-merge.sh --precheck exited 1 without naming a squash"
 
+ # Trailer preservation on both entry points, with duplicate branch and WHAT credit.
+D=$WORK/trailers; mkdir -p "$D"; fixture "$D"
+TRAILER='Co-authored-by: Example <example@example.invalid>'
+(
+  cd "$D/seed"
+  git checkout -q goat2_b
+  echo credit >> b.txt; git add b.txt; git commit -q -m 'credit' -m "$TRAILER"; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_a "description\n\n$TRAILER"
+expect "trailers: single WHAT merges" 0 '^MERGED goat2_a'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: WHAT trailer is last" || fail "trailers: WHAT trailer is last"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_b 'plain description'
+expect "trailers: single branch merges" 0 '^MERGED goat2_b'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: branch trailer is last" || fail "trailers: branch trailer is last"
+D=$WORK/trailers_batch; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  git checkout -q goat2_b
+  echo credit >> b.txt; git add b.txt; git commit -q -m credit -m "$TRAILER"; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+A=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b)
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$A" "description\n\n$TRAILER" "goat2_b@$B" "description\n\n$TRAILER"
+expect "trailers: batch merges" 0 '^MERGED train of 2'
+for ref in goat2 goat2~1; do
+  [ "$(git -C "$D/origin.git" log -1 --format=%B "$ref" | git interpret-trailers --parse)" = "$TRAILER" ] &&
+    ok "trailers: batch $ref preserves and deduplicates" || fail "trailers: batch $ref preserves and deduplicates"
+done
+
+D=$WORK/trailers_crlf; mkdir -p "$D"; fixture "$D"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_a "$(printf 'description\r\n\r\n%s' "$TRAILER")"
+expect "trailers: CRLF WHAT merges" 0 '^MERGED goat2_a'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: CRLF trailer is last" || fail "trailers: CRLF trailer is last"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_c 'description\n\nNote: keep in body'
+expect "trailers: note description merges" 0 '^MERGED goat2_c'
+NOTE_SHA=$(sha "$D" goat2_c)
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2)" = "$(printf 'goat2_c: description\n\nNote: keep in body (squash of goat2_c@%s)' "${NOTE_SHA:0:11}")" ] &&
+  ok "trailers: plain note retains original message" || fail "trailers: plain note retains original message"
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
 echo "test-lane-merge: all passed"

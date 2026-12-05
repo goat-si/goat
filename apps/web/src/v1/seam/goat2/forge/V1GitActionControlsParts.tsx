@@ -19,6 +19,15 @@ import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "../../../components/chat/threadDetailsPanelStyles";
+import { Button } from "../../../components/ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+} from "../../../components/ui/dialog";
 import { Spinner } from "../../../components/ui/spinner";
 import { StartTruncatedPath } from "../../../components/StartTruncatedPath";
 import { stackedThreadToast, toastManager } from "../../../components/ui/toast";
@@ -27,7 +36,11 @@ import { cn } from "../../../lib/utils";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
 import { useEnvironmentScope } from "../../state/session";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
-import type { GitActionIconName, GitQuickAction } from "./gitActions.logic.ts";
+import type {
+  DefaultBranchActionDialogCopy,
+  GitActionIconName,
+  GitQuickAction,
+} from "./gitActions.logic.ts";
 
 export function ActionIcon({
   icon,
@@ -291,6 +304,58 @@ export function GitBranchPrRow({
         {label}
       </span>
     </ThreadDetailsControl>
+  );
+}
+
+/** Default-branch safety prompt (v1 GitActionsControl.tsx:1291-1335). */
+export function DefaultBranchActionDialog({
+  open,
+  copy,
+  featureBranchUnavailable,
+  onClose,
+  onContinue,
+  onFeatureBranch,
+}: {
+  readonly open: boolean;
+  readonly copy: DefaultBranchActionDialogCopy | null;
+  readonly featureBranchUnavailable: string | null;
+  readonly onClose: () => void;
+  readonly onContinue: () => void;
+  readonly onFeatureBranch: () => void;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+    >
+      <DialogPopup className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>{copy?.title ?? "Run action on default branch?"}</DialogTitle>
+          <DialogDescription>{copy?.description}</DialogDescription>
+          {featureBranchUnavailable ? (
+            <p className="text-xs text-muted-foreground">{featureBranchUnavailable}</p>
+          ) : null}
+        </DialogHeader>
+        <DialogFooter variant="bare" className="sm:flex-wrap sm:items-center">
+          <Button className="w-full sm:mr-auto sm:w-auto" variant="outline" size="sm" onClick={onClose}>
+            Abort
+          </Button>
+          <Button className="w-full max-w-full sm:w-auto" variant="outline" size="sm" onClick={onContinue}>
+            {copy?.continueLabel ?? "Continue"}
+          </Button>
+          <Button
+            className="w-full max-w-full sm:w-auto"
+            size="sm"
+            disabled={featureBranchUnavailable !== null}
+            onClick={onFeatureBranch}
+          >
+            Check out feature branch &amp; continue
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }
 

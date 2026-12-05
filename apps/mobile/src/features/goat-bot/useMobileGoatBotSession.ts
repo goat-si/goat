@@ -409,7 +409,16 @@ export function useMobileGoatBotSession(
   const capabilities =
     environmentId === null ? undefined : configs.get(environmentId)?.environment.capabilities;
   const supportsTaskThreads = capabilities?.goatBotTaskThreads === true;
+  // A host that takes no input tied to a task (GOAT 2: no ledger tasks) refuses it. Home opens such
+  // a task's thread instead of its screen; a task screen reached anyway sends nothing, so a follow-up
+  // never reaches the bot without the work it meant.
+  const canIngestTask = useAtomValue(
+    environmentId === null || !supportsTaskThreads || requestedTaskId == null
+      ? NO_PERMISSION
+      : channelEnvironment.ingest.permissionAtom(environmentId, { taskId: requestedTaskId }),
+  );
   const taskId = supportsTaskThreads ? requestedTaskId : null;
+  const taskInputRefused = taskId != null && !canIngestTask;
   const threads = useEnvironmentQuery(
     environmentId !== null && environment?.connected && supportsTaskThreads
       ? channelEnvironment.listBotThreads({
@@ -677,6 +686,8 @@ export function useMobileGoatBotSession(
         : scopeThreadRef(historyEnvironmentId, historyThreadId),
     [historyEnvironmentId, historyThreadId],
   );
+  // The shown conversation's thread: its running turn and the provider that turn runs on.
+  const chatShell = useThreadShell(historyRef);
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
@@ -783,13 +794,14 @@ export function useMobileGoatBotSession(
   const refusedBy = goatBotRefusedBy(resolved);
   const availability: GoatBotAvailability["kind"] | "permission" =
     resolved.kind === "ready" || resolved.kind === "connecting"
-      ? connected && capable && (!canEnsure || !canIngest)
+      ? connected && capable && (!canEnsure || !canIngest || taskInputRefused)
         ? "permission"
         : resolved.kind
       : resolved.kind;
   const canSend =
     visible &&
     homeReady &&
+    !taskInputRefused &&
     canSendToGoatBot(resolved, canOperate) &&
     confirmedBot !== null &&
     (member === null || memberActive);
@@ -869,6 +881,8 @@ export function useMobileGoatBotSession(
     historyEnvironmentId: target?.environmentId ?? null,
     /** The conversation shown: the member's own, else the main bot's. */
     threadId: target?.threadId ?? null,
+    /** The shown conversation's thread shell (running turn, its model); null until known. */
+    chatShell,
     /** Where a message goes now; null until this connection confirms the bot, unlike the history. */
     sendEnvironmentId: sendBot?.environmentId ?? null,
     sendThreadId: sendBot?.threadId ?? null,

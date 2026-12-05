@@ -436,3 +436,57 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
   });
 });
 
+
+// Owner rule 2026-12-05: a project's Show more lasts while the project stays open and across new threads, and
+// collapsing the project resets it. GOAT 1 keeps it (LegacySidebar.tsx:1382,1391 collapse a project without touching
+// expandedThreadListsByProject, 3518 @916b5ccc1b2); the owner's rule wins here.
+describe("ThreadSidebarProjectsView Show more across a collapse", () => {
+  const idleCards = (count: number) =>
+    Array.from({ length: count }, (_, k) =>
+      makeCard(`idle-${k + 1}`, { title: `Idle ${k + 1}`, updatedAt: new Date(Date.parse("2026-12-01T15:00:00.000Z") - k * 60_000).toISOString() }),
+    );
+  const view = (count: number) => {
+    const { shells, cardByKey } = buildShells(idleCards(count));
+    return createElement(ThreadSidebarProjectsView, {
+      roots: shells,
+      pinnedRows: [],
+      projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
+      scopedKeys: null,
+      cardByKey,
+      activeRootKey: null,
+      sidebarThreadSortOrder: "updated_at",
+      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+      keyOf,
+      sectionOf: () => "settled",
+      renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    });
+  };
+  const rowCount = (host: HTMLElement) => host.querySelectorAll("[data-row-id]").length;
+  const showMore = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-show-more="repo:proj-alpha"]');
+  const showLess = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-show-less="repo:proj-alpha"]');
+  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-group-toggle="repo:proj-alpha"]');
+
+  it("a project opened again after a collapse lists its preview again", () => {
+    const { host } = mount(view(5));
+    expect(rowCount(host)).toBe(2);
+    act(() => showMore(host)?.click());
+    expect(rowCount(host)).toBe(5);
+    expect(showLess(host)).not.toBeNull();
+
+    act(() => toggle(host)?.click());
+    expect(toggle(host)?.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle(host)?.click());
+    expect(toggle(host)?.getAttribute("aria-expanded")).toBe("true");
+    expect(rowCount(host)).toBe(2);
+    expect(showMore(host)?.textContent).toBe("Show 3 more");
+  });
+
+  it("a project shown in full stays in full when a new thread arrives", () => {
+    const { host, rerender } = mount(view(5));
+    act(() => showMore(host)?.click());
+    expect(rowCount(host)).toBe(5);
+    rerender(view(6));
+    expect(rowCount(host)).toBe(6);
+    expect(showLess(host)).not.toBeNull();
+  });
+});

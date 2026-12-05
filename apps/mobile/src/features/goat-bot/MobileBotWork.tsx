@@ -5,6 +5,7 @@ import {
   withoutSnoozedBotTasks,
   goatBotTurnsOutsideList,
   goatBotWaitingInChatText,
+  goatBotTaskOwnThread,
   groupBotWork,
   workRowCollapsed,
   type GoatBotAccent,
@@ -245,9 +246,16 @@ export function MobileBotWork(props: {
     childGroups: childData?.groups ?? [],
   });
   const current = useMobileHomeCurrentWork(environmentId, botId);
+  // A task that is its own thread (GOAT 2 lists a bot's threads as tasks) has no task screen, where
+  // a follow-up would lose which work it meant: it opens its thread instead.
+  const openTaskOrThread = (id: ChannelTaskId, title?: string) => {
+    const thread = goatBotTaskOwnThread(rows, id);
+    if (thread === null) props.onOpenTask(id, title);
+    else props.onOpenThread({ environmentId: thread.environmentId, id: thread.threadId });
+  };
   const openTaskFromHome = (id: ChannelTaskId, title?: string) => {
     closeSheet();
-    props.onOpenTask(id, title);
+    openTaskOrThread(id, title);
   };
   // What the work list says about each task and thread; the machines follow its changes.
   const workKey = rows
@@ -407,7 +415,7 @@ export function MobileBotWork(props: {
       closeSheet();
     });
   const reduceMotion = useReduceMotionEnabled();
-  const openTask = props.onOpenTask;
+  const openTask = openTaskOrThread;
   // oxlint-disable-next-line goat/react-effect-budget -- Navigate to a task screen once the list a focused task waited on arrives without it.
   useEffect(() => {
     if (leaveFor === null || leftFor.current === leaveFor.seq) return;
@@ -524,7 +532,7 @@ export function MobileBotWork(props: {
           onOpenChat={props.chatBelow === false ? undefined : () => setOpen(false)}
           onOpenTask={(id) => {
             setOpen(false);
-            props.onOpenTask(id);
+            openTaskOrThread(id);
           }}
           quietWhenReady
         />
@@ -881,7 +889,7 @@ export function MobileBotWork(props: {
             afterOlderHome.gone();
           }}
           onOpenTask={(id, title) => {
-            if (id !== props.taskId) afterOlderHome.hold(() => props.onOpenTask(id, title));
+            if (id !== props.taskId) afterOlderHome.hold(() => openTaskOrThread(id, title));
           }}
           onOpenThread={(thread) => afterOlderHome.hold(() => props.onOpenThread(thread))}
         />
@@ -987,7 +995,7 @@ export function MobileBotWork(props: {
                 }}
                 onOpenTask={(id) => {
                   closeSheet();
-                  props.onOpenTask(id, peekEntry.row.task.title);
+                  openTaskOrThread(id, peekEntry.row.task.title);
                 }}
               />
             </View>

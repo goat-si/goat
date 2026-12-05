@@ -1,0 +1,8 @@
+{
+  "type": "subscribe_vcs_status",
+  "subId": "s1",
+  "cwd": "/work/repo",
+  "threadId": "t1",
+  "includePr": false,
+  "includeBranchChanges": true
+}

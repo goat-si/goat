@@ -103,6 +103,145 @@ pub fn clip_turn_diff(result: &mut SurfaceResult, max_bytes: usize) {
     value["diff"] = json!(utf8_prefix(&diff, low));
 }
 
+/// Shown once on a compacted host.status fan-out (v1 hostStatusBudget.ts OMITTED_METRICS_NOTICE, given once per answer
+/// instead of per host so 100 hosts fit).
+const HOST_STATUS_OMITTED_METRICS: &str = "Per-host metrics omitted to fit the response budget; call host.status with host (or local:true) for one host's full metrics.";
+
+/// Fits a multi-host host.status fan-out into the caller's outbound cap without dropping a host (ported from v1
+/// apps/server/src/mcp/hostStatusBudget.ts compactHostStatusForBudget; docs/lanes/goat2_fleet_scale_100.md H10):
+/// first every entry keeps its summary (host, machine, reachability, versions, pressure level, running/waiting, message),
+/// then, if that is still too big, only host, machine name, reachability and running/waiting, and last (a tight cap
+/// such as Antigravity's 8 KiB at 100 hosts) only the host id, with reachability and running/waiting kept where they
+/// are not "reachable" and zero (an absent reachability then means reachable). The placement ranking is kept whole.
+/// A single-host answer is never compacted.
+pub fn compact_host_status(result: &mut SurfaceResult, max_bytes: usize) {
+    let fits = |r: &SurfaceResult| serde_json::to_vec(r).is_ok_and(|b| b.len() <= max_bytes);
+    if fits(result) {
+        return;
+    }
+    let SurfaceResult::Ok { value, .. } = result else {
+        return;
+    };
+    let Some(hosts) = value.get("hosts").and_then(Value::as_array).cloned() else {
+        return;
+    };
+    if hosts.len() <= 1 {
+        return;
+    }
+    let counts = |entry: &Value, out: &mut Map<String, Value>| {
+        let admission = entry.pointer("/metrics/admission");
+        for key in ["running", "waiting"] {
+            if let Some(n) = entry
+                .get(key)
+                .or_else(|| admission.and_then(|a| a.get(key)))
+            {
+                out.insert(key.into(), n.clone());
+            }
+        }
+    };
+    let summary: Vec<Value> = hosts
+        .iter()
+        .map(|entry| {
+            let mut out = Map::new();
+            for key in [
+                "host",
+                "machine",
+                "reachability",
+                "lastKnown",
+                "serverVersion",
+                "compatibility",
+                "drainState",
+                "message",
+            ] {
+                if let Some(v) = entry.get(key) {
+                    out.insert(key.into(), v.clone());
+                }
+            }
+            if let Some(level) = entry.pointer("/pressure/level") {
+                out.insert("pressure".into(), json!({ "level": level }));
+            }
+            counts(entry, &mut out);
+            Value::Object(out)
+        })
+        .collect();
+    value["hosts"] = Value::Array(summary);
+    value["omittedMetrics"] = json!(HOST_STATUS_OMITTED_METRICS);
+    if fits(result) {
+        return;
+    }
+    let SurfaceResult::Ok { value, .. } = result else {
+        return;
+    };
+    let minimal: Vec<Value> = hosts
+        .iter()
+        .map(|entry| {
+            let mut out = Map::new();
+            for key in ["host", "reachability"] {
+                if let Some(v) = entry.get(key) {
+                    out.insert(key.into(), v.clone());
+                }
+            }
+            if let Some(name) = entry.pointer("/machine/name") {
+                out.insert("name".into(), name.clone());
+            }
+            counts(entry, &mut out);
+            Value::Object(out)
+        })
+        .collect();
+    value["hosts"] = Value::Array(minimal);
+    if fits(result) {
+        return;
+    }
+    let SurfaceResult::Ok { value, .. } = result else {
+        return;
+    };
+    let ids: Vec<Value> = hosts
+        .iter()
+        .map(|entry| {
+            let mut out = Map::new();
+            if let Some(v) = entry.get("host") {
+                out.insert("host".into(), v.clone());
+            }
+            if let Some(r) = entry.get("reachability").filter(|r| *r != "reachable") {
+                out.insert("reachability".into(), r.clone());
+            }
+            let mut work = Map::new();
+            counts(entry, &mut work);
+            for (key, n) in work {
+                if n.as_u64() != Some(0) {
+                    out.insert(key, n);
+                }
+            }
+            Value::Object(out)
+        })
+        .collect();
+    value["hosts"] = Value::Array(ids);
+    value["hostsCompact"] =
+        json!("ids only: reachability absent means reachable, running/waiting absent means 0");
+    if fits(result) {
+        return;
+    }
+    // Last: the placement ranking keeps its recommendation and top 5, with totals for the rest.
+    let SurfaceResult::Ok { value, .. } = result else {
+        return;
+    };
+    if let Some(placement) = value.get_mut("placement").and_then(Value::as_object_mut) {
+        if let Some(eligible) = placement.get("eligible").and_then(Value::as_array).cloned() {
+            placement.insert("eligibleTotal".into(), json!(eligible.len()));
+            placement.insert(
+                "eligible".into(),
+                Value::Array(eligible.into_iter().take(5).collect()),
+            );
+        }
+        if let Some(skipped) = placement
+            .remove("skipped")
+            .and_then(|s| s.as_array().map(Vec::len))
+        {
+            placement.insert("skippedTotal".into(), json!(skipped));
+        }
+    }
+}
+
 fn collect_paging_metadata(
     value: &Value,
     from_result: Option<Map<String, Value>>,
@@ -572,5 +711,114 @@ mod tests {
         assert_eq!(tight_val["nextBefore"], "2026-12-01T00:00:00Z");
         assert_eq!(tight_val["afterSequence"], 99);
         assert_eq!(tight_val["cursor"], "cur_page_1");
+    }
+    /// Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md H10): a host.status fan-out over 100 hosts fits the default
+    /// 32 KiB cap with every host kept (no outbound truncation envelope), the placement ranking intact; a single host
+    /// is never compacted.
+    #[test]
+    fn host_status_fan_out_of_100_hosts_fits_the_cap_without_dropping_a_host() {
+        let host = |i: usize| {
+            json!({
+                "host": format!("{i:08x}-d38d-412d-847f-fa77111a861f"),
+                "machine": {"nodeId": format!("{i:08x}-d38d-412d-847f-fa77111a861f"), "name": format!("Worker {i:03}")},
+                "reachability": "reachable",
+                "serverVersion": "goat2-v0.1.0-nightly.20261204.8",
+                "drainState": "active",
+                "protocol": {"protocolVersion": 1, "minProtocolVersion": 1, "capabilities": ["cards", "host_status", "usage", "remote_dispatch/1", "mux/1"]},
+                "compatibility": "compatible",
+                "pressure": {"level": "ok", "since": "2026-12-05T00:00:00Z", "reasons": [], "loadPerCore": 0.4},
+                "metrics": {
+                    "collectedAt": "2026-12-05T00:00:00Z",
+                    "platform": {"os": "linux", "arch": "x86_64"},
+                    "capacity": {"cpuPercent": 12, "memoryUsedBytes": 1u64 << 33, "memoryTotalBytes": 1u64 << 34, "loadPerCore": 0.4,
+                        "disk": {"level": "ok", "availableBytes": 1u64 << 38, "totalBytes": 1u64 << 39}},
+                    "admission": {"running": i % 3, "waiting": i % 2, "maxRuns": 4},
+                    "threads": {"running": i % 3, "waiting": i % 2, "queued": 0, "subagentsRunning": 0},
+                    "providers": [{"instanceId": "codex", "driver": "codex", "enabled": true, "status": "ready", "installed": true}],
+                },
+            })
+        };
+        let placement = json!({"recommended": "00000007-d38d-412d-847f-fa77111a861f", "eligible": [{"rank": 1, "host": "00000007-d38d-412d-847f-fa77111a861f", "score": 0.9}], "skipped": []});
+        let mut result = SurfaceResult::ok(json!({
+            "hosts": (0..100).map(host).collect::<Vec<_>>(),
+            "placement": placement.clone(),
+        }));
+        let mut tight = SurfaceResult::ok(json!({
+            "hosts": (0..100).map(host).collect::<Vec<_>>(),
+            "placement": placement.clone(),
+        }));
+        compact_host_status(&mut tight, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+        let SurfaceResult::Ok {
+            value: tight_value, ..
+        } = &tight
+        else {
+            panic!()
+        };
+        assert_eq!(tight_value["hosts"].as_array().unwrap().len(), 100);
+        eprintln!(
+            "host.status 100 hosts at the 8 KiB cap: {} bytes (ids only)",
+            serde_json::to_vec(&tight).unwrap().len()
+        );
+        assert!(serde_json::to_vec(&tight).unwrap().len() <= ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+        assert_eq!(tight_value["hosts"][5]["running"], 2);
+        assert!(tight_value["hosts"][6].get("running").is_none());
+        let before = serde_json::to_vec(&result).unwrap().len();
+        compact_host_status(&mut result, DEFAULT_MCP_RESULT_MAX_BYTES);
+        let after = serde_json::to_vec(&result).unwrap().len();
+        eprintln!("host.status 100 hosts: {before} bytes -> {after} bytes");
+        assert!(before > DEFAULT_MCP_RESULT_MAX_BYTES);
+        assert!(after <= DEFAULT_MCP_RESULT_MAX_BYTES, "{after}");
+        let SurfaceResult::Ok { value, .. } = &result else {
+            panic!()
+        };
+        let hosts = value["hosts"].as_array().unwrap();
+        assert_eq!(hosts.len(), 100);
+        assert_eq!(hosts[5]["machine"]["name"], "Worker 005");
+        assert_eq!(hosts[5]["running"], 2);
+        assert_eq!(hosts[5]["waiting"], 1);
+        assert_eq!(value["placement"], placement);
+
+        let mut single = SurfaceResult::ok(json!({"hosts": [host(1)], "pad": "x".repeat(40_000)}));
+        let untouched = serde_json::to_value(&single).unwrap();
+        compact_host_status(&mut single, DEFAULT_MCP_RESULT_MAX_BYTES);
+        assert_eq!(serde_json::to_value(&single).unwrap(), untouched);
+    }
+    /// Review r2: the real fan-out shape (the local host, 32 queried, 67 listed not_queried, UUID ids) with a full
+    /// placement ranking still fits the 8 KiB cap, every host kept and the recommendation intact.
+    #[test]
+    fn host_status_real_fan_out_shape_fits_the_tight_cap() {
+        let id = |i: usize| format!("{i:08x}-d38d-412d-847f-fa77111a861f");
+        let mut hosts = vec![
+            json!({"host": null, "machine": {"nodeId": "local", "name": "Local"}, "reachability": "reachable",
+            "metrics": {"admission": {"running": 1, "waiting": 0, "maxRuns": 4}, "threads": {"running": 1}}}),
+        ];
+        for i in 0..32 {
+            hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "reachable",
+                "serverVersion": "goat2-v0.1.0-nightly.20261204.8", "compatibility": "compatible",
+                "metrics": {"admission": {"running": i % 2, "waiting": 0, "maxRuns": 4}, "providers": [{"instanceId": "codex"}]}}));
+        }
+        for i in 32..99 {
+            hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "not_queried",
+                "message": "not queried in this fan-out; call host.status with host to query it", "lastKnown": true, "running": 0, "waiting": 0}));
+        }
+        let eligible: Vec<Value> = (0..33)
+            .map(|i| json!({"rank": i + 1, "host": id(i), "score": 0.5, "pressure": "ok", "loadPerCore": 0.3, "running": 0, "relayed": false}))
+            .collect();
+        let mut result = SurfaceResult::ok(json!({
+            "hosts": hosts,
+            "notQueriedHosts": 67,
+            "placement": {"recommended": id(3), "eligible": eligible, "skipped": [{"host": id(40), "reasons": ["unreachable"]}]},
+        }));
+        compact_host_status(&mut result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+        let bytes = serde_json::to_vec(&result).unwrap().len();
+        eprintln!("host.status real fan-out shape at the 8 KiB cap: {bytes} bytes");
+        assert!(bytes <= ANTIGRAVITY_MCP_RESULT_MAX_BYTES, "{bytes}");
+        let SurfaceResult::Ok { value, .. } = &result else {
+            panic!()
+        };
+        assert_eq!(value["hosts"].as_array().unwrap().len(), 100);
+        assert_eq!(value["hosts"][50]["reachability"], "not_queried");
+        assert_eq!(value["placement"]["recommended"], id(3));
+        assert_eq!(value["placement"]["eligibleTotal"], 33);
     }
 }

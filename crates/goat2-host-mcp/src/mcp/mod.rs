@@ -3457,6 +3457,11 @@ impl ServerHandler for CircuitGuardedService {
                 && resolve_call_args(&args).is_ok_and(|(path, _)| {
                     entry(&path).is_some_and(|e| e["path"] == "thread.turn_diff")
                 }));
+        let is_host_status = path == Some("host.status")
+            || (path == Some("surface.call")
+                && resolve_call_args(&args).is_ok_and(|(path, _)| {
+                    entry(&path).is_some_and(|e| e["path"] == "host.status")
+                }));
         let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let outside_client = grant.client.clone();
         let (mut result, is_write) = crate::auth::ACTIVE_OUTSIDE_CLIENT
@@ -3545,6 +3550,9 @@ impl ServerHandler for CircuitGuardedService {
         redact_surface_result_client_tokens(&mut result);
         if is_turn_diff {
             outbound::clip_turn_diff(&mut result, max_bytes);
+        }
+        if is_host_status {
+            outbound::compact_host_status(&mut result, max_bytes);
         }
         Ok(tool_result_with_policy(result, max_bytes, is_write)?.into())
     }

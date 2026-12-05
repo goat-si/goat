@@ -240,3 +240,27 @@ describe("multi-provider bot model menus (Codex, Claude, Antigravity, Grok, Curs
     }
   });
 });
+
+describe("the model a chat's next turn uses", () => {
+  it("is the main bot's chosen model with its provider's name, and none while it follows Automatic", () => {
+    expect(goatBotModelMenu(state(null)).next).toBeNull();
+    expect(goatBotModelMenu(state({ instanceId: codex, model: "astra" })).next).toEqual({
+      selection: { instanceId: codex, model: "astra" },
+      providerLabel: "Codex",
+    });
+  });
+
+  it("is a member's own model, and follows the main bot otherwise", () => {
+    const chosen = state({ instanceId: codex, model: "astra" });
+    const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "sonnet" };
+    expect(goatBotMemberModelMenu(chosen, { name: "Scout", defaultModelSelection: claude }, "GOAT Bot").next).toEqual({
+      selection: claude,
+      providerLabel: "claudeAgent",
+    });
+    // On the main bot's model, the main bot's own menu says which (see goatBotModelPillMenu).
+    expect(goatBotMemberModelMenu(chosen, { name: "Scout", defaultModelSelection: null }, "GOAT Bot")).toMatchObject({
+      followsMain: true,
+      next: null,
+    });
+  });
+});
