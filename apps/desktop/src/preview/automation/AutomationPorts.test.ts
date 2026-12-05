@@ -123,6 +123,27 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
 const id = (seq: number) => `${E}.host-1:${seq}`;
 
+test("agent ownership reports navigation metadata, human reports never do", async () => {
+  const h = harness();
+  const events: AutomationEvent[] = [];
+  const port = h.ports.portFor(THREAD);
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
+  await opening;
+  await flush();
+  const agent = events.find((event) => event.kind === "state" && event.controller === "agent") as AutomationEvent & { title?: string; url?: string };
+  assert.equal(agent.title, "Example");
+  assert.equal(agent.url, "https://example.com/");
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, controller: "human" });
+  await flush();
+  const person = events.at(-1) as AutomationEvent & { title?: string; url?: string };
+  assert.equal(person.title, undefined);
+  assert.equal(person.url, undefined);
+});
+
 test("human takeover is emitted and an idle tab can be claimed again", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
