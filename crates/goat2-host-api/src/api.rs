@@ -286,6 +286,9 @@ pub struct HostStatusValue {
     pub admission: goat2_contracts::HostAdmission,
     /// A desktop adapter is attached to the tab relay (host_status.screenRelayReady, P3-S).
     pub screen_relay_ready: bool,
+    /// Route health of this host's provider instances (host_status.providerRoutes; empty when none
+    /// routes through an endpoint the host checks).
+    pub provider_routes: Vec<goat2_contracts::ProviderRouteHealth>,
     /// The selected source-control text generator is ready.
     pub git_text_generation: bool,
 }

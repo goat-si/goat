@@ -530,6 +530,8 @@ export type * from "./ProviderPlanMode.ts";
 export type * from "./ProviderProbeResult.ts";
 export type * from "./ProviderRequestKind.ts";
 export type * from "./ProviderRetry.ts";
+export type * from "./ProviderRouteHealth.ts";
+export type * from "./ProviderRouteState.ts";
 export type * from "./ProviderSetup.ts";
 export type * from "./ProviderSwitched.ts";
 export type * from "./ProviderUsageSnapshot.ts";

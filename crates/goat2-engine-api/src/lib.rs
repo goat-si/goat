@@ -956,6 +956,17 @@ pub trait EngineFactory: Send + Sync + 'static {
         })
     }
 
+    /// The model endpoint this instance routes through when it is not the provider's own service
+    /// (a local model proxy or a gateway): the base URL the last probe of `target` read, or None
+    /// when it uses the provider's default route, has not been probed, or the driver cannot tell.
+    /// The host checks that the endpoint answers and reports it as route health (P1 backlog
+    /// 2026-12-03: a worker's model proxy did not come back after a reboot while the provider
+    /// still looked ready). Default: None.
+    fn model_route(&self, target: &ProviderTarget) -> Option<String> {
+        let _ = target;
+        None
+    }
+
     /// One-shot structured text generation with a provider instance (v1 `ProviderInstance
     /// .textGeneration`, apps/server/src/textGeneration/*): the model answers `request.prompt` with
     /// one JSON value matching `request.output_schema`, outside any thread and without tools that

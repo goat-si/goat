@@ -294,6 +294,21 @@ pub(crate) mod option_relay_telemetry_serde {
     }
 }
 
+/// [PeerHostStatus::provider_routes] from a peer: entries that do not read as
+/// [goat2_contracts::ProviderRouteHealth] (a newer or broken peer) are dropped, at most
+/// [goat2_contracts::MAX_PROVIDER_ROUTES] kept, so one bad route never hides the peer's status.
+fn lenient_provider_routes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<goat2_contracts::ProviderRouteHealth>, D::Error> {
+    let raw =
+        <Option<Vec<serde_json::Value>> as serde::Deserialize>::deserialize(d)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .take(goat2_contracts::MAX_PROVIDER_ROUTES)
+        .collect())
+}
+
 /// Live host status payload returned by a peer on [PEER_HOST_STATUS_PATH] right after `mesh_hello`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -321,6 +336,14 @@ pub struct PeerHostStatus {
     pub threads: PeerThreadCounts,
     #[serde(default)]
     pub providers: Vec<PeerProviderSummary>,
+    /// Route health of the peer's provider instances (host_status.providerRoutes; P1 backlog
+    /// 2026-12-03). Read leniently: an entry this host cannot read is dropped, never the status.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_provider_routes"
+    )]
+    pub provider_routes: Vec<goat2_contracts::ProviderRouteHealth>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

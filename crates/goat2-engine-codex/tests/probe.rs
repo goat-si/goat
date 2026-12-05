@@ -1749,3 +1749,77 @@ async fn unreadable_config_or_no_openai_auth_skips_rate_limits_and_leaves_usage_
         }
     }
 }
+
+/// P1 backlog 2026-12-03 (provider route health): the factory remembers the model endpoint an
+/// instance's last probe read when it leaves OpenAI (a local model proxy), so the host can check it
+/// is up; an instance on OpenAI's own route has none.
+#[tokio::test]
+async fn the_probe_names_a_route_away_from_openai_as_the_model_route() {
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let mut e = handshake_with_route(None, json!({"openai_base_url": "http://127.0.0.1:9999/v1"}));
+    e.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    e.push(emit(
+        json!({"id": 2, "result": {"account": null, "requiresOpenaiAuth": true}}),
+    ));
+    e.push(expect(
+        json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+    ));
+    e.push(emit(
+        json!({"id": 3, "result": {"config": {"openai_base_url": "http://127.0.0.1:9999/v1"}, "origins": {}}}),
+    ));
+    e.push(expect(
+        json!({"id": 4, "method": "model/list", "params": {}}),
+    ));
+    e.push(emit(
+        json!({"id": 4, "result": {"data": [model("local-model", true, json!({}))]}}),
+    ));
+    let f = factory(e);
+    assert_eq!(
+        f.model_route(&target),
+        None,
+        "nothing before the first probe"
+    );
+    let outcome = f
+        .probe_instance_full(&target, &goat2_engine_api::ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    assert_eq!(
+        f.model_route(&target).as_deref(),
+        Some("http://127.0.0.1:9999/v1")
+    );
+
+    let native = factory({
+        let mut e = handshake(None);
+        e.push(expect(
+            json!({"id": 2, "method": "account/read", "params": {}}),
+        ));
+        e.push(emit(
+            json!({"id": 2, "result": {"account": null, "requiresOpenaiAuth": true}}),
+        ));
+        e
+    });
+    native
+        .probe_instance_full(&target, &goat2_engine_api::ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        native.model_route(&target),
+        None,
+        "OpenAI's own route is not a model route to check"
+    );
+}

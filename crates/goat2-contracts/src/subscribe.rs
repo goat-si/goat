@@ -6974,6 +6974,18 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::DevImportStatus")]
         dev_import: Option<crate::DevImportStatus>,
+        /// Route health of this host's provider instances: whether each reaches the model endpoint it routes
+        /// through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
+        /// nothing to say, which is also what a host before this field sends.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::host_status::provider_routes",
+            serialize_with = "crate::host_status::serialize_provider_routes"
+        )]
+        #[ts(as = "Option<Vec<crate::ProviderRouteHealth>>", optional)]
+        #[schemars(length(min = 1, max = 64))]
+        provider_routes: Vec<crate::ProviderRouteHealth>,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.

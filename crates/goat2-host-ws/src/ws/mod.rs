@@ -2592,6 +2592,8 @@ async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
+                        // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
+                        provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),

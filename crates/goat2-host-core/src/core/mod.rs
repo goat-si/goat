@@ -1831,6 +1831,7 @@ impl Host {
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
+        self.spawn_route_monitor();
         self.spawn_fleet_work();
         self.spawn_upload_sweep();
         if let Some(secrets) = self.secret_requests() {
@@ -4278,6 +4279,39 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// Provider route health (P1 backlog 2026-12-03): host status subscribers wake when a route's
+    /// state changes, and every known route is checked again each minute, so a model proxy that
+    /// comes back after this host started shows as reachable without a provider refresh.
+    fn spawn_route_monitor(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut changed = host.inner.providers.watch_routes();
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => host.route_monitor_tick().await,
+                    res = changed.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                        host.notify_host_status();
+                    }
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// One run of the route monitor: start the initial provider probes when nothing has (a
+    /// headless worker after a reboot: no UI or provider.list ever subscribes, and the probes are
+    /// what name the routes), then check every known route again.
+    pub async fn route_monitor_tick(&self) {
+        drop(self.providers_subscribe());
+        self.inner.providers.check_routes().await;
     }
 
     /// Feed one reading to the pressure monitor and admission.

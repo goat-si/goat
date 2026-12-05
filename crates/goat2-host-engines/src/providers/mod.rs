@@ -147,6 +147,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
     })
 }
 
+pub mod routes;
 pub mod settings;
 pub mod usage_ledger;
 pub mod workspace;
@@ -326,6 +327,10 @@ pub struct Providers {
     list: watch::Sender<ProviderList>,
     /// Set by the first subscription, which starts the initial probes.
     initial_probe: std::sync::atomic::AtomicBool,
+    /// Route health of the instances whose driver names a model route ([routes]).
+    routes: Mutex<routes::RouteTable>,
+    /// The route table's version, for host status subscribers ([Providers::watch_routes]).
+    routes_version: watch::Sender<u64>,
 }
 
 impl Providers {
@@ -427,6 +432,8 @@ impl Providers {
             writer: Mutex::new(()),
             list: watch::channel(None).0,
             initial_probe: std::sync::atomic::AtomicBool::new(false),
+            routes: Mutex::new(routes::RouteTable::default()),
+            routes_version: watch::channel(0).0,
         }
     }
 
@@ -946,12 +953,15 @@ impl Providers {
                 let usage_epoch = self.usage_epoch(&id);
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
                 // never probed (it would fall back to the shared home's credentials).
-                let (probe, usage_update, target, machine_skills) = if !i.enabled {
+                // `route`: the model route the probe read (None: turned off, not probed or no
+                // route), recorded only when this probe's result is applied below.
+                let (probe, usage_update, target, machine_skills, route) = if !i.enabled {
                     (
                         status_only(ServerProviderState::Disabled, "Turned off in settings."),
                         ProbeUsageUpdate::Unchanged,
                         None,
                         Vec::new(),
+                        None,
                     )
                 } else {
                     match self.target_of(i) {
@@ -959,13 +969,15 @@ impl Providers {
                             // First, so an ACP waiting_row lands as its sign-in is published.
                             let skills = host.host_skills(&i.driver, None).await;
                             let (probe, usage_update) = probe(factory, &target, options).await;
-                            (probe, usage_update, Some(target), skills)
+                            let route = factory.model_route(&target);
+                            (probe, usage_update, Some(target), skills, route)
                         }
                         Err(why) => (
                             status_only(ServerProviderState::Error, &why),
                             ProbeUsageUpdate::Unchanged,
                             None,
                             Vec::new(),
+                            None,
                         ),
                     }
                 };
@@ -1013,6 +1025,17 @@ impl Providers {
                             self.clear_probe_usage(host, &id, usage_epoch);
                         }
                         ProbeUsageUpdate::Unchanged => {}
+                    }
+                    // The route this probe read, only with its result (a stale probe whose
+                    // result did not land must not move the route either); checked in the
+                    // background (2 s at most), so it never holds the published result back.
+                    if self.set_route(&id, route.as_deref()) {
+                        let checker = host.clone_host();
+                        let instance = id.clone();
+                        let task = tokio::spawn(async move {
+                            checker.providers().check_route(&instance).await;
+                        });
+                        host.track(&task);
                     }
                 }
                 self.publish(host);
@@ -2749,6 +2772,94 @@ impl Providers {
     /// Listed: a valid id and a driver this build has.
     fn listed(&self, instance: &ProviderInstance) -> bool {
         valid_instance_id(&instance.instance_id) && self.factory_of(instance).is_some()
+    }
+
+    /// Record the model route `instance`'s driver named after its probe. True when it names an
+    /// endpoint to check ([Providers::check_route]).
+    pub fn set_route(&self, instance: &str, route: Option<&str>) -> bool {
+        let checkable = {
+            let mut table = self.routes.lock().expect("routes");
+            table.set(instance, route, &crate::util::now_rfc3339());
+            table.targets().iter().any(|(id, _, _)| id == instance)
+        };
+        self.publish_routes();
+        checkable
+    }
+
+    /// Check `instance`'s route now (2 s at most).
+    pub async fn check_route(&self, instance: &str) {
+        let target = self
+            .routes
+            .lock()
+            .expect("routes")
+            .targets()
+            .into_iter()
+            .find(|(id, _, _)| id == instance);
+        if let Some((_, host, port)) = target {
+            let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
+            self.routes.lock().expect("routes").record(
+                instance,
+                &(host, port),
+                result,
+                &crate::util::now_rfc3339(),
+            );
+        }
+        self.publish_routes();
+    }
+
+    /// Check every known route again (the host does this every minute: a proxy that comes back
+    /// after the host started shows as reachable without a provider refresh).
+    pub async fn check_routes(&self) {
+        let targets = self.routes.lock().expect("routes").targets();
+        let results = futures_util::future::join_all(targets.into_iter().map(
+            |(id, host, port)| async move {
+                let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
+                (id, (host, port), result)
+            },
+        ))
+        .await;
+        {
+            let now = crate::util::now_rfc3339();
+            let mut table = self.routes.lock().expect("routes");
+            for (id, checked, result) in results {
+                table.record(&id, &checked, result, &now);
+            }
+        }
+        self.publish_routes();
+    }
+
+    /// Route health for host status: listed, turned-on instances only, by instance id.
+    pub fn routes(&self) -> Vec<goat2_contracts::ProviderRouteHealth> {
+        let on: std::collections::HashSet<String> = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .filter(|i| i.enabled && self.listed(i))
+                .map(|i| i.instance_id.clone())
+                .collect()
+        };
+        let health = {
+            let mut table = self.routes.lock().expect("routes");
+            table.retain(&|id| on.contains(id));
+            table.health()
+        };
+        self.publish_routes();
+        health
+    }
+
+    /// Wakes when a route's state or reason changes, or a route comes or goes.
+    pub fn watch_routes(&self) -> watch::Receiver<u64> {
+        self.routes_version.subscribe()
+    }
+
+    fn publish_routes(&self) {
+        let version = self.routes.lock().expect("routes").version();
+        self.routes_version.send_if_modified(|current| {
+            let changed = *current != version;
+            *current = version;
+            changed
+        });
     }
 
     /// A turned-off registry instance offers no sign-in (v1 driverSnapshots.ts:71-78): its setup
