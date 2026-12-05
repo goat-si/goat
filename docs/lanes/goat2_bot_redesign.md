@@ -139,7 +139,8 @@ done and the second remains:
    channel conversations (`pool_brain::main_bot_of`). A permit that is still
    good under the held fence is reused, so the router's gate and
    `Host::fence` of one call cost one quorum check. `remote_dispatch` agent
-   writes (launch, send, stop, interrupt, decision answer, report) carry
+   writes (launch, send, stop, interrupt, organize, cancel, decision answer,
+   report; a reply wait is a read) carry
    `PeerRpcRequest.brainFence` `{botId, machine, fence}`. They are sent
    only to peers advertising `remote_dispatch.brain_fence/1`; an older peer
    gets `brain_fence_unsupported` and nothing is sent. An agent write on a
