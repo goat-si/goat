@@ -2477,14 +2477,14 @@ mod tests {
             "child"
         ));
         assert!(!initial_prompts_ok(
-            &[p.clone()],
+            std::slice::from_ref(&p),
             &[w.replace("thread.report_result", "missing")],
             prompt,
             "parent",
             "child"
         ));
         assert!(!initial_prompts_ok(
-            &[p.clone()],
+            std::slice::from_ref(&p),
             &[w.replace("Personal data rule:", "missing:")],
             prompt,
             "parent",
