@@ -228,5 +228,131 @@ pub fn mac_recording(text: &str) -> Vec<MacRecord> {
         .collect()
 }
 
+/// One Windows memory reading (GlobalMemoryStatusEx and QueryMemoryResourceNotification).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WinMem {
+    /// ullTotalPhys.
+    pub total: u64,
+    /// ullAvailPhys: standby + free + zeroed pages, Task Manager's Available.
+    pub available: u64,
+    /// ullTotalPageFile: the commit limit (RAM plus paging files), not the paging file.
+    pub commit_limit: u64,
+    /// ullTotalPageFile - ullAvailPageFile: the commit charge.
+    pub committed: u64,
+    /// Windows' own low-memory event (LowMemoryResourceNotification) is signalled.
+    pub low_memory: Option<bool>,
+}
+
+impl WinMem {
+    /// The commit charge as a share of the commit limit, 0 to 1.
+    pub fn commit_ratio(&self) -> Option<f64> {
+        (self.commit_limit > 0)
+            .then(|| self.committed.min(self.commit_limit) as f64 / self.commit_limit as f64)
+    }
+}
+
+/// One snapshot of a recorded Windows PC (the lane's `winmem.ps1`: `### <name> <unix seconds>`, then
+/// `Key: value` lines from GlobalMemoryStatusEx, GetPerformanceInfo, the memory resource
+/// notifications and the Memory performance counters).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinRecord {
+    pub name: String,
+    pub at_secs: u64,
+    pub mem: WinMem,
+    /// Memory\Page Reads/sec (hard-fault reads, file and paging-file reads alike).
+    pub page_reads_per_sec: Option<u64>,
+    /// Paging File(_Total)\% Usage.
+    pub paging_file_percent: Option<u64>,
+}
+
+/// Every snapshot in one Windows recording, in order. Snapshots that do not parse are left out.
+pub fn win_recording(text: &str) -> Vec<WinRecord> {
+    text.split("### ")
+        .skip(1)
+        .filter_map(|section| {
+            let mut head = section.lines().next()?.split_whitespace();
+            let name = head.next()?.to_owned();
+            let at_secs = head.next()?.parse().ok()?;
+            let raw = |key: &str| -> Option<&str> {
+                section
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(':').map(str::trim))
+            };
+            let num = |key: &str| raw(key).and_then(|v| v.parse::<u64>().ok());
+            let total_page_file = num("TotalPageFile")?;
+            Some(WinRecord {
+                name,
+                at_secs,
+                mem: WinMem {
+                    total: num("TotalPhys")?,
+                    available: num("AvailPhys")?,
+                    commit_limit: total_page_file,
+                    committed: total_page_file.saturating_sub(num("AvailPageFile")?),
+                    low_memory: raw("LowMemoryNotification")
+                        .map(|v| v.eq_ignore_ascii_case("true")),
+                },
+                page_reads_per_sec: num("PageReadsPersec"),
+                paging_file_percent: num("PagingFilePercentUsage"),
+            })
+        })
+        .collect()
+}
+
+/// One level of a Linux cgroup v2 hierarchy that has a memory limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CgroupLevel {
+    /// memory.max.
+    pub max: u64,
+    /// memory.current.
+    pub current: u64,
+    /// memory.stat inactive_file: file cache the kernel reclaims first.
+    pub inactive_file: u64,
+}
+
+impl CgroupLevel {
+    /// From a level's memory.max, memory.current and memory.stat. None when memory.max is `max`
+    /// (no limit at this level) or a file does not parse.
+    pub fn parse(max: &str, current: &str, stat: &str) -> Option<Self> {
+        let inactive_file = stat
+            .lines()
+            .find_map(|l| l.strip_prefix("inactive_file "))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        Some(Self {
+            max: max.trim().parse().ok()?,
+            current: current.trim().parse().ok()?,
+            inactive_file,
+        })
+    }
+
+    /// What this level still leaves: its limit less what it holds beyond the inactive file cache
+    /// (GOAT 1 HostResources.ts:184-200; Docker stats, cAdvisor's working set and the kubelet
+    /// count usage the same way).
+    pub fn available(&self) -> u64 {
+        self.max
+            .saturating_sub(self.current.saturating_sub(self.inactive_file))
+    }
+}
+
+/// Available and total memory inside the limited cgroups this process runs under: the tightest
+/// level wins, and neither ever exceeds the machine's own (MemAvailable, MemTotal).
+pub fn cgroup_memory(levels: &[CgroupLevel], available: u64, total: u64) -> (u64, u64) {
+    levels.iter().fold((available, total), |(a, t), level| {
+        (a.min(level.available()), t.min(level.max))
+    })
+}
+
+impl Psi {
+    /// The worse of two readings, field by field (the machine's and a limited cgroup's).
+    pub fn worst(self, other: Psi) -> Psi {
+        Psi {
+            some_avg10: self.some_avg10.max(other.some_avg10),
+            some_avg60: self.some_avg60.max(other.some_avg60),
+            full_avg10: self.full_avg10.max(other.full_avg10),
+            full_avg60: self.full_avg60.max(other.full_avg60),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

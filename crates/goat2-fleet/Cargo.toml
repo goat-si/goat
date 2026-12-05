@@ -15,6 +15,11 @@ goat2-engine-api = { path = "../goat2-engine-api" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Windows memory, CPU and disk (GlobalMemoryStatusEx, the memory resource notification,
+# GetSystemTimes, GetDiskFreeSpaceExW).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+
 [dev-dependencies]
 serde_json.workspace = true
 tempfile = "3"

@@ -130,3 +130,80 @@ fn linux_psi_and_meminfo_parse() {
         Some((27_110_044 * 1024, 31_881_600 * 1024))
     );
 }
+
+const WIN_IDLE: &str = include_str!("fixtures/windows-idle.txt");
+const WIN_COMMIT: &str = include_str!("fixtures/windows-commit.txt");
+const WIN_LOW_AVAILABLE: &str = include_str!("fixtures/windows-low-available.txt");
+const LINUX_CGROUP: &str = include_str!("fixtures/linux-cgroup-limited.txt");
+const LINUX_HOST: &str = include_str!("fixtures/linux-host.txt");
+
+/// The lines under `## <name>` in a Linux recording, up to the next `## `.
+fn block(text: &str, name: &str) -> String {
+    let start = text.find(&format!("## {name}\n")).expect(name) + name.len() + 4;
+    let rest = &text[start..];
+    rest[..rest.find("## ").unwrap_or(rest.len())].to_owned()
+}
+
+#[test]
+fn windows_recordings_read_task_managers_available_and_the_commit_charge() {
+    let idle = win_recording(WIN_IDLE);
+    assert_eq!(idle.len(), 2);
+    let w = idle[1].mem;
+    assert_eq!(w.total, 33_346_736_128);
+    assert_eq!(w.available, 18_439_544_832, "standby + free + zeroed");
+    assert_eq!(w.commit_limit, 43_010_412_544);
+    assert_eq!(w.committed, 22_134_562_816);
+    assert_eq!(w.low_memory, Some(false));
+    assert!((w.commit_ratio().unwrap() - 0.5146).abs() < 0.0001);
+    let commit = win_recording(WIN_COMMIT)[0].mem;
+    assert!((commit.commit_ratio().unwrap() - 0.9196).abs() < 0.0001);
+    assert_eq!(
+        commit.available, 18_068_856_832,
+        "committed but untouched: RAM untouched"
+    );
+    let low = &win_recording(WIN_LOW_AVAILABLE)[0];
+    assert_eq!(low.mem.available, 2_624_131_072);
+    assert_eq!(low.page_reads_per_sec, Some(5_933));
+    assert_eq!(low.paging_file_percent, Some(7));
+}
+
+#[test]
+fn a_limited_cgroup_caps_available_memory_as_docker_and_the_kubelet_count_it() {
+    let level = CgroupLevel::parse(
+        &block(LINUX_CGROUP, "memory.max"),
+        &block(LINUX_CGROUP, "memory.current"),
+        LINUX_CGROUP,
+    )
+    .unwrap();
+    assert_eq!(
+        level,
+        CgroupLevel {
+            max: 15_706_882_048,
+            current: 12_204_855_296,
+            inactive_file: 1_178_443_776,
+        }
+    );
+    // Its limit less what it holds beyond the inactive file cache.
+    assert_eq!(level.available(), 4_680_470_528);
+    let meminfo = parse_meminfo(LINUX_CGROUP).unwrap();
+    assert_eq!(meminfo, (12_443_532 * 1024, 16_387_328 * 1024));
+    assert_eq!(
+        cgroup_memory(&[level], meminfo.0, meminfo.1),
+        (4_680_470_528, 15_706_882_048)
+    );
+    // No limit at this level (an ssh session scope on lidge): nothing caps the machine.
+    assert_eq!(
+        CgroupLevel::parse(
+            &block(LINUX_HOST, "memory.max"),
+            &block(LINUX_HOST, "memory.current"),
+            LINUX_HOST
+        ),
+        None
+    );
+    let machine = parse_meminfo(LINUX_HOST).unwrap();
+    assert_eq!(cgroup_memory(&[], machine.0, machine.1), machine);
+    // The cgroup's own PSI and the machine's, the worse of each.
+    let cgroup = Psi::parse(&block(LINUX_CGROUP, "memory.pressure")).unwrap();
+    let system = Psi::parse(&block(LINUX_CGROUP, "/proc/pressure/memory")).unwrap();
+    assert_eq!(cgroup.worst(system).some_avg60, 0.01);
+}

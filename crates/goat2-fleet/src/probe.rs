@@ -7,7 +7,11 @@
 //! Memory differs from v1 (lane goat2_fleet_macos_memory_pressure, [crate::memory]): on macOS
 //! available memory is what Activity Monitor leaves out of Memory Used (v1 read free + inactive +
 //! speculative pages), and the kernel's pressure level and the VM counters come along so pressure
-//! can be judged by them; on Linux MemAvailable as before, plus PSI.
+//! can be judged by them; on Linux MemAvailable capped by the limited cgroups this process runs in
+//! (v1 read its own cgroup only), plus PSI (the machine's, and the tightest cgroup's); on Windows
+//! Task Manager's Available (v1 read Node's os.freemem(), the same ullAvailPhys), the commit charge
+//! against its limit and Windows' own low-memory event, plus CPU and disk, which v1 read through
+//! Node and GOAT 2 did not read on Windows at all.
 
 use std::path::Path;
 use std::time::Duration;
@@ -31,6 +35,15 @@ pub struct Reading {
     pub mac_vm: Option<MacVm>,
     /// Linux: memory pressure stall information.
     pub memory_psi: Option<Psi>,
+    /// Windows: its low-memory event (LowMemoryResourceNotification) is signalled.
+    pub low_memory: Option<bool>,
+    /// Windows: the commit charge as a share of the commit limit, 0 to 1.
+    pub commit_ratio: Option<f64>,
+    /// Linux inside a limited cgroup: the whole machine's (MemAvailable, MemTotal), while the
+    /// memory fields above are capped by the cgroup (what Docker and the kubelet show). Pressure
+    /// reads the machine's figures and the cgroup's own PSI: the estimate counts active file
+    /// cache as used, so it is shown, never alarmed on.
+    pub machine_memory: Option<(u64, u64)>,
 }
 
 impl Reading {
@@ -71,16 +84,23 @@ pub fn read(disk_path: &Path) -> Reading {
         disk_total_bytes,
         kernel_memory_pressure: sys::kernel_memory_pressure(),
         mac_vm: memory.as_ref().and_then(|m| m.mac_vm),
-        memory_psi: sys::memory_psi(),
+        memory_psi: memory.as_ref().and_then(|m| m.psi),
+        low_memory: memory.as_ref().and_then(|m| m.low_memory),
+        commit_ratio: memory.as_ref().and_then(|m| m.commit_ratio),
+        machine_memory: memory.as_ref().and_then(|m| m.machine),
     }
 }
 
 /// The memory part of one reading.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemoryReading {
     pub available: u64,
     pub total: u64,
     pub mac_vm: Option<MacVm>,
+    pub psi: Option<Psi>,
+    pub low_memory: Option<bool>,
+    pub commit_ratio: Option<f64>,
+    pub machine: Option<(u64, u64)>,
 }
 
 /// macOS keeps each CPU tick counter as a 32-bit value, which wraps after weeks of uptime (days
@@ -120,7 +140,7 @@ mod sys {
     use std::path::Path;
 
     use super::MemoryReading;
-    use crate::memory::{KernelPressure, Psi};
+    use crate::memory::KernelPressure;
 
     /// gethostname(2), as Node's os.hostname() reads it.
     pub fn hostname() -> Option<String> {
@@ -258,6 +278,7 @@ mod sys {
             available: mac_vm.available_bytes(total),
             total,
             mac_vm: Some(mac_vm),
+            ..MemoryReading::default()
         })
     }
 
@@ -312,23 +333,71 @@ mod sys {
     #[cfg(target_os = "linux")]
     pub fn memory() -> Option<MemoryReading> {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let (available, total) = crate::memory::parse_meminfo(&info)?;
+        let machine = crate::memory::parse_meminfo(&info)?;
+        // /proc/pressure/memory is missing on kernels built without PSI or with it switched off.
+        let system_psi = std::fs::read_to_string("/proc/pressure/memory")
+            .ok()
+            .and_then(|t| crate::memory::Psi::parse(&t));
+        let levels = cgroup_levels();
+        let (available, total) = crate::memory::cgroup_memory(
+            &levels.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+            machine.0,
+            machine.1,
+        );
+        // The tightest limited cgroup stalls on its own limit while the machine may not.
+        let cgroup_psi = levels
+            .iter()
+            .min_by_key(|(l, _)| l.available())
+            .and_then(|(_, dir)| std::fs::read_to_string(dir.join("memory.pressure")).ok())
+            .and_then(|t| crate::memory::Psi::parse(&t));
+        let psi = match (system_psi, cgroup_psi) {
+            (Some(a), Some(b)) => Some(a.worst(b)),
+            (a, b) => a.or(b),
+        };
         Some(MemoryReading {
             available,
             total,
-            mac_vm: None,
+            psi,
+            machine: ((available, total) != machine).then_some(machine),
+            ..MemoryReading::default()
         })
     }
 
-    /// /proc/pressure/memory; None on kernels built without PSI or with it switched off.
+    /// Every cgroup v2 level from this process's own up to the root that has a memory limit
+    /// (GOAT 1 read only its own, HostResources.ts:97-103,184-200 @916b5ccc1b2), with its folder.
+    /// Assumes the usual cgroup2 mount at /sys/fs/cgroup.
     #[cfg(target_os = "linux")]
-    pub fn memory_psi() -> Option<Psi> {
-        Psi::parse(&std::fs::read_to_string("/proc/pressure/memory").ok()?)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub fn memory_psi() -> Option<Psi> {
-        None
+    fn cgroup_levels() -> Vec<(crate::memory::CgroupLevel, std::path::PathBuf)> {
+        let root = Path::new("/sys/fs/cgroup");
+        let Some(own) = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("0::").map(|p| p.trim().to_owned()))
+            })
+        else {
+            return Vec::new();
+        };
+        let mut dir = root.join(own.trim_start_matches('/'));
+        let mut levels = Vec::new();
+        // A cgroup path is short; the bound only guards against a strange mount.
+        for _ in 0..64 {
+            if dir == root || !dir.starts_with(root) {
+                break;
+            }
+            let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+            if let Some(level) = crate::memory::CgroupLevel::parse(
+                &read("memory.max"),
+                &read("memory.current"),
+                &read("memory.stat"),
+            ) {
+                levels.push((level, dir.clone()));
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+        levels
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -342,17 +411,112 @@ mod sys {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod sys {
     use super::MemoryReading;
-    use crate::memory::{KernelPressure, Psi};
+    use crate::memory::KernelPressure;
+    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::System::Memory::{
+        CreateMemoryResourceNotification, LowMemoryResourceNotification,
+        QueryMemoryResourceNotification,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+
     /// Windows sets COMPUTERNAME for every process (Node's os.hostname() reads the same name).
     pub fn hostname() -> Option<String> {
         std::env::var("COMPUTERNAME")
             .ok()
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty())
+    }
+
+    /// Windows has no load average.
+    pub fn load_one() -> Option<f64> {
+        None
+    }
+
+    /// (free bytes for this user, volume size), as GetDiskFreeSpaceExW reports them.
+    pub fn disk(path: &Path) -> Option<(u64, u64)> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut free, mut total) = (0u64, 0u64);
+        // SAFETY: wide is NUL-terminated; the out pointers are valid u64s; the last may be null.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        };
+        (ok != 0).then_some((free, total))
+    }
+
+    /// (idle, total) in 100 ns units since boot, from GetSystemTimes: kernel time includes idle,
+    /// so the total is kernel + user (as Node's os.cpus() sums them per CPU).
+    pub fn cpu_ticks() -> Option<(u64, u64)> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+        // SAFETY: three valid FILETIME out pointers.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+        Some((t(idle), t(kernel).checked_add(t(user))?))
+    }
+
+    /// Task Manager's Available (ullAvailPhys: standby + free + zeroed), the commit charge against
+    /// its limit (ullTotalPageFile is the commit limit, not the paging file), and the low-memory
+    /// event.
+    pub fn memory() -> Option<MemoryReading> {
+        // SAFETY: MEMORYSTATUSEX is plain data; zeroed is a valid value.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: m is a MEMORYSTATUSEX with dwLength set.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullTotalPhys == 0 {
+            return None;
+        }
+        let limit = m.ullTotalPageFile;
+        let committed = limit.saturating_sub(m.ullAvailPageFile);
+        Some(MemoryReading {
+            available: m.ullAvailPhys.min(m.ullTotalPhys),
+            total: m.ullTotalPhys,
+            low_memory: low_memory(),
+            commit_ratio: (limit > 0).then(|| committed as f64 / limit as f64),
+            ..MemoryReading::default()
+        })
+    }
+
+    /// Whether Windows' LowMemoryResourceNotification is signalled now. The handle is made once
+    /// and kept for the life of the process.
+    fn low_memory() -> Option<bool> {
+        static HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        // SAFETY: no preconditions; a null handle means the call failed.
+        let handle = *HANDLE.get_or_init(|| unsafe {
+            CreateMemoryResourceNotification(LowMemoryResourceNotification) as usize
+        });
+        if handle == 0 {
+            return None;
+        }
+        let mut state = 0;
+        // SAFETY: handle is a live memory resource notification handle; state is a valid BOOL.
+        let ok = unsafe { QueryMemoryResourceNotification(handle as _, &mut state) };
+        (ok != 0).then_some(state != 0)
+    }
+
+    pub fn kernel_memory_pressure() -> Option<KernelPressure> {
+        None
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod sys {
+    use super::MemoryReading;
+    use crate::memory::KernelPressure;
+    use std::path::Path;
+    pub fn hostname() -> Option<String> {
+        None
     }
     pub fn load_one() -> Option<f64> {
         None
@@ -367,9 +531,6 @@ mod sys {
         None
     }
     pub fn kernel_memory_pressure() -> Option<KernelPressure> {
-        None
-    }
-    pub fn memory_psi() -> Option<Psi> {
         None
     }
 }

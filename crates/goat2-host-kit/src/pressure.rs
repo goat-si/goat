@@ -7,7 +7,9 @@
 //! Memory differs from v1 (lane goat2_fleet_macos_memory_pressure,
 //! docs/lanes/goat2_fleet_macos_memory_pressure.md): macOS fills its memory with file cache and
 //! compressed pages on purpose, so on a Mac memory is judged by the kernel's own pressure level and
-//! by swap traffic, never by free pages; Linux keeps v1's MemAvailable thresholds and adds PSI.
+//! by swap traffic, never by free pages; Linux keeps v1's MemAvailable thresholds (capped by a
+//! limited cgroup) and adds PSI; Windows keeps them on Task Manager's Available and adds the commit
+//! charge and Windows' own low-memory event.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -82,6 +84,11 @@ pub struct Settings {
     /// percent. 0 turns the check off.
     pub elevated_memory_psi_some_percent: f64,
     pub critical_memory_psi_full_percent: f64,
+    /// Windows: the commit charge as a percent of the commit limit (RAM plus paging files).
+    /// Allocations fail at 100%; Windows grows a system-managed paging file past 90%. 0 turns the
+    /// check off.
+    pub elevated_commit_percent: f64,
+    pub critical_commit_percent: f64,
     pub elevated_disk_free_gib: f64,
     pub critical_disk_free_gib: f64,
     pub elevated_disk_free_percent: f64,
@@ -105,6 +112,8 @@ impl Default for Settings {
             critical_swap_mib_per_sec: 128.0,
             elevated_memory_psi_some_percent: 10.0,
             critical_memory_psi_full_percent: 20.0,
+            elevated_commit_percent: 90.0,
+            critical_commit_percent: 97.0,
             elevated_disk_free_gib: 50.0,
             critical_disk_free_gib: 15.0,
             elevated_disk_free_percent: 15.0,
@@ -153,16 +162,28 @@ pub struct Sample {
     pub swap_bytes_per_sec: Option<f64>,
     /// Linux: memory pressure stall information.
     pub memory_psi: Option<Psi>,
+    /// Windows: its low-memory event (LowMemoryResourceNotification) is signalled.
+    pub low_memory: Option<bool>,
+    /// Windows: the commit charge as a share of the commit limit, 0 to 1.
+    pub commit_ratio: Option<f64>,
 }
 
 impl Sample {
     /// One sample from a machine reading; the swap traffic comes from the previous reading's
     /// counters ([goat2_fleet::memory::swap_rate]).
     pub fn from_reading(reading: &goat2_fleet::Reading, swap_bytes_per_sec: Option<f64>) -> Self {
+        // Inside a limited cgroup the free ratio judged is the machine's MemAvailable (see
+        // goat2_fleet::Reading::machine_memory); the capped bytes are what people see.
+        let memory_free_ratio = match reading.machine_memory {
+            Some((available, total)) if total > 0 => {
+                Some(available.min(total) as f64 / total as f64)
+            }
+            _ => reading.memory_free_ratio(),
+        };
         Sample {
             load_per_core: reading.load_per_core,
             cpu_utilization: reading.cpu_utilization,
-            memory_free_ratio: reading.memory_free_ratio(),
+            memory_free_ratio,
             memory_available_bytes: reading.memory_available_bytes,
             memory_total_bytes: reading.memory_total_bytes,
             disk_available_bytes: reading.disk_available_bytes,
@@ -172,6 +193,8 @@ impl Sample {
             kernel_memory_pressure: reading.kernel_memory_pressure,
             swap_bytes_per_sec,
             memory_psi: reading.memory_psi,
+            low_memory: reading.low_memory,
+            commit_ratio: reading.commit_ratio,
         }
     }
 
@@ -187,6 +210,9 @@ impl Sample {
             kernel_memory_pressure: self.kernel_memory_pressure,
             mac_vm: None,
             memory_psi: self.memory_psi,
+            low_memory: self.low_memory,
+            commit_ratio: self.commit_ratio,
+            machine_memory: None,
         }
     }
 
@@ -334,6 +360,31 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
                 num(round1(psi.some_avg60)),
                 num(s.elevated_memory_psi_some_percent)
             );
+            reasons.push(reason(Signal::Memory, Level::Elevated, m));
+        }
+    }
+    if sample.low_memory == Some(true) {
+        reasons.push(reason(
+            Signal::Memory,
+            Level::Critical,
+            "Windows reports low memory".to_owned(),
+        ));
+    }
+    if let Some(ratio) = sample.commit_ratio.filter(|r| r.is_finite()) {
+        let v = ratio * 100.0;
+        let reached = |t: f64| t > 0.0 && v >= t * scale;
+        let describe = |t: f64| {
+            format!(
+                "memory commit {}% of its limit (threshold {}%)",
+                v.round() as i64,
+                num(t)
+            )
+        };
+        if reached(s.critical_commit_percent) {
+            let m = describe(s.critical_commit_percent);
+            reasons.push(reason(Signal::Memory, Level::Critical, m));
+        } else if reached(s.elevated_commit_percent) {
+            let m = describe(s.elevated_commit_percent);
             reasons.push(reason(Signal::Memory, Level::Elevated, m));
         }
     }
@@ -1134,5 +1185,97 @@ mod tests {
             ..Sample::default()
         };
         assert_eq!(classify(&low, &s, 1.0).0, Level::Critical);
+    }
+
+    // Recorded Windows PC and Linux VM: goat2-fleet's memory fixtures.
+    const WIN_IDLE: &str = include_str!("../../goat2-fleet/src/memory/fixtures/windows-idle.txt");
+    const WIN_COMMIT: &str =
+        include_str!("../../goat2-fleet/src/memory/fixtures/windows-commit.txt");
+    const WIN_LOW_AVAILABLE: &str =
+        include_str!("../../goat2-fleet/src/memory/fixtures/windows-low-available.txt");
+
+    /// The first reading of a Windows recording as the host's sampler sees it.
+    fn win_sample(recording: &str) -> Sample {
+        let w = goat2_fleet::memory::win_recording(recording)[0].mem;
+        Sample::from_reading(
+            &goat2_fleet::Reading {
+                memory_available_bytes: Some(w.available),
+                memory_total_bytes: Some(w.total),
+                low_memory: w.low_memory,
+                commit_ratio: w.commit_ratio(),
+                ..goat2_fleet::Reading::default()
+            },
+            None,
+        )
+    }
+
+    #[test]
+    fn windows_is_judged_by_available_memory_the_commit_charge_and_its_low_memory_event() {
+        assert_eq!(held(&win_sample(WIN_IDLE)).level, Level::Ok);
+        // 16 GiB committed but never touched: RAM is fine, the commit limit is not.
+        let snap = held(&win_sample(WIN_COMMIT));
+        assert_eq!(snap.level, Level::Elevated);
+        assert_eq!(
+            messages(&snap),
+            ["memory commit 92% of its limit (threshold 90%)"]
+        );
+        // 16 GiB written: Task Manager's Available down to 8%.
+        let snap = held(&win_sample(WIN_LOW_AVAILABLE));
+        assert_eq!(snap.level, Level::Elevated);
+        assert_eq!(messages(&snap), ["memory 8% free (threshold 10%)"]);
+        // Windows' own low-memory event is critical by itself.
+        let low = Sample {
+            low_memory: Some(true),
+            ..win_sample(WIN_IDLE)
+        };
+        let snap = held(&low);
+        assert_eq!(snap.level, Level::Critical);
+        assert_eq!(messages(&snap), ["Windows reports low memory"]);
+        let s = Settings::default();
+        let commit = |r: f64| Sample {
+            commit_ratio: Some(r),
+            ..Sample::default()
+        };
+        assert_eq!(classify(&commit(0.97), &s, 1.0).0, Level::Critical);
+        let off = Settings {
+            elevated_commit_percent: 0.0,
+            critical_commit_percent: 0.0,
+            ..Settings::default()
+        };
+        assert_eq!(classify(&commit(0.99), &off, 1.0).0, Level::Ok);
+    }
+
+    #[test]
+    fn inside_a_limited_cgroup_the_capped_memory_is_shown_and_the_machine_and_cgroup_psi_judge() {
+        // pen-cc-03 (fixtures/linux-cgroup-limited.txt): the cgroup estimate leaves 4.7 GB of its
+        // 15.7 GB limit (7.4 GB of active file cache counts as used), MemAvailable says 12.4 GB.
+        let reading = goat2_fleet::Reading {
+            memory_available_bytes: Some(4_680_470_528),
+            memory_total_bytes: Some(15_706_882_048),
+            machine_memory: Some((12_443_532 * 1024, 16_387_328 * 1024)),
+            memory_psi: Some(Psi::default()),
+            ..goat2_fleet::Reading::default()
+        };
+        let sample = Sample::from_reading(&reading, None);
+        assert_eq!(sample.memory_available_bytes, Some(4_680_470_528));
+        assert!((sample.memory_free_ratio.unwrap() - 0.7593).abs() < 0.0001);
+        // A cache-full cgroup: the estimate would say 3% free; the machine and PSI say fine.
+        let cache_full = Sample::from_reading(
+            &goat2_fleet::Reading {
+                memory_available_bytes: Some(500 << 20),
+                ..reading.clone()
+            },
+            None,
+        );
+        assert_eq!(held(&cache_full).level, Level::Ok);
+        // The cgroup stalling on its own limit is what raises the level.
+        let stalled = Sample {
+            memory_psi: Some(Psi {
+                full_avg10: 30.0,
+                ..Psi::default()
+            }),
+            ..cache_full
+        };
+        assert_eq!(held(&stalled).level, Level::Critical);
     }
 }
