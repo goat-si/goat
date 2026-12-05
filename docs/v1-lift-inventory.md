@@ -7209,8 +7209,8 @@ Lifted files: 1455. Bridges: 241. Externals: 55.
 | packages/shared/src/goatMcpToolPresentation.ts | ./goatMcpToolDefinition.ts | LIFT | packages/shared/src/goatMcpToolDefinition.ts |
 | packages/shared/src/goatMcpToolPresentation.ts | ./goatMcpToolLabel.ts | LIFT | packages/shared/src/goatMcpToolLabel.ts |
 | packages/shared/src/goatMcpToolPresentation.ts | ./goatMcpToolDefinition.ts | LIFT | packages/shared/src/goatMcpToolDefinition.ts |
-| packages/shared/src/htmlRender.ts | ./liveVisualKit | BRIDGE | apps/web/src/packages/shared/src/liveVisualKit.ts |
-| packages/shared/src/htmlRender.ts | ./liveVisualKit | BRIDGE | apps/web/src/packages/shared/src/liveVisualKit.ts |
+| packages/shared/src/htmlRender.ts | ./liveVisualKit.ts | BRIDGE | apps/web/src/packages/shared/src/liveVisualKit.ts |
+| packages/shared/src/htmlRender.ts | ./liveVisualKit.ts | BRIDGE | apps/web/src/packages/shared/src/liveVisualKit.ts |
 | packages/shared/src/htmlRender.ts | @goat/contracts/agentSurface/html | LIFT | packages/contracts/src/agentSurface/html.ts |
 | packages/shared/src/htmlRender.ts | ./themePalettes.ts | LIFT | packages/shared/src/themePalettes.ts |
 | packages/shared/src/htmlRender.ts | ./keybindings.ts | LIFT | packages/shared/src/keybindings.ts |

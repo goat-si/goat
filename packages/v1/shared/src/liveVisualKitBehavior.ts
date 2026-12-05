@@ -1,17 +1,13 @@
 /** Delegated fragment interactions. Call goatKitInit after each content patch. */
 export const LIVE_VISUAL_KIT_SCRIPT = String.raw`
-var goatKitRoot = null;
 var goatKitCleanup = null;
-var goatKitMeasure = function() {};
 var goatKitNextId = 0;
 
 function goatKitInit(root, measure) {
   if (!root) return;
   if (goatKitCleanup) goatKitCleanup();
-  goatKitRoot = root;
-  goatKitMeasure = measure || function() {};
 
-  var tabSelector = '[data-tab-target], [role="tab"]';
+  var tabSelector = '[data-tab-target], .nav.nav-pills [role="tab"]';
   function group(tab) {
     var nav = tab.closest('.nav, [role="tablist"]');
     return nav && root.contains(nav) ? nav : root;
@@ -62,7 +58,7 @@ function goatKitInit(root, measure) {
       if (panel) panel.hidden = !on;
     });
     if (focus && chosen) chosen.focus();
-    goatKitMeasure();
+    measure();
   }
   var groups = [];
   Array.prototype.forEach.call(root.querySelectorAll(tabSelector), function(tab) {

@@ -138,7 +138,7 @@ def resolve_seam(base, spec):
     """An owner-approved adaptation may import a GOAT 2 seam module that has no v1 file at the mirrored path.
     It resolves as a bridge, so the generated re-export carries it like any other."""
     cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
-    for ext in [".ts", ".tsx"]:
+    for ext in ([""] if cand.endswith((".ts", ".tsx")) else [".ts", ".tsx"]):
         target = mirror(cand + ext)
         if target.startswith("seam/"): target = target[len("seam/"):]
         if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, target)):
