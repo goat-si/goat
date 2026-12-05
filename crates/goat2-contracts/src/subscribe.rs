@@ -4168,7 +4168,8 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         answers: Option<serde_json::Map<String, serde_json::Value>>,
-        /// Kind `decision`: the chosen option id (with outcome `decided`).
+        /// Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
+        /// outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         option_id: Option<String>,
@@ -7968,6 +7969,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_secret_answers: bool,
+        /// This host takes a typed answer to a durable decision: `resolve_request` with outcome
+        /// `answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`
+        /// with `text`. Clients offer the answer box on a decision only when this is true (a host
+        /// before it refuses that outcome). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        decision_free_text: bool,
         /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
         /// `set_cards_open`, `subscribe_cards.options`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

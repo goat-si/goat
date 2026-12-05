@@ -14716,7 +14716,7 @@
           ]
         },
         "optionId": {
-          "description": "`decision` request: the chosen option id.",
+          "description": "`decision` request: the chosen option id; absent when the decision was answered in the\nanswerer's own words (outcome `answered`, the words in `text`).",
           "type": [
             "string",
             "null"
@@ -24111,6 +24111,10 @@
         },
         "computerUsePermissions": {
           "description": "True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the\ncomputer-use driver can report its grants, macOS first). The UI shows Settings >\nPermissions' live grants only then. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "decisionFreeText": {
+          "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
           "type": "boolean"
         },
         "desktopApps": {

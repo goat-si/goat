@@ -3262,7 +3262,7 @@
           ]
         },
         "optionId": {
-          "description": "`decision` request: the chosen option id.",
+          "description": "`decision` request: the chosen option id; absent when the decision was answered in the\nanswerer's own words (outcome `answered`, the words in `text`).",
           "type": [
             "string",
             "null"

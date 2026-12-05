@@ -9060,7 +9060,7 @@
           "$ref": "#/$defs/ClosedMachineRef"
         },
         "optionId": {
-          "description": "Kind `decision`: the chosen option id (with outcome `decided`).",
+          "description": "Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is\noutcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).",
           "type": [
             "string",
             "null"

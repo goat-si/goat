@@ -851,6 +851,7 @@ export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { read
 /** What the dock sends back: resolve_request's outcome with answers / optionId. */
 export type V1DockResolve = { readonly requestId: string } & (
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
   | { readonly outcome: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" }
@@ -873,6 +874,8 @@ export declare function useV1RequestDock(input: {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText): decisions take one too. */
+  readonly decisionFreeText?: boolean;
   /** Display name of the bot requesting computer use (defaults to "GOAT"). */
   readonly botName?: string;
   /** Opens Settings > Computer use directly from the permission-needed dock card. */

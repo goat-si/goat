@@ -389,6 +389,8 @@ async fn host_status_advertises_remote_panels_capability() {
     assert_eq!(frame["remotePanels"], true, "{frame}");
     // backlog P1.md:318: this host keeps checkpoint revert markers (TurnCheckpoint.reverted).
     assert_eq!(frame["checkpointRevertMarkers"], true, "{frame}");
+    // Lane goat2_decision_free_text: this host takes a typed answer to a durable decision.
+    assert_eq!(frame["decisionFreeText"], true, "{frame}");
     mesh.close().await;
 }
 

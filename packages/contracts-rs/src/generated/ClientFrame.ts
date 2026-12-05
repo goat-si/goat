@@ -594,7 +594,8 @@ machine?: MachineRef, targets: Array<StopAgentTarget>, } | { "type": "resume_que
  */
 machine?: MachineRef, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
- * Kind `decision`: the chosen option id (with outcome `decided`).
+ * Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
+ * outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
  */
 optionId?: string, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
