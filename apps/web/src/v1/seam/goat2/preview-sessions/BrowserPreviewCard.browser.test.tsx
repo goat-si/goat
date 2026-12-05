@@ -266,7 +266,7 @@ it.each(["working", "stopped"] as const)("never shows a screen-run image in a %s
   cleanups.unshift(() => { root.unmount(); box.remove(); });
   render(status);
   fake.emitBrowserTabOwner(id, goat2RuntimeTabId(rightPanelThreadRef(id), "agent-tab"), "agent");
-  if (status === "working") await expect.poll(() => box.querySelector('[data-native-browser-picture="fallback"]')).not.toBeNull();
+  if (status === "working") await expect.poll(() => ({ native: box.querySelector<HTMLElement>('[data-native-browser-picture]')?.dataset.nativeBrowserPicture ?? null, mask: maskOf(box.querySelector("article")), text: box.textContent })).toMatchObject({ native: "fallback", mask: null });
   else await expect.poll(() => box.querySelector("article")).not.toBeNull();
   await expect.poll(() => maskOf(box.querySelector("article"))).toBeNull();
   expect(box.querySelector("img")).toBeNull();
