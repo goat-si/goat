@@ -59,7 +59,6 @@ describe("client + fake host", () => {
     const before = JSON.stringify(fake.world);
     const requests = [
       { type: "retry_thread", threadId: "t-main" },
-      { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
       { type: "handoff_worktree", threadId: "t-main", branch: "feature" },
     ] satisfies CommandBody[];
     for (const request of requests) {

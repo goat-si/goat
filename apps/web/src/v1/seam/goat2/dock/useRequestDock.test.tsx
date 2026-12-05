@@ -59,6 +59,7 @@ function mountDock(props: {
   onOpenComputerUseSettings?: () => void;
   onCheckComputerUsePermissions?: () => void | Promise<unknown>;
   desktop?: boolean;
+  decisionFreeText?: boolean;
 }) {
   const resolved: Goat2ResolveRequest[] = [];
   const state: HarnessState = { dock: null, draft: props.initialDraft ?? "" };
@@ -80,6 +81,7 @@ function mountDock(props: {
       setDraft,
       resolve: resolveFn,
       ...(props.isRunning !== undefined ? { isRunning: props.isRunning } : {}),
+      ...(props.decisionFreeText !== undefined ? { decisionFreeText: props.decisionFreeText } : {}),
       ...(props.onInterrupt ? { onInterrupt: props.onInterrupt } : {}),
       ...(props.onImplementPlanInNewThread
         ? { onImplementPlanInNewThread: props.onImplementPlanInNewThread }
@@ -299,6 +301,80 @@ describe("useV1RequestDock", () => {
     });
     expect(rMount.resolved).toEqual([{ requestId: "resend:1", outcome: "dropped" }]);
   });
+
+  // Lane goat2_decision_free_text: v1's question form takes "Or write your own answer" (DecisionUserInputForm.tsx:108-129
+  // @916b5ccc1b2); a decision does too once the host takes typed answers (host_status decisionFreeText).
+  it("lets the person answer a decision in their own words only when the host takes typed answers", async () => {
+    const decision: Goat2OpenRequest = {
+      requestId: "dec-2",
+      runId: null,
+      itemId: null,
+      kind: "decision",
+      summary: "Merge now?",
+      requiredProfile: "owner",
+      options: [
+        { id: "merge", label: "Merge", consequence: "Lands immediately" },
+        { id: "hold", label: "Hold", consequence: "Waits" },
+      ],
+    };
+    const composer = (c: HTMLElement) => c.querySelector<HTMLTextAreaElement>('[data-testid="composer"]');
+    const unmount = () => {
+      act(() => root?.unmount());
+      root = null;
+      container?.remove();
+      container = null;
+    };
+
+    // An older host: the decision stays choice-only, as before.
+    const older = mountDock({ openRequests: [decision] });
+    expect(composer(older.container)?.disabled).toBe(true);
+    expect(older.state.dock?.placeholder).toBe("Choose an option above");
+    unmount();
+
+    // The host takes typed answers: the composer is the answer box, the options stay.
+    const typed = mountDock({ openRequests: [decision], decisionFreeText: true });
+    expect(composer(typed.container)?.disabled).toBe(false);
+    expect(typed.state.dock?.placeholder).toBe("Type your own answer, or leave this blank to use the selected option");
+    const labels = Array.from(typed.container.querySelectorAll("button")).map((b) => b.textContent ?? "");
+    expect(labels.some((l) => l.includes("Merge"))).toBe(true);
+    expect(labels.some((l) => l.includes("Hold"))).toBe(true);
+    // Blank words send nothing.
+    act(() => typed.state.dock?.onInput("   "));
+    await act(async () => {
+      await typed.state.dock?.submit();
+    });
+    expect(typed.resolved).toEqual([]);
+    act(() => typed.state.dock?.onInput("  Merge after the release branch is cut  "));
+    expect(composer(typed.container)?.value).toBe("  Merge after the release branch is cut  ");
+    await act(async () => {
+      await typed.state.dock?.submit();
+    });
+    expect(typed.resolved).toEqual([
+      { requestId: "dec-2", outcome: "answered", text: "Merge after the release branch is cut" },
+    ]);
+    unmount();
+
+    // Typed words that equal an option id are still the person's words, never that option.
+    const sameAsId = mountDock({ openRequests: [decision], decisionFreeText: true });
+    act(() => sameAsId.state.dock?.onInput("hold"));
+    await act(async () => {
+      await sameAsId.state.dock?.submit();
+    });
+    expect(sameAsId.resolved).toEqual([{ requestId: "dec-2", outcome: "answered", text: "hold" }]);
+    unmount();
+
+    // A picked option still goes back as the option.
+    const picked = mountDock({ openRequests: [decision], decisionFreeText: true });
+    const hold = Array.from(picked.container.querySelectorAll("button")).find((b) => b.textContent?.includes("Hold"));
+    act(() => {
+      hold?.click();
+    });
+    await act(async () => {
+      await picked.state.dock?.submit();
+    });
+    expect(picked.resolved).toEqual([{ requestId: "dec-2", outcome: "decided", optionId: "hold" }]);
+  });
+
 
   it("keeps the primary action enabled for a recovered custom-text question", async () => {
     const questionItem = item("t-1", "r1", "it-restarted", T, {

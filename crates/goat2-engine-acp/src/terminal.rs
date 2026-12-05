@@ -29,6 +29,7 @@ pub(crate) fn launch(
     // The launch merge reads the engine settings and the instance; no MCP endpoint, thread or
     // generation reaches the interactive CLI.
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "terminal".into(),
         engine: engine.clone(),
         resume: Some(session.clone()),

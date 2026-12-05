@@ -159,6 +159,17 @@ function pinnedOrderKeysFromCards(cards: Readonly<Record<string, ThreadCard>>): 
   return keys;
 }
 
+/** The first visible match, preferring one inside the `scope` that holds the focused element (GOAT 1 openControl). */
+function findVisibleButton(doc: Document | null | undefined, selector: string, scope: string): HTMLButtonElement | null {
+  if (!doc) return null;
+  const visible = (el: HTMLButtonElement) =>
+    el.closest("[inert]") === null &&
+    (typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true }));
+  const focusedScope = doc.activeElement?.closest?.(scope) ?? null;
+  const inFocused = focusedScope ? Array.from(focusedScope.querySelectorAll<HTMLButtonElement>(selector)).find(visible) : undefined;
+  return inFocused ?? Array.from(doc.querySelectorAll<HTMLButtonElement>(selector)).find(visible) ?? null;
+}
+
 export function resolveFavoriteEditorTarget(
   card: ThreadCard | null,
   projects: ReadonlyArray<Project>,
@@ -413,6 +424,35 @@ export function dispatchDailyShortcut(
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
       return true;
 
+    case "open_composer_control": {
+      // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
+      // the person is in (else the first composer showing it) gets focus and a click.
+      const trigger = findVisibleButton(doc, `button[data-composer-shortcut~="${action.command}"]:not(:disabled)`, '[data-slot="composer-shell"]');
+      if (!trigger) return false;
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+      trigger.click();
+      return true;
+    }
+
+    case "steer_queued_message": {
+      // GOAT 1 ChatView.tsx:2812 thread.steerQueuedMessage -> QueuedRunsControl.steerNext: steer the first queued
+      // message of the active thread only (its Steer buttons carry its id while it runs); never another thread's.
+      if (!activeThreadId || !doc) return false;
+      // The strip carries the card's id; the active id of a thread on another machine is its machine-scoped key.
+      const activeIds = new Set([activeThreadId, ...(activeCard ? [activeCard.id] : [])]);
+      const steer = Array.from(doc.querySelectorAll<HTMLButtonElement>("button[data-queued-steer]:not(:disabled)")).find(
+        (button) =>
+          activeIds.has(button.getAttribute("data-queued-steer") ?? "") &&
+          button.closest("[inert]") === null &&
+          (typeof button.checkVisibility !== "function" || button.checkVisibility({ visibilityProperty: true })),
+      );
+      if (!steer) return false;
+      event.preventDefault();
+      steer.click();
+      return true;
+    }
+
     case "jump_slot": {
       // In Threads mode with visible thread rows (or derived collapsed-sidebar order), Cmd+1..9 jumps to the Nth thread.
       if (cur.ui.mode === "threads") {
@@ -448,4 +488,35 @@ export function dispatchDailyShortcut(
       return false;
     }
   }
+}
+
+/** v1 forwarded layout commands this dispatcher runs (browser/forwardedShortcuts.ts; rightPanel.new has its own
+ * listener, useRightPanelNewShortcut.ts). */
+const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
+  "sidebar.toggle",
+  "sidebar.toggleActivity",
+  "rightPanel.toggle",
+  "rightPanel.close",
+  "view.reopenClosed",
+]);
+
+const FORWARDED_EVENT: DispatchableKeyboardEvent = {
+  key: "",
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  preventDefault: () => undefined,
+};
+
+/**
+ * Runs a chord the desktop forwarded out of a focused web page (a menu action named by its keybinding command, GOAT 1
+ * ReopenClosedViewShortcut.tsx:218-222 and the chat route's menu actions @ 916b5ccc1b2) as if that command had been
+ * pressed in the app: it goes through the same resolver, so the same guards hold (nothing acts behind an open dialog,
+ * menu or the command palette; v1 drops a forwarded reopen while the palette is open). Other menu actions
+ * (rightPanel.new, preview.*) have their own listeners; returns false for them.
+ */
+export function dispatchForwardedCommand(command: string, deps: DailyShortcutDispatchDeps): boolean {
+  if (!FORWARDED_COMMANDS.has(command)) return false;
+  return dispatchDailyShortcut(FORWARDED_EVENT, { ...deps, lookup: { resolveCommand: () => command } });
 }

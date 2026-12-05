@@ -350,7 +350,7 @@ export function buildThreadMentionItems(
         ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
-        description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
+        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }) : cwdBase || webT("composer.thread"),
       },
     });
   }
@@ -503,19 +503,19 @@ function defaultEmptyMessage(
     case "slash-command":
       return query.trim()
         ? showSkillsInSlashMenu
-          ? `No command or skill matching "/${query.trim()}"`
-          : `No command matching "/${query.trim()}"`
+          ? webT("composer.noCommandSkillMatch", { query: query.trim() })
+          : webT("composer.noCommandMatch", { query: query.trim() })
         : showSkillsInSlashMenu
-          ? "No commands or skills available"
-          : "No commands available";
+          ? webT("composer.noCommandsSkills")
+          : webT("composer.noCommands");
     case "skill":
-      return query.trim() ? `No skills matching "$${query.trim()}"` : "No skills available";
+      return query.trim() ? webT("composer.noSkillsMatch", { query: query.trim() }) : webT("composer.noSkills");
     case "path":
       return query.trim()
-        ? `No files, tabs, threads, or models matching "@${query.trim()}"`
-        : "Type to search files, tabs, threads, or models";
+        ? webT("composer.noMentionsMatch", { query: query.trim() })
+        : webT("composer.searchMentions");
     default:
-      return "No suggestions";
+      return webT("composer.noSuggestions");
   }
 }
 
@@ -786,6 +786,7 @@ export function useComposerTriggerSources(
         );
     }
   }, [
+    locale,
     trigger,
     draftMachine,
     cwd,

@@ -264,11 +264,11 @@ pub struct DriverLaunch {
 }
 
 impl DriverLaunch {
-    /// Full async resolution for a host: tries read-only shared signed helper adoption (Nightly
-    /// then Stable, verified by team `U9ATA49N28` + pinned driver + protocol 1 hello), then GOAT 2's
-    /// atomic managed helper installer at `<data_dir>/computer-use-helper/GOAT Computer Use.app`,
-    /// falling back cleanly to the bundled helper in `Contents/Helpers/`. Returns the resolved
-    /// launch (if any) and an optional diagnostic note.
+    /// Full async resolution for a host ([super::helper::resolve_helper]): GOAT 2's atomic managed
+    /// helper install at `<data_dir>/computer-use-helper/GOAT Computer Use.app` or its bundled
+    /// helper in `Contents/Helpers/` first; a read-only shared GOAT 1 helper only when GOAT 2 has
+    /// none usable and it speaks GOAT 2's hello features. Returns the resolved launch (if any) and
+    /// an optional diagnostic note.
     pub async fn resolve_for_host(
         data_dir: &Path,
         state_dir: impl Into<PathBuf>,
@@ -512,11 +512,13 @@ impl ToolReply {
 }
 
 /// The helper service's hello (written to stderr before the driver starts, while stdout belongs
-/// to MCP): the pid of the process that holds the grants and its bundle id.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// to MCP): the pid of the process that holds the grants, its bundle id and the features it
+/// advertises (GOAT 2 requires [super::helper::GOAT2_HELPER_FEATURES]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperHello {
     pub pid: u32,
     pub bundle_id: String,
+    pub features: Vec<String>,
 }
 
 impl HelperHello {
@@ -533,6 +535,7 @@ impl HelperHello {
         Some(Self {
             pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
             bundle_id: value.get("bundleId")?.as_str()?.to_owned(),
+            features: super::helper::hello_features(&value),
         })
     }
 }
@@ -2520,7 +2523,17 @@ impl CuaDriver {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 };
                 match seen {
-                    Some(h) if h.bundle_id == app.bundle_id => Some(h),
+                    Some(h) if h.bundle_id == app.bundle_id => {
+                        // GOAT 2 never runs an older helper generation (owner 2026-12-05): its
+                        // overlay acks lack `ok` (every screenshot fails closed) and it cannot
+                        // serve private live frames.
+                        if let Err(why) = super::helper::require_goat2_helper_features(&h) {
+                            drop(overlay_tasks);
+                            let _ = client.cancel().await;
+                            return Err(CuaError::Start(why));
+                        }
+                        Some(h)
+                    }
                     other => {
                         drop(overlay_tasks);
                         let _ = client.cancel().await;
@@ -3334,8 +3347,16 @@ mod tests {
             ),
             Some(HelperHello {
                 pid: 4242,
-                bundle_id: "si.goat.goat2.dev.computer-use".into()
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                features: Vec::new(),
             })
+        );
+        assert_eq!(
+            HelperHello::parse(
+                r#"{"type":"hello","protocol":1,"pid":7,"bundleId":"b","features":["watch","sessions","overlayAck"]}"#
+            )
+            .map(|h| h.features),
+            Some(vec!["watch".into(), "sessions".into(), "overlayAck".into()])
         );
         for line in [
             r#"{"type":"refused","reason":"untrusted_parent"}"#,
@@ -3902,6 +3923,65 @@ while True:
         let _ = child3.wait();
     }
 
+    /// Antigravity run on Nightly 3e6d0dcfa68e: an older helper generation (GOAT 1's, hello
+    /// features watch/frames/captureCheck/sessions, bare fd-3 acks) is refused at start with a reason that
+    /// names what it lacks, instead of failing every screenshot later.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_older_helper_generation_is_refused_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-goat1-helper");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "frames", "captureCheck", "sessions"]}}) + "\n")
+sys.stderr.flush()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    if req.get("method") == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req.get("id"),
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+        );
+        write_fake_executable(&exe, script);
+        let helper = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::SharedNightly,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let err = match CuaDriver::start_with_driver_callbacks(
+            &launch,
+            &manifest_text,
+            DriverCallbacks {
+                on_emergency_stop: None,
+                on_human_input: None,
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("an older helper generation must not start"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("older than GOAT 2 needs"), "{err}");
+        assert!(err.contains("missing: overlayAck, framesPrivacy"), "{err}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn fd3_overlay_ack_human_input_and_channel_close() {
@@ -3914,7 +3994,7 @@ while True:
             r#"#!/usr/bin/env python3
 import json, os, sys, threading
 
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
 sys.stderr.flush()
 
 def fd3_loop():
@@ -4157,7 +4237,7 @@ for raw in sys.stdin:
             r#"#!/usr/bin/env python3
 import errno, json, os, stat, sys, threading
 
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
 sys.stderr.flush()
 
 argv = sys.argv[1:]
@@ -4306,7 +4386,7 @@ for raw in sys.stdin:
             r#"#!/usr/bin/env python3
 import json, os, stat, sys, threading
 
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
 sys.stderr.flush()
 
 argv = sys.argv[1:]
@@ -4431,7 +4511,7 @@ for raw in sys.stdin:
             r#"#!/usr/bin/env python3
 import json, os, stat, sys, threading
 
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
 sys.stderr.flush()
 
 # Older GOAT 2 Overlay.swift ignores --overlay-fd and hardcodes channel = 3.
@@ -4583,7 +4663,7 @@ if leaked:
                 r#"#!/usr/bin/env python3
 import json, os, sys, threading
 
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
 sys.stderr.flush()
 
 argv = sys.argv[1:]

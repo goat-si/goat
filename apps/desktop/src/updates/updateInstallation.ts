@@ -1,3 +1,4 @@
+import { DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/updateInstallation.ts:5-35 @ 916b5ccc1b2.
 export type DesktopUpdateInstallationReason = "translocated" | "read-only-volume" | "needs-admin";
 
@@ -15,18 +16,12 @@ export function classifyDesktopUpdateInstallation(input: {
   return null;
 }
 
-const SERVER_UPDATE_NOTICE =
-  "Servers this app connects to, including this Mac's SSH runtime, still update on their own.";
-
 export function getDesktopUpdateInstallationMessage(
   reason: DesktopUpdateInstallationReason,
 ): string {
   switch (reason) {
-    case "translocated":
-      return `GOAT can't update itself while it runs from where it was downloaded. Move GOAT to Applications and reopen it. ${SERVER_UPDATE_NOTICE}`;
-    case "read-only-volume":
-      return `GOAT can't update itself from a read-only disk. Move GOAT to Applications and reopen it. ${SERVER_UPDATE_NOTICE}`;
-    case "needs-admin":
-      return `Your account can't write to GOAT or its folder, so installing updates needs an administrator. ${SERVER_UPDATE_NOTICE}`;
+    case "translocated": return DESKTOP_TEXT_EN.updateInstallTranslocated;
+    case "read-only-volume": return DESKTOP_TEXT_EN.updateInstallReadOnly;
+    case "needs-admin": return DESKTOP_TEXT_EN.updateInstallNeedsAdmin;
   }
 }

@@ -6,7 +6,7 @@
 //! (disposable known_hosts, accept-new, no auth, exactly one line for the expected name) @ 916b5ccc1b2. Jump hosts keep
 //! the person's own trust: these options reach only the final hop's ssh.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,6 +21,80 @@ use super::host_prepare::{SshExecOutput, SshTransportError, redact_sensitive};
 /// Bounded wait for one probe (connect timeout is 10 s inside ssh).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Where GOAT looks for the OpenSSH client.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OpenSshClient {
+    /// This computer ([openssh_program]).
+    #[default]
+    System,
+    /// The Windows rule against the given Windows system folder, on any platform (tests).
+    WindowsSystemDir(PathBuf),
+}
+
+impl OpenSshClient {
+    /// The program to start for `name` (`ssh`, `scp`).
+    pub fn program(&self, name: &str) -> Result<PathBuf, SshTransportError> {
+        match self {
+            Self::System => openssh_program(name),
+            Self::WindowsSystemDir(dir) => windows_openssh_program(Some(dir), name),
+        }
+    }
+}
+
+/// What a person must do when Windows OpenSSH is missing.
+const OPENSSH_CLIENT_MISSING: &str = "GOAT reaches machines over SSH with Windows' own OpenSSH Client, and it is not installed. Add it in Settings > System > Optional features (OpenSSH Client), or run as administrator: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0";
+
+/// The OpenSSH client program GOAT starts (`ssh`, `scp`).
+///
+/// On Windows only Windows OpenSSH, `<system folder>\OpenSSH\<name>.exe`, where the system folder comes from the OS
+/// (`GetSystemDirectoryW`), never from `SystemRoot`, `windir` or PATH, which whoever starts GOAT controls; a fake
+/// ssh there could answer `ssh -G` and skip the pin. GOAT's pin settings are Windows paths and `NUL`, and Git for
+/// Windows' MSYS ssh (first on PATH in Git Bash) refuses the quoted paths ("invalid quotes") and reads absolute `C:\`
+/// Include paths as relative to ~/.ssh, so there is no fallback: without Windows OpenSSH this fails closed with
+/// [SshTransportError::ClientMissing]. Elsewhere `name` is looked up on PATH.
+pub fn openssh_program(name: &str) -> Result<PathBuf, SshTransportError> {
+    #[cfg(windows)]
+    {
+        windows_openssh_program(windows_system_dir().as_deref(), name)
+    }
+    #[cfg(not(windows))]
+    Ok(PathBuf::from(name))
+}
+
+/// The Windows rule: `<system folder>\OpenSSH\<name>.exe` when it is a file, otherwise
+/// [SshTransportError::ClientMissing].
+pub fn windows_openssh_program(
+    system_dir: Option<&Path>,
+    name: &str,
+) -> Result<PathBuf, SshTransportError> {
+    system_dir
+        .map(|d| d.join("OpenSSH").join(format!("{name}.exe")))
+        .filter(|p| p.is_file())
+        .ok_or_else(|| SshTransportError::ClientMissing(OPENSSH_CLIENT_MISSING.to_owned()))
+}
+
+/// The Windows system folder (`C:\Windows\System32`) as the OS reports it.
+#[cfg(windows)]
+fn windows_system_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = vec![0u16; 260];
+    loop {
+        let size = u32::try_from(buf.len()).ok()?;
+        // SAFETY: the buffer is valid for `size` u16s; the call writes at most that many.
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), size) } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(&buf)));
+        }
+        // Too small: n is the size needed, terminator included.
+        buf.resize(n, 0);
+    }
+}
+
 /// Runs `ssh` with arguments, stdin closed, output captured. Injectable for tests.
 #[async_trait]
 pub trait SshRunner: Send + Sync + 'static {
@@ -29,11 +103,19 @@ pub trait SshRunner: Send + Sync + 'static {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError>;
+
+    /// The ssh program a flattened jump route starts for each hop ([jump_options]).
+    fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+        openssh_program("ssh")
+    }
 }
 
 /// The system `ssh` (OpenSSH), spawned under the spawn lock.
 #[derive(Debug, Clone, Default)]
-pub struct ProcessSshRunner;
+pub struct ProcessSshRunner {
+    /// Where the ssh program is found.
+    pub client: OpenSshClient,
+}
 
 #[async_trait]
 impl SshRunner for ProcessSshRunner {
@@ -42,7 +124,7 @@ impl SshRunner for ProcessSshRunner {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -61,6 +143,10 @@ impl SshRunner for ProcessSshRunner {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+        self.client.program("ssh")
     }
 }
 
@@ -461,6 +547,11 @@ pub async fn jump_options(
             }
         }
     }
+    let program = runner
+        .ssh_program()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned();
     let mut proxy: Option<String> = None;
     for hop in &hops {
         let dest =
@@ -468,7 +559,7 @@ pub async fn jump_options(
                 .map_err(|_| {
                     "A jump host in ~/.ssh/config is not a valid SSH destination.".to_owned()
                 })?;
-        let mut args: Vec<String> = vec!["ssh".into()];
+        let mut args: Vec<String> = vec![program.clone()];
         args.extend(PROBE_FLOOR.iter().map(|s| (*s).to_owned()));
         args.extend([
             "-o".to_owned(),

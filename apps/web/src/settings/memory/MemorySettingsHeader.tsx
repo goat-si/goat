@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../i18n/hostErrors";
 // Header, status states, and 3-tab neutral segmented control for Settings > Memory.
 import type { KeyboardEvent } from "react";
 import type { MemoryStatusFeed, MemoryStatusSnapshot } from "../../host/memory.ts";
@@ -176,7 +177,7 @@ export function MemorySettingsHeader({
             ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
           }}
         >
-          {feed.message ?? webT("settings.memory.disconnected")}
+          {feed.message ? localizeHostError(feed.message) : webT("settings.memory.disconnected")}
         </div>
       ) : null}
 

@@ -144,6 +144,22 @@ impl PeerTransport for LoopbackPeerTransport {
     }
 }
 
+/// Start a run on the remote's seeded thread (its card turns running), as a new turn there would.
+fn start_remote_run(remote: &Host, thread: &ThreadId) {
+    remote
+        .store()
+        .append(
+            thread,
+            vec![LogEvent::RunStarted(RunStarted {
+                run_id: "run-remote-1".into(),
+                input_ids: vec!["in-remote-1".into()],
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+}
+
 struct TwoHostFixture {
     _local_dir: tempfile::TempDir,
     _remote_dir: tempfile::TempDir,
@@ -210,7 +226,22 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
     (dir, host)
 }
 
+/// The two-host fixture with work-driven links off (\`max_work_links: 0\`): its remote host seeds a running thread,
+/// and these tests drive links by UI interest alone. [setup_two_hosts_with] takes any config.
 async fn setup_two_hosts() -> TwoHostFixture {
+    setup_two_hosts_with(PenLinksConfig {
+        max_work_links: 0,
+        ..PenLinksConfig::default()
+    })
+    .await
+}
+
+async fn setup_two_hosts_with(config: PenLinksConfig) -> TwoHostFixture {
+    setup_two_hosts_seeded(config, true).await
+}
+
+/// The two-host fixture; with \`seed_run: false\` the remote's thread exists but no run has started (an idle machine).
+async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHostFixture {
     let (_local_dir, local) = open_host_with_id(LOCAL_DEVICE_ID, "Local Mac");
     let (_remote_dir, remote) = open_host_with_id(REMOTE_DEVICE_ID, "Remote Box");
 
@@ -249,18 +280,9 @@ async fn setup_two_hosts() -> TwoHostFixture {
             },
         )
         .unwrap();
-    remote
-        .store()
-        .append(
-            &remote_thread,
-            vec![LogEvent::RunStarted(RunStarted {
-                run_id: "run-remote-1".into(),
-                input_ids: vec!["in-remote-1".into()],
-                generation: 1,
-                engine_ref: None,
-            })],
-        )
-        .unwrap();
+    if seed_run {
+        start_remote_run(&remote, &remote_thread);
+    }
 
     // Serve remote host over real `peer_router` + `serve_peers` + `PeerAccess`.
     let remote_access = PeerAccess::new(REMOTE_PEN_NODE);
@@ -292,13 +314,14 @@ async fn setup_two_hosts() -> TwoHostFixture {
     let _ = local.inner.remote_links.set(remote_links.clone());
     let bindings = Arc::new(Bindings::in_memory());
     let sched = local.inner.sched.clone();
-    let pen_links = PenLinks::with_transport(
+    let pen_links = PenLinks::with_transport_and_config(
         transport,
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings.clone(),
         local.inner.identity_alerts.clone(),
         Some(Arc::new(move || sched.touch())),
+        config,
     );
     *local.inner.pen_links.lock().unwrap() = Some(pen_links.clone());
 
@@ -474,6 +497,7 @@ async fn dispatched_ledger_restores_only_recent_bound_devices() {
         remote_peer_node_id: REMOTE_PEN_NODE.into(),
         remote_peer_name: "Remote Box".into(),
         remote_thread_id: Some("remote".into()),
+        remote_device_id: None,
         work_kind: crate::mcp::remote_dispatch::RemoteWorkKind::Task,
         notify_on_completion: true,
         report_delivery: crate::api::ReportDeliveryMode::Wake,
@@ -1652,6 +1676,8 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         None,
         PenLinksConfig {
             max_active_links: CAP,
+            max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::from_secs(300),
         },
     );
@@ -1799,6 +1825,8 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
         None,
         PenLinksConfig {
             max_active_links: 8,
+            max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::from_millis(400),
         },
     );
@@ -2027,6 +2055,8 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
         None,
         PenLinksConfig {
             max_active_links: 1,
+            max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::from_secs(300),
         },
     );
@@ -2240,6 +2270,8 @@ async fn detach_vs_attach_concurrency_never_drops_wanted_link_or_leaks_unwanted_
         None,
         PenLinksConfig {
             max_active_links: 8,
+            max_child_links: 0,
+            max_work_links: 0,
             idle_evict_after: Duration::ZERO,
         },
     );
@@ -2593,4 +2625,149 @@ fn decide_identity_refusal_logs_device_and_node_ids() {
         changed_alert.detail,
         "Refused: this Pen node named a different device id before"
     );
+}
+
+/// Fleet scale F1 over the real Pen 2 transport (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md): the remote
+/// host runs a thread and no UI, thread or host hold wants it; once its status (here one host.status answer, as the
+/// 15 s unlinked probe would give) shows the running thread, its card link comes up and its cards reach this host.
+#[tokio::test]
+async fn a_working_remote_machine_is_linked_without_any_ui_interest() {
+    let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
+    assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
+    assert_eq!(
+        fx.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Summary
+    );
+    let (_, status) = fx
+        .pen_links
+        .fetch_host_status(REMOTE_DEVICE_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        status.threads.running, 1,
+        "the remote's seeded run counts as running"
+    );
+    fx.pen_links.reconcile_working();
+    assert!(
+        fx.remote_links.has_link(REMOTE_DEVICE_ID),
+        "a working machine is linked with no UI interest"
+    );
+    assert_eq!(
+        fx.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !fx.remote_links.is_connected(REMOTE_DEVICE_ID) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the working machine's card link never connected"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Fleet scale F1 end to end (review P2 of 4628a0da0971): no direct reconcile call and no UI interest. The unlinked
+/// probe (here every 200 ms instead of 15 s) reads the remote's status, its running thread marks it working, the work
+/// wake re-reconciles, the card link comes up, and the remote's running card reaches a desktop subscribe_cards
+/// subscriber.
+#[tokio::test]
+async fn the_unlinked_probe_links_a_working_machine_and_its_running_card_reaches_the_desktop() {
+    let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_cards", "subId": "cards-f1", "includeRemote": true}),
+    )
+    .await;
+    assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
+    fx.pen_links
+        .set_unlinked_probe_interval(Duration::from_millis(200));
+    let remote_card = recv_until(&mut ws, |f| {
+        f["type"] == "card_changed"
+            && f["subId"] == "cards-f1"
+            && f["card"]["id"] == "remote-thread-1"
+    })
+    .await;
+    assert_eq!(remote_card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
+    assert_eq!(
+        fx.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+}
+
+/// Owner bug report 2026-12-05 (Nightly .9): a machine that STARTS work later (idle and unlinked, then a thread starts
+/// there) never rendered; only machines running from the start showed. Here the remote is idle and unlinked while the
+/// desktop is subscribed; once its status has been probed idle (still unlinked), a run starts there; within the next
+/// probes it gets a work-pool link and its running card reaches the desktop subscription, with no reload, no UI
+/// interest and no direct reconcile call. With the work pool off (\`max_work_links: 0\`, the old 8-link behaviour) the
+/// running card never arrives.
+#[tokio::test]
+async fn a_machine_that_starts_work_later_is_linked_and_its_running_card_reaches_the_desktop() {
+    for (work_pool, expect_card) in [
+        (PenLinksConfig::default(), true),
+        (
+            PenLinksConfig {
+                max_work_links: 0,
+                ..PenLinksConfig::default()
+            },
+            false,
+        ),
+    ] {
+        let fx = setup_two_hosts_seeded(work_pool, false).await;
+        let mut ws = connect_ui(&fx.local_ws_url).await;
+        send_json(
+            &mut ws,
+            json!({"type": "subscribe_cards", "subId": "cards-later", "includeRemote": true}),
+        )
+        .await;
+        fx.pen_links
+            .set_unlinked_probe_interval(Duration::from_millis(200));
+        // The idle machine is probed (its status is known) and stays unlinked.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while fx.pen_links.cached_host_status(REMOTE_DEVICE_ID).is_none() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the idle machine was never probed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !fx.remote_links.has_link(REMOTE_DEVICE_ID),
+            "an idle machine gets no link"
+        );
+
+        // Work starts there later.
+        start_remote_run(&fx._remote, &ThreadId::from("remote-thread-1"));
+        let arrived = tokio::time::timeout(
+            Duration::from_secs(5),
+            recv_until(&mut ws, |f| {
+                f["type"] == "card_changed"
+                    && f["subId"] == "cards-later"
+                    && f["card"]["id"] == "remote-thread-1"
+                    && f["card"]["status"] == "running"
+            }),
+        )
+        .await;
+        if expect_card {
+            let card = arrived.expect("the running card reaches the desktop");
+            // The machine's replay ends with a catch-up naming it, so the desktop settles its cards (no reload).
+            let caught_up = recv_until(&mut ws, |f| {
+                f["type"] == "cards_caught_up" && f["subId"] == "cards-later"
+            })
+            .await;
+            assert_eq!(
+                caught_up["cursor"]["remotes"][0]["nodeId"],
+                REMOTE_DEVICE_ID
+            );
+            assert_eq!(card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+            assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
+        } else {
+            assert!(
+                arrived.is_err(),
+                "without the work pool the machine that started later stays unseen"
+            );
+            assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
+        }
+    }
 }

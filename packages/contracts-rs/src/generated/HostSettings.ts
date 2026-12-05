@@ -167,4 +167,15 @@ memorySemanticEnabled?: boolean,
  * `automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).
  * Default 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.
  */
-automaticGitFetchInterval?: number, };
+automaticGitFetchInterval?: number,
+/**
+ * Auto-settle a thread once its linked pull request merges (v1 `sidebarAutoSettleOnMerge`,
+ * `packages/contracts/src/settings.ts:1277` @ `064e2b2814d`). Default true.
+ */
+sidebarAutoSettleOnMerge?: boolean,
+/**
+ * Keep threads with a linked pull request out of inactivity auto-settlement (v1
+ * `sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @
+ * `064e2b2814d`). Default false.
+ */
+sidebarAutoSettleKeepPullRequests?: boolean, };

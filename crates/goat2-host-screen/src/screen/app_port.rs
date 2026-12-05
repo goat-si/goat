@@ -46,10 +46,13 @@ pub enum AppMethod {
     SetValue,
     SelectText,
     InvokeMenu,
+    /// `app.waitFor`: a verify_state condition, an element gone, or a hidden window (v1
+    /// `DesktopWait.ts`). A read: nothing is sent to the app.
+    WaitFor,
 }
 
 impl AppMethod {
-    pub const ALL: [AppMethod; 21] = [
+    pub const ALL: [AppMethod; 22] = [
         AppMethod::ListApps,
         AppMethod::ListWindows,
         AppMethod::ListMenuBarExtras,
@@ -71,6 +74,7 @@ impl AppMethod {
         AppMethod::SetValue,
         AppMethod::SelectText,
         AppMethod::InvokeMenu,
+        AppMethod::WaitFor,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -96,6 +100,7 @@ impl AppMethod {
             AppMethod::SetValue => "set_value",
             AppMethod::SelectText => "select_text",
             AppMethod::InvokeMenu => "invoke_menu",
+            AppMethod::WaitFor => "wait_for",
         }
     }
 
@@ -713,7 +718,6 @@ mod tests {
             "tab_status",
             "read_page",
             "select",
-            "wait_for",
             "fetch_tab",
             "tab_logs",
             "tab_evaluate",

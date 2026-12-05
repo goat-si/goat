@@ -502,6 +502,14 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
+        "host": {
+          "description": "GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).",
+          "type": "string"
+        },
+        "peerNodeId": {
+          "description": "GOAT 2: the Pen 2 node id of that machine ([CompactToolOutput::peer_node_id]).",
+          "type": "string"
+        },
         "status": {
           "$ref": "#/$defs/CompactToolStatus"
         },
@@ -532,6 +540,10 @@
           "$ref": "#/$defs/McpAppReference",
           "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
         },
+        "host": {
+          "description": "GOAT 2: the machine name a remote thread.launch / task.create / thread.send result named\n(`host`), so a line whose output is omitted still says where the thread runs. A local\nlaunch names this machine here and carries no [Self::peer_node_id].",
+          "type": "string"
+        },
         "htmlRender": {
           "$ref": "#/$defs/HtmlRenderReference"
         },
@@ -555,6 +567,10 @@
           "type": "number"
         },
         "messageId": {
+          "type": "string"
+        },
+        "peerNodeId": {
+          "description": "GOAT 2: the Pen 2 node id of the peer that ran the call (`peerNodeId`); present only when\nthe call reached another machine.",
           "type": "string"
         },
         "scheduledTaskId": {
@@ -2364,6 +2380,66 @@
         }
       ]
     },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "QueuedInput": {
       "description": "One queued (or held) input as it stands after `input.changed` edits.",
       "properties": {
@@ -3135,6 +3211,10 @@
             "null"
           ]
         },
+        "backgroundWake": {
+          "description": "Wire-only. True when the latest finished run answered a non-terminal background progress\nwake (such as a PR watch update while the watch remains active) with no human steer (v1\n`latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds\ndesktop notifications' 5 s completion grace window. Omitted when false; stripped by store.",
+          "type": "boolean"
+        },
         "botId": {
           "anyOf": [
             {
@@ -3226,6 +3306,10 @@
         "handoffPending": {
           "$ref": "#/$defs/HandoffPending",
           "description": "A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,\npersisted with the card so the host finds every pending handoff at start without reading\nfolds. Absent when none; null is invalid."
+        },
+        "hasDeliveredConversation": {
+          "description": "Whether a non-compaction user input is known to have reached the engine. `false` means\nthe known history has none; absent means the card predates this projection (it is not\nbackfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is\nnot an empty conversation.",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/ThreadId"
@@ -3369,6 +3453,18 @@
           "$ref": "#/$defs/ProviderWait",
           "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
         },
+        "pullRequests": {
+          "description": "Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).\nAbsent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`\nor `cards.sqlite` (the store strips it).",
+          "items": {
+            "$ref": "#/$defs/ThreadCardPullRequest"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "repositoryKey": {
+          "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
+          "type": "string"
+        },
         "runStop": {
           "$ref": "#/$defs/RunStopState",
           "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."
@@ -3481,6 +3577,88 @@
         "epoch",
         "appliedSeq",
         "cardSeq"
+      ],
+      "type": "object"
+    },
+    "ThreadCardPullRequest": {
+      "description": "Wire-only compact pull request and watch summary projected onto [crate::ThreadCard::pull_requests].\nNever written to card.json, checkpoints, goat.jsonl or cards.sqlite (the store strips it).\nDerived from GOAT v1 `ThreadPullRequestLink` + `ThreadPullRequestSnapshot` +\n`ThreadPullRequestWatch` (`packages/contracts/src/threadPullRequest.ts:38-153` @ `064e2b2814d`).",
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "checksState": {
+          "$ref": "#/$defs/PullRequestChecksState"
+        },
+        "closedAt": {
+          "type": "string"
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "linkedAt": {
+          "description": "When the PR was linked to this thread (RFC 3339). Used by auto-settle rules to ignore\nlinks attached after merge/close (v1 `ThreadSettlementService.ts:92-100`).",
+          "type": "string"
+        },
+        "mergeability": {
+          "$ref": "#/$defs/PullRequestMergeability"
+        },
+        "mergedAt": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "reviewDecision": {
+          "$ref": "#/$defs/PullRequestReviewDecision"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "title": {
+          "description": "At most [crate::limits::CARD_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "watchHolding": {
+          "description": "True when an active explicit PR watch holds the thread in Working/Waiting while checks\nhave not finished (v1 `checksPending !== false`, `orchestrationV2PendingBackgroundWork.ts:347`).\nOmitted when false.",
+          "type": "boolean"
+        },
+        "watchStartedAt": {
+          "description": "When the active PR watch started (RFC 3339). Absent when not watching; null is invalid.",
+          "type": "string"
+        },
+        "watching": {
+          "description": "True when an explicit PR watch is active for this thread + PR (blocks auto-settlement,\nv1 `ThreadSettlementService.ts:163`). Omitted when false.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft"
       ],
       "type": "object"
     },
@@ -4345,7 +4523,17 @@
         {
           "description": "Part 3: this thread started another thread (v1 `thread_created`).",
           "properties": {
+            "targetMachine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "GOAT 2: the machine the thread was started on when it is another machine (a remote\n`thread.launch`): its R-E device id and name, the same [crate::MachineRef] as\n`ThreadCard.machine` and `set_machine_interest`. Absent for a launch on this machine and\non lines written before it existed (v1 kept one connection per environment and needed none)."
+            },
             "targetModel": {
+              "type": "string"
+            },
+            "targetPeerNodeId": {
+              "description": "GOAT 2: that machine's Pen 2 node id (the launch result's `peerNodeId`).",
+              "maxLength": 256,
+              "minLength": 1,
               "type": "string"
             },
             "targetProviderInstanceId": {

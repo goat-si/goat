@@ -1883,6 +1883,29 @@ async fn fork_portable_accepts_long_nonvisible_history() {
 }
 
 #[tokio::test]
+async fn pi_and_omo_compact_refuse_until_portable_fork_history_is_delivered() {
+    for driver in [EngineDriver::Pi, EngineDriver::Omo] {
+        let t = harness().await;
+        t.fake.set_driver(driver);
+        let target = t
+            .host
+            .command(frame(&t.source, "portable-compact", None, false))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        send_input(&t, &target, "compact", "  /compact").await;
+        wait_for("compact refused with resend", || {
+            resend(&t, &target).is_some()
+        })
+        .await;
+        assert!(t.fake.turn_attempts().iter().all(|(id, _)| id != &target));
+        let lines = t.host.store().read_after(&target, 0).unwrap();
+        assert!(lines.iter().any(|line| matches!(&line.event, LogEvent::RunFinished(done) if done.reason.as_deref().is_some_and(|reason| reason.contains("fork history")))));
+    }
+}
+
+#[tokio::test]
 async fn fork_portable_decline_retries_context_then_omits_after_acceptance() {
     let t = harness().await;
     let target = t

@@ -44,6 +44,7 @@ Each attachment is a goat2-contracts ChatAttachment plus path: the absolute path
 | turn.interrupt | {turnId} | {} |
 | request.answer | {key, answer: {outcome, text?, answers?}} | {} |
 | session.set_config | {settings: {modelSelection, runtimeMode}} | {}; error code unsupported when the engine has no in-session switch (EngineError::Unsupported) |
+| session.withdraw_memory | {instructions: {appendSystemPrompt?, firstMessagePreamble?} or null} | {}: memory went off (or the thread's memory ceiling changed) after the session started with GOAT memory in its instructions; the engine replaces every copy of its instructions it keeps for later provider calls with these (built without memory; null: none). OpenCode 2 rewrites the server session's `goat` instructions entry (bounded, 10 s; "" when there are none); OpenCode 1.x, Cursor and Muse replace the instructions they hold for their next prompt. A plain request (never gated). An error (transport) means the copy may still hold memory: the host stops the session |
 | generate_text | {protocol: 1, engine: cursor/opencode/muse/fake, model, reasoningEffort: string or null, prompt, outputSchema, cwd, timeoutMs, launch: {binary?, args?, env?} or null, instanceId?, credentialPath?} | {value}: one-shot structured JSON output outside any thread, without tools or workspace mutation; `shutdown` or closing stdin aborts an in-flight call |
 | shutdown | {} | {}, then the helper exits 0 |
 

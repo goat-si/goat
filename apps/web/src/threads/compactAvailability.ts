@@ -7,17 +7,29 @@ export function trimComposerMessage(text: string): string {
   return /^\s+\/compact(?:[ \t\r\n]|$)/i.test(text) ? text.trimEnd() : text.trim();
 }
 
-export function isCompactCommand(text: string): boolean {
+/**
+ * Whether the host runs this text as a native compaction on this driver (goat2-engine-api
+ * classify_input): Pi and OmO accept leading whitespace and match case; every other driver takes
+ * Codex's rule, a case-insensitive "/compact" at the very start.
+ */
+export function isCompactCommand(text: string, driver?: string | null): boolean {
+  if (driver === "pi" || driver === "omo") return /^\s*\/compact(?:\s|$)/.test(text);
   return /^\/compact(?:[ \t\r\n]|$)/i.test(text);
 }
 
-/** v1 ChatView.logic.ts:1056-1068: a bare compact alone is not a conversation. */
+export function isPlainCompactCommand(text: string, attachments: readonly unknown[], contextRecords: readonly unknown[], driver?: string | null): boolean {
+  return isCompactCommand(text, driver) && attachments.length === 0 && contextRecords.length === 0;
+}
+
+/**
+ * The host's durable delivery projection decides. A host that sends none (older than the
+ * projection) or does not know still proved delivery when the engine echoed a non-compact user
+ * message, as the host fold counts it (v1 ChatView.logic.ts:1056-1068 looks at the same items);
+ * accepted or cancelled queue entries never count.
+ */
 export function hasCompactableConversation(view: ThreadView | null | undefined, card: ThreadCard | null): boolean {
   if (!view || !card) return false;
-  return view.lines.some((line) => (line.type === "input.accepted"
-    && (!isCompactCommand(line.text) || (line.attachments?.length ?? 0) > 0))
-    || (line.type === "item.completed" && isKnownTurnItem(line.item)
-    && line.item.type === "user_message"
-    && (!isCompactCommand(line.item.text) || line.item.attachments.length > 0)))
-    || (view.hasOlder && card.latestUserMessageAt !== undefined);
+  if (card.hasDeliveredConversation !== undefined) return card.hasDeliveredConversation === true;
+  return view.lines.some((line) => line.type === "item.completed" && isKnownTurnItem(line.item)
+    && line.item.type === "user_message" && (!isCompactCommand(line.item.text) || line.item.attachments.length > 0));
 }

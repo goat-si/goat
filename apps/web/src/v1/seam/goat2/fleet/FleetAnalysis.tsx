@@ -5,7 +5,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat/contracts";
 import { cpuPercent, loadPerCore, memoryPercent } from "@goat/client-runtime/state/host-metrics";
 import type { FleetHeatTier } from "@goat/client-runtime/state/fleet-heat";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, webT as translate } from "../../../../i18n/index.ts";
 import { isControlPlaneDegraded } from "../../../../fleet/fleetControlMeta.ts";
 import {
   fleetHostRows,
@@ -129,7 +129,7 @@ export interface FleetAnalysisProps {
 function errorMessageOf(err: unknown): string {
   if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
   if (typeof err === "string" && err.trim().length > 0) return err.trim();
-  return "request failed";
+  return translate("fleet.analysis.requestFailed");
 }
 
 export function FleetAnalysis(props: FleetAnalysisProps) {
@@ -346,7 +346,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
               {hottest.row.label}
             </div>
             <div style={mono(TIER[hottest.tier])}>
-              {hottest.cpu !== null ? `CPU ${hottestReading(hottest)}` : hottestReading(hottest)}
+              {hottest.cpu !== null ? `${webT("fleet.analysis.colCpu")} ${hottestReading(hottest)}` : hottestReading(hottest)}
             </div>
           </div>
         )}

@@ -189,6 +189,7 @@ mod tests {
 
     fn test_spec(external: Vec<ResolvedExternalMcpServer>) -> SessionSpec {
         SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-acp-1"),
             engine: EngineConfig {
                 interaction_mode: None,

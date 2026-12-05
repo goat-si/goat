@@ -27,7 +27,18 @@ export type DailyShortcutAction =
   | { readonly type: "copy_thread_reference" }
   | { readonly type: "open_favorite_editor" }
   | { readonly type: "open_settings" }
-  | { readonly type: "open_usage" };
+  | { readonly type: "open_usage" }
+  | { readonly type: "open_composer_control"; readonly command: ComposerControlCommand }
+  | { readonly type: "steer_queued_message" };
+
+/** Composer controls a shortcut opens (GOAT 1 composerShortcuts.ts openControl @ 916b5ccc1b2). */
+export type ComposerControlCommand = "composer.host" | "composer.effort" | "composer.mode" | "composer.workspace";
+const COMPOSER_CONTROL_COMMANDS: ReadonlySet<string> = new Set<ComposerControlCommand>([
+  "composer.host",
+  "composer.effort",
+  "composer.mode",
+  "composer.workspace",
+]);
 
 export interface ShortcutKeyEventLike {
   readonly key: string;
@@ -169,7 +180,15 @@ export function resolveDailyShortcut(
         case "usage.open":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "open_usage" };
+        case "thread.steerQueuedMessage":
+          // A side chat's queue is not the active thread's: never steer the main thread from there.
+          if (ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat) return null;
+          return { type: "steer_queued_message" };
         default: {
+          if (COMPOSER_CONTROL_COMMANDS.has(command)) {
+            if (ctx.hasOverlay || ctx.inTerminal) return null;
+            return { type: "open_composer_control", command: command as ComposerControlCommand };
+          }
           const jumpMatch = /^thread\.jump\.([1-9])$/.exec(command);
           if (jumpMatch) {
             if (ctx.hasOverlay) return null;

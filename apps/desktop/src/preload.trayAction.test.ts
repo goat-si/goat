@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from './ipcChannels.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -28,6 +29,7 @@ it('validates tray actions, sends payloads and unsubscribes', () => {
   const bridge = exposed.goat2Desktop as {
     onTrayAction: (listener: (a: unknown) => void) => () => void;
     setTrayMenu: (payload: unknown) => void;
+    setUiStrings: (payload: unknown) => void;
   };
   const received: unknown[] = [];
   const off = bridge.onTrayAction((a: unknown) => received.push(JSON.stringify(a)));
@@ -61,4 +63,8 @@ it('validates tray actions, sends payloads and unsubscribes', () => {
     bots: [{ botId: 'main', threadId: 't-main', name: 'Main', role: 'main' }],
   });
   assert.equal(sends[0]?.[0], 'goat2:tray-menu');
+  const strings = { locale: 'ko', strings: { file: '파일' } };
+  bridge.setUiStrings(strings);
+  assert.equal(sends[1]?.[0], IPC_CHANNELS.UI_STRINGS);
+  assert.equal(sends[1]?.[1], strings);
 });

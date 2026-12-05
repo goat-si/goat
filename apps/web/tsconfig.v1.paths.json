@@ -140,6 +140,15 @@
       "@goat/client-runtime/pull-request-link-input": [
         "./src/v1/packages/client-runtime/src/pullRequestLinkInput.ts"
       ],
+      "@goat/client-runtime/pull-request-markdown": [
+        "./src/v1/packages/client-runtime/src/pullRequestMarkdown.ts"
+      ],
+      "@goat/client-runtime/pull-request-reactions": [
+        "./src/v1/packages/client-runtime/src/pullRequestReactions.ts"
+      ],
+      "@goat/client-runtime/pull-request-reviewers": [
+        "./src/v1/packages/client-runtime/src/pullRequestReviewers.ts"
+      ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"
       ],
@@ -407,6 +416,9 @@
       "@goat/shared/changedFileKind": [
         "./src/v1/packages/shared/src/changedFileKind.ts"
       ],
+      "@goat/shared/chartJson": [
+        "./../../packages/v1/shared/src/chartJson.ts"
+      ],
       "@goat/shared/chatList": [
         "./src/v1/packages/shared/src/chatList.ts"
       ],
@@ -439,6 +451,9 @@
       ],
       "@goat/shared/delimitedPreview": [
         "./src/v1/packages/shared/src/delimitedPreview.ts"
+      ],
+      "@goat/shared/diffCutLines": [
+        "./src/v1/packages/shared/src/diffCutLines.ts"
       ],
       "@goat/shared/favicon": [
         "./src/v1/packages/shared/src/favicon.ts"
@@ -551,6 +566,9 @@
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"
       ],
+      "@goat/shared/pullRequestAnchor": [
+        "./src/v1/packages/shared/src/pullRequestAnchor.ts"
+      ],
       "@goat/shared/qrCode": [
         "./src/v1/packages/shared/src/qrCode.ts"
       ],
@@ -625,6 +643,9 @@
       ],
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
+      ],
+      "@goat/shared/vizChartRuntime": [
+        "./../../packages/v1/shared/src/vizChartRuntime.ts"
       ],
       "@goat/source-control-azure-devops/shared/definition": [
         "./src/v1/packages/source-control-azure-devops/src/shared/definition.ts"

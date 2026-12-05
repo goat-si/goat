@@ -30,6 +30,7 @@ export interface Goat2InboxSource {
 export type Goat2InboxResolve = { readonly threadId: string; readonly requestId: string } & (
   | { readonly outcome: string }
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
 );
 

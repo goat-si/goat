@@ -188,6 +188,7 @@ impl World {
                     options: None,
                 };
                 cards.push(ThreadCard {
+                    has_delivered_conversation: None,
                     goal: None,
                     interaction_mode: None,
                     handoff_pending: None,
@@ -242,6 +243,7 @@ impl World {
                     provider_wait: None,
                     start_hold: None,
                     run_stop: None,
+                    repository_key: None,
                     title_regeneration: None,
                     last_title_regeneration: None,
                     needs_you_at: needs_you.then(|| now.to_owned()),
@@ -259,6 +261,8 @@ impl World {
                     woke_at: None,
                     context_usage: None,
                     open_resends: None,
+                    pull_requests: None,
+                    background_wake: false,
                     bot_work_kind: None,
                 });
                 machine_of.push(m);
