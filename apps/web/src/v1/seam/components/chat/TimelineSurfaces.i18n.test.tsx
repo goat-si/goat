@@ -7,7 +7,9 @@ import ko from "../../../../i18n/translations/ko.json";
 import ja from "../../../../i18n/translations/ja.json";
 import { ComposerStashBadge } from "../../goat2/composer/ComposerStashControls.tsx";
 import { LargePasteStrip } from "../../goat2/composer/LargePasteStrip.tsx";
-import { OutputLoadError } from "./OutputLoadError.tsx";
+import { OutputLoadError, OUTPUT_NOT_KEPT } from "./OutputLoadError.tsx";
+import { CodeCellApprovalContext } from "../../../../requests/CodeCellApprovalContext.tsx";
+import { CheckpointRollbackButton } from "./CheckpointRollbackButton.tsx";
 import { UserVideoAttachment } from "./UserVideoAttachment.tsx";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips.tsx";
 
@@ -53,4 +55,21 @@ it("localizes the stash badge in Korean", () => {
 it("localizes a capability chip in Korean", () => {
   mount(<UserMessageContextReferenceChip record={{ kind: "capability", capability: "browser", contextId: "x", label: "Browser" } as never} onExpandImage={() => {}} onExpandVideo={() => {}} onOpenFile={() => {}} />);
   expect(container.querySelector("[data-capability-reference]")?.getAttribute("aria-label")).toBe(catalog(ko, "chat.capabilityLabel").replace("{label}", "Browser"));
+});
+
+it("localizes code approval details in Korean", () => {
+  mount(<CodeCellApprovalContext threadId="t" meta={{ cellId: "c", lineageId: "l", blockedStep: 0, blockedPath: "worktree.list", blockedLine: 3, blockedArgsSummary: "{}", completedSteps: [], scriptBlobId: "b" }} />);
+  expect(container.querySelector("[data-code-cell-approval-context]")?.getAttribute("aria-label")).toBe(catalog(ko, "codeCell.approvalDetails"));
+});
+it("localizes unavailable output in Korean", () => {
+  mount(<OutputLoadError error={OUTPUT_NOT_KEPT} />);
+  expect(container.textContent).toBe(catalog(ko, "chat.outputNotKept"));
+});
+it("localizes the rollback action in Korean", () => {
+  mount(<CheckpointRollbackButton ready sourceThreadId={undefined} onRollback={() => {}} />);
+  expect(container.textContent).toContain(catalog(ko, "chat.rollBack"));
+});
+it("localizes the stash badge accessible name in Korean", () => {
+  mount(<ComposerStashBadge count={1} menuOpen={false} onToggleMenu={() => {}} />);
+  expect(container.querySelector("[data-prompt-stash-badge]")?.getAttribute("aria-label")).toBe(catalog(ko, "composer.stashOpenOne")?.replace("{count}", "1"));
 });
