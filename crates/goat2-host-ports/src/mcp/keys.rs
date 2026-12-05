@@ -99,9 +99,8 @@ static DOMAINS: &[&dyn KeyDomain] = &[
 pub struct KeysHandle(pub Keys);
 
 #[derive(Clone)]
-#[cfg_attr(windows, allow(dead_code))]
 pub enum Keys {
-    /// A host without a data dir (tests), or Windows: this start only.
+    /// A host without a data dir (tests): this start only.
     Memory,
     Durable(Arc<KeyStore>),
     /// The data dir's store could not be opened privately: keyed calls are refused (nothing
@@ -110,8 +109,8 @@ pub enum Keys {
 }
 
 impl KeysHandle {
-    /// The durable store, if this host has one (not on Windows, not without a data dir, not
-    /// when it could not be opened privately).
+    /// The durable store, if this host has one (not without a data dir, not when it could not
+    /// be opened privately).
     pub fn durable(&self) -> Option<&Arc<KeyStore>> {
         match &self.0 {
             Keys::Durable(store) => Some(store),
@@ -131,27 +130,18 @@ pub fn open_handle(data_dir: Option<PathBuf>) -> KeysHandle {
     let Some(dir) = data_dir else {
         return KeysHandle(Keys::Memory);
     };
-    // Windows: a reopened folder can keep explicit grants for other accounts that the staging
-    // helper does not remove, so keyed outcomes stay in memory for this start, as before
-    // (lane E decision; gap: durable MCP keys on Windows need a verified ACL check).
-    #[cfg(windows)]
-    {
-        let _ = dir;
-        tracing::info!("keyed outcomes are kept in memory only on Windows");
-        KeysHandle(Keys::Memory)
-    }
-    #[cfg(not(windows))]
-    {
-        let store = match KeyStore::open(&dir, now_ms()) {
-            Ok(store) => Arc::new(store),
-            Err(err) => {
-                tracing::warn!(%err, "keyed outcome store unavailable: keyed calls are refused");
-                return KeysHandle(Keys::Unavailable);
-            }
-        };
-        store.ensure_pruning();
-        KeysHandle(Keys::Durable(store))
-    }
+    // Windows too: the folder and files get an owner-only DACL that is read back before use
+    // (private_dir / private_file), so a reopened folder's explicit grants for other accounts
+    // are removed or the store is refused.
+    let store = match KeyStore::open(&dir, now_ms()) {
+        Ok(store) => Arc::new(store),
+        Err(err) => {
+            tracing::warn!(%err, "keyed outcome store unavailable: keyed calls are refused");
+            return KeysHandle(Keys::Unavailable);
+        }
+    };
+    store.ensure_pruning();
+    KeysHandle(Keys::Durable(store))
 }
 
 pub struct KeyStore {
@@ -230,8 +220,8 @@ impl KeyStore {
         domains: &'static [&'static dyn KeyDomain],
     ) -> rusqlite::Result<Self> {
         // Its own folder, private to this user by mode and by ACL (macOS: no ACL entries;
-        // Windows: an allow-list of exactly this user, inherited by the files made inside), as
-        // the host's private staging folders are (review r3 P1).
+        // Windows: owner and a protected DACL of exactly this user, inherited by the files made
+        // inside, read back before use), as the host's private staging folders are (review r3 P1).
         let dir = data_dir.join(DIR);
         private_dir(&dir).map_err(not_private)?;
         let path = dir.join(FILE);
@@ -645,6 +635,8 @@ impl KeyStore {
 
 /// Create `path` readable by this user only (0600), or narrow an existing one; an error when
 /// that cannot be ensured (the store then refuses keyed calls rather than keep payloads open).
+/// Windows: this user's owner-only DACL, verified, on the file and on a -wal/-shm a previous
+/// start left (SQLite makes new ones inside the folder, which they inherit from).
 fn private_file(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -664,12 +656,31 @@ fn private_file(path: &Path) -> std::io::Result<()> {
             ));
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if !path.exists() {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+        }
+        goat2_host_kit::owner_acl::make_owner_only(path)?;
+        for suffix in ["-wal", "-shm"] {
+            let mut side = path.as_os_str().to_owned();
+            side.push(suffix);
+            let side = PathBuf::from(side);
+            if std::fs::symlink_metadata(&side).is_ok() {
+                goat2_host_kit::owner_acl::make_owner_only(&side)?;
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = path;
     Ok(())
 }
 
-/// Create `dir` (0700) if needed and make it this user's alone, by mode and ACL.
+/// Create `dir` (0700) if needed and make it this user's alone, by mode and ACL (Windows: a
+/// verified owner-only DACL; a junction, symlink or non-folder is refused).
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     if !dir.exists() {
         #[cfg(unix)]
@@ -691,6 +702,16 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
             ));
         }
     }
+    #[cfg(windows)]
+    {
+        if !std::fs::symlink_metadata(dir)?.is_dir() {
+            return Err(std::io::Error::other(
+                "the keyed-outcome folder is not a folder",
+            ));
+        }
+        goat2_host_kit::owner_acl::make_owner_only(dir)
+    }
+    #[cfg(not(windows))]
     crate::server::make_staging_private(dir)
 }
 
@@ -716,7 +737,7 @@ fn canonical(value: &Value) -> Value {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::ErrorCode;
@@ -1317,5 +1338,122 @@ mod tests {
             Found::Replay(res) => assert_eq!(*res, expected_outcome),
             _ => panic!("expected legacy completed MCP key to replay after migration"),
         }
+    }
+}
+
+/// Windows: durable keys behind a verified owner-only ACL (GOAT 2 Windows lane).
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use goat2_host_kit::owner_acl::is_owner_only;
+    use serde_json::json;
+
+    fn key(id: &str) -> Key {
+        ("thread".into(), "thread.start".into(), id.into())
+    }
+
+    fn icacls(path: &Path, args: &[&str]) {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?} failed");
+    }
+
+    /// A reopened folder (and file) with an explicit grant for another account (Everyone): the
+    /// grant is removed, the store is durable and every file it uses is this user's alone.
+    #[test]
+    fn a_reopened_folder_with_another_accounts_grant_is_made_owner_only() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join(DIR);
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join(FILE);
+        std::fs::write(&file, b"").unwrap();
+        let wal = dir.join(format!("{FILE}-wal"));
+        std::fs::write(&wal, b"").unwrap();
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        icacls(&file, &["/grant", "*S-1-1-0:R"]);
+        icacls(&wal, &["/grant", "*S-1-1-0:R"]);
+        assert!(!is_owner_only(&dir).unwrap());
+        assert!(!is_owner_only(&file).unwrap());
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        let store = handle.durable().expect("durable keys on Windows");
+        store.reserve(&key("w"), &json!({"x": 1}), 0).unwrap();
+        for path in [&dir, &file, &wal] {
+            assert!(
+                is_owner_only(path).unwrap(),
+                "{} not owner-only",
+                path.display()
+            );
+        }
+        // SQLite's own files are made inside the folder and inherit its single ACE.
+        let shm = dir.join(format!("{FILE}-shm"));
+        if shm.exists() {
+            assert!(is_owner_only(&shm).unwrap());
+        }
+    }
+
+    /// Privacy that cannot be verified fails closed: a keys folder that is a junction to another
+    /// folder, or a file where the folder should be, leaves keyed calls refused.
+    #[test]
+    fn an_unverifiable_folder_leaves_keys_unavailable() {
+        let data = tempfile::tempdir().unwrap();
+        let elsewhere = data.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(data.path().join(DIR))
+            .arg(&elsewhere)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        assert!(matches!(handle.0, Keys::Unavailable), "junction accepted");
+        assert!(
+            !elsewhere.join(FILE).exists(),
+            "store written through the junction"
+        );
+
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join(DIR), b"not a folder").unwrap();
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        assert!(
+            matches!(handle.0, Keys::Unavailable),
+            "a file accepted as the folder"
+        );
+    }
+
+    /// A keyed outcome survives a host restart on Windows (it was kept in memory only).
+    #[test]
+    fn a_keyed_outcome_survives_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        let args = json!({"task": "t", "clientRequestId": "a"});
+        let ok = SurfaceResult::ok(json!({"threadId": "t1"}));
+        // open_handle prunes against the real clock, so the calls use it too.
+        let t0 = now_ms();
+        {
+            let handle = open_handle(Some(data.path().to_path_buf()));
+            let store = handle.durable().expect("durable keys on Windows");
+            assert!(matches!(
+                store.reserve(&key("a"), &args, t0).unwrap(),
+                Found::Reserved
+            ));
+            store.complete(&key("a"), &ok, t0).unwrap();
+            assert!(matches!(
+                store.reserve(&key("b"), &args, t0).unwrap(),
+                Found::Reserved
+            ));
+        }
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        let store = handle.durable().expect("durable keys on Windows");
+        match store.reserve(&key("a"), &args, t0 + 1).unwrap() {
+            Found::Replay(result) => assert_eq!(*result, ok),
+            _ => panic!("not replayed after restart"),
+        }
+        assert!(matches!(
+            store.reserve(&key("b"), &args, t0 + 1).unwrap(),
+            Found::Unknown
+        ));
     }
 }

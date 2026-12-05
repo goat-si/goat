@@ -2878,7 +2878,6 @@ async fn discovery_pages_and_method_authentication() {
 /// Lane E item from P5-P's review (v1 ToolAdmission.ts): a keyed call's outcome, a refusal too,
 /// is replayed after a host restart instead of running again; other arguments under the key are
 /// a conflict; a retryable error releases the key durably as well.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn keyed_outcomes_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -2912,7 +2911,6 @@ async fn keyed_outcomes_survive_a_restart() {
 
 /// Review P1: a host with a data dir whose store cannot be opened refuses keyed calls (nothing
 /// runs) instead of running them unrecorded.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn an_unavailable_keyed_store_refuses_keyed_calls() {
     let dir = tempfile::tempdir().unwrap();
@@ -2931,7 +2929,6 @@ async fn an_unavailable_keyed_store_refuses_keyed_calls() {
 /// (the row stays as the domain left it); retries read the store (the admitted answer, then the
 /// domain's final settlement), and a refusal before the domain took the key is settled by the
 /// router.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn a_path_that_settles_its_own_key_is_not_settled_by_the_router() {
     let dir = tempfile::tempdir().unwrap();
@@ -3000,7 +2997,6 @@ async fn a_path_that_settles_its_own_key_is_not_settled_by_the_router() {
 /// P5-M review: when the router cannot confirm the key's state after a self-settling handler
 /// (the store fails), every waiter gets outcome_unknown, never the handler's accepted answer,
 /// and the key is not run again.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn an_unconfirmed_self_settled_key_answers_unknown_to_every_waiter() {
     let dir = tempfile::tempdir().unwrap();
@@ -3038,7 +3034,6 @@ async fn an_unconfirmed_self_settled_key_answers_unknown_to_every_waiter() {
 
 /// Keys-domains review P2: the router asks the host for its store on every keyed call, so a
 /// store that opens after the router was built is used (the host reopens an unavailable one).
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn the_router_uses_the_hosts_store_once_it_opens() {
     let (url, host) = serve().await;
@@ -3061,7 +3056,6 @@ async fn the_router_uses_the_hosts_store_once_it_opens() {
 
 /// Review r2 P1 (v1 settlementOf): an internal failure that may have had effects keeps its key
 /// as unknown, never as a replayable or expiring outcome.
-#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
 #[tokio::test]
 async fn an_uncertain_failure_keeps_its_key_as_unknown() {
     let dir = tempfile::tempdir().unwrap();
@@ -3139,7 +3133,7 @@ fn settlement_follows_v1_failure_classes() {
     }
 }
 
-/// Final review P2: without a durable store (Windows, or a failed write), an uncertain outcome
+/// Final review P2: without a durable store (no data dir, or a failed write), an uncertain outcome
 /// still answers outcome_unknown to later retries in this start; the first caller hears it.
 #[tokio::test]
 async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
@@ -3928,7 +3922,6 @@ async fn queued_run_start_retries_replay_the_first_outcome() {
     assert_eq!(first.starts.load(Ordering::SeqCst), 1);
     let other = call(&url, "good", "goat_call", start("in-3")).await;
     assert_eq!(other["error"]["reason"], "idempotency_mismatch");
-    #[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
     {
         let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
         assert_eq!(r, call(&url, "good", "goat_call", start("in-2")).await);
