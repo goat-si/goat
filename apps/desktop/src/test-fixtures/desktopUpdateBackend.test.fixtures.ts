@@ -106,4 +106,3 @@ export function makeSignedFixture(
   };
   return { manifest, fetch: fetchImpl };
 }
-

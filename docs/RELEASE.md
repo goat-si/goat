@@ -66,7 +66,9 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 
 On Debian or Ubuntu, download the release’s `.deb` for your architecture and install it with `sudo apt install ./<downloaded-file>.deb`. Launch GOAT 2 from the applications menu. Stable and Nightly install alongside each other under `/opt/goat2-desktop` and `/opt/goat2-desktop-nightly`. The package installs Chromium’s sandbox helper with root ownership and mode 4755. Desktop updates prompt for authorization through polkit and verify the downloaded package against the installed release key before upgrading.
 
-For a portable installation, extract the desktop tarball as your normal user. To update a portable installation, download the next tarball or install the Debian package. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable.
+For a portable installation, extract the desktop tarball as your normal user. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable. To update, download the next tarball or migrate to the Debian package. Older portable releases can open the downloaded `.deb` in the system installer. After installing it, start the applications-menu entry to use the package-managed copy.
+
+If a system interruption leaves dpkg reporting an unconfigured package, run `dpkg --audit` and follow the package manager’s recovery instructions before retrying the update.
 
 The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
 

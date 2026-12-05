@@ -95,4 +95,3 @@ it("selects only the matching installed Debian helper", () => {
       assert.equal(backend.isQuittingForUpdate(), outcome === "success" || outcome === "quit-success");
     } finally { backend.dispose(); }
   });
-
