@@ -294,7 +294,9 @@ export function BotOverviewTasks({
             </div>
             );
           })}
-          {visibleRows.map(({ card, bucket }) => {
+          {visibleRows.map(({ card, bucket: listBucket }) => {
+            // The ledger knows of an open ask the card does not show yet (watchdog.rs waiting_for_you): Needs you.
+            const bucket: BotTaskBucket = listBucket === "running" && rowOf(card)?.state === "waiting_for_you" ? "needs_you" : listBucket;
             // A remote card lives under its machine-scoped key; a bare id would open (or stop) a same-id local task.
             const key = threadKey(card.id, card.machine);
             const peerName = card.machine?.name?.trim() || null;

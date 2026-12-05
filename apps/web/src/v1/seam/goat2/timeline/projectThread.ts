@@ -619,6 +619,12 @@ export function projectGoat2Lines(
         break;
       }
       case "user.notified": {
+        // goat2_p7_host_events S2/S3: the host's own notices on a bot thread (a stalled worker from the watchdog, a
+        // routine firing missed while GOAT was off) are quiet system lines, never the bot's reply.
+        if (botThread && line.kind === "notice" && (line.source === "watchdog" || line.source === "routine")) {
+          place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
+          break;
+        }
         if (!botThread || !notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
         const id = `notify:${line.seq}`;
         place({

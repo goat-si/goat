@@ -494,12 +494,29 @@ export class FakeHost implements Transport {
    * botStallAlerts (unless advertise is false: rows from a host that does not say it keeps the ledger), then the bot's
    * rows on the cards subscription (bot_work_changed). */
   private botWatchdog = false;
+  private botWorkRows = new Map<string, BotWorkRow[]>();
+  /** work_stall_wait commands the host took (tests read them). */
+  readonly stallWaits: Array<{ threadId: string; runId: string; lastActivityAt: string }> = [];
   serveBotWork(botId: string, rows: ReadonlyArray<BotWorkRow>, advertise = true) {
+    this.botWorkRows.set(botId, [...rows]);
     if (advertise && !this.botWatchdog) {
       this.botWatchdog = true;
       for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
     }
     for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: [...rows] });
+  }
+  /** S2: the watchdog's notice on the bot's own thread about a worker quiet since lastActivityAt (user.notified notice,
+   * source watchdog, stall), as goat2-host writes it. */
+  notifyStall(botId: string, workerThreadId: string, lastActivityAt: string) {
+    const bot = this.world.bots.find((b) => b.botId === botId);
+    const t = bot ? this.world.threads[bot.sessionThreadId] : undefined;
+    const w = this.world.threads[workerThreadId];
+    if (!t || !w) throw new Error("no such bot or worker");
+    const runId = w.card.activeRunId ?? "r-stalled";
+    this.append(t, { type: "user.notified", runId: null, kind: "notice", source: "watchdog",
+      text: '"' + w.card.title + '" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.',
+      stall: { threadId: workerThreadId, runId, lastActivityAt } });
+    this.touch(t, {});
   }
   servePhones() {
     this.phonesServed = true;
@@ -2141,6 +2158,18 @@ export class FakeHost implements Transport {
         const stillOpen = this.openRequestIds(t).size > 0;
         this.touch(t, { status: stillOpen ? "needs_you" : this.activeRun(t) ? "running" : "idle", needsYou: stillOpen ? t.card.needsYou : null });
         return this.ok({ threadId: t.card.id, requestId: frame.requestId });
+      }
+      case "work_stall_wait": {
+        for (const [botId, rows] of this.botWorkRows) {
+          const i = rows.findIndex((r) => r.threadId === frame.threadId && r.state === "no_progress" && Date.parse(r.since) === Date.parse(frame.lastActivityAt));
+          if (i < 0) continue;
+          const next = rows.map((r, j) => (j === i ? { ...r, state: "working", since: this.opts.now() } : r));
+          this.botWorkRows.set(botId, next);
+          this.stallWaits.push({ threadId: frame.threadId, runId: frame.runId, lastActivityAt: frame.lastActivityAt });
+          for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: next });
+          return this.ok({});
+        }
+        return this.unavailable("stall_not_found", "not_found", "This work is not stalled any more.");
       }
       case "stop_thread": {
         const t = this.world.threads[frame.threadId];

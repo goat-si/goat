@@ -12,6 +12,12 @@ export interface BotAnswer {
   readonly text: string;
 }
 
+/** The host's own notice on a bot thread (goat2_p7_host_events S2 watchdog stall, S3 missed routine firing): a quiet
+ * system line, not the bot's reply, so it is no answer and marks none of the person's messages read. */
+export function isHostNotice(line: Extract<LogLine, { type: "user.notified" }>): boolean {
+  return line.kind === "notice" && (line.source === "watchdog" || line.source === "routine");
+}
+
 /** Completed bot answers in log order (first completion wins the place, the latest completion the text). */
 export function botAnswers(lines: readonly LogLine[] | undefined): BotAnswer[] {
   if (!lines) return [];
@@ -19,6 +25,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined): BotAnswer[] {
   const deduper = createBotNotifyDeduper();
   for (const line of lines) {
     if (line.type === "user.notified") {
+      if (isHostNotice(line)) continue;
       if (!deduper.acceptUserNotified(line.runId, line.kind, line.text)) continue;
       const key = `notify:${line.seq}`;
       byKey.set(key, { key, ids: [key], text: line.text });
@@ -174,7 +181,7 @@ export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): 
         break;
       }
       case "user.notified": {
-        if (line.text.trim().length > 0) {
+        if (line.text.trim().length > 0 && !isHostNotice(line)) {
           for (const entry of entries) entry.read = true;
         }
         break;

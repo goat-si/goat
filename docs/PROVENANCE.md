@@ -4546,3 +4546,10 @@ Written new: GOAT 1 has no MCP resources and no server-pushed reply notification
 `subscriptions/listen`), `crates/goat2-host-api/src/api/run_watch.rs` (`replies_snapshot`, reusing S1's
 `ReplyWatch`), `crates/goat2-contracts/src/thread_reply.rs` (`ThreadRepliesSnapshot`, replies uri) and the
 `goat2-acp-mcp-bridge` listen bound follow the MCP 2026-07-28 subscription model as rmcp 3.12 implements it.
+
+## Stalled work line and dock (goat2_p7_bot_screens, 2026-12-05)
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+| --- | --- | --- |
+| `apps/web/src/bot-home/BotStallDock.tsx` (one notice per quiet stretch, its text) | `apps/server/src/channels/channelWorkerStall.ts:6-43` (STALLED_AFTER_MS, stallNotice, `stall:<task>:<run>:<activityAt>` key) | adapted: the host writes v1's notice (goat2_p7_host_events S2); GOAT 1 asked the person to say "stop", GOAT 2 adds Open task and Keep waiting buttons in the composer dock (a direct Stop waits for the host's run-fenced work_stall_stop) |
+| `BotStallDock.tsx` "Keep waiting" | `apps/mobile/src/features/threads/floating-working-status.ts:104` (`cancelText: "Keep waiting"`) | verbatim label |
