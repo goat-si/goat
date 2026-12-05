@@ -934,6 +934,7 @@ pub struct Inner {
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub shutting_down: std::sync::atomic::AtomicBool,
+    worktree_adoption_started: std::sync::atomic::AtomicBool,
     /// Engine starts admitted before shutdown that are not registered or discarded yet (also
     /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
     /// together with `shutting_down`: shutdown waits for them within its budget and kills the
@@ -1049,6 +1050,8 @@ pub struct Inner {
     shutdown_lock: tokio::sync::Mutex<()>,
     #[cfg(test)]
     merge_shutdown: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) adoption_done: Arc<tokio::sync::Notify>,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -1688,6 +1691,7 @@ impl Host {
                 sessions: Mutex::new(HashMap::new()),
                 memory_withdrawals: Default::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
+                worktree_adoption_started: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
@@ -1745,6 +1749,8 @@ impl Host {
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 merge_shutdown: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                adoption_done: Arc::new(tokio::sync::Notify::new()),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
                 keys_refusal: Mutex::new(None),
@@ -1755,6 +1761,7 @@ impl Host {
             desk.attach(&host);
         }
         card_forward::spawn(&host.inner);
+        host.start_worktree_adoption();
         // Files of a thread on another machine are read from it over the peer link (H3).
         host.inner.assets.set_remote_reader(Arc::new(
             crate::mcp::remote_dispatch::PeerAssetReader {
@@ -1768,6 +1775,42 @@ impl Host {
             .screen_relay
             .set_on_change(Box::new(move || sched.touch()));
         Ok(host)
+    }
+
+    fn start_worktree_adoption(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .inner
+            .worktree_adoption_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let data = self.inner.opts.data_dir.clone();
+        let store = self.inner.store.clone();
+        #[cfg(test)]
+        let adoption_done = self.inner.adoption_done.clone();
+        runtime.spawn(async move {
+            let timeout = std::time::Duration::from_secs(30);
+            let deadline = std::time::Instant::now() + timeout;
+            let task = tokio::task::spawn_blocking(move || {
+                crate::worktree::managed_record::adopt_once(&data, store.cards(), deadline)
+            });
+            match tokio::time::timeout(timeout, task).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => {
+                    tracing::debug!(%error, "managed worktree adoption failed")
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "managed worktree adoption worker failed")
+                }
+                Err(_) => tracing::debug!("managed worktree adoption timed out"),
+            }
+            #[cfg(test)]
+            adoption_done.notify_one();
+        });
     }
 
     /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
@@ -2123,6 +2166,7 @@ impl Host {
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
+        self.start_worktree_adoption();
         let started = Instant::now();
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary

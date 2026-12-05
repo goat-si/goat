@@ -86,6 +86,7 @@ pub struct InventoryContext {
     pub project_roots: Vec<PathBuf>,
     /// [`managed_worktrees_directories`].
     pub managed_roots: Vec<PathBuf>,
+    pub managed_records: Vec<super::managed_record::ManagedRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -169,7 +170,7 @@ fn commits(n: u64) -> String {
     }
 }
 
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     match std::fs::canonicalize(path) {
         Ok(p) => p,
         Err(_) => match (path.parent(), path.file_name()) {
@@ -328,9 +329,16 @@ async fn facts_of(
             branch: record.branch.clone(),
             main,
             missing,
-            managed: managed_roots
+            managed: !ctx.managed_records.iter().any(|r| {
+                super::managed_record::matches_path(r, &path)
+                    && !super::managed_record::owns(r, &path)
+            }) && (ctx
+                .managed_records
                 .iter()
-                .any(|root| is_managed_worktree_location(root, &key)),
+                .any(|r| super::managed_record::owns(r, &path))
+                || managed_roots
+                    .iter()
+                    .any(|root| is_managed_worktree_location(root, &key))),
             threads: holders
                 .iter()
                 .map(|t| InventoryThread {
@@ -421,6 +429,13 @@ async fn registered(git: &Git, ctx: &InventoryContext, repo: &Path) -> Result<()
             "repo must be an absolute path.".into(),
         ));
     }
+    if ctx.managed_records.iter().any(|r| {
+        super::managed_record::matches_path(r, repo) && !super::managed_record::owns(r, repo)
+    }) {
+        return Err(InventoryError::InvalidRequest(
+            "managed worktree identity changed".into(),
+        ));
+    }
     let Some(repository) = repository_of(git, repo).await else {
         return Err(InventoryError::InvalidRequest(format!(
             "{} is not inside a git repository.",
@@ -429,6 +444,13 @@ async fn registered(git: &Git, ctx: &InventoryContext, repo: &Path) -> Result<()
     };
     for root in &ctx.project_roots {
         if repository_of(git, root).await.as_ref() == Some(&repository) {
+            return Ok(());
+        }
+    }
+    for record in &ctx.managed_records {
+        if super::managed_record::owns(record, repo)
+            && repository_of(git, &record.main_checkout).await.as_ref() == Some(&repository)
+        {
             return Ok(());
         }
     }
@@ -458,9 +480,25 @@ pub async fn scan_with(
 ) -> Result<Vec<WorktreeFacts>, InventoryError> {
     if let Some(repo) = repo {
         registered(git, ctx, repo).await?;
-        return Ok(scan_repository_with(git, repo, ctx, probe)
+        let mut scanned = scan_repository_with(git, repo, ctx, probe)
             .await
-            .unwrap_or_default());
+            .unwrap_or_default();
+        let repository = repository_of(git, repo).await;
+        let mut is_project = false;
+        for root in &ctx.project_roots {
+            if repository_of(git, root).await == repository {
+                is_project = true;
+                break;
+            }
+        }
+        if !is_project {
+            scanned.retain(|f| {
+                ctx.managed_records
+                    .iter()
+                    .any(|r| super::managed_record::owns(r, &f.entry.path))
+            });
+        }
+        return Ok(scanned);
     }
     let mut seen = HashSet::new();
     let mut facts = Vec::new();
@@ -474,6 +512,26 @@ pub async fn scan_with(
         if seen.insert(real(&repository)) {
             facts.extend(scanned);
         }
+    }
+    // A recorded repository may contain hand-made siblings. Expose only the exact paths
+    // recorded by GOAT unless the repository is already covered by a registered project.
+    for record in &ctx.managed_records {
+        let Some(scanned) = scan_repository_with(git, &record.main_checkout, ctx, probe).await
+        else {
+            continue;
+        };
+        let Some(repository) = scanned.first().map(|f| real(&f.entry.repository)) else {
+            continue;
+        };
+        if seen.contains(&repository) {
+            continue;
+        }
+        facts.extend(scanned.into_iter().filter(|f| {
+            ctx.managed_records
+                .iter()
+                .any(|r| super::managed_record::owns(r, &f.entry.path))
+        }));
+        seen.insert(repository);
     }
     Ok(facts)
 }
@@ -697,6 +755,10 @@ pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, Invent
         // Host settings (`worktreesDirectory`) arrive with lane E's settings slice, as in
         // `wiring::request`.
         managed_roots: managed_worktrees_directories("", &[], &default_dir, home.as_deref()),
+        managed_records: super::managed_record::load(&host.inner.opts.data_dir).unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read managed worktree ownership; projectless worktrees are unavailable");
+            Vec::new()
+        }),
     })
 }
 
