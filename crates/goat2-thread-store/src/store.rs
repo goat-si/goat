@@ -2289,7 +2289,7 @@ impl Store {
         let mut health = Health::Ready;
         // A compacted log starts with the checkpoint it was cut at instead of seq 1.
         let mut expected: Option<u64> = None;
-        log::scan_forward(&file, header_end, len, |_, bytes| -> Result<bool> {
+        log::scan_forward(file, header_end, len, |_, bytes| -> Result<bool> {
             if bytes.is_empty() || bytes.iter().all(|&b| b == 0) {
                 // verify_tail already cut a trailing incomplete fragment, so this line is interior.
                 return Err(StoreError::CorruptLog {

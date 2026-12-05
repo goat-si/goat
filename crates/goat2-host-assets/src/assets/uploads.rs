@@ -1789,7 +1789,7 @@ impl AttachmentUploads {
         } else {
             // Undoing writes the thread's record, blobs and index: under its write gate. A thread
             // that is gone has nothing to undo there (the draft area is still freed).
-            match self.assets.gated(thread_id, &settle) {
+            match self.assets.gated(thread_id, settle) {
                 Ok(()) => {}
                 Err(GateRefusal::Missing) => settle(),
                 Err(GateRefusal::Refused) => {

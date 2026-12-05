@@ -271,4 +271,37 @@ possible (one identity read immediately before the rename, no other work in betw
    Either they call a store check before writing, or the store writes the file for them. #47's folder
    resurrection is a real bug either way.
 
+## Step 2: what is implemented (branch head, stacked on 682014fef59)
 
+Every inventory path marked as needing a gate now has one. The thread store does it itself; writers
+outside the store go through `Store::with_thread_write_gate` (exposed on the host's `ThreadStore` seam).
+
+| # | Path | Gate now | Test (file :: name) | 682014fef59 | Branch |
+|---|---|---|---|---|---|
+| 51, 36, 50 | append: dirty mark, blobs, bytes | `writer()` (H) runs first, then mark -> blobs -> `write_all` | thread-store tests/write_gate.rs :: a_refused_append_leaves_no_dirty_mark; a_refused_append_writes_no_blob | red | green |
+| 4, 5 | append handle | never trusts a None identity; it is recorded only by a checked step (create, tail check, restore, swap) | covered by every test below; existing file_identity.rs suite | (behaviour change) | green |
+| 6-8, 12-15 | verify_tail newline / .torn-N / truncate | one handle, opened without truncating; H read and compared before any repair; repairs only with a readable identity; read-only store leaves a pending repair | write_gate.rs :: a_tail_repair_is_refused_without_the_log_identity (first touch, startup recovery, rebuild; no-newline and torn) | red | green |
+| 9 | interrupted-compaction redo (recover_segments) | own first checked baseline on one handle (before the tail check); unique `create_new` partial + H on it; destination identity re-checked immediately before the rename | write_gate.rs :: an_interrupted_compaction_is_not_finished_without_the_log_identity (index and rebuild) | red | green |
+| 10, 18 | compaction segment + swap | one source handle checked against the plan's identity; unique `create_new` partials + H; swap only while the slot still has that identity, destination re-checked just before the rename; new file's identity recorded (never None) | write_gate.rs :: a_compaction_does_not_swap_a_replaced_hot_log; a_compaction_swap_records_the_new_files_identity | red, red | green |
+| re-open table | create_committed, hot_lines, checkpoint read, rewrite source, replay fold, fold_after, compaction source | segments/tail/fold share one checked handle chain; fold_after compares its handle with the recorded identity | covered by the tail/compaction/restore tests | | green |
+| 16, 17, 23, 24 | restore: staged check, publish, intent | V at entry; H on the staged log; the published log must have the staged identity, else rollback | write_gate.rs :: a_restore_is_refused_without_the_log_identity_or_on_an_unsupported_volume | red | green |
+| 30, 32, 34 | card.json / row writes | LH (`writer()`) before writing; read-only store keeps caches in memory | write_gate.rs :: a_batched_card_write_is_refused_without_the_log_identity | red | green |
+| 37 | put_blob | `with_thread_write_gate` | write_gate.rs :: put_blob_is_refused_without_the_log_identity | red | green |
+| 50 | startup settlement | through the gate; a refusal leaves the thread unsettled and reported (`StartupReport.untouched`) instead of failing the open | write_gate.rs :: a_refused_settlement_does_not_fail_the_open; write_gate_api.rs :: a_refused_settlement_is_reported_untouched | red, n/a | green |
+| decision 1 | read-only open on an unsupported volume | no repairs, settlement, card writes, trash sweeps or deletes; writes refused with the move hint; `StartupReport.readOnly` + `untouched` | write_gate.rs :: an_unsupported_volume_opens_read_only_and_touches_nothing; write_gate_api.rs :: a_read_only_open_reports_what_it_left_untouched | red, n/a | green |
+| 22 | create cleanup | the creation intent is deleted only when the empty log and its folder were removed | write_gate_api.rs :: a_failed_create_cleanup_keeps_the_creation_intent; a_create_refusal_cleans_up_completely_when_it_can | n/a (new fault hook) | green |
+| 3 | half-header helper | `testing::create_thread_stopping_after` and step 3 behind `cfg(any(test, feature = "testing"))`; product builds cannot reach it | compile-time (the crate's tests enable the feature) | | green |
+| decision 2 | `with_thread_write_gate` | refuses like an append, the closure never runs on refusal | write_gate_api.rs :: the_thread_write_gate_refuses_like_an_append_and_runs_the_write_otherwise | n/a (new API) | green |
+| 45, 46 | host-assets blobs + assets.json, uploads (record, parts, publish, discard, resolve, undo, settle, sweep) | every thread-folder write inside `AssetService::gated` (the gate is the first lock taken; nested writes on the same OS thread run inside it) | host-assets tests/write_gate.rs :: thread_folder_writes_are_refused_by_the_write_gate | red | green |
+| decision 2 lock rule | no re-entry while the thread lock is held | each wired writer on its own thread with a 60 s deadline (fails, never hangs), including the upload PUT whose publish nests the index adoption | host-assets tests/write_gate.rs :: gated_writes_do_not_reenter_the_store | n/a | green |
+| 47 | host-checkpoint index.json and reverts | through the injected thread write gate; `create_dir` on `checkpoints/` only, so a removed thread folder is never recreated | host-checkpoint checkpoint::tests :: checkpoint_files_go_through_the_thread_write_gate_and_never_recreate_a_removed_folder | red | green |
+| 48 | terminal TUI marker | through the injected thread write gate (`create_new`; Windows never reaches it today, `open_tui` is unix-only) | host-terminal service::thread_write_gate_tests :: the_tui_marker_is_created_only_through_the_thread_write_gate | n/a (new hook) | green |
+| 39, 40 | host restore staging | `ThreadStore::write_refusal` checked before anything is staged | host-core thread_actions::tests :: restore_refuses_before_staging_on_an_unsupported_volume | red | green |
+
+"red" means I ran the test file against the 682014fef59 sources and saw it fail, each on its own assertion
+(all 11 tests in thread-store tests/write_gate.rs failed there). "n/a" means the test needs an API or
+fault hook added on this branch.
+
+Rebase note: `goat2_checkpoint_deleted_thread` (cc-12, origin `6e32293c969`, not yet in goat2) changes
+the same two writers in `checkpoint/mod.rs` with the same "never recreate a deleted thread folder" fix.
+Whichever lands second resolves the conflict by keeping cc-12's code inside `self.gated(...)`.

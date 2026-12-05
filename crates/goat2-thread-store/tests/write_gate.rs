@@ -152,7 +152,7 @@ enum Damage {
 #[derive(Clone, Copy, Debug)]
 enum Touch {
     /// A clean row: the tail is checked at first touch (ensure_ready, #14).
-    FirstTouch,
+    Lazy,
     /// An active run: the tail is checked by startup recovery (#14 via recover_startup).
     Startup,
     /// No index: the tail is checked by the rebuild (#13).
@@ -190,7 +190,7 @@ fn damaged_thread(dir: &Path, damage: Damage, touch: Touch) {
 #[test]
 fn a_tail_repair_is_refused_without_the_log_identity() {
     for damage in [Damage::NoNewline, Damage::Torn] {
-        for touch in [Touch::FirstTouch, Touch::Startup, Touch::Rebuild] {
+        for touch in [Touch::Lazy, Touch::Startup, Touch::Rebuild] {
             let dir = tempfile::tempdir().unwrap();
             damaged_thread(dir.path(), damage, touch);
             let path = log_path(dir.path(), "t");
