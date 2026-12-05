@@ -452,6 +452,7 @@ pub(crate) fn check_outside_client_policy(
         | "thread.read"
         | "thread.status"
         | "thread.wait"
+        | "thread.replies_inbox"
         | "thread.search"
         | "thread.turn_diff"
         | "project.list"
@@ -1373,6 +1374,10 @@ async fn run_handler(
             let _permit = service.history_reads.acquire().await.ok();
             host.thread_list(caller, decoded).await
         }
+        "thread.replies_inbox" => {
+            host.thread_replies_inbox(caller, decode!(args, e, api::ThreadRepliesInboxArgs))
+                .await
+        }
         "thread.wait" => {
             let a = decode!(args, e, api::ThreadWaitArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
@@ -1935,6 +1940,9 @@ impl Service {
             }
             "thread.wait" => {
                 serde_json::from_value::<api::ThreadWaitArgs>(args.clone()).map(|_| ())
+            }
+            "thread.replies_inbox" => {
+                serde_json::from_value::<api::ThreadRepliesInboxArgs>(args.clone()).map(|_| ())
             }
             "thread.stop" => {
                 serde_json::from_value::<api::ThreadStopArgs>(args.clone()).map(|_| ())

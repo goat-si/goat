@@ -824,6 +824,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.wait");
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_replies_inbox(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadRepliesInboxArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.replies_inbox");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_thread_interrupt(
         &self,
         caller: &api::Caller,
@@ -1816,6 +1824,9 @@ fn registry_examples_decode() {
                 }
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
+                "thread.replies_inbox" => {
+                    serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
+                }
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
@@ -2409,6 +2420,7 @@ fn registry_schema_fields_match_structs() {
             ),
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
+            "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
             "thread.wait" => fields_of::<api::ThreadWaitArgs>(
                 e,
                 json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
@@ -2825,6 +2837,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "origin.report"
                 | "thread.list"
                 | "thread.wait"
+                | "thread.replies_inbox"
                 | "thread.stop"
                 | "thread.interrupt"
                 | "thread.resend"

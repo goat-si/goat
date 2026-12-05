@@ -4588,3 +4588,9 @@ Written new: GOAT 1 has no MCP resources and no server-pushed reply notification
 | GOAT 2 path | Source (MIT) | Treatment |
 |---|---|---|
 | `apps/mobile/src/lib/useUiRuntimeMemoryWarningGc.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: schedules Reanimated UI-runtime worklet garbage collection (`scheduleOnUI(collectUiRuntimeGarbage)`) on `AppState` `"background"` transitions in addition to iOS `memoryWarning`, releasing retained worklet shadow nodes when backgrounded on both iOS and Android. |
+## goat2_mcp_reply_delivery S3 reply inbox (2026-12-05)
+
+Written new: GOAT 1 has no per-client reply inbox (checked at `916b5ccc1b2`). `crates/goat2-host-api/src/api/reply_inbox.rs`,
+the watch and `thread.replies_inbox` in `crates/goat2-host-core/src/core/mcp_ops.rs`, `ThreadReplyDelivery` /
+`ThreadRepliesInbox` in `crates/goat2-contracts/src/thread_reply.rs` and the registry entry reuse S1's reply wait; the
+caller key follows GOAT 2's `attachment.pending_list` (the caller identity from the token).

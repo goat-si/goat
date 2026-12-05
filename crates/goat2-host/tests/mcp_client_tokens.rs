@@ -2039,3 +2039,128 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
     assert!(end.get("error").is_some(), "{end}");
     assert_eq!(end["id"], 7, "{end}");
 }
+
+/// Lane goat2_mcp_reply_delivery S3: an outside MCP client that sends and goes away fetches the
+/// reply it missed from its own inbox (`thread.replies_inbox`), keyed by its token: another client
+/// never sees it, reading by cursor changes nothing, and a thread (which gets wakes) is refused.
+#[tokio::test]
+async fn outside_client_fetches_missed_replies_from_its_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running.ready.mcp_url.clone();
+    let client = reqwest::Client::new();
+    let target = create_thread(
+        &running.host,
+        "inbox-target",
+        "Inbox Target",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let token = |label: &str, mode: &str| {
+        create_client_token_cli(
+            dir.path(),
+            &[
+                "auth", "client", "create", "--label", label, "--mode", mode, "--json",
+            ],
+        )
+        .1
+    };
+    let (a, b, ro) = (
+        token("Inbox A", "full-access"),
+        token("Inbox B", "full-access"),
+        token("Inbox Reader", "read-only"),
+    );
+
+    let sent = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.send",
+        json!({"threadId": target, "text": "while you were away"}),
+    )
+    .await;
+    assert_eq!(sent["status"], "ok", "{sent}");
+    assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
+    let input = sent["value"]["inputId"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(&target).is_none() {
+        assert!(Instant::now() < deadline, "the message never started a run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake.finish_turn(&target, "the answer you missed"));
+
+    // A comes back later and reads its inbox from the start.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let inbox = loop {
+        let inbox = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+        assert_eq!(inbox["status"], "ok", "{inbox}");
+        if inbox["value"]["deliveries"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+        {
+            break inbox["value"].clone();
+        }
+        assert!(Instant::now() < deadline, "no delivery filed: {inbox}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let delivery = &inbox["deliveries"][0];
+    assert_eq!(delivery["inReplyToInputId"], input.as_str(), "{inbox}");
+    assert_eq!(delivery["threadId"], target.as_str(), "{inbox}");
+    assert_eq!(delivery["outcome"], "replied", "{inbox}");
+    assert_eq!(delivery["summary"], "the answer you missed", "{inbox}");
+    assert!(delivery["replySeq"].is_u64(), "{inbox}");
+    assert_eq!(
+        inbox["nextAfterDeliveryId"], delivery["deliveryId"],
+        "{inbox}"
+    );
+    assert_eq!(inbox["pending"], 0, "{inbox}");
+
+    // After the cursor nothing is new, and the read removed nothing.
+    let after = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.replies_inbox",
+        json!({"afterDeliveryId": inbox["nextAfterDeliveryId"]}),
+    )
+    .await;
+    assert_eq!(after["value"]["deliveries"], json!([]), "{after}");
+    let again = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+    assert_eq!(
+        again["value"]["deliveries"].as_array().map(Vec::len),
+        Some(1),
+        "{again}"
+    );
+
+    // Other clients' inboxes do not hold A's reply.
+    for other in [&b, &ro] {
+        let theirs = mcp_call(&client, &mcp_url, other, "thread.replies_inbox", json!({})).await;
+        assert_eq!(theirs["status"], "ok", "{theirs}");
+        assert_eq!(theirs["value"]["deliveries"], json!([]), "{theirs}");
+    }
+
+    // A thread gets its children's results as wakes: the inbox is for outside clients.
+    let (_, thread_token) =
+        start_thread_and_get_mcp_token(&running.host, &fake, "inbox-agent", &work_dir).await;
+    let refused = mcp_call(
+        &client,
+        &mcp_url,
+        &thread_token,
+        "thread.replies_inbox",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+}

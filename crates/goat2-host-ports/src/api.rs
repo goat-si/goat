@@ -909,6 +909,20 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
     /// `resources/read goat://threads/<id>/replies` (lane goat2_mcp_reply_delivery S2): the thread's
     /// [goat2_contracts::ThreadRepliesSnapshot], under `thread.read`'s authorization.
+    /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after
+    /// its cursor.
+    async fn thread_replies_inbox(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::ThreadRepliesInboxArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "the reply inbox is not available on this host",
+            false,
+        )
+    }
     async fn thread_replies_read(&self, _caller: &Caller, _thread_id: ThreadId) -> SurfaceResult {
         SurfaceResult::err(
             ErrorCode::Unavailable,

@@ -1069,6 +1069,10 @@ pub struct Inner {
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
     pub uploads: Arc<crate::assets::uploads::AttachmentUploads>,
+    /// Outside MCP clients' reply inboxes (lane goat2_mcp_reply_delivery S3), on the clock started at
+    /// [Inner::reply_inbox_epoch].
+    pub(crate) reply_inbox: Mutex<crate::api::ReplyInbox>,
+    pub(crate) reply_inbox_epoch: Instant,
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     pub html_renders: crate::html_render::recover::Recorded,
@@ -1828,6 +1832,8 @@ impl Host {
                 pr_watch_cache: Mutex::new(pr_watch_cache),
                 assets,
                 uploads,
+                reply_inbox: Mutex::new(crate::api::ReplyInbox::new()),
+                reply_inbox_epoch: Instant::now(),
                 html_renders: Default::default(),
                 cell_recovery: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),
