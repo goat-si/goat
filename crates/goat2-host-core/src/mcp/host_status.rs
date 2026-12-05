@@ -42,37 +42,20 @@ fn member_load(cached: Option<&PeerHostStatus>) -> Option<u32> {
     })
 }
 
-/// What the fan-out knows about a member before asking it: its last known load, and (for placement) whether its
-/// last known status could take the requested work.
+/// What the fan-out knows about a member before asking it: its last known load, and (for placement) its rank when
+/// the placement ranker is run over every member's last known status (None: not eligible on that status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KnownMember {
     load: u32,
-    placeable: bool,
-}
-
-/// Whether a member's last known status could take placement work: online now, accepting placements, and (when
-/// asked) on the requested platform with the requested provider instance or driver enabled.
-fn placeable(status: &PeerHostStatus, online: bool, reqs: &HostStatusPlacementArgs) -> bool {
-    online
-        && status.drain_state.is_none_or(|d| d == DrainState::Active)
-        && reqs.platform.as_ref().is_none_or(|p| *p == status.platform)
-        && (reqs.provider_instance_id.is_none() && reqs.driver.is_none()
-            || status.providers.iter().any(|p| {
-                p.enabled
-                    && p.status != ServerProviderState::Disabled
-                    && reqs
-                        .provider_instance_id
-                        .as_ref()
-                        .is_none_or(|i| *i == p.instance_id)
-                    && reqs.driver.as_ref().is_none_or(|d| *d == p.driver)
-            }))
+    placement_rank: Option<usize>,
 }
 
 /// Which members a fan-out queries live (at most cap) and which it lists from their last known status. Without
 /// placement the busiest machines come first (threads running or waiting, most first), so the machines doing work are
-/// the ones queried. With placement the machines whose last known status could take the work come first, least
-/// loaded first, then never-seen ones, then the rest, so a suitable machine past the first cap is not passed over
-/// for offline, drained or unsuitable ones. Ties keep device-id order.
+/// the ones queried. With placement the members the placement ranker (the same one that ranks the live answers)
+/// finds eligible on their last known status come first in its rank order, then never-seen ones, then the rest, so a
+/// suitable machine past the first cap is not passed over for offline, drained, overloaded or unsuitable ones. Ties
+/// keep device-id order.
 fn fanout_plan(
     members: Vec<Member>,
     known: impl Fn(&str) -> Option<KnownMember>,
@@ -84,9 +67,12 @@ fn fanout_plan(
     ranked.sort_by(|(a, am), (b, bm)| {
         let order = if placement {
             let group = |k: &Option<KnownMember>| match k {
-                Some(k) if k.placeable => 0,
-                None => 1,
-                Some(_) => 2,
+                Some(KnownMember {
+                    placement_rank: Some(rank),
+                    ..
+                }) => (0, *rank),
+                None => (1, 0),
+                Some(_) => (2, 0),
             };
             group(a)
                 .cmp(&group(b))
@@ -277,22 +263,57 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             .into_iter()
             .filter(|(_, device_id, _)| local_status.machine.node_id != *device_id)
             .collect();
-        // Online now, by device id (unlinked machines are probed every 15 s, so this stays current).
+        // Placement order from the ranker itself, run over every member's last known status (online now per the
+        // fleet snapshot; unlinked machines are probed every 15 s), so the live slots go to machines it would pick.
         let online: std::collections::HashSet<String> = links
             .fleet_machines()
             .into_iter()
             .filter(|m| m.status.state == goat2_contracts::MachineState::Online)
             .map(|m| m.status.machine.node_id)
             .collect();
-        let no_reqs = HostStatusPlacementArgs::default();
-        let reqs = args.placement.as_ref().unwrap_or(&no_reqs);
+        let cached: std::collections::HashMap<String, PeerHostStatus> = members
+            .iter()
+            .filter_map(|(_, device_id, _)| {
+                links
+                    .cached_host_status(device_id)
+                    .map(|status| (device_id.clone(), status))
+            })
+            .collect();
+        let placement_ranks: std::collections::HashMap<String, usize> = match &args.placement {
+            Some(reqs) => {
+                let candidates: Vec<PlacementCandidate> = cached
+                    .iter()
+                    .map(|(device_id, status)| {
+                        let mut candidate = entry_from_peer_status(
+                            Some(device_id),
+                            status,
+                            Some(compatibility_for(status)),
+                            machine_drain_state(host, device_id),
+                            None,
+                        )
+                        .candidate;
+                        candidate.reachable = online.contains(device_id);
+                        candidate
+                    })
+                    .collect();
+                crate::control::machine::select_placement_target(
+                    &candidates,
+                    &placement_requirements(reqs),
+                )
+                .eligible
+                .into_iter()
+                .filter_map(|r| r.host_key.map(|key| (key, r.rank)))
+                .collect()
+            }
+            None => std::collections::HashMap::new(),
+        };
         let (members, listed) = fanout_plan(
             members,
             |device_id| {
-                let cached = links.cached_host_status(device_id)?;
+                let status = cached.get(device_id)?;
                 Some(KnownMember {
-                    load: member_load(Some(&cached)).unwrap_or(0),
-                    placeable: placeable(&cached, online.contains(device_id), reqs),
+                    load: member_load(Some(status)).unwrap_or(0),
+                    placement_rank: placement_ranks.get(device_id).copied(),
                 })
             },
             args.placement.is_some(),
@@ -749,15 +770,19 @@ fn build_response_with_truncation(
     SurfaceResult::ok(Value::Object(out))
 }
 
-fn rank_placement(entries: &[&EvaluatedEntry], reqs: &HostStatusPlacementArgs) -> Value {
-    let candidates: Vec<PlacementCandidate> = entries.iter().map(|e| e.candidate.clone()).collect();
-    let placement_reqs = PlacementRequirements {
+fn placement_requirements(reqs: &HostStatusPlacementArgs) -> PlacementRequirements {
+    PlacementRequirements {
         platform: reqs.platform.clone(),
         provider_instance_id: reqs.provider_instance_id.clone(),
         driver: reqs.driver.clone(),
         min_disk_bytes: None,
         prefer_direct: true,
-    };
+    }
+}
+
+fn rank_placement(entries: &[&EvaluatedEntry], reqs: &HostStatusPlacementArgs) -> Value {
+    let candidates: Vec<PlacementCandidate> = entries.iter().map(|e| e.candidate.clone()).collect();
+    let placement_reqs = placement_requirements(reqs);
     let ranking = crate::control::machine::select_placement_target(&candidates, &placement_reqs);
 
     let ranked_json: Vec<Value> = ranking
@@ -813,23 +838,23 @@ mod tests {
             .collect()
     }
 
-    /// m090..m099 run or wait on work, m050 was never seen, m000..m039 are idle but could not take work (offline,
-    /// drained or without the provider), the rest are idle and could.
+    /// m090..m099 run or wait on work, m050 was never seen, m000..m039 are idle but the placement ranker skips them
+    /// (offline, drained, critical pressure, no such provider), the rest are idle and eligible, ranked by number.
     fn known(device: &str) -> Option<KnownMember> {
         let n: usize = device[1..].parse().unwrap();
         match n {
             50 => None,
             90.. => Some(KnownMember {
                 load: 3,
-                placeable: true,
+                placement_rank: Some(n),
             }),
             0..40 => Some(KnownMember {
                 load: 0,
-                placeable: false,
+                placement_rank: None,
             }),
             _ => Some(KnownMember {
                 load: 0,
-                placeable: true,
+                placement_rank: Some(n),
             }),
         }
     }
@@ -839,8 +864,8 @@ mod tests {
     }
 
     /// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md H10): the fan-out queried the first 32 by
-    /// node-id order and dropped the other 68. Now the busy machines are queried first (for placement, the ones whose
-    /// last known status could take the work, least loaded first), and every other member is still listed.
+    /// node-id order and dropped the other 68. Now the busy machines are queried first (for placement, the ones the
+    /// placement ranker finds eligible on their last known status, in its order), and every other member is listed.
     #[test]
     fn a_fleet_of_100_queries_busy_machines_first_and_lists_the_rest() {
         let (queried, listed) = fanout_plan(members(100), known, false, MAX_FANOUT_REMOTES);
@@ -856,16 +881,40 @@ mod tests {
 
         let (queried, listed) = fanout_plan(members(100), known, true, MAX_FANOUT_REMOTES);
         let q = devices(&queried);
+        assert_eq!(
+            q.first().map(String::as_str),
+            Some("m040"),
+            "ranker order: {q:?}"
+        );
         assert!(
-            q.iter().all(|d| known(d)
-                == Some(KnownMember {
-                    load: 0,
-                    placeable: true
-                })),
-            "placement asks idle machines that can take the work, never the 40 that cannot: {q:?}"
+            q.iter()
+                .all(|d| known(d).and_then(|k| k.placement_rank).is_some()),
+            "placement asks machines the ranker would pick, never the 40 it skips: {q:?}"
         );
         assert_eq!(listed.len(), 68);
         assert!(devices(&listed).contains(&"m000".to_owned()));
+    }
+
+    /// Review r2: 32 idle machines the ranker skips (critical pressure) must not take every live slot from a healthy
+    /// machine with some load.
+    #[test]
+    fn placement_never_fills_the_live_slots_with_machines_the_ranker_skips() {
+        let known = |device: &str| {
+            let n: usize = device[1..].parse().unwrap();
+            Some(if n == 99 {
+                KnownMember {
+                    load: 1,
+                    placement_rank: Some(1),
+                }
+            } else {
+                KnownMember {
+                    load: 0,
+                    placement_rank: None,
+                }
+            })
+        };
+        let (queried, _) = fanout_plan(members(100), known, true, MAX_FANOUT_REMOTES);
+        assert_eq!(queried[0].1, "m099");
     }
 
     /// A listed (not queried) member never shows up in the placement ranking, neither eligible nor skipped.

@@ -218,6 +218,28 @@ pub fn compact_host_status(result: &mut SurfaceResult, max_bytes: usize) {
     value["hosts"] = Value::Array(ids);
     value["hostsCompact"] =
         json!("ids only: reachability absent means reachable, running/waiting absent means 0");
+    if fits(result) {
+        return;
+    }
+    // Last: the placement ranking keeps its recommendation and top 5, with totals for the rest.
+    let SurfaceResult::Ok { value, .. } = result else {
+        return;
+    };
+    if let Some(placement) = value.get_mut("placement").and_then(Value::as_object_mut) {
+        if let Some(eligible) = placement.get("eligible").and_then(Value::as_array).cloned() {
+            placement.insert("eligibleTotal".into(), json!(eligible.len()));
+            placement.insert(
+                "eligible".into(),
+                Value::Array(eligible.into_iter().take(5).collect()),
+            );
+        }
+        if let Some(skipped) = placement
+            .remove("skipped")
+            .and_then(|s| s.as_array().map(Vec::len))
+        {
+            placement.insert("skippedTotal".into(), json!(skipped));
+        }
+    }
 }
 
 fn collect_paging_metadata(
@@ -760,5 +782,43 @@ mod tests {
         let untouched = serde_json::to_value(&single).unwrap();
         compact_host_status(&mut single, DEFAULT_MCP_RESULT_MAX_BYTES);
         assert_eq!(serde_json::to_value(&single).unwrap(), untouched);
+    }
+    /// Review r2: the real fan-out shape (the local host, 32 queried, 67 listed not_queried, UUID ids) with a full
+    /// placement ranking still fits the 8 KiB cap, every host kept and the recommendation intact.
+    #[test]
+    fn host_status_real_fan_out_shape_fits_the_tight_cap() {
+        let id = |i: usize| format!("{i:08x}-d38d-412d-847f-fa77111a861f");
+        let mut hosts = vec![
+            json!({"host": null, "machine": {"nodeId": "local", "name": "Local"}, "reachability": "reachable",
+            "metrics": {"admission": {"running": 1, "waiting": 0, "maxRuns": 4}, "threads": {"running": 1}}}),
+        ];
+        for i in 0..32 {
+            hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "reachable",
+                "serverVersion": "goat2-v0.1.0-nightly.20261204.8", "compatibility": "compatible",
+                "metrics": {"admission": {"running": i % 2, "waiting": 0, "maxRuns": 4}, "providers": [{"instanceId": "codex"}]}}));
+        }
+        for i in 32..99 {
+            hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "not_queried",
+                "message": "not queried in this fan-out; call host.status with host to query it", "lastKnown": true, "running": 0, "waiting": 0}));
+        }
+        let eligible: Vec<Value> = (0..33)
+            .map(|i| json!({"rank": i + 1, "host": id(i), "score": 0.5, "pressure": "ok", "loadPerCore": 0.3, "running": 0, "relayed": false}))
+            .collect();
+        let mut result = SurfaceResult::ok(json!({
+            "hosts": hosts,
+            "notQueriedHosts": 67,
+            "placement": {"recommended": id(3), "eligible": eligible, "skipped": [{"host": id(40), "reasons": ["unreachable"]}]},
+        }));
+        compact_host_status(&mut result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
+        let bytes = serde_json::to_vec(&result).unwrap().len();
+        eprintln!("host.status real fan-out shape at the 8 KiB cap: {bytes} bytes");
+        assert!(bytes <= ANTIGRAVITY_MCP_RESULT_MAX_BYTES, "{bytes}");
+        let SurfaceResult::Ok { value, .. } = &result else {
+            panic!()
+        };
+        assert_eq!(value["hosts"].as_array().unwrap().len(), 100);
+        assert_eq!(value["hosts"][50]["reachability"], "not_queried");
+        assert_eq!(value["placement"]["recommended"], id(3));
+        assert_eq!(value["placement"]["eligibleTotal"], 33);
     }
 }
