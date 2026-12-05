@@ -169,3 +169,47 @@ it.effect("a 4401 from a registration that ended recovers on its own once GOAT r
     }),
   ),
 );
+
+// GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 answers a phone its GOAT no longer lists with a definite
+// "unlisted" (the native bridge's ERR_PEN_REFUSED: ERR_PEN_UNLISTED: ..., apps/mobile/modules/goat-pen/go/refused.go).
+// That one is the refusal GOAT 1 shows ("GOAT on Studio did not accept this device"): blocked, so the phone hides what
+// it kept from Studio until Studio accepts it again. A plain 4401 keeps the transient recheck above.
+it("the node's unlisted answer at dial blocks as a refusal by GOAT on that machine; a plain 4401 does not", async () => {
+  const dialWith = async (message: string) => {
+    const host = makeHostDouble({ hello: undefined });
+    const socket = Object.assign(host.socket, {
+      failure: Object.assign(new Error(message), { code: "ERR_PEN_REFUSED" }),
+    });
+    return Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(prepared(), socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          host.drop(1006, "");
+          return yield* Effect.flip(session.ready);
+        }),
+      ),
+    );
+  };
+  const unlisted = await dialWith(
+    "ERR_PEN_REFUSED: ERR_PEN_UNLISTED: the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)",
+  );
+  expect(unlisted).toMatchObject({
+    _tag: "ConnectionBlockedError",
+    reason: "permission",
+    hop: "server",
+    detail: "Studio no longer lists this phone (it was removed or replaced there). Pair this phone with Studio again.",
+  });
+  if (unlisted._tag !== "ConnectionBlockedError") throw new Error("expected a blocked failure");
+  const diagnosis = presentConnectionDiagnosis({
+    hostLabel: "Studio",
+    state: { ...AVAILABLE_CONNECTION_STATE, phase: "blocked", lastFailure: unlisted },
+    via: "relay",
+  });
+  expect(diagnosis?.headline).toBe("GOAT on Studio did not accept this device");
+
+  const plain = await dialWith("ERR_PEN_REFUSED: the node refused this phone (4401): this phone is not listed");
+  expect(plain).toMatchObject({ ...refused, detail: bothCauses });
+});
