@@ -23,6 +23,11 @@ import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { GoatBotFace } from "../goat-bot/GoatBotFace";
+import {
+  MobileBotActionChip,
+  MobileBotMetaChip,
+  MobileBotSvgIcon,
+} from "../goat-bot/MobileBotSvgChips";
 import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
 import { useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
@@ -38,6 +43,12 @@ import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 
 const MEMBER_SHAPES: readonly WorkspaceBotShape[] = ["bean", "hex", "squircle", "cloud", "shield"];
+/** Bounded A3 pinned grid cap: 2 rows x 3 bots max. */
+const MAX_PINNED_BOTS = 6;
+/** Default pinned count before a user explicitly pins/unpins member bots. */
+const DEFAULT_PINNED_BOTS = 3;
+/** Unpinned bot rows shown before Show more. */
+const COLLAPSED_UNPINNED_BOTS = 6;
 
 function memberShapeFor(index: number): WorkspaceBotShape {
   return MEMBER_SHAPES[index % MEMBER_SHAPES.length] ?? "squircle";
@@ -151,13 +162,14 @@ function useBotStatus(input: {
   readonly ownedAsks: number;
   readonly machineLabelFor: (thread: EnvironmentThreadShell) => string;
   readonly nowMs: number;
-}): { readonly needsYou: boolean; readonly subtitle: string } {
+}): { readonly needsYou: boolean; readonly working: boolean; readonly subtitle: string } {
   const gt = useSafeGT();
   const shell = useThreadShell(input.sessionRef);
   const session =
     shell !== null && shell.archivedAt === null && shell.deletedAt === null ? shell : null;
   const sessionWaiting = session !== null && isThreadWaitingForUser(session);
   const needsYou = sessionWaiting || input.ownedAsks > 0;
+  const working = !needsYou && session !== null && isThreadWorking(session);
   const subtitle = (() => {
     if (session !== null && sessionWaiting) return `Needs you · ${input.machineLabelFor(session)}`;
     if (input.ownedAsks > 0)
@@ -171,7 +183,7 @@ function useBotStatus(input: {
     if (input.entry.kind === "main") return gt("Main assistant");
     return input.entry.profile.purpose.trim() || gt("Member bot");
   })();
-  return { needsYou, subtitle };
+  return { needsYou, working, subtitle };
 }
 
 function botLabel(entry: BotRosterEntry): string {
@@ -193,6 +205,7 @@ function PinnedBotFace(
   props: BotEntryProps & {
     readonly mainFaceState: Parameters<typeof GoatBotFace>[0]["state"];
     readonly showStatus: boolean;
+    readonly onUnpin?: (() => void) | undefined;
   },
 ) {
   const { needsYou, subtitle } = useBotStatus(props);
@@ -203,63 +216,113 @@ function PinnedBotFace(
       ? `Open ${label}, needs you`
       : `Open ${label}`;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      onPress={props.onPress}
+    <View
       className={cn(
-        "items-center gap-2.5 active:opacity-80",
-        props.showStatus ? "max-w-[280px] px-2" : "w-[104px]",
+        "items-center",
+        props.showStatus ? "max-w-[280px] px-2" : "w-[31%] min-w-[96px] max-w-[112px]",
       )}
     >
-      {props.entry.kind === "main" ? (
-        <View className="relative">
-          <GoatBotFace state={props.mainFaceState} size={66} />
-          {needsYou ? (
-            <View
-              testID="bots-needs-you-dot"
-              className="absolute -top-0.5 -right-0.5 size-3 rounded-full border-2 border-screen bg-attention"
-            />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        onPress={props.onPress}
+        className="w-full items-center gap-2.5 active:opacity-80"
+      >
+        {props.entry.kind === "main" ? (
+          <View className="relative">
+            <GoatBotFace state={props.mainFaceState} size={66} />
+            {needsYou ? (
+              <View
+                testID="bots-needs-you-dot"
+                className="absolute -top-0.5 -right-0.5 size-3 rounded-full border-2 border-screen bg-attention"
+              />
+            ) : null}
+          </View>
+        ) : (
+          <WorkspaceBotGlyph shape={props.shape} size={66} needsYou={needsYou} />
+        )}
+        <View className="items-center gap-0.5">
+          <Text numberOfLines={1} className="font-goat-medium text-[14px] text-foreground">
+            {label}
+          </Text>
+          {props.showStatus ? (
+            <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
+              {subtitle}
+            </Text>
           ) : null}
         </View>
-      ) : (
-        <WorkspaceBotGlyph shape={props.shape} size={66} needsYou={needsYou} />
-      )}
-      <View className="items-center gap-0.5">
-        <Text numberOfLines={1} className="font-goat-medium text-[14px] text-foreground">
-          {label}
-        </Text>
-        {props.showStatus ? (
-          <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
-            {subtitle}
-          </Text>
-        ) : null}
-      </View>
-    </Pressable>
+      </Pressable>
+      {props.onUnpin ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Unpin ${label}`}
+          onPress={props.onUnpin}
+          className="mt-1 min-h-[36px] flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-75"
+        >
+          <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />
+          <Text className="text-xs text-foreground-muted">Unpin</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
-function BotRow(props: BotEntryProps) {
-  const { needsYou, subtitle } = useBotStatus(props);
+function BotRow(
+  props: BotEntryProps & {
+    readonly canPin?: boolean;
+    readonly onPin?: (() => void) | undefined;
+  },
+) {
+  const { needsYou, working, subtitle } = useBotStatus(props);
   const label = botLabel(props.entry);
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${label}. ${subtitle}`}
-      onPress={props.onPress}
-      className="min-h-[60px] flex-row items-center gap-3.5 px-5 py-2.5 active:bg-row-hover"
-    >
-      <WorkspaceBotGlyph shape={props.shape} size={34} needsYou={needsYou} />
-      <View className="min-w-0 flex-1">
-        <Text numberOfLines={1} className="font-goat-semibold text-[16px] text-foreground">
-          {label}
-        </Text>
-        <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
-          {subtitle}
-        </Text>
-      </View>
-      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
-    </Pressable>
+    <View className="flex-row items-center pr-3">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${label}. ${subtitle}`}
+        onPress={props.onPress}
+        className="min-h-[64px] flex-1 flex-row items-center gap-3.5 pl-5 pr-2 py-3 active:bg-row-hover"
+      >
+        <WorkspaceBotGlyph shape={props.shape} size={34} needsYou={needsYou} />
+        <View className="min-w-0 flex-1 gap-1">
+          <Text numberOfLines={1} className="font-goat-semibold text-[16px] text-foreground">
+            {label}
+          </Text>
+          {needsYou || working ? (
+            <MobileBotMetaChip
+              dotClassName={needsYou ? "bg-attention" : "bg-status-online"}
+              label={subtitle}
+              textClassName={
+                needsYou
+                  ? "shrink text-xs font-goat-medium text-foreground"
+                  : "shrink text-xs text-foreground-muted"
+              }
+              testID={needsYou ? "bot-row-status-needs-you" : "bot-row-status-working"}
+            />
+          ) : (
+            <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
+              {subtitle}
+            </Text>
+          )}
+        </View>
+        <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
+      </Pressable>
+      {props.onPin ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Pin ${label}`}
+          accessibilityState={{ disabled: props.canPin === false }}
+          disabled={props.canPin === false}
+          onPress={props.onPin}
+          className={cn(
+            "min-h-[44px] min-w-[44px] items-center justify-center rounded-full active:opacity-70",
+            props.canPin === false && "opacity-40",
+          )}
+        >
+          <MobileBotSvgIcon name="pin" size={15} colorClassName="accent-icon-muted" />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -290,6 +353,8 @@ export function BotsTabScreen(props: {
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const nowMs = useNowMinuteMs();
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
+  const [customPinnedIds, setCustomPinnedIds] = useState<ReadonlyArray<string> | null>(null);
+  const [showAllBots, setShowAllBots] = useState(false);
 
   const bottomClearance = museDockBottomClearance({
     bottomInset: insets.bottom,
@@ -328,8 +393,42 @@ export function BotsTabScreen(props: {
     });
   };
 
-  const pinnedCount = Math.min(3, roster.bots.length);
   const onlyBot = roster.bots.length === 1;
+  const rosterEntries = roster.bots.map((entry, idx) => ({
+    entry,
+    idx,
+    id: entry.kind === "main" ? "main" : String(entry.profile.botId),
+    shape: entry.kind === "main" ? ("goat" as const) : memberShapeFor(idx - 1),
+  }));
+  const defaultPinnedIds = rosterEntries
+    .slice(0, Math.min(DEFAULT_PINNED_BOTS, rosterEntries.length))
+    .map((item) => item.id);
+  const activePinnedSet = new Set(customPinnedIds ?? defaultPinnedIds);
+  // Main bot always leads the bounded 2-row pinned grid (max 6 total).
+  const pinnedEntries = rosterEntries
+    .filter((item) => item.entry.kind === "main" || activePinnedSet.has(item.id))
+    .slice(0, MAX_PINNED_BOTS);
+  const pinnedIdSet = new Set(pinnedEntries.map((item) => item.id));
+  const unpinnedEntries = rosterEntries.filter((item) => !pinnedIdSet.has(item.id));
+  const canPinMore = pinnedEntries.length < MAX_PINNED_BOTS;
+  const liveRosterIds = new Set(rosterEntries.map((item) => item.id));
+  const pinMember = (botId: string) => {
+    setCustomPinnedIds((current) => {
+      const base = (current ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
+      if (base.includes(botId)) return base;
+      return [...base, botId].slice(0, MAX_PINNED_BOTS);
+    });
+  };
+  const unpinMember = (botId: string) => {
+    setCustomPinnedIds((current) => {
+      const base = (current ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
+      return base.filter((id) => id !== botId);
+    });
+  };
+  const visibleUnpinned = showAllBots
+    ? unpinnedEntries
+    : unpinnedEntries.slice(0, COLLAPSED_UNPINNED_BOTS);
+  const hiddenUnpinnedCount = Math.max(0, unpinnedEntries.length - visibleUnpinned.length);
   const demoPinned = demoEnabled ? demo.bots.filter((bot) => bot.pinned) : [];
   // Bots that need you first; the dot says why, the rows stay bots.
   const demoRows = demoEnabled
@@ -434,12 +533,15 @@ export function BotsTabScreen(props: {
             ))}
           </View>
         ) : (
-          <View className="mb-5 flex-row items-start justify-around px-4 pt-3">
-            {roster.bots.slice(0, pinnedCount).map((entry, idx) => (
+          <View
+            testID="bots-pinned-grid"
+            className="mb-5 flex-row flex-wrap items-start justify-around gap-y-4 px-4 pt-3"
+          >
+            {pinnedEntries.map(({ entry, idx, id, shape }) => (
               <PinnedBotFace
-                key={entry.kind === "main" ? "main" : entry.profile.botId}
+                key={id}
                 entry={entry}
-                shape={entry.kind === "main" ? "goat" : memberShapeFor(idx - 1)}
+                shape={shape}
                 sessionRef={sessionRefs[idx] ?? null}
                 ownedAsks={ownedAsksAt(idx)}
                 machineLabelFor={machineLabelFor}
@@ -447,6 +549,7 @@ export function BotsTabScreen(props: {
                 mainFaceState={mainFace.state}
                 showStatus={onlyBot}
                 onPress={() => openBotEntry(entry)}
+                onUnpin={entry.kind === "member" ? () => unpinMember(id) : undefined}
               />
             ))}
           </View>
@@ -461,26 +564,34 @@ export function BotsTabScreen(props: {
               {demoRows.map(renderDemoBotRow)}
             </View>
           ) : null
-        ) : roster.bots.length > pinnedCount ? (
+        ) : unpinnedEntries.length > 0 ? (
           <View className="mb-4">
             <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
               {gt("Bots")}
             </Text>
-            {roster.bots.slice(pinnedCount).map((entry, offset) => {
-              const idx = pinnedCount + offset;
-              return (
-                <BotRow
-                  key={entry.kind === "main" ? "main-row" : entry.profile.botId}
-                  entry={entry}
-                  shape={entry.kind === "main" ? "goat" : memberShapeFor(idx - 1)}
-                  sessionRef={sessionRefs[idx] ?? null}
-                  ownedAsks={ownedAsksAt(idx)}
-                  machineLabelFor={machineLabelFor}
-                  nowMs={nowMs}
-                  onPress={() => openBotEntry(entry)}
+            {visibleUnpinned.map(({ entry, idx, id, shape }) => (
+              <BotRow
+                key={entry.kind === "main" ? "main-row" : id}
+                entry={entry}
+                shape={shape}
+                sessionRef={sessionRefs[idx] ?? null}
+                ownedAsks={ownedAsksAt(idx)}
+                machineLabelFor={machineLabelFor}
+                nowMs={nowMs}
+                onPress={() => openBotEntry(entry)}
+                canPin={canPinMore}
+                onPin={entry.kind === "member" ? () => pinMember(id) : undefined}
+              />
+            ))}
+            {unpinnedEntries.length > COLLAPSED_UNPINNED_BOTS ? (
+              <View className="px-5 pt-2">
+                <MobileBotActionChip
+                  testID="bots-show-more"
+                  label={showAllBots ? "Show less" : `Show more (${hiddenUnpinnedCount})`}
+                  onPress={() => setShowAllBots((current) => !current)}
                 />
-              );
-            })}
+              </View>
+            ) : null}
           </View>
         ) : null}
 

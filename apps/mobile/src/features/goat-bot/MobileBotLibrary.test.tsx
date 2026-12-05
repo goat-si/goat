@@ -106,6 +106,15 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/channels", () => ({
   channelEnvironment: {
@@ -532,4 +541,29 @@ it("reads nothing until the Library tab is open", async () => {
   await render({ active: true });
   expect(state.requested).toHaveBeenCalledWith({ environmentId, input: {} });
   expect(state.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("renders 6 monochrome file-type SVG icons and keeps metadata lines at most 1 middot", async () => {
+  setup({
+    data: {
+      artifacts: [
+        file("shots/a.png", "2026-11-08T12:00:00.000Z"),
+        file("clips/b.mp4", "2026-11-08T12:00:00.000Z"),
+        file("src/c.tsx", "2026-11-08T12:00:00.000Z"),
+        file("docs/d.pdf", "2026-11-08T12:00:00.000Z"),
+        file("dist/e.zip", "2026-11-08T12:00:00.000Z"),
+        file("raw/f.bin", "2026-11-08T12:00:00.000Z"),
+      ],
+      truncated: false,
+    },
+  });
+  await render();
+  for (const kind of ["image", "video", "file-code", "file-text", "archive", "file"]) {
+    expect(container.querySelector(`[data-testid="library-file-icon-${kind}"]`)).not.toBeNull();
+  }
+  const spans = [...container.querySelectorAll("span")];
+  for (const span of spans) {
+    const middots = (span.textContent ?? "").split(" · ").length - 1;
+    expect(middots).toBeLessThanOrEqual(1);
+  }
 });
