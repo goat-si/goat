@@ -45,6 +45,26 @@ export function latestCompletedItems(lines: ReadonlyArray<LogLine>): CompletedLi
   return [...latest.values()];
 }
 
+// Histories are immutable snapshots. Keep only the types used by the computer-use
+// consumers, collapsing *before* inspecting tool names so corrections can remove a call.
+const computerUseItemsCache = new WeakMap<ReadonlyArray<LogLine>, ReadonlyArray<CompletedLine>>();
+export function latestComputerUseItems(lines: ReadonlyArray<LogLine>): ReadonlyArray<CompletedLine> {
+  const cached = computerUseItemsCache.get(lines);
+  if (cached) return cached;
+  const latest = new Map<string, CompletedLine>();
+  for (const line of lines) {
+    if (line.type !== "item.completed") continue;
+    const item = line.item;
+    if (item.type !== "screen_cell" && item.type !== "dynamic_tool") continue;
+    const key = JSON.stringify([item.type, item.id]);
+    latest.delete(key);
+    latest.set(key, line);
+  }
+  const result = Object.freeze([...latest.values()]);
+  computerUseItemsCache.set(lines, result);
+  return result;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
@@ -67,7 +87,7 @@ function explicitCellId(item: DynamicTool): string | null {
 export function screenCellAssociations(lines: ReadonlyArray<LogLine>): ReadonlyMap<string, ScreenCell> {
   const calls: { item: DynamicTool; run: string | null; start: number; end: number; explicit: string | null }[] = [];
   const cells: { item: ScreenCell; run: string | null; start: number; end: number }[] = [];
-  for (const line of latestCompletedItems(lines)) {
+  for (const line of latestComputerUseItems(lines)) {
     const item = line.item;
     if (!isKnownTurnItem(item)) continue;
     const run = item.runId ?? line.runId ?? null;

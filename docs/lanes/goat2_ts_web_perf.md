@@ -534,3 +534,24 @@ The minimap now subscribes to whether Previous and Next are available. When some
 | Q5 reset main-thread ms / commits | 175 / 12 | 175 / 12 |
 
 Each 120-frame run delivered 121 scroll events and moved at least 29,000 pixels. The virtual list's measured heights varied across sessions. Three focused Chromium cases and three Playwright navigation cases passed. The separate real mesh run reported 2.1/0.2 ms first interaction, 1/0/1/0/4 visible long tasks and a 761.2 ms complete reset (675.7 ms to caught-up and 85.5 ms to paint).
+
+Slice 16 landed as `a6eca13aa46`. The merge preserved the other lane's CommandOutputPanel lift update and the Q21 MessagesTimeline hash. The combined lift check reported zero problems, both reconstruction suites passed and the post-push compile check completed.
+
+### Q21 slice 17 — computer-use completion lookup in a long thread
+
+The thumbnail and history consumers previously built deduplication keys for every kind of completed item. They now share the latest completed screen cells and dynamic tools for an immutable line array. They still collapse corrections before filtering a dynamic tool by name. A replacement that changes a screen call into a different tool removes the earlier call. The generic full collector still returns an independent result for other callers. The cache uses weak history keys and its selected arrays are immutable.
+
+The focused test counted 1,506 key constructions on the parent and two on the candidate across both consumers. In the mounted 120-turn fixture, card-only updates constructed 54,720 completion keys on the parent and zero after the change. Across the live turn the two methods constructed 242,672 and 2,280 keys respectively. The candidate visited 23,256 historical lines as new history arrays arrived, compared with 406,520 on the parent. The old generic helper accounted for 45 ms of inclusive sampled CPU on the parent; the new normal route bypasses that helper. Terra xhigh approved fc784f2f37. Forced GC released prior histories and nested payloads. A separate 1,500-step comparison checked history entries, image maps and screen-cell associations against both actual parent consumers.
+
+| Production median of three on lidge | a6eca13aa46 | fc784f2f37 |
+|---|---:|---:|
+| 120-turn cards, main-thread ms / script ms | 409 / 275 | 397 / 267 |
+| 120-turn stream, main-thread ms / script ms | 1,118 / 786 | 1,061 / 723 |
+| Q5 churn, main-thread ms / commits | 2,314 / 147 | 2,269 / 147 |
+| Q5 reset, main-thread ms / commits | 176 / 12 | 174 / 12 |
+
+The separate real mesh run measured 1.8/2.6 ms first interaction, 1/0/1/0/4 visible long tasks, and 611.8 ms for the 10,000-card reset.
+
+One paired stream run finished its timed phases but failed the separate held-completion viewport assertion. Its unchanged replacement run passed and supplied the third complete observation. Investigating the failure found that the test checked only the first matching text node, including a hidden or out-of-scroller copy. A dedicated browser regression reproduced that predicate error. Additional diagnostics also observed the correct complete text mounted below the viewport in a later fresh run, demonstrating why text presence alone cannot prove visibility.
+
+The viewport-check correction and investigation are tracked separately from the completion lookup change. In an instrumented passing run without user input, the viewport classified a scroll adjustment as navigation away from the end and later rearmed follow. The earlier failing run did not capture its navigation transitions, so it does not establish the reason for its final scroll position.

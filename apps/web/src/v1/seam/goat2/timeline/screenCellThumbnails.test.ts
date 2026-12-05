@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScreenCellImageRef } from "@goat2/contracts-rs";
 import { line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
+import { extractComputerUseHistory } from "../../components/chat/ComputerUseHistorySection.tsx";
 
 const mockUrls: { current: ReadonlyArray<string | null | undefined> } = { current: [] };
 
@@ -24,6 +25,9 @@ import {
   ScreenCellImagesContext,
   ScreenCellThumbnails,
   screenCellImagesByToolItem,
+  screenCellAssociations,
+  latestCompletedItems,
+  latestComputerUseItems,
 } from "./screenCellThumbnails.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -233,5 +237,44 @@ describe("ScreenCellThumbnails UI states", () => {
       document.querySelector<HTMLButtonElement>('button[aria-label="Close preview"]')?.click();
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+
+describe("computer-use history selection", () => {
+  it("matches the full generic collapse through replacements, pages and arbitrary snapshots", () => {
+    let seed = 14731;
+    const next = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };
+    let lines: LogLine[] = [];
+    const known = ["screen_cell", "dynamic_tool", "assistant_message", "command_execution"] as const;
+    for (let step = 0; step < 250; step++) {
+      const type = known[next() % known.length]!;
+      const seq = next() % 12;
+      const run = `r${next() % 3}`;
+      const original = type === "screen_cell" ? cell(seq, run, 2, 3, [image(`frame${step}`)]) :
+        type === "dynamic_tool" ? call(seq, run, 1, 4, next() % 2 ? "goat_screen_run" : "other_tool") :
+        done(seq, run, { type, text: "noise" }, 1, 4);
+      // Reuse ids across types and runs, including later corrections and later frames.
+      const entry = { ...original, item: { ...(original as Extract<LogLine, { type: "item.completed" }>).item, id: `id${seq}` } } as LogLine;
+      if (step % 31 === 0) lines = [entry, ...lines];
+      else if (step % 37 === 0) lines = [entry];
+      else if (step % 41 === 0) lines = [...lines.slice(0, Math.floor(lines.length / 2)), entry];
+      else lines = [...lines, entry];
+      const full = latestCompletedItems(lines);
+      const relevant = full.filter((line) => line.item.type === "screen_cell" || line.item.type === "dynamic_tool");
+      expect(latestComputerUseItems(lines)).toEqual(relevant);
+      expect(extractComputerUseHistory(lines)).toEqual(extractComputerUseHistory(relevant));
+      expect([...screenCellAssociations(lines)]).toEqual([...screenCellAssociations(relevant)]);
+      expect([...screenCellImagesByToolItem(lines)]).toEqual([...screenCellImagesByToolItem(relevant)]);
+      expect(Object.isFrozen(latestComputerUseItems(lines))).toBe(true);
+    }
+  });
+
+  it("removes a screen call when a later completion changes its tool name", () => {
+    const screen = call(1, "r", 1, 4);
+    const correction = call(1, "r", 1, 4, "unrelated_tool");
+    const lines = [screen, cell(2, "r", 2, 3, [image("one")]), correction];
+    expect(screenCellImagesByToolItem(lines).size).toBe(0);
+    expect(extractComputerUseHistory(lines).map((entry) => entry.id)).toEqual(["screen_cell2"]);
   });
 });

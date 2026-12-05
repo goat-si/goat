@@ -11,7 +11,7 @@ import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts
 import { ChevronDownIcon, ClockIcon, HistoryIcon } from "../../../components/solar";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { Badge } from "../../../components/ui/badge";
-import { latestCompletedItems, screenCellAssociations } from "../../goat2/timeline/screenCellThumbnails.tsx";
+import { latestComputerUseItems, screenCellAssociations } from "../../goat2/timeline/screenCellThumbnails.tsx";
 import { cn } from "../../../lib/utils";
 
 export interface ComputerUseHistoryItem {
@@ -82,7 +82,7 @@ export function extractComputerUseHistory(
 ): ReadonlyArray<ComputerUseHistoryItem> {
   const items: ComputerUseHistoryItem[] = [];
   const associated = screenCellAssociations(lines);
-  for (const line of latestCompletedItems(lines)) {
+  for (const line of latestComputerUseItems(lines)) {
     if (!isKnownTurnItem(line.item)) continue;
     const item = line.item;
     if (item.type === "screen_cell") {
