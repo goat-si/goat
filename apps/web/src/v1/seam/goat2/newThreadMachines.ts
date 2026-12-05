@@ -183,32 +183,56 @@ export function projectTitles(projects: ReadonlyArray<{ readonly title: string; 
   return projects.filter((p) => !p.archivedAt && !p.deletedAt).map((p) => p.title);
 }
 
+type ProjectsAnswer = ReadonlyArray<{ readonly title: string; readonly archivedAt?: string | null; readonly deletedAt?: string | null }> | null;
+interface ProjectsRequest {
+  readonly machine: MachineRef;
+  readonly loading: MachineProjectsEntry;
+  readonly fetchProjects: (machine: MachineRef) => Promise<ProjectsAnswer>;
+  readonly now: () => number;
+  readonly done: () => void;
+}
+/** One queue for every opening of the list, so the limit holds across them. */
+const projectsQueue: ProjectsRequest[] = [];
+let projectsInFlight = 0;
+
+function pumpProjectsQueue(): void {
+  while (projectsInFlight < MACHINE_PROJECTS_CONCURRENCY) {
+    const request = projectsQueue.shift();
+    if (request === undefined) return;
+    projectsInFlight += 1;
+    const finish = (entry: MachineProjectsEntry) => {
+      // A newer answer (the chosen machine's own options, or a later asking) wins over this one.
+      if (machineProjects.get(request.machine.nodeId) === request.loading) setMachineProjects(request.machine.nodeId, entry);
+      projectsInFlight -= 1;
+      request.done();
+      pumpProjectsQueue();
+    };
+    request.fetchProjects(request.machine).then(
+      (projects) => finish(projects === null ? { status: "error", at: request.now() } : { status: "ready", at: request.now(), titles: projectTitles(projects) }),
+      () => finish({ status: "error", at: request.now() }),
+    );
+  }
+}
+
 /**
  * Asks each listed machine that can take a thread for its projects, unless it answered within the TTL or is being asked,
- * at most MACHINE_PROJECTS_CONCURRENCY at a time. A failed answer shows no project line (the row keeps its status).
+ * at most MACHINE_PROJECTS_CONCURRENCY at a time across every caller. A failed answer shows no project line (the row keeps
+ * its status). Resolves when this call's machines have answered.
  */
 export function loadMachineProjects(
   machines: ReadonlyArray<MachineRef>,
-  fetchProjects: (machine: MachineRef) => Promise<ReadonlyArray<{ readonly title: string; readonly archivedAt?: string | null; readonly deletedAt?: string | null }> | null>,
+  fetchProjects: (machine: MachineRef) => Promise<ProjectsAnswer>,
   now: () => number = Date.now,
 ): Promise<void> {
   const due = machines.filter((machine) => {
     const entry = machineProjects.get(machine.nodeId);
     return entry === undefined || (entry.status !== "loading" && now() - entry.at >= MACHINE_PROJECTS_TTL_MS);
   });
-  for (const machine of due) setMachineProjects(machine.nodeId, { status: "loading", at: now() });
-  let next = 0;
-  const worker = async () => {
-    while (next < due.length) {
-      const machine = due[next++];
-      if (machine === undefined) return;
-      try {
-        const projects = await fetchProjects(machine);
-        setMachineProjects(machine.nodeId, projects === null ? { status: "error", at: now() } : { status: "ready", at: now(), titles: projectTitles(projects) });
-      } catch {
-        setMachineProjects(machine.nodeId, { status: "error", at: now() });
-      }
-    }
-  };
-  return Promise.all(Array.from({ length: Math.min(MACHINE_PROJECTS_CONCURRENCY, due.length) }, worker)).then(() => undefined);
+  const answered = due.map((machine) => new Promise<void>((done) => {
+    const loading: MachineProjectsEntry = { status: "loading", at: now() };
+    setMachineProjects(machine.nodeId, loading);
+    projectsQueue.push({ machine, loading, fetchProjects, now, done });
+  }));
+  pumpProjectsQueue();
+  return Promise.all(answered).then(() => undefined);
 }
