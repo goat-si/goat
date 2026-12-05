@@ -309,7 +309,8 @@ struct Slot {
     log_gen: u64,
     /// Device and inode of the hot file the last append handle was opened on (unix), so a handle
     /// reopened after eviction cannot silently append to a file swapped in outside the store.
-    log_file_id: Option<(u64, u64)>,
+    /// On Windows: volume serial number and file id of the open handle (see [file_id]).
+    log_file_id: Option<FileId>,
     /// The index row's dirty mark is durably 1.
     durable_dirty: bool,
     /// card.json / index row lag the in-memory card.
@@ -590,18 +591,75 @@ impl Drop for StoreLock {
 /// Unique keys for slots' append handles (see [Slot::log_key]).
 static NEXT_LOG_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Device and inode of an open file, where the platform has them.
-fn file_id(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+/// Identity of an open file: (device, inode) on unix, (volume serial number, file id) on Windows.
+type FileId = (u64, u128);
+
+/// Identity of the open handle `file`; `meta` must come from `file.metadata()`.
+/// Unix reads device and inode from `meta` (fstat of the same handle). Windows asks the handle
+/// itself: `GetFileInformationByHandleEx(FileIdInfo)` (64-bit volume serial, 128-bit file id,
+/// the only unique id on ReFS), else `GetFileInformationByHandle` (32-bit volume serial, 64-bit
+/// file index) on file systems without FileIdInfo. None where neither is available: the
+/// recovery check then refuses.
+fn file_id(file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((meta.dev(), meta.ino()))
+        let _ = file;
+        Some((meta.dev(), u128::from(meta.ino())))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = meta;
+        windows_file_id(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, meta);
         None
     }
+}
+
+#[cfg(windows)]
+fn windows_file_id(file: &File) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = file.as_raw_handle();
+    let mut info = FILE_ID_INFO {
+        VolumeSerialNumber: 0,
+        FileId: windows_sys::Win32::Storage::FileSystem::FILE_ID_128 {
+            Identifier: [0; 16],
+        },
+    };
+    // SAFETY: `handle` is the open handle owned by `file`, alive for this call; `info` is a
+    // writable FILE_ID_INFO and the size passed is its size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok != 0 {
+        return Some((
+            info.VolumeSerialNumber,
+            u128::from_le_bytes(info.FileId.Identifier),
+        ));
+    }
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid (integers and FILETIMEs only).
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is the open handle owned by `file`; `info` is writable.
+    let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
+    (ok != 0).then(|| {
+        (
+            u64::from(info.dwVolumeSerialNumber),
+            (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+        )
+    })
 }
 
 const REPLACED_OUTSIDE: &str = "goat.jsonl is shorter than the store wrote or is not the file it \
@@ -2828,7 +2886,7 @@ impl Store {
 
     // The slot lock fences store writes and compaction swaps; this checks that the current
     // writer still names the expected hot file without requiring its entire history.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn check_recovery_head(&self, slot: &Slot) -> Result<File> {
         let corrupt = |detail: &str| StoreError::CorruptLog {
             thread: slot.id.to_string(),
@@ -2839,7 +2897,7 @@ impl Store {
         if metadata.len() != slot.len {
             return Err(corrupt("recovery log length changed"));
         }
-        if slot.log_file_id != file_id(&metadata) || slot.log_file_id.is_none() {
+        if slot.log_file_id != file_id(&file, &metadata) || slot.log_file_id.is_none() {
             return Err(corrupt("recovery log identity changed"));
         }
         let (header, start) = log::read_header(&file, metadata.len())
@@ -2857,7 +2915,7 @@ impl Store {
         Ok(file)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn check_recovery_head(&self, slot: &Slot) -> Result<File> {
         Err(StoreError::CorruptLog {
             thread: slot.id.to_string(),
@@ -3558,8 +3616,8 @@ impl Store {
     }
 
     /// The slot's append handle: the open one, or a new one checked against what the store wrote
-    /// (length `slot.len`, and on unix the same file as before). A file that does not match was
-    /// replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
+    /// (length `slot.len`, and the same file as before by [file_id]). A file that does not match
+    /// was replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
     fn writer(&self, slot: &mut Slot) -> Result<Arc<File>> {
         let key = (slot.log_key, slot.log_gen);
         if let Some(file) = lock(&self.writers).get(key) {
@@ -3567,7 +3625,7 @@ impl Store {
         }
         let file = log::open_append(&slot.log_path())?;
         let meta = file.metadata()?;
-        let id = file_id(&meta);
+        let id = file_id(&file, &meta);
         let same_file = match (slot.log_file_id, id) {
             (Some(before), Some(now)) => before == now,
             _ => true,

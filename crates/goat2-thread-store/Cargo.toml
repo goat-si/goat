@@ -21,6 +21,10 @@ zstd = "0.13"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Windows file identity of the open goat.jsonl handle (store.rs file_id).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 tempfile = "3"
 

@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
+use goat2_thread_store::IndexOutcome;
 use goat2_thread_store::contract::*;
-use goat2_thread_store::{IndexOutcome, testing};
 
 fn card_file(dir: &std::path::Path, id: &str) -> CardFile {
     let bytes = std::fs::read(dir.join("threads").join(id).join("card.json")).unwrap();
@@ -144,7 +144,7 @@ fn a_failed_card_write_keeps_the_append_and_the_dirty_mark() {
         let out = out.expect("append succeeds although the cache write failed");
         assert_eq!(out.card.title, "after");
         assert!(store.cache_error(&t).is_some());
-        testing::crash(store);
+        goat2_thread_store::testing::crash(store);
     }
     assert_eq!(card_file(dir.path(), "t").card.title, "before");
     let (store, report) = open(dir.path());
