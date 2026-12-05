@@ -9203,6 +9203,7 @@ impl WsHost for Host {
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
             git_text_generation: crate::git_text::ready(self),
+            folders_not_responding: crate::core::folders_not_responding(),
         })
     }
 
@@ -9268,15 +9269,21 @@ impl WsHost for Host {
             Err(reason) => return Some(Err(reason.clone())),
         };
         let status = crate::api::WsHost::host_status(self)?;
+        let folders_not_responding = status.folders_not_responding;
         let reading = self
             .inner
             .fleet_reading
             .lock()
             .expect("fleet reading")
             .clone();
-        let sample = reading.and_then(|reading| {
-            goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
-        });
+        let sample = reading
+            .and_then(|reading| {
+                goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
+            })
+            .map(|mut sample| {
+                sample.folders_not_responding = folders_not_responding;
+                sample
+            });
         let mut snapshot = goat2_fleet::this_device(
             machine.clone(),
             &goat2_host_kit::build_info::version(),

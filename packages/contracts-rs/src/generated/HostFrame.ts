@@ -21,6 +21,7 @@ import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
+import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
 import type { InboxPart } from "./InboxPart.ts";
@@ -71,6 +72,12 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
  * True when the selected source-control text generator is ready.
  */
 gitTextGeneration?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+/**
+ * Folders whose disk checks do not answer in time (P0 2026-12-05), oldest first, at most 32;
+ * absent when none. Each carries the host's hint (on macOS: a privacy prompt to answer or
+ * Full Disk Access to grant).
+ */
+foldersNotResponding?: Array<HostFolderNotResponding>,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */

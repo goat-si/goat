@@ -57,6 +57,8 @@ function machinesTitle(gt: GT, strained: ReadonlyArray<StrainedMachine>): string
       return gt("Memory is slowing agents on {count} machines", { count });
     case "disk":
       return gt("{count} machines are almost out of disk space", { count });
+    case "folders":
+      return gt("Workspace folders are not responding on {count} machines", { count });
     default:
       return gt("{count} machines are overloaded", { count });
   }
@@ -70,6 +72,10 @@ function kindTitle(gt: GT, kind: StrainKind, name: string | null): string {
       return name === null ? gt("Almost out of disk space") : gt("{name} is almost out of disk space", { name });
     case "cpu":
       return name === null ? gt("Machine overloaded") : gt("{name} is overloaded", { name });
+    case "folders":
+      return name === null
+        ? gt("A workspace folder is not responding")
+        : gt("A workspace folder on {name} is not responding", { name });
   }
 }
 
@@ -89,6 +95,10 @@ function kindExplanation(gt: GT, kind: StrainKind, machine: StrainedMachine | nu
           );
     case "cpu":
       return gt("Work waits for a free CPU most of the time, so agents and builds run slowly.");
+    case "folders":
+      return gt(
+        "Files, Git and agents in these folders fail until their disk answers. On a Mac this is usually a privacy prompt waiting for approval.",
+      );
   }
 }
 
@@ -102,14 +112,30 @@ function KindExplanations(props: {
     <div key={kind} className={index === 0 ? undefined : "mt-3"}>
       <PopoverTitle>{kindTitle(gt, kind, props.machineName)}</PopoverTitle>
       <p className="mt-1 max-w-64 text-xs text-muted-foreground">{kindExplanation(gt, kind, props.machine)}</p>
+      {kind === "folders" && props.machine !== null ? <FolderList folders={props.machine.folders} /> : null}
     </div>
   ));
+}
+
+/** Each folder that does not answer with the host's own hint (on a Mac: the prompt to answer or the Full Disk Access
+ * grant, naming the host binary). */
+function FolderList(props: { readonly folders: StrainedMachine["folders"] }) {
+  return (
+    <ul className="mt-2 max-w-72 space-y-2" data-folders-not-responding="">
+      {props.folders.map((folder) => (
+        <li key={folder.path} className="text-xs">
+          <p className="break-all font-mono">{folder.path}</p>
+          <p className="mt-0.5 text-muted-foreground">{folder.hint}</p>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** Each problem is explained once; each machine then lists its own problems. */
 function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachine> }) {
   const gt = useGT();
-  const kinds = (["memory", "disk", "cpu"] as const).filter((kind) =>
+  const kinds = (["memory", "disk", "cpu", "folders"] as const).filter((kind) =>
     props.strained.some((entry) => entry.kinds.includes(kind)),
   );
   return (
@@ -121,6 +147,7 @@ function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachi
           <p className="mt-0.5 text-xs text-muted-foreground">
             {entry.kinds.map((kind) => kindTitle(gt, kind, null)).join(" · ")}
           </p>
+          {entry.folders.length > 0 ? <FolderList folders={entry.folders} /> : null}
         </section>
       ))}
     </>
