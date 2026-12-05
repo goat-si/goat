@@ -4,6 +4,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   selectDetail: vi.fn(),

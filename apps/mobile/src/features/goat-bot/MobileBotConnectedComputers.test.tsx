@@ -10,15 +10,30 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     accessibilityLabel,
+    testID,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
-  }) => <div aria-label={accessibilityLabel}>{children}</div>,
+    testID?: string;
+  }) => (
+    <div aria-label={accessibilityLabel} data-testid={testID}>
+      {children}
+    </div>
+  ),
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
     <button onClick={onPress}>{children}</button>
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 const state = vi.hoisted(() => ({
   ready: true,
   saved: [] as unknown[],
@@ -171,4 +186,22 @@ it("offers pairing when the phone has no computer, and opens Settings for both a
   await act(async () => button("Manage computers")?.click());
   expect(state.pair).toHaveBeenCalledTimes(1);
   expect(state.manage).toHaveBeenCalledTimes(1);
+});
+
+it("renders monochrome SVG computer icons and state pills for saved and fleet machines", async () => {
+  state.ready = true;
+  state.saved = [saved("hub", "Studio", "connected")];
+  state.fleet = [
+    { environmentId: remoteMachineKey(hub, "node-r"), label: "Render box", status: "online" },
+  ];
+  state.tasks = [running("a", "Build", "node-r")];
+  await render();
+  expect(container.querySelector('[data-testid="bot-computer-icon-hub"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="bot-computer-state-hub"]')?.textContent).toBe(
+    "Connected",
+  );
+  expect(
+    container.querySelector(`[data-testid="bot-computer-icon-${remoteMachineKey(hub, "node-r")}"]`),
+  ).not.toBeNull();
+  expect(container.querySelector('[data-testid="bot-active-computer-icon-node-r"]')).not.toBeNull();
 });

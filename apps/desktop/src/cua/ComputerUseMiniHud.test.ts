@@ -433,6 +433,19 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     assert.equal(win.sent.length, 2);
     assert.equal((win.sent[1]?.payload as MiniHudState).actionSummary, "Reading total");
 
+    // An already open HUD follows a new catalog, including its status and controls.
+    const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+    hud.update(makeActiveState({ phase: "thinking", actionSummary: "Thinking" }));
+    await flushMicrotasks();
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { hudThinking: "생각 중", hudPause: "일시정지" } }), true);
+    await flushMicrotasks();
+    const localized = win.sent.at(-1)?.payload as MiniHudState & { uiStrings: { pause: string } };
+    assert.equal(localized.actionSummary, "생각 중");
+    assert.equal(localized.uiStrings.pause, "일시정지");
+    assert.equal(fake.windows.length, 1);
+    setDesktopUiStrings({ locale: "en", strings: {} });
+    await flushMicrotasks();
+
     // Hide parks the window briefly so a new session can reuse it.
     hud.update(HIDDEN_MINI_HUD_STATE);
     assert.equal(win.destroyCount, 0);
@@ -615,6 +628,10 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
       makeEl(id);
     }
 
+    // Real HUD markup initializes these attributes from the desktop catalog.
+    Object.assign(elements.get("btn-toggle")!.dataset, { pauseLabel: "Pause computer use", resumeLabel: "Resume computer use" });
+    Object.assign(elements.get("btn-toggle-label")!.dataset, { pauseLabel: "Pause", resumeLabel: "Resume" });
+
     const docListeners = new Map<string, Array<(event: unknown) => void>>();
     const winListeners = new Map<string, Array<(event: unknown) => void>>();
     const ipcListeners = new Map<string, (event: unknown, payload: unknown) => void>();
@@ -683,6 +700,14 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     assert.equal(elements.get("timer")?.textContent, "0:08");
     for (const fn of elements.get("btn-toggle")?.listeners.get("click") ?? []) fn({});
     assert.deepEqual(lastSent(), [IPC_CHANNELS.CUA_MINI_HUD_ACTION, { kind: "resume" }]);
+
+    pushState({}, { ...makeActiveState({ phase: "paused", canResume: true, startedAtMs: 10_000 }), uiStrings: {
+      controls: "컴퓨터 사용 제어", elapsed: "경과 시간", pauseAria: "일시정지", resumeAria: "컴퓨터 사용 재개",
+      pause: "일시정지", resume: "재개", takeoverAria: "직접 제어", takeover: "직접 제어", stopAria: "컴퓨터 사용 중지", stop: "중지",
+    } });
+    assert.equal(elements.get("btn-toggle-label")?.textContent, "재개");
+    assert.equal(elements.get("btn-toggle")?.attrs["aria-label"], "컴퓨터 사용 재개");
+    assert.equal(elements.get("btn-takeover")?.textContent, "직접 제어");
 
     // Click Take over & press Escape -> Stop
     for (const fn of elements.get("btn-takeover")?.listeners.get("click") ?? []) fn({});

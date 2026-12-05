@@ -2,7 +2,7 @@
 // (:78-290), `PullRequestChecksPopover.tsx` (:56-129), `pullRequestDetail.logic.ts` (:52-116),
 // and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, typed against `@goat2/contracts-rs`.
 import { useState } from "react";
-import { webT } from "../../../../i18n/index.ts";
+import { webT, useWebT, getWebLocale, type WebTranslationKey } from "../../../../i18n/index.ts";
 import type {
   MergeCapabilities,
   PullRequestCheck,
@@ -39,10 +39,10 @@ import { cn } from "../../../lib/utils";
 export type PullRequestMergeMethod = "merge" | "squash" | "rebase" | "fast-forward";
 
 export const PULL_REQUEST_MERGE_METHOD_LABELS: Readonly<Record<PullRequestMergeMethod, string>> = {
-  merge: "Merge",
-  squash: "Squash and merge",
-  rebase: "Rebase and merge",
-  "fast-forward": "Fast-forward merge",
+  get merge() { return webT("pullRequest.merge"); },
+  get squash() { return webT("pullRequest.squashMerge"); },
+  get rebase() { return webT("pullRequest.rebaseMerge"); },
+  get "fast-forward"() { return webT("pullRequest.fastForwardMerge"); },
 };
 
 export function allowedMergeMethods(capabilities?: MergeCapabilities): PullRequestMergeMethod[] {
@@ -59,50 +59,49 @@ export function resolvePrStatePresentation(input: {
   readonly state: PullRequestState;
   readonly isDraft: boolean;
 }): PullRequestStatePresentation {
-  if (input.state === "merged") return PULL_REQUEST_STATE_PRESENTATION.merged;
-  if (input.state === "closed") return PULL_REQUEST_STATE_PRESENTATION.closed;
-  if (input.isDraft) return PULL_REQUEST_STATE_PRESENTATION.draft;
-  return PULL_REQUEST_STATE_PRESENTATION.open;
+  const state = input.state === "merged" ? "merged" : input.state === "closed" ? "closed" : input.isDraft ? "draft" : "open";
+  const keys = { merged: "threadPr.state.merged", closed: "threadPr.state.closed", draft: "threadPr.state.draft", open: "threadPr.state.open" } as const;
+  return { ...PULL_REQUEST_STATE_PRESENTATION[state], label: webT(keys[state]) };
 }
 
 interface CheckStatusPresentation {
-  readonly label: string;
+  readonly labelKey: WebTranslationKey;
   readonly Icon: typeof CircleCheckIcon | typeof Spinner;
   readonly toneClassName: string;
 }
 
 const CHECK_STATUS_MAP: Readonly<Record<string, CheckStatusPresentation>> = {
-  pending: { label: "Running", Icon: Spinner, toneClassName: "text-warning-foreground" },
+  pending: { labelKey: "browser.preview.statusRunning", Icon: Spinner, toneClassName: "text-warning-foreground" },
   "action-required": {
-    label: "Awaiting action",
+    labelKey: "pullRequest.awaitAction",
     Icon: CircleDotIcon,
     toneClassName: "text-warning-foreground",
   },
   success: {
-    label: "Passed",
+    labelKey: "pullRequest.passed",
     Icon: CircleCheckIcon,
     toneClassName: "text-success-foreground",
   },
-  failure: { label: "Failed", Icon: CircleXIcon, toneClassName: "text-destructive" },
+  failure: { labelKey: "botHome.tasks.statusFailed", Icon: CircleXIcon, toneClassName: "text-destructive" },
   cancelled: {
-    label: "Cancelled",
+    labelKey: "secret.badge.cancelled",
     Icon: CircleStopIcon,
     toneClassName: "text-muted-foreground/70",
   },
   skipped: {
-    label: "Skipped",
+    labelKey: "fleetUpdates.dialog.statusSkipped",
     Icon: CircleSlashIcon,
     toneClassName: "text-muted-foreground/70",
   },
   neutral: {
-    label: "Neutral",
+    labelKey: "pullRequest.neutral",
     Icon: CircleDashedIcon,
     toneClassName: "text-muted-foreground/70",
   },
 };
 
 const FALLBACK_CHECK_STATUS: CheckStatusPresentation = {
-  label: "Pending",
+  labelKey: "handoff.status.pending",
   Icon: CircleDashedIcon,
   toneClassName: "text-muted-foreground/70",
 };
@@ -115,9 +114,9 @@ export function pullRequestCheckStatusLabel(
     check.url !== null &&
     /\/actions\/runs\/\d+(?:\/|$)/u.test(check.url)
   ) {
-    return "Awaiting approval";
+    return webT("pullRequest.awaitApproval");
   }
-  return (CHECK_STATUS_MAP[check.status] ?? FALLBACK_CHECK_STATUS).label;
+  return webT((CHECK_STATUS_MAP[check.status] ?? FALLBACK_CHECK_STATUS).labelKey);
 }
 
 export function PullRequestCheckStatusIcon({ status }: { readonly status: PullRequestCheckStatus }) {
@@ -139,20 +138,20 @@ interface ChecksStatePresentation {
 
 const CHECKS_STATE_MAP: Readonly<Record<string, ChecksStatePresentation>> = {
   passing: {
-    label: "All checks have passed",
-    shortLabel: "Checks passing",
+    get label() { return webT("threadPr.checks.passingLabel"); },
+    get shortLabel() { return webT("threadPr.worst.checksPassed"); },
     Icon: CircleCheckIcon,
     toneClassName: "text-success-foreground",
   },
   failing: {
-    label: "Some checks were not successful",
-    shortLabel: "Checks failing",
+    get label() { return webT("threadPr.checks.failingLabel"); },
+    get shortLabel() { return webT("threadPr.worst.checksFailed"); },
     Icon: CircleXIcon,
     toneClassName: "text-destructive",
   },
   pending: {
-    label: "Some checks haven't completed yet",
-    shortLabel: "Checks pending",
+    get label() { return webT("threadPr.checks.pendingLabel"); },
+    get shortLabel() { return webT("threadPr.worst.checksPending"); },
     Icon: CircleDotIcon,
     toneClassName: "text-warning-foreground",
   },
@@ -160,8 +159,8 @@ const CHECKS_STATE_MAP: Readonly<Record<string, ChecksStatePresentation>> = {
 
 export function pullRequestChecksStatePresentation(state: PullRequestChecksState): ChecksStatePresentation {
   return CHECKS_STATE_MAP[state] ?? {
-    label: "Checks status unknown",
-    shortLabel: "Checks pending",
+    label: webT("pullRequest.checksUnknown"),
+    get shortLabel() { return webT("threadPr.worst.checksPending"); },
     Icon: CircleDashedIcon,
     toneClassName: "text-muted-foreground",
   };
@@ -198,15 +197,15 @@ export function groupPullRequestChecks(checks: ReadonlyArray<PullRequestCheck>):
 }
 
 export function summarizePullRequestChecks(checks: ReadonlyArray<PullRequestCheck>): string {
-  if (checks.length === 0) return "No checks reported";
+  if (checks.length === 0) return webT("pullRequest.noChecks");
   const failed = checks.filter((c) => c.status === "failure" || c.status === "cancelled").length;
   const pending = checks.filter((c) => c.status === "pending" || c.status === "action-required").length;
   const passed = checks.filter((c) => c.status === "success").length;
   const parts: string[] = [];
-  if (failed > 0) parts.push(`${failed} failing`);
-  if (pending > 0) parts.push(`${pending} pending`);
-  if (passed > 0) parts.push(`${passed} passing`);
-  return parts.length > 0 ? parts.join(", ") : `${checks.length} checks`;
+  if (failed > 0) parts.push(webT(failed === 1 ? "pullRequest.failingOne" : "pullRequest.failingOther", { count: failed }));
+  if (pending > 0) parts.push(webT(pending === 1 ? "pullRequest.pendingOne" : "pullRequest.pendingOther", { count: pending }));
+  if (passed > 0) parts.push(webT(passed === 1 ? "pullRequest.passingOne" : "pullRequest.passingOther", { count: passed }));
+  return parts.length > 0 ? parts.join(", ") : webT(checks.length === 1 ? "pullRequest.checksOne" : "pullRequest.checksOther", { count: checks.length });
 }
 
 export function pullRequestChecksCountLabel(checks: ReadonlyArray<PullRequestCheck>): string | null {
@@ -220,12 +219,13 @@ export function PullRequestReviewDecisionGlyph({
 }: {
   readonly decision: PullRequestReviewDecision;
 }) {
+  const t = useWebT();
   const presentation =
     decision === "approved"
-      ? { Icon: UserCheckIcon, label: "Approved", toneClassName: "text-success-foreground" }
+      ? { Icon: UserCheckIcon, label: t("threadPr.worst.approved"), toneClassName: "text-success-foreground" }
       : decision === "changes-requested"
-        ? { Icon: UserRoundXIcon, label: "Changes requested", toneClassName: "text-warning-foreground" }
-        : { Icon: UserRoundIcon, label: "Awaiting review", toneClassName: "text-muted-foreground/60" };
+        ? { Icon: UserRoundXIcon, label: t("threadPr.worst.changesRequested"), toneClassName: "text-warning-foreground" }
+        : { Icon: UserRoundIcon, label: t("pullRequest.awaitReview"), toneClassName: "text-muted-foreground/60" };
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
@@ -246,6 +246,7 @@ export function PullRequestStateGlyph({
   readonly isDraft: boolean;
   readonly className?: string;
 }) {
+  useWebT();
   const presentation = resolvePrStatePresentation({ state, isDraft });
   return (
     <Tooltip>
@@ -274,8 +275,9 @@ export function PullRequestConflictGlyph({
   readonly baseBranch?: string | undefined;
   readonly className?: string;
 }) {
+  const t = useWebT();
   if (state !== "open" || isDraft || mergeability !== "conflicting") return null;
-  const label = baseBranch ? `Conflicts with ${baseBranch}` : "Has conflicts";
+  const label = baseBranch ? t("pullRequest.conflictsWith", { branch: baseBranch }) : t("pullRequest.hasConflicts");
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
@@ -315,6 +317,7 @@ export function PullRequestChecksList({
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 }) {
+  const t = useWebT();
   const [showAll, setShowAll] = useState(false);
   const { attention, running, completed } = groupPullRequestChecks(checks);
   const canCollapse = attention.length + running.length > 0 && completed.length > 0;
@@ -322,7 +325,7 @@ export function PullRequestChecksList({
   const hasDetails = visibleChecks.some((check) => check.url !== null);
 
   if (checks.length === 0) {
-    return <p className="text-muted-foreground text-xs">No checks reported</p>;
+    return <p className="text-muted-foreground text-xs">{t("pullRequest.noChecks")}</p>;
   }
 
   return (
@@ -362,7 +365,7 @@ export function PullRequestChecksList({
                     }
                   }}
                 >
-                  Details
+                  {t("threadPr.details")}
                 </a>
               )}
             </li>
@@ -376,7 +379,7 @@ export function PullRequestChecksList({
           aria-expanded={showAll}
           onClick={() => setShowAll(!showAll)}
         >
-          {showAll ? "Show less" : `Show all (${checks.length})`}
+          {showAll ? t("threadPr.showLess") : t(checks.length === 1 ? "pullRequest.showAllOne" : "pullRequest.showAllOther", { count: checks.length })}
         </Button>
       ) : null}
     </div>
@@ -505,12 +508,12 @@ export function formatShortRelativeTime(iso: string | null | undefined): string 
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return "";
   const deltaSeconds = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
-  if (deltaSeconds < 60) return "just now";
+  if (deltaSeconds < 60) return webT("providers.ago.justNow");
   const minutes = Math.floor(deltaSeconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return webT("settings.memory.time.minutesAgo", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return webT("settings.memory.time.hoursAgo", { count: hours });
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(parsed).toLocaleDateString();
+  if (days < 30) return webT("settings.memory.time.daysAgo", { count: days });
+  return new Date(parsed).toLocaleDateString(getWebLocale());
 }

@@ -14,7 +14,9 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({
     children,
@@ -30,6 +32,15 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
 const STUDIO = EnvironmentId.make("env-studio");
 const LAPTOP = EnvironmentId.make("env-laptop");
@@ -426,4 +437,11 @@ it("names a connected GOAT 2 host as the home instead of choosing one forever, a
   } finally {
     state.claims = true;
   }
+});
+
+it("renders monochrome SVG machine and model chips on diagnostic rows", async () => {
+  state.homeConnected = true;
+  await render({ rows: [] });
+  expect(container.querySelector('[data-testid="bot-status-icon-home"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="bot-status-icon-model"]')).not.toBeNull();
 });

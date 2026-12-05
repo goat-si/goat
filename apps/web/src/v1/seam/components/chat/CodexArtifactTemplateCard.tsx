@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/CodexArtifactTemplateCard.tsx @916b5ccc1b2.
 // Renders Codex artifact template cards in assistant markdown with kind-specific iconography, template metadata,
 // prompt preview, safe copy-prompt action, and optional onUse callback.
@@ -42,6 +43,7 @@ export function CodexArtifactTemplateCard(props: {
   readonly template: CodexArtifactTemplate;
   readonly onUse?: ((template: CodexArtifactTemplate) => void) | undefined;
 }) {
+  const t = useWebT();
   const Icon = ARTIFACT_TEMPLATE_ICON_BY_KIND[props.template.artifactKind] ?? FileTextIcon;
   const presentationLabel = codexArtifactTemplatePresentationLabel(props.template.artifactKind);
   const usePrompt = codexArtifactTemplateUsePrompt(props.template);
@@ -73,7 +75,7 @@ export function CodexArtifactTemplateCard(props: {
   return (
     <div
       role="group"
-      aria-label={`${props.template.displayName} template`}
+      aria-label={t("chat.templateAria", { name: props.template.displayName })}
       dir={textDirection(props.template.displayName)}
       data-chat-markdown-artifact-template=""
       className="my-[0.65rem] flex w-full min-w-0 items-center gap-3 rounded-xl border border-border/70 bg-card/60 px-3 py-2.5 text-foreground shadow-xs"
@@ -110,7 +112,7 @@ export function CodexArtifactTemplateCard(props: {
           type="button"
           size="sm"
           variant="ghost"
-          aria-label={copied ? `Copied ${props.template.displayName} prompt` : `Copy ${props.template.displayName} prompt`}
+          aria-label={t(copied ? "chat.templateCopied" : "chat.templateCopy", { name: props.template.displayName })}
           onClick={handleCopyPrompt}
         >
           {copied ? (
@@ -118,7 +120,7 @@ export function CodexArtifactTemplateCard(props: {
           ) : (
             <CopyIcon aria-hidden="true" className="size-3.5" />
           )}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          <span>{t(copied ? "settings.account.copiedAction" : "settings.machines.detailsCopy")}</span>
         </Button>
         {props.onUse ? (
           <Button
@@ -129,7 +131,7 @@ export function CodexArtifactTemplateCard(props: {
             className="shrink-0"
             onClick={() => props.onUse?.(props.template)}
           >
-            Use template
+            {t("chat.templateUse")}
           </Button>
         ) : null}
       </div>

@@ -1,9 +1,53 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { Group, Mesh, MeshBasicMaterial, PlaneGeometry } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { loadDeviceModel, preloadDeviceModel } from "./modelScene.ts";
+import { clearDeviceModelCache, getDeviceModelCacheSize, loadDeviceModel, preloadDeviceModel } from "./modelScene.ts";
+import { createRenderScheduler } from "./renderScheduler.ts";
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { clearDeviceModelCache(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it("pauses pending rendering while hidden and coalesces changes until visible", () => {
+  const doc = new EventTarget() as EventTarget & { hidden: boolean };
+  doc.hidden = false;
+  vi.stubGlobal("document", doc);
+  const callbacks = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const render = vi.fn();
+  const scheduler = createRenderScheduler(render, (cb) => { callbacks.set(++id, cb); return id; }, (key) => { callbacks.delete(key); });
+  scheduler.invalidate();
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(callbacks.size).toBe(0);
+  scheduler.invalidate();
+  scheduler.invalidate();
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(callbacks.size).toBe(1);
+  callbacks.values().next().value!(0);
+  expect(render).toHaveBeenCalledOnce();
+  scheduler.dispose();
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(render).toHaveBeenCalledOnce();
+});
+
+it("evicts least recently used model bytes and clears idle timers", async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi.fn(async () => new Response(new Uint8Array([1])));
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("location", { href: "http://localhost/" });
+  vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue({ scene: new Group() } as Awaited<ReturnType<GLTFLoader["parseAsync"]>>);
+  const load = (url: string) => loadDeviceModel({ id: "ipad-pro-13-m5", url }, new AbortController().signal);
+  await load("/lru-a.glb"); await load("/lru-b.glb"); await load("/lru-a.glb"); await load("/lru-c.glb");
+  expect(getDeviceModelCacheSize()).toBe(2);
+  await load("/lru-b.glb");
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(getDeviceModelCacheSize()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+  await load("/lru-d.glb");
+  clearDeviceModelCache();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("aborts the underlying model request when its last waiter leaves", async () => {
   let fetchSignal: AbortSignal | undefined;

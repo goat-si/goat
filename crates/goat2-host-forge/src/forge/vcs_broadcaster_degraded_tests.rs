@@ -4,7 +4,7 @@ use std::time::Duration;
 use goat2_contracts::VcsStatusUpdateKind;
 use tokio::sync::watch;
 
-use super::tests::{init_repo, recv_until, run_git};
+use super::tests::{LIVE_EVENT_TIMEOUT, init_repo, recv_until, run_git};
 use super::{BroadcasterConfig, VcsStatusBroadcaster};
 use crate::forge::git_actions::isolated_fetch::UpstreamFetchCoordinator;
 use crate::forge::vcs_noisy_policy::{
@@ -162,7 +162,7 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
 
     // Edit tracked file -> detected by fallback resync.
     std::fs::write(dir.path().join("src/nested/file.txt"), "bbb\n").unwrap();
-    let dirty = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let dirty = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > initial.revision
             && u.status
                 .working_tree
@@ -175,7 +175,7 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
 
     // Same-line-count edit on the 70th dirty tracked file (past index 64) -> rotating sweep detects it.
     std::fs::write(dir.path().join("many_69.txt"), "v3\n").unwrap();
-    let past_64 = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let past_64 = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > dirty.revision
     })
     .await;
@@ -183,7 +183,7 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
 
     // Same-line-count edit inside a collapsed untracked directory -> expanded fingerprint detects it.
     std::fs::write(dir.path().join("untracked_dir/nested/note.txt"), "bravo\n").unwrap();
-    let collapsed_edit = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let collapsed_edit = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > past_64.revision
     })
     .await;
@@ -191,7 +191,7 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
 
     // Adding a second nested file inside the already-collapsed untracked directory also bumps revision.
     std::fs::write(dir.path().join("untracked_dir/nested/second.txt"), "two\n").unwrap();
-    let collapsed_add = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let collapsed_add = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > collapsed_edit.revision
     })
     .await;
@@ -199,7 +199,7 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
 
     // Branch checkout -> detected by branch fallback resync.
     run_git(dir.path(), &["checkout", "-b", "feat/fallback-branch"]);
-    let switched = tokio::time::timeout(Duration::from_secs(5), async {
+    let switched = tokio::time::timeout(LIVE_EVENT_TIMEOUT, async {
         loop {
             let b = branch_sub.recv().await.expect("branch stream open");
             if b.ref_name.as_deref() == Some("feat/fallback-branch") {
@@ -260,7 +260,7 @@ async fn degraded_mode_sweeps_over_128_files_in_collapsed_dir_and_over_32_collap
     );
 
     std::fs::write(nested.join("f_134.txt"), "bbb\n").unwrap();
-    let hit1 = recv_until(&mut sub1, Duration::from_secs(5), |u| {
+    let hit1 = recv_until(&mut sub1, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > init1.revision
     })
     .await;
@@ -287,7 +287,7 @@ async fn degraded_mode_sweeps_over_128_files_in_collapsed_dir_and_over_32_collap
     );
 
     std::fs::write(dir2.path().join("udir_35/item.txt"), "two\n").unwrap();
-    let hit2 = recv_until(&mut sub2, Duration::from_secs(5), |u| {
+    let hit2 = recv_until(&mut sub2, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > init2.revision
     })
     .await;
@@ -331,11 +331,8 @@ async fn uncovered_bucket_beyond_stat_baseline_cap_never_silently_absorbs_immedi
     std::fs::write(nested.join("f_134.txt"), "bbb\n").unwrap();
     // Both uncovered buckets (1 and 2) invalidate once as their content baselines are established,
     // ensuring the immediate edit to `f_134.txt` is never silently absorbed.
-    let first_inv = recv_until(&mut sub, Duration::from_secs(5), |u| {
-        u.revision > init.revision
-    })
-    .await;
-    let second_inv = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let first_inv = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| u.revision > init.revision).await;
+    let second_inv = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > first_inv.revision
     })
     .await;
@@ -351,7 +348,7 @@ async fn uncovered_bucket_beyond_stat_baseline_cap_never_silently_absorbs_immedi
 
     // Subsequent same-line-count edit in bucket 2 still triggers cleanly via content digest.
     std::fs::write(nested.join("f_134.txt"), "ccc\n").unwrap();
-    let steady_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let steady_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > second_inv.revision
     })
     .await;
@@ -360,12 +357,12 @@ async fn uncovered_bucket_beyond_stat_baseline_cap_never_silently_absorbs_immedi
     // Path-set reset (add f_135.txt) followed immediately by editing f_134.txt also invalidates
     // uncovered bucket 2 after the reset.
     std::fs::write(nested.join("f_135.txt"), "new\n").unwrap();
-    let reset_rev = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let reset_rev = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > steady_edit.revision
     })
     .await;
     std::fs::write(nested.join("f_134.txt"), "ddd\n").unwrap();
-    let post_reset = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let post_reset = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > reset_rev.revision
     })
     .await;
@@ -413,7 +410,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     let final_dir = churn_dir.path().join("final_after_churn");
     std::fs::create_dir_all(&final_dir).unwrap();
     std::fs::write(final_dir.join("kept.txt"), "v1\n").unwrap();
-    let seen_final = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let seen_final = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.status
             .working_tree
             .files
@@ -428,7 +425,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     );
 
     run_git(churn_dir.path(), &["add", "final_after_churn/kept.txt"]);
-    let staged = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let staged = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > seen_final.revision
             && u.status
                 .working_tree
@@ -438,7 +435,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     })
     .await;
     std::fs::write(final_dir.join("kept.txt"), "v1\nv2\n").unwrap();
-    let _ = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let _ = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > staged.revision && u.status.working_tree.insertions >= 2
     })
     .await;
@@ -489,7 +486,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
         .replace('\\', "/");
 
     std::fs::write(unwatched_dir.join("mod.rs"), "const V: u32 = 2;\n").unwrap();
-    let overflow_edit = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+    let overflow_edit = recv_until(&mut large_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > initial_large.revision
             && u.status
                 .working_tree
@@ -502,7 +499,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
 
     // Same-line-count edit on the unwatched file (sorted past index 64) still bumps revision.
     std::fs::write(unwatched_dir.join("mod.rs"), "const V: u32 = 3;\n").unwrap();
-    let overflow_same_lines = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+    let overflow_same_lines = recv_until(&mut large_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > overflow_edit.revision
     })
     .await;
@@ -512,7 +509,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     let unwatched_nested = unwatched_dir.join("untracked_sub/deep");
     std::fs::create_dir_all(&unwatched_nested).unwrap();
     std::fs::write(unwatched_nested.join("draft.txt"), "one\n").unwrap();
-    let overflow_untracked = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+    let overflow_untracked = recv_until(&mut large_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > overflow_same_lines.revision
             && u.status
                 .working_tree
@@ -524,7 +521,7 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     assert_eq!(overflow_untracked.kind, VcsStatusUpdateKind::Local);
 
     std::fs::write(unwatched_nested.join("draft.txt"), "two\n").unwrap();
-    let overflow_untracked_edit = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+    let overflow_untracked_edit = recv_until(&mut large_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > overflow_untracked.revision
     })
     .await;

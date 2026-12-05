@@ -92,3 +92,30 @@ test("no new hard-coded English in GOAT 2's UI (text goes to apps/web/src/i18n/t
     "these texts are no longer hard-coded; run node scripts/check-web-i18n.ts --shrink-hardcoded-baseline",
   );
 });
+
+test("rendered identifiers resolve only visible constant strings and templates", () => {
+  const source = [
+    'const moduleLabel = "Module label";',
+    'const templateLabel = `Count ${count} items`;',
+    'function A({ count }: { count: number }) {',
+    '  const label = "New visible text";',
+    '  const translated = t("some.key");',
+    '  return <><button>{label}</button><span title={moduleLabel}>{templateLabel}</span><i>{translated}</i></>;',
+    '}',
+    'function B(label: string) { return <button>{label}</button>; }',
+    'function C() { let moduleLabel = "Not a const"; return <button>{moduleLabel}</button>; }',
+  ].join("\n");
+  assert.deepEqual(findHardcodedUiText("apps/web/src/x/A.tsx", source).map((entry) => entry.text), [
+    "New visible text", "Module label", "Count {} items",
+  ]);
+});
+
+test("a loop binding shadows an outer constant without producing false positives", () => {
+  const source = 'const label = "Outside value"; function A() { for (const label of values) { return <b>{label}</b>; } return <b>{label}</b>; }';
+  assert.deepEqual(findHardcodedUiText("apps/web/src/x/A.tsx", source).map((item) => item.text), ["Outside value"]);
+});
+
+test("styles and scripts are not rendered text", () => {
+  const source = 'const css = "body { color: red }"; const script = "console.log(secret)"; function A() { return <><style>{css}</style><script>{script}</script></>; }';
+  assert.deepEqual(findHardcodedUiText("apps/web/src/x/A.tsx", source), []);
+});

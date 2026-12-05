@@ -1,3 +1,5 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
+import { webT } from "../../../../i18n/index";
 import { toastManager } from "../../../components/ui/toast";
 import type { ForgePort } from "./forgePort";
 
@@ -10,10 +12,10 @@ export async function runGitPull(
   setBusy(true);
   try {
     const result = await pull(input);
-    toastManager.add({ type: "success", title: result.status === "pulled" ? `Pulled ${result.refName}` : "Already up to date" });
+    toastManager.add({ type: "success", title: result.status === "pulled" ? webT("forge.pulledRef", { ref: result.refName }) : webT("forge.alreadyUpToDate") });
     reload();
   } catch (error: unknown) {
-    toastManager.add({ type: "error", title: "Git pull failed", description: error instanceof Error ? error.message : "Unable to pull." });
+    toastManager.add({ type: "error", title: webT("forge.pullFailed"), description: error instanceof Error ? localizeHostError(error.message) : webT("forge.unableToPull") });
   } finally {
     setBusy(false);
   }

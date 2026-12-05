@@ -114,6 +114,32 @@ export function documentOutline(text: string): DocumentOutline | null {
   return { title: first.text || "Document", sections, tables };
 }
 
+/** Word count of prose in a Markdown answer (fenced code blocks and formatting punctuation omitted). */
+export function documentWordCount(text: string): number {
+  const withoutFences = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, " ");
+  const plain = plainLine(withoutFences);
+  if (!plain) return 0;
+  return plain.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+}
+
+/** True when a bot thread log already has visible conversational activity (never treat an active thread as empty). */
+export function hasVisibleBotChatActivity(
+  lines: readonly LogLine[] | undefined,
+  streaming: Readonly<Record<string, string>> | undefined,
+  runningItems: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (streaming && Object.keys(streaming).length > 0) return true;
+  if (runningItems && Object.keys(runningItems).length > 0) return true;
+  if (!lines || lines.length === 0) return false;
+  for (const line of lines) {
+    if (line.type === "input.accepted" || line.type === "run.started" || line.type === "request.opened") return true;
+    if (line.type === "item.completed" && isKnownTurnItem(line.item)) {
+      if (line.item.type === "user_message" || line.item.type === "assistant_message") return true;
+    }
+  }
+  return false;
+}
+
 /** Cell text on one line: tabs and line breaks would split a spreadsheet cell, so they become single spaces. */
 function cellText(cell: Element): string {
   const clone = cell.cloneNode(true) as Element;

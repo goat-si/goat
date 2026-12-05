@@ -1005,6 +1005,8 @@ pub struct Inner {
     /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
     /// MCP router and the host's commands.
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
+    /// The last reason the keys store was refused, so the host reports each reason once.
+    keys_refusal: Mutex<Option<String>>,
     /// Serializes person-only Dev-to-Nightly/Release import and offer-dismiss writes.
     pub(crate) dev_import_lock: Mutex<()>,
 }
@@ -1608,6 +1610,7 @@ impl Host {
                 merge_shutdown: tokio::sync::Notify::new(),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
+                keys_refusal: Mutex::new(None),
                 dev_import_lock: Mutex::new(()),
             }),
         };
@@ -2697,7 +2700,7 @@ impl Host {
     /// (one file, one privacy check, one prune), opened on first use and kept for this host
     /// start; an open that failed is tried again on the next use.
     pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
-        use crate::mcp::keys::{Keys, KeysHandle, open_handle};
+        use crate::mcp::keys::{Keys, KeysHandle, open_handle_explained};
         let mut cached = self.inner.keys.lock().expect("keys");
         // A store that could not be opened (no data dir yet, a passing filesystem error) is
         // tried again on the next use; until then keyed calls are refused (review P2).
@@ -2710,9 +2713,33 @@ impl Host {
             }
             return handle.clone();
         }
-        let handle: KeysHandle = open_handle(Some(self.inner.opts.data_dir.clone()));
+        let (handle, refusal): (KeysHandle, _) =
+            open_handle_explained(Some(self.inner.opts.data_dir.clone()));
+        self.report_keys_refusal(refusal);
         *cached = Some(handle.clone());
         handle
+    }
+
+    /// Reports a refused keys store in the host's diagnostics log, once per reason (the store
+    /// is tried again on every keyed call): keyed calls are refused until the person acts.
+    fn report_keys_refusal(&self, refusal: Option<String>) {
+        let mut last = self.inner.keys_refusal.lock().expect("keys refusal");
+        let Some(reason) = refusal else {
+            *last = None;
+            return;
+        };
+        if last.as_deref() == Some(reason.as_str()) {
+            return;
+        }
+        if let Some(diag) = self.diagnostics() {
+            diag.host_log().record(
+                crate::diagnostics::HostLogLevel::Warn,
+                "mcp_keys",
+                "keyed MCP calls are refused: the keyed-outcome store could not be opened privately",
+                Some(serde_json::json!({ "reason": reason })),
+            );
+        }
+        *last = Some(reason);
     }
 
     pub(crate) fn track(&self, task: &tokio::task::JoinHandle<()>) {
@@ -6885,5 +6912,77 @@ mod tool_output_seal_tests {
                 .await,
             "undo ref must be deleted unconditionally when t1's new turn starts"
         );
+    }
+}
+
+/// R2 P1: a keys store that is no longer private is refused, and the host says so once in its
+/// diagnostics log with what the person can do (Windows: the permissions are what is checked).
+#[cfg(all(test, windows))]
+mod keys_status_tests {
+    use super::*;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::mcp::keys::Keys;
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    fn test_host(dir: &std::path::Path) -> Host {
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
+        let opts = HostOptions::new(
+            dir.to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.display().to_string(),
+        );
+        Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_untrusted_keys_store_is_refused_and_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        assert!(host.keys().durable().is_some());
+        // Closed (its pins released), as a stopped host's is; reopened on the next use.
+        host.inner.keys.lock().unwrap().take();
+        let out = std::process::Command::new("icacls")
+            .arg(dir.path().join("mcp-keys"))
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls failed");
+        for _ in 0..4 {
+            assert!(matches!(host.keys().0, Keys::Unavailable));
+        }
+        let warns = host.diagnostics().expect("diagnostics").host_log().recent(
+            100,
+            Some(crate::diagnostics::HostLogLevel::Warn),
+            Some("mcp_keys"),
+        );
+        // Each reason once: the first refusal (permissions, recorded in mcp-keys.refused), then
+        // the recorded refusal on every later try.
+        assert_eq!(warns.len(), 2, "each reason once: {warns:?}");
+        let first = format!("{} {:?}", warns[0].message, warns[0].fields);
+        let later = format!("{} {:?}", warns[1].message, warns[1].fields);
+        assert!(first.contains("not owner-only"), "{first}");
+        assert!(
+            later.contains("a refusal of the key store is recorded"),
+            "{later}"
+        );
+        for text in [first, later] {
+            assert!(text.contains("refused"), "{text}");
+            assert!(text.contains("quit GOAT"), "{text}");
+            assert!(text.contains("mcp-keys.refused"), "{text}");
+            assert!(text.contains("not carried over"), "{text}");
+            let lower = text.to_lowercase();
+            assert!(
+                !lower.contains("restore") && !lower.contains("retry"),
+                "{text}"
+            );
+        }
     }
 }

@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@goat/contracts";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 import {
@@ -7,6 +7,11 @@ import {
   mobileBotComputerStateText,
   type MobileBotComputerRow,
 } from "./mobileBotComputerRows";
+import {
+  MobileBotActionChip,
+  MobileBotMetaChip,
+  MobileBotSvgIcon,
+} from "./MobileBotSvgChips";
 import { useMobileBotComputers } from "./useMobileBotComputers";
 
 /** Rows shown before the rest are counted; Manage computers lists them all. */
@@ -15,33 +20,36 @@ export const MOBILE_BOT_COMPUTER_ROWS = 5;
 function ComputerRow(props: { readonly row: MobileBotComputerRow }) {
   const { row } = props;
   const state = mobileBotComputerStateText(row);
+  const reachable = mobileBotComputerReachable(row);
+  const icon = row.via === null ? "laptop" : "server";
   return (
     <View
       accessible
       accessibilityLabel={[row.label, row.home ? "home computer" : "", state]
         .filter(Boolean)
         .join(", ")}
-      className="min-h-[44px] flex-row items-center gap-3 py-1"
+      className="min-h-[44px] flex-row items-center gap-3 py-1.5"
     >
-      <View
-        accessibilityElementsHidden
-        importantForAccessibility="no"
-        className={`size-2 rounded-full ${mobileBotComputerReachable(row) ? "bg-status-online" : "bg-icon-muted"}`}
+      <MobileBotSvgIcon
+        name={icon}
+        size={16}
+        colorClassName={reachable ? "accent-icon" : "accent-icon-muted"}
+        testID={`bot-computer-icon-${row.id}`}
       />
-      <View className="min-w-0 flex-1">
-        <View className="flex-row items-center gap-2">
-          <Text numberOfLines={1} className="shrink text-foreground">
+      <View className="min-w-0 flex-1 gap-1">
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Text numberOfLines={1} className="shrink font-medium text-foreground">
             {row.label}
           </Text>
           {row.home ? (
-            <Text className="rounded-full border border-border px-2 text-xs text-foreground-muted">
-              Home
-            </Text>
+            <MobileBotMetaChip label="Home" />
           ) : null}
         </View>
-        <Text numberOfLines={1} className="text-sm text-foreground-muted">
-          {state}
-        </Text>
+        <MobileBotMetaChip
+          dotClassName={reachable ? "bg-status-online" : "bg-icon-muted"}
+          label={state}
+          testID={`bot-computer-state-${row.id}`}
+        />
       </View>
     </View>
   );
@@ -62,24 +70,12 @@ export function MobileBotConnectedComputers(props: {
   const rows = useMobileBotComputers(props.environmentId);
   const actions =
     props.onManage || props.onPair ? (
-      <View className="flex-row flex-wrap gap-x-4">
+      <View className="flex-row flex-wrap gap-2 pt-1">
         {props.onManage ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={props.onManage}
-            className="min-h-[44px] justify-center"
-          >
-            <Text className="text-foreground underline">Manage computers</Text>
-          </Pressable>
+          <MobileBotActionChip icon="sliders" label="Manage computers" onPress={props.onManage} />
         ) : null}
         {props.onPair ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={props.onPair}
-            className="min-h-[44px] justify-center"
-          >
-            <Text className="text-foreground underline">Pair a computer</Text>
-          </Pressable>
+          <MobileBotActionChip icon="laptop" label="Pair a computer" onPress={props.onPair} />
         ) : null}
       </View>
     ) : null;

@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 // GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
 // and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
 import { useState, type ReactNode } from "react";
@@ -86,6 +87,7 @@ export interface ThreadComposerBannerStackProps {
 }
 
 export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps) {
+  const t = useWebT();
   const [tasksOpen, setTasksOpen] = useState(false);
   const [tasksThreadId, setTasksThreadId] = useState(props.threadId);
   const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
@@ -138,12 +140,12 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
         <>
           {onRetryProviderWait && waitRunId ? (
             <Button size="xs" variant="ghost" onClick={() => onRetryProviderWait(waitRunId)}>
-              Retry
+              {t("status.action.retry")}
             </Button>
           ) : null}
           {onChangeModel ? (
             <Button size="xs" variant="ghost" onClick={onChangeModel}>
-              Change model
+              {t("composer.changeModel")}
             </Button>
           ) : null}
         </>
