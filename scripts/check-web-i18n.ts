@@ -4,9 +4,14 @@
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkWebI18n, formatWebI18nReport } from "./lib/web-i18n.ts";
+import { checkWebI18n, formatWebI18nReport, untranslatableGtStrings } from "./lib/web-i18n.ts";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "..");
 const report = checkWebI18n(repoRoot);
 console.log(formatWebI18nReport(report));
+const untranslatable = untranslatableGtStrings(repoRoot);
+console.log(
+  "GOAT 2 seam text sent to gt-react without a GOAT 1 translation (stays English; capped in scripts/lib/web-i18n.test.ts): " +
+    untranslatable.length,
+);
 process.exit(report.problems.length === 0 ? 0 : 1);

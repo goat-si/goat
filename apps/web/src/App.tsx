@@ -1435,12 +1435,68 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);
   };
+  const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
+  const heldNativeTurnId =
+    bot.card && !bot.card.machine && bot.card.startHold?.reason === "unowned_turn"
+      ? (bot.card.startHold.nativeTurnId ?? null)
+      : null;
+  const handleStopHeldTurn = async (nativeTurnId: string) => {
+    if (!bot.card || bot.card.machine || !bot.threadId || stoppingHeldTurn) return;
+    setStoppingHeldTurn(true);
+    try {
+      const r = await runCommand({ type: "stop_held_turn", threadId: bot.threadId, nativeTurnId });
+      if (!r.ok) {
+        setError(r.error?.message || "Could not stop the Codex turn.");
+        return;
+      }
+      if (r.value?.stopHeldTurnOutcome === "none") {
+        setError("That Codex turn no longer holds this thread.");
+      }
+    } finally {
+      setStoppingHeldTurn(false);
+    }
+  };
+  const hostRunStop =
+    !fenced &&
+    bot.card?.runStop &&
+    ((running && activeRunId !== null && bot.card.runStop.runId === activeRunId) ||
+      (bot.card.runStop.background && bot.card.runStop.unresponsiveAt !== undefined))
+      ? {
+          state: bot.card.runStop.unresponsiveAt !== undefined ? ("unresponsive" as const) : ("stopping" as const),
+          runId: bot.card.runStop.runId,
+          requestedAt: bot.card.runStop.requestedAt,
+          background: bot.card.runStop.background,
+          cloud: false,
+          forceStopSupported: false,
+        }
+      : null;
+  const activeRunStop =
+    hostRunStop !== null
+      ? stopState.runStop?.state === "unresponsive" &&
+        stopState.runStop.runId === hostRunStop.runId &&
+        hostRunStop.state !== "unresponsive"
+        ? { ...hostRunStop, state: "unresponsive" as const }
+        : hostRunStop
+      : stopState.runStop;
+  const effectiveStopButton = {
+    isStopping:
+      activeRunStop?.state === "unresponsive"
+        ? false
+        : stopState.isStopping || hostRunStop?.state === "stopping",
+    requestStop:
+      hostRunStop?.state === "unresponsive" && bot.threadId
+        ? () => {
+            if (!bot.threadId) return;
+            void runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
+          }
+        : stopState.requestStop,
+  };
   const stopAndSend =
     running && bot.threadId ? (
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
         {(composer.hasContent || editing !== null || uploads.attachments.length > 0) && sendBtn}
         <P.ComposerStop
-          button={composerStopButtonProps(stopState, { "data-bot-stop": "" })}
+          button={composerStopButtonProps(effectiveStopButton, { "data-bot-stop": "" })}
         />
       </div>
     ) : (
@@ -1475,10 +1531,16 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
                 parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.length > 0}
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent || editing !== null || uploads.attachments.length > 0}
-                runStop={stopState.runStop}
+                runStop={activeRunStop}
                 providerDriver={engineProvider?.driver ?? bot.card.engineRef?.driver ?? null}
                 activeRunId={activeRunId}
                 providers={providerEntries}
+                {...(heldNativeTurnId !== null
+                  ? {
+                      stoppingHeldTurn,
+                      onStopHeldTurn: () => void handleStopHeldTurn(heldNativeTurnId),
+                    }
+                  : {})}
                 stoppingBackgroundWork={stoppingBackgroundWork}
                 currentCheckoutBranch={null}
                 restoringBranch={false}

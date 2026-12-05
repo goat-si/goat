@@ -3,8 +3,10 @@ import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { detected, detectedLine, enableBody, titleParts, unchecked, iconOf } from "./view.ts";
 import { Button, ErrorLine, INK, Logo, MUTED, text } from "./ui.tsx";
+import { useWebT } from "../i18n/index.ts";
 
 export function FirstRun({ entries, keptOff, hidden, onAdded, onBrowse }: { entries: ServerProviderEntry[]; keptOff: string[]; hidden: string[]; onAdded: (instanceId: string) => void; onBrowse: () => void }) {
+  const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const found = detected(entries, keptOff, hidden);
@@ -15,9 +17,9 @@ export function FirstRun({ entries, keptOff, hidden, onAdded, onBrowse }: { entr
   });
   return (
     <div data-provider-first-run="" style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%", paddingTop: 140, paddingInline: 32, boxSizing: "border-box" }}>
-      <h1 style={{ margin: 0, ...text(20, INK, 600) }}>No providers yet</h1>
+      <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("providers.firstRun.title")}</h1>
       <div style={{ ...text(14, MUTED), marginTop: 8, maxWidth: 420, textAlign: "center" }}>
-        A provider is a coding agent GOAT runs for you, like Codex or Claude. {found.length > 0 ? "We found these on this Mac." : notChecked ? "GOAT checks whether one is installed when you add it." : "We didn\u2019t find one on this Mac yet."}
+        {tr(found.length > 0 ? "providers.firstRun.introFound" : notChecked ? "providers.firstRun.introUnchecked" : "providers.firstRun.introNone")}
       </div>
       {found.length > 0 ? (
         <div style={{ marginTop: 24, width: 556, borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column" }}>
@@ -28,15 +30,15 @@ export function FirstRun({ entries, keptOff, hidden, onAdded, onBrowse }: { entr
                 <div style={text(14, INK, 600)}>{titleParts(e).name}</div>
                 <div style={text(12, MUTED)}>{detectedLine(e)}</div>
               </div>
-              <Button primary={n === 0} onClick={() => void add([e])} disabled={act.busy !== null}>Add</Button>
+              <Button primary={n === 0} onClick={() => void add([e])} disabled={act.busy !== null}>{tr("providers.action.add")}</Button>
             </div>
           ))}
         </div>
       ) : null}
       <ErrorLine error={act.error} />
       <div style={{ display: "flex", gap: 8, marginTop: 18 }}>
-        {found.length > 1 ? <Button primary onClick={() => void add(found)} disabled={act.busy !== null}>Add all {found.length}</Button> : null}
-        <Button onClick={onBrowse}>Browse all providers</Button>
+        {found.length > 1 ? <Button primary onClick={() => void add(found)} disabled={act.busy !== null}>{tr("providers.firstRun.addAll", { count: found.length })}</Button> : null}
+        <Button onClick={onBrowse}>{tr("providers.firstRun.browse")}</Button>
       </div>
     </div>
   );

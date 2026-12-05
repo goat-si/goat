@@ -91,7 +91,10 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+        HostOptions {
+            plan_mode_enabled: true, // Plan coverage behind the host switch (owner 2026-12-05)
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+        },
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(dir.path()).unwrap(),

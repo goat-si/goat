@@ -75,9 +75,9 @@ export function AddProjectCard({
       setError(message);
       projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
     } else if (activeClone.phase === "cancelled") {
-      setError("Clone cancelled");
+      setError(webT("settings.projects.add.cloneCancelled"));
     } else {
-      setError("Clone completed without a project ID.");
+      setError(webT("settings.projects.add.cloneNoProjectId"));
     }
   }, [activeClone, activeCloneId, onCreated, webT]);
 
@@ -215,7 +215,7 @@ export function AddProjectCard({
           if (!result.ok) {
             setCloneUnavailable(result.error?.reason === "not_available");
             const message = result.error?.reason === "not_available"
-              ? `${webT("settings.projects.add.cloneFallbackTitle")} — ${webT("settings.projects.add.cloneFallbackDescription")}`
+              ? webT("settings.projects.add.cloneUnavailableError")
               : formatCloneFailureMessage(result.error?.reason, result.error?.message);
             setError(message);
             projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
@@ -223,7 +223,7 @@ export function AddProjectCard({
             return;
           }
           const started = result.value?.projectCloneStarted;
-          if (!started) throw new Error("Host did not return a clone ID.");
+          if (!started) throw new Error(webT("settings.projects.add.cloneNoId"));
           setCloneUnavailable(false);
           setInitialClone(started.snapshot);
           setActiveCloneId(started.cloneId);
@@ -301,11 +301,11 @@ export function AddProjectCard({
     if (!activeCloneId) return;
     try {
       const result = await client.cancelProjectClone(activeCloneId);
-      if (!result.ok) throw new Error(result.error?.message ?? "Failed to cancel clone.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("settings.projects.add.cancelCloneError"));
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Failed to cancel clone.";
+      const message = err instanceof Error ? err.message : webT("settings.projects.add.cancelCloneError");
       setError(message);
-      projectSettingsToast("error", "Failed to cancel clone", message);
+      projectSettingsToast("error", webT("settings.projects.add.cancelCloneToastTitle"), message);
     }
   };
 

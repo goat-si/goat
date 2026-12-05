@@ -925,19 +925,37 @@ fn resolve_write_target(cwd: &str, requested: &str) -> Outcome<WriteTarget> {
 /// v1 `KnownWorkspaces.contains` (KnownWorkspaces.ts): `cwd` resolves inside one of `known`
 /// (missing roots keep their lexical path; a filesystem root grants nothing).
 pub fn known_workspace(cwd: &str, known: &[PathBuf]) -> bool {
-    let Ok(root) = paths::normalize_root(cwd) else {
-        return false;
-    };
-    let Ok(real) = fs::canonicalize(&root) else {
+    let Some(real) = canonical_workspace_cwd(cwd) else {
         return false;
     };
     known.iter().any(|candidate| {
-        if !candidate.is_absolute() {
-            return false;
-        }
-        let resolved = fs::canonicalize(candidate).unwrap_or_else(|_| paths::lexical(candidate));
-        resolved.parent().is_some() && inside(&resolved, &real)
+        canonical_known_root(candidate)
+            .is_some_and(|resolved| inside_known_root(&real, std::slice::from_ref(&resolved)))
     })
+}
+
+/// The disk half of [known_workspace] for the folder asked about: its canonical path, `None`
+/// when it is not an existing absolute folder. Blocking (callers bound it, fs_gate).
+pub fn canonical_workspace_cwd(cwd: &str) -> Option<PathBuf> {
+    let root = paths::normalize_root(cwd).ok()?;
+    fs::canonicalize(&root).ok()
+}
+
+/// The disk half of [known_workspace] for one known root: canonical, else its lexical path (a
+/// missing root); `None` for a relative one. Blocking (callers bound it, fs_gate).
+pub fn canonical_known_root(candidate: &Path) -> Option<PathBuf> {
+    if !candidate.is_absolute() {
+        return None;
+    }
+    Some(fs::canonicalize(candidate).unwrap_or_else(|_| paths::lexical(candidate)))
+}
+
+/// The pure half of [known_workspace]: whether the canonical `real` lies inside one of the
+/// resolved roots (a filesystem root grants nothing).
+pub fn inside_known_root(real: &Path, resolved: &[PathBuf]) -> bool {
+    resolved
+        .iter()
+        .any(|root| root.parent().is_some() && inside(root, real))
 }
 
 /// The workspace-relative name a save reports, worked out from the requested path alone, as

@@ -17,7 +17,7 @@ layer = 2
 [features]
 # Test hooks (create, prepare, carry pauses and fault injection) that goat2-host's worktree tests and glue
 # files arm; turned on only from goat2-host's dev-dependencies.
-test-support = []
+test-support = ["goat2-engine-api/test-support"]
 
 [dependencies]
 goat2-contracts.workspace = true
@@ -38,6 +38,7 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
