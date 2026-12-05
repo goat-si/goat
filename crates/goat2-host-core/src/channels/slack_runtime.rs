@@ -179,6 +179,8 @@ pub struct SlackRuntime {
     /// holds the store, and with it its lock, until it returns, even after the task that started
     /// it was aborted; shutdown waits for them.
     store_reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// Slack's agent surface: live status, streams, request cards ([agent]).
+    agent: Arc<agent::AgentState>,
 }
 
 /// One blocking read of the host's thread store in flight. It owns the store handle the read
@@ -464,6 +466,7 @@ fn open(host: &Host, factory: Option<TransportFactory>) -> Result<Arc<SlackRunti
         bridge_ops: tokio::sync::Mutex::new(()),
         retired: Mutex::default(),
         store_reads: Arc::default(),
+        agent: Arc::default(),
     });
     let events = tokio::spawn(event_loop(host.clone(), rt.clone(), events_rx));
     let outbound = tokio::spawn(outbound_loop(host.clone(), rt.clone()));
@@ -621,11 +624,66 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             .map_err(|err| manager_error(&rt, &connection_id, err))?;
             settings(&rt, &connection_id).await?
         }
+        SlackChannelOp::ListChannels { connection_id } => {
+            let connection_id = connection_id.unwrap_or_else(|| DEFAULT_CONNECTION_ID.to_owned());
+            let channels = list_channels(&rt, &connection_id).await?;
+            let mut result = settings(&rt, &connection_id).await?;
+            result.channels = Some(channels);
+            result
+        }
     };
     Ok(CommandValue {
         slack_channel: Some(Box::new(result)),
         ..CommandValue::default()
     })
+}
+
+/// The channels the bot can see, through the running bridge (its bot token stays in the helper).
+async fn list_channels(
+    rt: &Arc<SlackRuntime>,
+    connection_id: &str,
+) -> Result<Vec<goat2_contracts::SlackChannelSummary>, CommandError> {
+    let Some(lease_seq) = rt.running_lease(connection_id) else {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "Slack is not connected on this host; connect it to list its channels",
+        ));
+    };
+    let answer = rt
+        .slot
+        .request(
+            "slack/list_channels",
+            json!({ "connectionId": connection_id, "leaseSeq": lease_seq }),
+            POST_TIMEOUT,
+        )
+        .await
+        .map_err(|err| {
+            command_error(
+                Reason::NotAvailable,
+                rt.manager.redact_error(connection_id, &err.to_string()),
+            )
+        })?;
+    let channels = answer
+        .get("channels")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    Ok(channels
+        .iter()
+        .filter_map(|channel| {
+            let id = channel.get("id").and_then(Value::as_str)?.to_owned();
+            Some(goat2_contracts::SlackChannelSummary {
+                name: channel
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_owned(),
+                is_private: channel.get("isPrivate").and_then(Value::as_bool) == Some(true),
+                is_member: channel.get("isMember").and_then(Value::as_bool) == Some(true),
+                id,
+            })
+        })
+        .collect())
 }
 
 async fn ping(
@@ -696,6 +754,7 @@ async fn settings(
             .collect(),
         ping: None,
         link_code: None,
+        channels: None,
     })
 }
 
@@ -816,6 +875,8 @@ async fn start_bridge_locked(
         "channelScope": cfg.channel_scope,
         "allowedChannelIds": cfg.allowed_channel_ids,
         "trackedThreadKeys": tracked,
+        // Agent session Stop, surface opens and Block Kit clicks reach the host ([agent]).
+        "agentEvents": true,
     });
     drop(creds);
     if let Err(err) = rt
@@ -1018,11 +1079,12 @@ pub(crate) async fn flush_once(rt: &Arc<SlackRuntime>, connection_id: &str, leas
     let manager = rt.manager.clone();
     let holder = rt.holder.clone();
     let slot = rt.slot.clone();
+    let agent = rt.agent.clone();
     let id = connection_id.to_owned();
     let handle = tokio::runtime::Handle::current();
     let flushed = blocking(move || {
         manager.flush_outbox_with_clock(&id, &holder, lease_seq, FLUSH_BATCH, now_ms, |entry| {
-            handle.block_on(post(&slot, &id, lease_seq, entry))
+            handle.block_on(post(&slot, &agent, &id, lease_seq, entry))
         })
     })
     .await;
@@ -1032,25 +1094,69 @@ pub(crate) async fn flush_once(rt: &Arc<SlackRuntime>, connection_id: &str, leas
     }
 }
 
+/// Posts one outbox row as a markdown block (the helper falls back to mrkdwn when Slack refuses
+/// it). A bound bot's reply carries the bot's name (v1 SlackChannelAdapter.ts:295-300,410-411):
+/// as `username` with the GOAT icon, or before the text once Slack answered `missing_scope`
+/// (no `chat:write.customize`), which posted nothing, so the post is tried again at once.
 async fn post(
     slot: &TransportSlot,
+    agent: &agent::AgentState,
     connection_id: &str,
     lease_seq: u64,
     entry: &goat2_contracts::SlackOutboxEntry,
 ) -> SlackDeliveryResult {
     let address = &entry.reply_address;
-    let params = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "replyAddress": {
-            "channelId": address.channel_id,
-            "threadTs": address.thread_ts,
-            "teamId": address.team_id,
-            "replyBroadcast": address.reply_broadcast,
-        },
-        "text": entry.text,
-    });
-    delivery_of(slot.request("slack/post", params, POST_TIMEOUT).await)
+    let bot_name = agent.bot_name_for_key(&entry.idempotency_key);
+    let params = |text: String, username: Option<&str>| {
+        let mut params = json!({
+            "connectionId": connection_id,
+            "leaseSeq": lease_seq,
+            "replyAddress": {
+                "channelId": address.channel_id,
+                "threadTs": address.thread_ts,
+                "teamId": address.team_id,
+                "replyBroadcast": address.reply_broadcast,
+            },
+            "text": text,
+            "useMarkdownBlock": true,
+        });
+        if let Some(name) = username {
+            params["username"] = json!(name);
+            params["iconUrl"] = json!(agent::GOAT_ICON);
+        }
+        params
+    };
+    let named = |name: &str| format!("{name}: {}", entry.text);
+    let Some(name) = bot_name else {
+        return delivery_of(
+            slot.request("slack/post", params(entry.text.clone(), None), POST_TIMEOUT)
+                .await,
+        );
+    };
+    if !agent.customize_ok(connection_id) {
+        return delivery_of(
+            slot.request("slack/post", params(named(&name), None), POST_TIMEOUT)
+                .await,
+        );
+    }
+    let first = delivery_of(
+        slot.request(
+            "slack/post",
+            params(entry.text.clone(), Some(&name)),
+            POST_TIMEOUT,
+        )
+        .await,
+    );
+    match first {
+        SlackDeliveryResult::PermanentError { ref code, .. } if code == "missing_scope" => {
+            agent.mark_no_customize(connection_id);
+            delivery_of(
+                slot.request("slack/post", params(named(&name), None), POST_TIMEOUT)
+                    .await,
+            )
+        }
+        other => other,
+    }
 }
 
 /// What the outbox records for one post. Anything that may have reached Slack is ambiguous.
@@ -1105,6 +1211,7 @@ pub(crate) fn delivery_of(answer: Result<Value, SlackTransportError>) -> SlackDe
     }
 }
 
+mod agent;
 mod flow;
 
 #[cfg(test)]
