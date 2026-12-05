@@ -1370,6 +1370,8 @@ struct Member {
     link_gen: u64,
     conn_gen: u64,
     last_hello: Option<PeerHello>,
+    /// Capability of the authenticated card-link hello, not an unrelated status probe.
+    link_remote_project_add: bool,
     last_seen_at: Option<String>,
     last_status: Option<PeerHostStatus>,
     version_mismatch: bool,
@@ -2035,6 +2037,7 @@ impl PenLinks {
                                 link_gen,
                                 conn_gen: 0,
                                 last_hello: None,
+                                link_remote_project_add: false,
                                 last_seen_at: None,
                                 last_status: None,
                                 version_mismatch: false,
@@ -3313,15 +3316,8 @@ impl PenLinks {
                     direct_route,
                     last_seen_at: m.last_seen_at.clone(),
                     version,
-                    remote_project_add: if connected && m.info.online {
-                        m.last_hello.as_ref().map(|h| {
-                            h.hello.capabilities.iter().any(|c| {
-                                c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD
-                            })
-                        })
-                    } else {
-                        None
-                    },
+                    remote_project_add: (connected && m.info.online)
+                        .then_some(m.link_remote_project_add),
                 },
                 sample,
                 cached,
@@ -3851,6 +3847,9 @@ impl PenLinks {
             m.version_mismatch = false;
             m.host_unreachable = false;
             m.reachability_seq = self.next_gen();
+            m.link_remote_project_add = hello.hello.capabilities.iter().any(|c| {
+                c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD
+            });
             m.last_hello = Some(hello);
             m.last_seen_at = Some(now);
             m.last_activity_at = std::time::Instant::now();
