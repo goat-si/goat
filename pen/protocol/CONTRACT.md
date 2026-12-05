@@ -719,7 +719,7 @@ A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4
 
 A node counts, for the last 24 hours, the stream bytes it carried with each member over each path, in 15-minute buckets (96 of them), in memory only. Only DATA payload bytes count (no framing, CREDIT or FIN, nothing of the layers below). At most 512 (member, path) pairs are held; a new pair past that, while all of them still hold bytes, is refused.
 
-Sessions the node accepts for `tcp` are counted by the node itself. Sessions that `goat2-pen pipe` and `goat2-pen forward` open report their bytes over the control socket every 2 minutes and once at the end, each report bounded by 1 s:
+Sessions the node accepts for `tcp` and named `service` are counted by the node itself. Sessions that `goat2-pen pipe` and `goat2-pen forward` open report their bytes over the control socket every 2 minutes and once at the end, each report bounded by 1 s:
 
 `{"op":"traffic.report","node":<nodeId>,"relay":<path>,"in":<bytes>,"out":<bytes>}`
 
@@ -978,7 +978,7 @@ Points where the Go code is unusual or inconsistent, recorded so other implement
 1. In a shared-epoch mesh a record's `prev` is meant to hold at most 8 hashes, but the signer adds its admission record after choosing 8, so a record may carry 9. Verifiers allow up to 64, so this is accepted everywhere.
 2. On the relay only a `ping` resets a socket's idle timer; on the direct listener any message does.
 3. The relay forwards a client's abnormal close code (1006) to the node inside a CLOSE frame, although 1006 is never sent in a WebSocket close frame.
-4. The responder meters accepted `tcp` sessions into its traffic counters but not accepted `service` sessions; the dialing side's `pipe` reports both.
+4. Each endpoint meters its own accepted `tcp` and `service` sessions or reports its opened sessions through `pipe`.
 5. The node takes the service invite id and psk from the program and never checks that `I` and `P` come from the same secret; a program that sends mismatched values only breaks its own pairings.
 6. Code comments call the token prefix `pen1_` and the pending request id "the first 8 characters" of the fingerprint; the code uses `goat2pen1_`/`goat2devpen1_` and 9 characters (8 hex digits and a space).
 7. The login proof prefixes and the pairing SAS label carry no channel tag, unlike every other domain separator, so they are the same for release and Dev builds.
