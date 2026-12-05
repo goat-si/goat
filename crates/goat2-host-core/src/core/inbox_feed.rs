@@ -304,7 +304,8 @@ impl Seen {
             }
             CardUpdate::BotChanged(_)
             | CardUpdate::BotProposalChanged(_)
-            | CardUpdate::BotRemoved { .. } => false,
+            | CardUpdate::BotRemoved { .. }
+            | CardUpdate::BotWorkChanged { .. } => false,
             // The host's card relay missed cards (core::card_forward): the feed loop reads every
             // card again, as after a lag.
             CardUpdate::Reset(_) => true,

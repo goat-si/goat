@@ -435,6 +435,7 @@ async fn run_loop(weak: Weak<Inner>) {
                         CardUpdate::Refreshed(_)
                         | CardUpdate::BotChanged(_)
                         | CardUpdate::BotProposalChanged(_)
+                        | CardUpdate::BotWorkChanged { .. }
                         | CardUpdate::BotRemoved { .. },
                     ) => {}
                     Ok(CardUpdate::Removed { thread_id, .. }) => {

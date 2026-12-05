@@ -5,7 +5,7 @@ import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
-import type { BotProposal } from "./BotProposal.ts";
+import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
@@ -115,11 +115,15 @@ checkpointRevert?: CheckpointRevertResult,
 /**
  * Result of handoff_worktree.
  */
-worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem,
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult,
+/**
+ * Result of `list_bot_work`.
+ */
+botWork?: Array<BotWorkRow>, turnItem?: TurnItem,
 /**
  * Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
  */
-subagentActivity?: SubagentActivity, bot?: BotProfile, botProposals?: Array<BotProposal>,
+subagentActivity?: SubagentActivity, bot?: BotProfile,
 /**
  * Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
  */
