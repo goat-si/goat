@@ -34,6 +34,30 @@ pub enum HcError {
     Closed,
     #[error("unexpected reply from terminal core: {0}")]
     Protocol(String),
+    /// The Pool's main bot (GOAT2_POOL=1): the brain permit of the MCP call ran out before the
+    /// writer reached this frame, so it was not written.
+    #[error(
+        "not sent: this machine's Pool brain permit ran out before the terminal frame was written"
+    )]
+    BrainDeadline,
+    /// The Pool's main bot (GOAT2_POOL=1): the writer finished this frame (or a step of the same
+    /// operation took effect) after the brain deadline of the MCP call: it may have taken effect.
+    #[error(
+        "the terminal operation may have taken effect after this machine's Pool brain permit ran out"
+    )]
+    LateWrite,
+}
+
+/// The writer guard of a frame sent inside a gated MCP call of the Pool's main bot (GOAT2_POOL=1):
+/// written only before the call's brain deadline, and only if the caller's own guard allows it.
+fn with_brain_deadline(allow: Option<FrameGuard>) -> Option<FrameGuard> {
+    let Some(deadline) = goat2_engine_api::brain_deadline::call_brain_deadline() else {
+        return allow;
+    };
+    Some(match allow {
+        None => Arc::new(move || !deadline.passed()),
+        Some(own) => Arc::new(move || !deadline.passed() && own()),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -213,7 +237,12 @@ impl HcClient {
         }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if let Err(e) = self
-            .send_frame(0, frame::DATA, &serde_json::to_vec(&message).expect("json"))
+            .send_frame_confirmed(
+                0,
+                frame::DATA,
+                &serde_json::to_vec(&message).expect("json"),
+                None,
+            )
             .await
         {
             self.inner
@@ -267,12 +296,16 @@ impl HcClient {
         allow: Option<FrameGuard>,
         on_sent: Option<FrameCommit>,
     ) -> Result<(), HcError> {
+        let allow = with_brain_deadline(allow);
         if self.is_closed() {
             return Err(HcError::Closed);
         }
         if let Some(ref check) = allow
             && !check()
         {
+            if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
+                return Err(HcError::BrainDeadline);
+            }
             return Ok(());
         }
         self.inner
@@ -284,6 +317,37 @@ impl HcClient {
             })
             .await
             .map_err(|_| HcError::Closed)
+    }
+
+    /// Inside a gated MCP call (a brain deadline in this task): sends the frame and waits until the
+    /// writer has written it, so a frame the writer drops at the deadline is reported, never taken
+    /// for sent (and an RPC never waits for the answer to a request that did not leave). Outside
+    /// one, as [Self::send_frame_guarded].
+    async fn send_frame_confirmed(
+        &self,
+        channel: u32,
+        kind: u8,
+        payload: &[u8],
+        allow: Option<FrameGuard>,
+    ) -> Result<(), HcError> {
+        let Some(deadline) = goat2_engine_api::brain_deadline::call_brain_deadline() else {
+            return self.send_frame_guarded(channel, kind, payload, allow).await;
+        };
+        // The commit runs after the frame's own write finished: it says whether that was late (a
+        // frame whose write began before the deadline cannot be called back once it started).
+        let (sent_tx, sent_rx) = oneshot::channel::<bool>();
+        let commit: FrameCommit = Box::new(move || {
+            let _ = sent_tx.send(deadline.passed());
+        });
+        self.send_frame_guarded_with_commit(channel, kind, payload, allow, Some(commit))
+            .await?;
+        match sent_rx.await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(HcError::LateWrite),
+            // Dropped unwritten: by the deadline guard, or the connection went away.
+            Err(_) if deadline.passed() => Err(HcError::BrainDeadline),
+            Err(_) => Err(HcError::Closed),
+        }
     }
 
     /// Keys or pasted text for a stream, split to stay under the frame limit.
@@ -298,7 +362,7 @@ impl HcClient {
         allow: Option<FrameGuard>,
     ) -> Result<(), HcError> {
         for chunk in bytes.chunks(1 << 20) {
-            self.send_frame_guarded(channel, frame::DATA, chunk, allow.clone())
+            self.send_frame_confirmed(channel, frame::DATA, chunk, allow.clone())
                 .await?;
         }
         Ok(())
@@ -406,6 +470,116 @@ fn spawn_writer<W: AsyncWriteExt + Unpin + Send + 'static>(
 mod writer_guard_tests {
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    /// C4 fresh review R3 P1: a frame whose own write began before the brain deadline and finished
+    /// after it (the socket was not writable) cannot be called back: the send reports LateWrite
+    /// (it may have taken effect), never success and never "nothing done".
+    #[tokio::test]
+    async fn a_frame_whose_own_write_outlasts_the_brain_deadline_is_reported_late() {
+        use goat2_engine_api::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
+        let (mut reader, writer_half) = tokio::io::duplex(64);
+        let client = test_client(writer_half);
+        let soon = BrainDeadline {
+            until: std::time::Instant::now() + std::time::Duration::from_millis(200),
+            until_wall_ms: wall_now_ms() + 60_000,
+        };
+        let big = vec![b'L'; 256];
+        let sending = {
+            let client = client.clone();
+            tokio::spawn(
+                CALL_BRAIN_DEADLINE.scope(soon, async move { client.send_input(1, &big).await }),
+            )
+        };
+        // The writer starts the frame (the pipe takes 64 bytes), then waits past the deadline.
+        let mut first = [0u8; 1];
+        reader.read_exact(&mut first).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let mut rest = vec![0u8; 256];
+        reader.read_exact(&mut rest).await.unwrap();
+        assert!(matches!(sending.await.unwrap(), Err(HcError::LateWrite)));
+    }
+
+    /// A client whose writer is the real one on \`write\` (no reader: nothing answers).
+    fn test_client<W: AsyncWriteExt + Unpin + Send + 'static>(write: W) -> HcClient {
+        let (out, out_rx) = mpsc::channel::<OutboundFrame>(16);
+        let inner = Arc::new(Inner {
+            out,
+            state: Mutex::new(State::default()),
+            next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+        });
+        let writer = spawn_writer(write, out_rx);
+        let reader = tokio::spawn(async {});
+        HcClient {
+            inner,
+            _tasks: Arc::new(Tasks {
+                reader: reader.abort_handle(),
+                writer: writer.abort_handle(),
+            }),
+        }
+    }
+
+    /// C4 fresh review R2 P1: input sent inside an MCP call of the Pool's main bot is written only
+    /// before the call's brain deadline. Queued behind a blocked frame while the deadline passes,
+    /// the writer skips it and the send reports BrainDeadline (never taken for sent); past the
+    /// deadline it is refused unsent; within it, it is written.
+    #[tokio::test]
+    async fn input_of_a_gated_call_is_never_written_after_its_brain_deadline() {
+        use goat2_engine_api::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
+        let (mut reader, writer_half) = tokio::io::duplex(64);
+        let client = test_client(writer_half);
+        // An unguarded 256-byte frame fills the 64-byte pipe and parks the writer.
+        let blocking = vec![b'A'; 256];
+        client.send_frame(1, frame::DATA, &blocking).await.unwrap();
+        let mut first = [0u8; 1];
+        reader.read_exact(&mut first).await.unwrap();
+
+        let soon = BrainDeadline {
+            until: std::time::Instant::now() + std::time::Duration::from_millis(200),
+            until_wall_ms: wall_now_ms() + 60_000,
+        };
+        let queued = {
+            let client = client.clone();
+            tokio::spawn(CALL_BRAIN_DEADLINE.scope(soon, async move {
+                client.send_input(1, b"STALE_INPUT").await
+            }))
+        };
+        // The deadline passes while the input waits behind the blocked frame.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let mut drained = vec![0u8; 255];
+        reader.read_exact(&mut drained).await.unwrap();
+        assert!(matches!(queued.await.unwrap(), Err(HcError::BrainDeadline)));
+
+        let passed = BrainDeadline {
+            until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            until_wall_ms: wall_now_ms() - 1,
+        };
+        let refused = CALL_BRAIN_DEADLINE
+            .scope(passed, client.send_input(1, b"LATE_INPUT"))
+            .await;
+        assert!(
+            matches!(refused, Err(HcError::BrainDeadline)),
+            "{refused:?}"
+        );
+
+        let open = BrainDeadline {
+            until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            until_wall_ms: wall_now_ms() + 60_000,
+        };
+        CALL_BRAIN_DEADLINE
+            .scope(open, client.send_input(1, b"FRESH_INPUT"))
+            .await
+            .unwrap();
+        drop(client);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        let text = String::from_utf8_lossy(&rest);
+        assert!(text.contains("FRESH_INPUT"), "{text:?}");
+        assert!(
+            !text.contains("STALE_INPUT") && !text.contains("LATE_INPUT"),
+            "{text:?}"
+        );
+    }
 
     #[tokio::test]
     async fn writer_skips_already_queued_frames_after_guard_revokes() {

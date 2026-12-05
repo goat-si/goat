@@ -1348,6 +1348,10 @@ pub(crate) struct PeerRpcClient {
     supports_lineage: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
     supports_bot_work_kind: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE].
+    supports_brain_fence: bool,
+    /// What an agent-origin write on this stream carries of the Pool's brain ([BrainStamp]).
+    brain: BrainStamp,
     supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
@@ -1391,6 +1395,70 @@ pub(crate) struct PeerRpcClient {
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
     deadline: tokio::time::Instant,
+}
+
+/// What an agent-origin write ([PeerRpcBody::is_agent_write]) on a [PeerRpcClient] carries of the
+/// Pool's brain. Every dispatch path decides it right after the caller's write fence; an agent
+/// write on a stream nobody stamped is refused before it is sent, so a new dispatch path cannot
+/// skip the fence by accident.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum BrainStamp {
+    /// Not decided: an agent write is refused unsent.
+    #[default]
+    Unstamped,
+    /// Not the Pool's main bot (the Pool off, another thread, outside a Pool), or a host-origin
+    /// report: sent without a fence, as before.
+    NotGated,
+    /// The Pool's main bot under this machine's confirmed brain fence (needs a peer that checks
+    /// it again).
+    Fenced(PeerBrainFence),
+}
+
+/// The stamp of an agent-origin dispatch from `caller`, taken right after its write fence (which
+/// confirmed the brain or reused a permit still good): the held lease while that permit is good,
+/// a refusal (nothing sent) when it is not.
+#[allow(clippy::result_large_err)]
+pub(crate) fn caller_brain_stamp(
+    host: &Host,
+    caller: &Caller,
+) -> Result<BrainStamp, SurfaceResult> {
+    if caller.kind != ThreadKind::Bot
+        || crate::core::mcp_ops::outside_client_for_caller(caller).is_some()
+    {
+        return Ok(BrainStamp::NotGated);
+    }
+    match crate::bot::pool_brain::dispatch_fence(host, &caller.thread_id) {
+        Ok(None) => Ok(BrainStamp::NotGated),
+        Ok(Some(fence)) => Ok(BrainStamp::Fenced(fence)),
+        Err(refusal) => Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "brain_fenced",
+            refusal.to_string(),
+            false,
+        )),
+    }
+}
+
+impl PeerRpcClient {
+    /// Stamps this stream's agent writes. A fenced stamp needs a peer that checks the fence again:
+    /// an older peer is refused here, before anything is sent.
+    pub(crate) async fn stamp(&mut self, stamp: BrainStamp) -> Result<(), SurfaceResult> {
+        if matches!(stamp, BrainStamp::Fenced(_)) && !self.supports_brain_fence {
+            let _ = tokio::time::timeout(Duration::from_millis(500), self.socket.close(None)).await;
+            return Err(SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "brain_fence_unsupported",
+                format!(
+                    "{} does not advertise {}: the Pool's main bot dispatches only to machines that check its brain fence again, so nothing was sent; update GOAT 2 there",
+                    self.peer_name,
+                    goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE
+                ),
+                false,
+            ));
+        }
+        self.brain = stamp;
+        Ok(())
+    }
 }
 
 /// Phase 1 (pre-send): open Pen 2 stream, upgrade WS to `/mesh/rpc`, and validate `MeshHello` +
@@ -1561,6 +1629,12 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
+        supports_brain_fence: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
+        brain: BrainStamp::Unstamped,
         supports_interaction_mode: hello
             .hello
             .capabilities
@@ -1671,9 +1745,27 @@ pub(crate) async fn rpc_round_trip(
     // This RPC owns its socket exclusively for the duration of this mutable borrow.
     let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
     let req_id = new_id("rpc");
+    // An agent write carries the stamp its dispatch path took after the caller's write fence.
+    let brain_fence = if body.is_agent_write() {
+        match &client.brain {
+            BrainStamp::Unstamped => {
+                return Err(SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "unfenced_dispatch",
+                    "this write to another machine was not checked against the Pool's brain fence, so nothing was sent",
+                    false,
+                ));
+            }
+            BrainStamp::NotGated => None,
+            BrainStamp::Fenced(fence) => Some(fence.clone()),
+        }
+    } else {
+        None
+    };
     let frame = PeerRpcRequest {
         req_id: req_id.clone(),
         body,
+        brain_fence,
     };
     let text = serde_json::to_string(&frame).map_err(|e| {
         SurfaceResult::err(
@@ -1813,8 +1905,10 @@ async fn call_peer_rpc(
     svc: &RemoteDispatchService,
     host_name: &str,
     body: PeerRpcBody,
+    stamp: BrainStamp,
 ) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
-    let client = open_and_handshake_peer_rpc(svc, host_name).await?;
+    let mut client = open_and_handshake_peer_rpc(svc, host_name).await?;
+    client.stamp(stamp).await?;
     send_peer_rpc(client, body).await
 }
 
@@ -3329,7 +3423,8 @@ async fn launch_on_remote_peer(
             false,
         );
     }
-    {
+    // The stamp is taken under the same fence as the mode check, before any ledger entry.
+    let stamp = {
         let _fenced = match fence_caller(host, caller).await {
             Ok(guard) => guard,
             Err(error) => return error,
@@ -3360,6 +3455,13 @@ async fn launch_on_remote_peer(
                 false,
             );
         }
+        match caller_brain_stamp(host, caller) {
+            Ok(stamp) => stamp,
+            Err(error) => return error,
+        }
+    };
+    if let Err(error) = client.stamp(stamp).await {
+        return error;
     }
     let peer_node_id = client.peer_node_id.clone();
     let peer_device_id = client.peer_device_id.clone();
@@ -3640,7 +3742,8 @@ pub async fn thread_send_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
+    {
         Ok(client) => client,
         Err(err) => return err,
     };
@@ -3661,6 +3764,14 @@ pub async fn thread_send_remote(
     // The handshake can take a while: the caller must still be live and in the same mode right
     // before the message leaves (GOAT 1 reruns its authorization there, SshRemoteDispatch.ts:1775-1790).
     if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    // Under that last fence: the Pool's main bot sends only under its confirmed brain fence.
+    let stamp = match caller_brain_stamp(host, caller) {
+        Ok(stamp) => stamp,
+        Err(e) => return e,
+    };
+    if let Err(e) = client.stamp(stamp).await {
         return e;
     }
     match remote_send_ceiling(host, caller) {
@@ -4005,7 +4116,8 @@ async fn stop_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
+    {
         Ok(client) => client,
         Err(err) => return err,
     };
@@ -4020,6 +4132,14 @@ async fn stop_remote(
             ),
             false,
         );
+    }
+    // After the handshake: the permit the fence recorded must still be good now.
+    let stamp = match caller_brain_stamp(host, caller) {
+        Ok(stamp) => stamp,
+        Err(e) => return e,
+    };
+    if let Err(e) = client.stamp(stamp).await {
+        return e;
     }
     // thread.stop has no run fence: a repeat after a lost answer could stop a later run, so a
     // failure after sending is an unknown outcome to check, never a plain retry. An interrupt
@@ -4099,7 +4219,8 @@ pub async fn thread_organize_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
+    {
         Ok(client) => client,
         Err(err) => return err,
     };
@@ -4147,6 +4268,15 @@ pub async fn thread_organize_remote(
             ),
             false,
         );
+    }
+    // Under the last fence above: the Pool's main bot organizes only under its confirmed brain
+    // fence, and only on a peer that checks it again.
+    let stamp = match caller_brain_stamp(host, caller) {
+        Ok(stamp) => stamp,
+        Err(e) => return e,
+    };
+    if let Err(e) = client.stamp(stamp).await {
+        return e;
     }
     let body = PeerRpcBody::OrganizeThread {
         caller_thread_id: caller.thread_id.clone(),
@@ -4302,7 +4432,15 @@ pub async fn thread_read_remote(
             args,
         }
     };
-    match call_peer_rpc(&host.inner.remote_dispatch, peer_host, body).await {
+    // A read carries no brain fence (only agent writes do).
+    match call_peer_rpc(
+        &host.inner.remote_dispatch,
+        peer_host,
+        body,
+        BrainStamp::NotGated,
+    )
+    .await
+    {
         Ok((resp, _, peer_name)) => {
             if resp.ok {
                 let mut value = resp.value.unwrap_or_else(|| json!({}));
@@ -4665,6 +4803,7 @@ pub async fn thread_list_remote(
             caller_thread_id: caller.thread_id.clone(),
             args,
         },
+        BrainStamp::NotGated,
     )
     .await
     {
@@ -4957,7 +5096,14 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
             caller_thread_id: caller.thread_id.clone(),
             thread_id: args.thread_id,
         };
-        return match call_peer_rpc(&host.inner.remote_dispatch, &peer_host, body).await {
+        return match call_peer_rpc(
+            &host.inner.remote_dispatch,
+            &peer_host,
+            body,
+            BrainStamp::NotGated,
+        )
+        .await
+        {
             Ok((resp, _, peer_name)) => {
                 if resp.ok {
                     let mut value = resp.value.unwrap_or_else(|| json!({}));
@@ -4991,6 +5137,10 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
+    let stamp = match caller_brain_stamp(host, caller) {
+        Ok(stamp) => stamp,
+        Err(e) => return e,
+    };
 
     // 1. Check remote origin binding first.
     let remote_step = {
@@ -5052,6 +5202,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             &host.inner.remote_dispatch,
             &binding.origin_peer_node_id,
             body,
+            stamp,
         )
         .await
         {
@@ -5311,7 +5462,7 @@ async fn decision_rpc(
     body: PeerRpcBody,
 ) -> Result<(Value, MachineRef), SurfaceResult> {
     verify_caller_active(host, caller).await?;
-    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, machine).await?;
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, machine).await?;
     if !client.supports_remote_decisions {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return Err(SurfaceResult::err(
@@ -5324,6 +5475,7 @@ async fn decision_rpc(
             false,
         ));
     }
+    client.stamp(caller_brain_stamp(host, caller)?).await?;
     let proved = client.peer_machine.clone();
     let (resp, _, _) = send_peer_rpc(client, body).await?;
     if resp.ok {
@@ -5622,6 +5774,9 @@ async fn handle_remote_decision_answer(
         .map(|t| clamp_chars(&t, CARD_TITLE_MAX_CHARS))
         .unwrap_or_else(|| caller_thread_id.to_string());
     let answerer = format!("{title} on {}", peer.name);
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     crate::bot::decisions::answer_item(host, item, &input, answerer).await
 }
 
@@ -5673,8 +5828,68 @@ pub async fn handle_peer_rpc_with_access(
     req: PeerRpcRequest,
     access: Option<&Arc<PeerAccess>>,
 ) -> PeerRpcResponse {
-    let req_id = req.req_id;
-    let result = match req.body {
+    let PeerRpcRequest {
+        req_id,
+        body,
+        brain_fence,
+    } = req;
+    // From the Pool's main bot an agent write runs only when this machine's Pool record confirms
+    // the sender's brain fence now, and then inside that confirmation's deadline (a request
+    // without one runs as before).
+    let mut deadline = None;
+    if body.is_agent_write() {
+        use crate::bot::pool_brain::PeerFenceRefusal;
+        let refusal = match crate::bot::pool_brain::verify_peer_fence(
+            host,
+            &peer.node_id,
+            brain_fence.as_ref(),
+        )
+        .await
+        {
+            Ok(confirmed) => {
+                deadline = confirmed;
+                None
+            }
+            Err(refusal) => Some(refusal),
+        };
+        if let Some(refusal) = refusal {
+            let (code, reason, retryable) = match &refusal {
+                PeerFenceRefusal::Mismatch { .. } => {
+                    (ErrorCode::PermissionDenied, "brain_fence_mismatch", false)
+                }
+                PeerFenceRefusal::PoolOff => {
+                    (ErrorCode::FailedPrecondition, "brain_unverified", false)
+                }
+                PeerFenceRefusal::Unverified(_) => {
+                    (ErrorCode::Unavailable, "brain_unverified", true)
+                }
+                PeerFenceRefusal::Fenced { .. } => {
+                    (ErrorCode::FailedPrecondition, "brain_fenced", false)
+                }
+            };
+            return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
+        }
+    }
+    let handled = Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access));
+    match deadline {
+        Some(deadline) => {
+            goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                .scope(deadline, handled)
+                .await
+        }
+        None => handled.await,
+    }
+}
+
+/// One authenticated peer RPC request after its brain fence (if any) was confirmed.
+async fn handle_peer_rpc_body(
+    host: &Host,
+    peer: &Peer,
+    req_id: String,
+    body: PeerRpcBody,
+    access: Option<&Arc<PeerAccess>>,
+) -> PeerRpcResponse {
+    let result = match body {
         PeerRpcBody::UiNewThreadOptions {} => {
             // Only live projects: archived or soft-deleted ones (kept 30 days) never reach the picker.
             let projects: Vec<_> = match host.watch_projects() {
@@ -7845,12 +8060,14 @@ async fn handle_remote_launch(
             let peer_bg = peer.clone();
             let key_bg = key.clone();
             let fp_bg = fingerprint.clone();
+            // A spawned task does not inherit this call's Pool brain deadline: it carries it.
+            let brain_bg = goat2_host_ports::brain_deadline::call_brain_deadline();
             tokio::spawn(async move {
                 let _cleanup = InFlightLaunchGuard {
                     svc: host_bg.inner.remote_dispatch.clone(),
                     key: key_bg.clone(),
                 };
-                let result = execute_remote_launch(
+                let launch = execute_remote_launch(
                     &host_bg,
                     &peer_bg,
                     caller_thread_id,
@@ -7875,8 +8092,15 @@ async fn handle_remote_launch(
                     incoming_bot_work_kind,
                     Some(&key_bg),
                     &fp_bg,
-                )
-                .await;
+                );
+                let result = match brain_bg {
+                    Some(deadline) => {
+                        goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                            .scope(deadline, launch)
+                            .await
+                    }
+                    None => launch.await,
+                };
                 drop(_cleanup);
                 tx.send_replace(Some(result));
             });
@@ -8119,6 +8343,11 @@ async fn execute_remote_launch(
         });
 
     let workspace_root = std::path::PathBuf::from(&resolved_cwd);
+    // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
+    // it, still holds (a launch that waited past it creates nothing).
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     let card = match create_thread_with_workspace(
         host,
         None,
@@ -8907,6 +9136,10 @@ async fn handle_remote_send(
     };
     // Where to look for this input's line afterwards (`baselineSeq`).
     let before_send = host.inner.store.card(&card.id).map_or(0, |c| c.applied_seq);
+    // Right before the input is queued (a keyed send read the log first).
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     match ask(host, &card.id, |tx| {
         Msg::InputWithCeiling(input, effective_ceiling, tx)
     })
@@ -9106,6 +9339,9 @@ async fn handle_remote_stop(
         Ok(c) => c,
         Err(e) => return *e,
     };
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     match ask(host, &card.id, |tx| Msg::Stop {
         hold: false,
         reply: Some(tx),
@@ -9296,6 +9532,9 @@ async fn handle_remote_interrupt(
         stop_cascade: false,
         client_request_id: None,
     };
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     let interrupted = match ceiling {
         Some(ceiling) => {
             host.interrupt_thread_with_ceiling(args, false, ceiling)
@@ -9487,6 +9726,9 @@ async fn handle_deliver_origin_report(
         client_request_id: req_key,
         model_override: None,
     };
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(InputAck { input_id, .. }) => SurfaceResult::ok(json!({
             "delivered": true,
@@ -9762,6 +10004,8 @@ async fn deliver_remote_wake(
                 &host.inner.remote_dispatch,
                 &binding.origin_peer_node_id,
                 body,
+                // The host reports what it observed of a run: no bot's write.
+                BrainStamp::NotGated,
             )
             .await
             {
@@ -10565,3 +10809,7 @@ mod unit_tests {
         host.shutdown().await;
     }
 }
+
+#[cfg(test)]
+#[path = "remote_dispatch_brain_tests.rs"]
+mod brain_tests;

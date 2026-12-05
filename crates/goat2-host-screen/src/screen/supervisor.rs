@@ -338,6 +338,7 @@ mod tests {
     }
     fn request<'a>(id: &'a str, code: &'a str, reset: bool) -> CellRequest<'a> {
         CellRequest {
+            brain_deadline: None,
             binding_hints: crate::screen::ScreenBindingHints::empty(),
             upload_roots: &[],
             run_id: "run",

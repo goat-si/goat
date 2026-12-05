@@ -41,6 +41,37 @@ pub enum OriginReportSource {
 pub struct PeerRpcRequest {
     pub req_id: String,
     pub body: PeerRpcBody,
+    /// The Pool brain fence of the sending machine, on an agent-origin write from the Pool's main
+    /// bot (`GOAT2_POOL=1`). Sent only to a peer with
+    /// [crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE]; the receiver checks it again before
+    /// the write runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_fence: Option<PeerBrainFence>,
+}
+
+impl PeerRpcRequest {
+    /// A request without a brain fence.
+    pub fn new(req_id: impl Into<String>, body: PeerRpcBody) -> Self {
+        Self {
+            req_id: req_id.into(),
+            body,
+            brain_fence: None,
+        }
+    }
+}
+
+/// The brain lease a dispatch from the Pool's main bot went out under: `machine` held the Pool's
+/// brain with `fence` when it sent the request. Every field is required: a fence without its
+/// machine or number is refused as a bad frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerBrainFence {
+    /// The sending bot's id on its machine (for the refusal text and logs; the lease is the Pool's).
+    pub bot_id: String,
+    /// The sending machine's id in the Pool record (its device id): must be the Pen-proved peer.
+    pub machine: String,
+    /// The brain lease's fence token (goat2-control `PoolBrainLease::fence`).
+    pub fence: u64,
 }
 
 /// Peer RPC operation variants.
@@ -307,6 +338,47 @@ pub enum PeerRpcBody {
         #[serde(default)]
         idempotency_key: Option<String>,
     },
+}
+
+impl PeerRpcBody {
+    /// An agent-origin operation that changes something on the receiving machine (starts, sends
+    /// to, stops or interrupts a thread, answers a decision, delivers a report). From the Pool's
+    /// main bot such a request carries [PeerRpcRequest::brain_fence] and the receiver checks it
+    /// before running it. Reads, and the person-origin and host-origin operations, are not agent
+    /// writes. The match names every variant: a new one must be classified here.
+    pub fn is_agent_write(&self) -> bool {
+        match self {
+            Self::LaunchThread { .. }
+            | Self::SendThread { .. }
+            | Self::StopThread { .. }
+            | Self::InterruptThread { .. }
+            // A thread.organize on a thread of the peer (settle, pin, snooze, rename...): a write.
+            | Self::OrganizeThread { .. }
+            | Self::DecisionAnswer { .. }
+            | Self::DeliverOriginReport { .. } => true,
+            Self::ReadThread { .. }
+            | Self::ReadThreadOptions { .. }
+            | Self::ListThreads { .. }
+            | Self::StatusThread { .. }
+            // A reply wait only waits and reads the thread (Host::reply_wait_on): no write.
+            | Self::WaitThread { .. }
+            | Self::DecisionList { .. }
+            | Self::DecisionRead { .. } => false,
+            // Person-origin (another machine's UI) and host-origin operations: never a bot's.
+            Self::UiNewThreadOptions {}
+            | Self::UiListRefs { .. }
+            | Self::UiStartThread { .. }
+            | Self::UiThreadControl { .. }
+            | Self::UiThreadPanel { .. }
+            | Self::UiSettings { .. }
+            | Self::UiPatchProviderInstance { .. }
+            | Self::OpencodexChildSync { .. }
+            | Self::UiAttachmentOffer { .. }
+            | Self::UiAttachmentChunk { .. }
+            | Self::UiAssetOpen { .. }
+            | Self::UiAssetRead { .. } => false,
+        }
+    }
 }
 
 /// Closed person-origin ref listing payload (remote new-worktree base picker).
@@ -748,6 +820,80 @@ pub trait PeerDialer: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C4: `brainFence` rides on the request envelope only when set (an older peer decodes it with
+    /// `deny_unknown_fields`, so it is sent only to a peer advertising
+    /// remote_dispatch.brain_fence/1); a fence missing its machine, fence or bot id is a bad frame;
+    /// only agent-origin writes are checked against it.
+    #[test]
+    fn brain_fence_is_optional_complete_advertised_and_scoped_to_agent_writes() {
+        let stop = json!({"op":"stop_thread", "callerThreadId":"thr_a", "threadId":"thr_b"});
+        let plain: PeerRpcRequest =
+            serde_json::from_value(json!({"reqId":"r", "body": stop.clone()})).unwrap();
+        assert_eq!(plain.brain_fence, None);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("brainFence")
+                .is_none()
+        );
+        let fence = json!({"botId":"goat", "machine":"m-a", "fence": 7});
+        let fenced: PeerRpcRequest =
+            serde_json::from_value(json!({"reqId":"r", "body": stop.clone(), "brainFence": fence}))
+                .unwrap();
+        assert_eq!(
+            fenced.brain_fence,
+            Some(PeerBrainFence {
+                bot_id: "goat".into(),
+                machine: "m-a".into(),
+                fence: 7,
+            })
+        );
+        assert_eq!(serde_json::to_value(&fenced).unwrap()["brainFence"], fence);
+        for missing in ["botId", "machine", "fence"] {
+            let mut partial = fence.clone();
+            partial.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(
+                    json!({"reqId":"r", "body": stop.clone(), "brainFence": partial})
+                )
+                .is_err(),
+                "{missing}"
+            );
+        }
+        let mut extra = fence.clone();
+        extra["leaseSeq"] = json!(1);
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(
+                json!({"reqId":"r", "body": stop.clone(), "brainFence": extra})
+            )
+            .is_err()
+        );
+        assert!(
+            crate::peer::MESH_CAPABILITIES
+                .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE)
+        );
+        let body = |v: Value| serde_json::from_value::<PeerRpcBody>(v).unwrap();
+        for write in [
+            stop,
+            json!({"op":"send_thread", "callerThreadId":"a", "threadId":"b", "text":"t"}),
+            json!({"op":"interrupt_thread", "callerThreadId":"a", "threadId":"b", "runId":"r"}),
+            json!({"op":"launch_thread", "callerThreadId":"a", "callerRuntimeMode":"auto",
+                "correlationId":"c", "workKind":"task", "title":"w"}),
+            json!({"op":"deliver_origin_report", "correlationId":"c", "remoteThreadId":"t",
+                "status":"completed", "summary":"s", "source":"agent"}),
+        ] {
+            assert!(body(write.clone()).is_agent_write(), "{write}");
+        }
+        for read in [
+            json!({"op":"read_thread", "callerThreadId":"a", "threadId":"b"}),
+            json!({"op":"status_thread", "callerThreadId":"a", "threadId":"b"}),
+            json!({"op":"ui_new_thread_options"}),
+            json!({"op":"opencodex_child_sync", "linkId":"l"}),
+        ] {
+            assert!(!body(read.clone()).is_agent_write(), "{read}");
+        }
+    }
 
     /// S1b: `launch_thread` carries `botWorkKind` only when set (an older peer decodes the frame
     /// with `deny_unknown_fields`), reads a frame without it, refuses an unknown kind, and

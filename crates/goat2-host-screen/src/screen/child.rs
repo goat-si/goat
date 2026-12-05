@@ -439,6 +439,11 @@ pub struct CellRequest<'a> {
     pub code_ctx: Option<super::goat_port::CodeCellRunContext>,
     pub binding_hints: &'a super::ScreenBindingHints,
     pub upload_roots: &'a [PathBuf],
+    /// The end of the Pool brain permit the cell runs under (GOAT2_POOL=1, the Pool's main bot), on
+    /// the monotonic clock and as wall-clock milliseconds: the cell's own deadline is no later,
+    /// counted from when it really starts (after any wait for a slot or a child), and every call
+    /// after it is refused unsent. None when not gated.
+    pub brain_deadline: Option<(std::time::Instant, u64)>,
 }
 
 /// The packaged helper sits next to the host executable.
@@ -1150,14 +1155,28 @@ impl ScreenChild {
             code_ctx,
             binding_hints,
             upload_roots,
+            brain_deadline,
         } = request;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| ChildError::Protocol)?
             .as_millis();
-        let deadline_ms = (now.min(u64::MAX as u128) as u64).saturating_add(wall_ms);
+        let mut deadline_ms = (now.min(u64::MAX as u128) as u64).saturating_add(wall_ms);
         let remaining = Duration::from_millis(wall_ms).saturating_add(BACKSTOP);
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
+        let mut deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
+        if let Some((until, until_wall_ms)) = brain_deadline {
+            deadline = deadline.min(tokio::time::Instant::from_std(until));
+            deadline_ms = deadline_ms.min(until_wall_ms);
+        }
+        let brain_passed = || {
+            brain_deadline.is_some_and(|(until, until_wall_ms)| {
+                std::time::Instant::now() >= until
+                    || SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(u64::MAX, |d| d.as_millis().min(u64::MAX as u128) as u64)
+                        >= until_wall_ms
+            })
+        };
         let mut readiness: Option<super::app_port::AppReadiness> = None;
 
         let code_limits = super::goat_port::CodeCellLimits::from_limits_json(&limits);
@@ -1389,6 +1408,12 @@ impl ScreenChild {
                                 last_call_id = id;
                                 if !call_budget.admit() {
                                     send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}})).await?;
+                                    continue;
+                                }
+                                // Past the brain permit (this machine paused or slept, or the cell
+                                // started late): another machine may answer for the main bot now.
+                                if brain_passed() {
+                                    send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"brain_fenced","message":"Not sent: this machine's Pool brain permit ran out.","effectStarted":false}})).await?;
                                     continue;
                                 }
 
@@ -2782,6 +2807,7 @@ mod tests {
     fn cell_request() -> CellRequest<'static> {
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",
@@ -2891,6 +2917,63 @@ mod tests {
         assert_eq!(calls[0].outcome, "refused");
         assert_eq!(calls[0].error_code.as_deref(), Some("screen_paused"));
         assert!(!serde_json::to_string(calls).unwrap().contains("private"));
+    }
+
+    /// C4 review R2 P1: a cell of the Pool's main bot runs under the absolute end of its brain
+    /// permit. Started after it (it waited for a slot or the machine slept: here the wall clock is
+    /// past it) or reaching it on either clock, every call is refused unsent and nothing reaches
+    /// the engine; a permit still good lets the same call through.
+    #[tokio::test]
+    async fn a_cell_past_its_brain_permit_sends_nothing() {
+        let wall_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let calls = call_line(1, "launch_app", "{\"name\":\"X\"}", None);
+        let run = |deadline: Option<(std::time::Instant, u64)>| {
+            let calls = calls.clone();
+            async move {
+                let dir = tempfile::tempdir().unwrap();
+                let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+                let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+                let mut child = ScreenChild::spawn(&protocol_child(dir.path(), &calls))
+                    .await
+                    .unwrap();
+                let result = child
+                    .run_with_engine(
+                        CellRequest {
+                            brain_deadline: deadline,
+                            ..cell_request()
+                        },
+                        "thread",
+                        Some(app.clone()),
+                        None,
+                        None,
+                        Default::default(),
+                        landed.clone(),
+                        Default::default(),
+                        Default::default(),
+                    )
+                    .await
+                    .map(|o| o.frame);
+                let landed = landed.lock().unwrap().clone();
+                (result, app.calls().len(), landed)
+            }
+        };
+        let later = std::time::Instant::now() + Duration::from_secs(60);
+        // The wall clock is past the permit (slept, or started late): refused, nothing landed.
+        let (result, sent, landed) = run(Some((later, wall_now.saturating_sub(1)))).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent, 0, "nothing reached the engine");
+        assert!(landed.is_empty());
+        // The monotonic clock is past it (the cell's own deadline is no later): nothing sent.
+        let (_, sent, landed) = run(Some((std::time::Instant::now(), wall_now + 60_000))).await;
+        assert_eq!(sent, 0, "nothing reached the engine");
+        assert!(landed.is_empty());
+        // A permit still good: the call runs.
+        let (result, sent, _) = run(Some((later, wall_now + 60_000))).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent, 1);
     }
 
     #[tokio::test]
@@ -4767,6 +4850,7 @@ mod site_note_delivery_tests {
 
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         let request = CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",
@@ -4849,6 +4933,7 @@ mod site_note_delivery_tests {
 
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         let request = CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",

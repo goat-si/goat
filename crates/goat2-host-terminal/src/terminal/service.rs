@@ -115,6 +115,19 @@ pub enum TerminalError {
     RestartFailed(String, Box<TerminalError>),
     #[error(transparent)]
     Core(#[from] HcError),
+    /// The Pool's main bot (GOAT2_POOL=1): the brain permit of the MCP call ran out before the
+    /// effect (this machine paused or slept, or a wait outlasted it); nothing was done.
+    #[error("not done: this machine's Pool brain permit ran out before the terminal operation")]
+    BrainDeadline,
+}
+
+/// Right before a terminal effect: the Pool brain deadline of the MCP call this task runs (none
+/// for a person's operation) still holds.
+fn brain_holds() -> Result<(), TerminalError> {
+    if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
+        return Err(TerminalError::BrainDeadline);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,6 +731,7 @@ impl TerminalService {
             (LABEL_DATA.to_owned(), self.owner.data_label.to_string()),
         ]);
         let client = self.client().await?;
+        brain_holds()?;
         let record = client
             .call(
                 "terminal.run",
@@ -978,6 +992,7 @@ impl TerminalService {
         }
         let target_cwd = cwd_override.unwrap_or(&info.cwd);
         check_cwd(target_cwd).await?;
+        brain_holds()?;
         self.close(address).await?;
         // Every label is copied, GOAT's own owner labels (thread, data folder) included on purpose:
         // the new terminal belongs to the same thread and GOAT, and open_with sets them again anyway.
@@ -1161,6 +1176,7 @@ impl TerminalService {
         if attached.exited().is_some() {
             return Err(TerminalError::Ended(address.to_string()));
         }
+        brain_holds()?;
         attached.client.send_input(attached.channel, bytes).await?;
         Ok(())
     }
@@ -1173,6 +1189,7 @@ impl TerminalService {
     pub async fn clear(&self, address: &str) -> Result<(), TerminalError> {
         let client = self.client().await?;
         self.owned_record(&client, address).await?;
+        brain_holds()?;
         {
             let mut gens = self.generations.lock().expect("generations");
             let entry = gens.entry(address.to_owned()).or_insert(0);
@@ -1306,6 +1323,7 @@ impl TerminalService {
             }
             Err(e) => return Err(e),
         };
+        brain_holds()?;
         if info.live {
             // herdr-core has no conditional kill: a relabel between this check and the kill (same
             // terminal, ids are never reused) is still killed. Narrow, and only the person relabelling
@@ -1339,6 +1357,11 @@ impl TerminalService {
             Ok(_) => {}
             // Already removed (another view closed it first).
             Err(HcError::Rpc { kind, .. }) if kind == "not_found" => {}
+            // The program was already ended: a removal refused at the brain deadline leaves the
+            // close half done, which is reported as such (never as nothing done).
+            Err(HcError::BrainDeadline) if info.live => {
+                return Err(TerminalError::Core(HcError::LateWrite));
+            }
             Err(e) => return Err(e.into()),
         }
         self.registry

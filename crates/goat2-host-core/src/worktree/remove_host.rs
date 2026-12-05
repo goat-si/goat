@@ -17,7 +17,7 @@ use super::inventory::{
     CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, saved_by, scan_one,
     scan_with, sweep_blocker, threads_within, unsaved_work,
 };
-use super::removal::{RemovalInput, RemovalOutcome, remove};
+use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome, remove};
 
 /// Why a removal was refused (C5-39 reasons), or that its outcome is unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,9 @@ pub enum RemoveRefusal {
     DefaultBranch(String),
     /// A step after the folder was moved failed; never retried.
     Unknown(String),
+    /// The Pool's main bot (GOAT2_POOL=1): the brain permit of the MCP call ran out before this
+    /// step; nothing more was changed.
+    BrainFenced(String),
 }
 
 impl RemoveRefusal {
@@ -49,24 +52,28 @@ impl RemoveRefusal {
             | Self::Unavailable(m)
             | Self::Conflict(m)
             | Self::DefaultBranch(m)
-            | Self::Unknown(m) => m,
+            | Self::Unknown(m)
+            | Self::BrainFenced(m) => m,
         }
     }
 }
 
 /// Stop only eligible bound sessions, and only when every observed holder belongs to one of
 /// their process groups. The normal removal still acquires its lease and checks holders again.
-async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) {
+async fn stop_cleanup_sessions(
+    host: &crate::core::Host,
+    facts: &WorktreeFacts,
+) -> Result<(), RemoveRefusal> {
     let ctx = match host_context(host) {
         Ok(ctx) => ctx,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
     let threads = threads_within(&ctx.threads, &facts.entry.path);
     if threads
         .iter()
         .any(|t| t.busy || (t.unfinished && !t.archived))
     {
-        return;
+        return Ok(());
     }
     let ids: Vec<_> = threads
         .iter()
@@ -83,7 +90,7 @@ async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) 
             .collect()
     };
     if sessions.is_empty() {
-        return;
+        return Ok(());
     }
     let groups: Vec<i32> = sessions
         .iter()
@@ -92,7 +99,7 @@ async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) 
         .collect();
     let handles = super::handles::find_open_handles().await;
     if !handles.complete {
-        return;
+        return Ok(());
     }
     let root = real(&facts.entry.path);
     for (pid, path) in &handles.holders {
@@ -102,29 +109,32 @@ async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) 
         #[cfg(unix)]
         {
             let Ok(pid) = i32::try_from(*pid) else {
-                return;
+                return Ok(());
             };
             // SAFETY: getpgid only reads the process group for this PID.
             let group = unsafe { libc::getpgid(pid) };
             if !groups.contains(&group) {
-                return;
+                return Ok(());
             }
         }
         #[cfg(not(unix))]
         {
             let _ = (pid, &groups);
-            return;
+            return Ok(());
         }
     }
     for (id, generation, _) in sessions {
+        // Right before each stop (the handle scan above may have taken a while).
+        brain_holds()?;
         if host
             .stop_idle_session_for_workspace_generation(&id, Some(generation))
             .await
             .is_err()
         {
-            return;
+            return Ok(());
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -239,6 +249,15 @@ fn holder_now(host: &crate::core::Host, path: &Path) -> Option<String> {
 /// rechecks it under the lease (GOAT 1 #3757 / PR #4032: before, the sweep probed every worktree and
 /// each removal scanned the whole repository twice). A dry run still probes every one
 /// (`cleanup_preview`).
+/// Right before a removal step: the Pool brain deadline of the MCP call this task runs (none for
+/// a person's removal) still holds.
+fn brain_holds() -> Result<(), RemoveRefusal> {
+    if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+        return Err(RemoveRefusal::BrainFenced(BRAIN_PERMIT_RAN_OUT.into()));
+    }
+    Ok(())
+}
+
 pub async fn host_cleanup_sweep(
     host: &crate::core::Host,
     ctx: &super::inventory::InventoryContext,
@@ -255,6 +274,12 @@ pub async fn host_cleanup_sweep(
             branch: fact.entry.branch.clone(),
             reason: String::new(),
         };
+        // The brain permit of this call ran out (GOAT2_POOL=1): no further worktree is touched.
+        if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+            entry.reason = BRAIN_PERMIT_RAN_OUT.into();
+            preview.kept.push(entry);
+            continue;
+        }
         if let Some(blocker) = sweep_blocker(fact) {
             entry.reason = blocker;
             preview.kept.push(entry);
@@ -407,12 +432,13 @@ async fn host_remove_worktree_with_path_inner(
         });
     }
     if request.cleanup {
-        stop_cleanup_sessions(host, &facts).await;
+        stop_cleanup_sessions(host, &facts).await?;
     }
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
     let mut retained = false;
     if facts.entry.missing {
+        brain_holds()?;
         // No folder to snapshot or move: only git's entry goes (v1 removed it the same way).
         super::remove::prune_worktrees(&git, &repository)
             .await
@@ -434,6 +460,7 @@ async fn host_remove_worktree_with_path_inner(
             );
         }
     } else {
+        brain_holds()?;
         let data_dir = &host.inner.opts.data_dir;
         let home = resolve_user_home(host);
         // Compute both cache and legacy scratch paths before removing the worktree so path
@@ -457,6 +484,8 @@ async fn host_remove_worktree_with_path_inner(
         let cleanup = request.cleanup;
         let expected_head = facts.head.clone();
         let pending = request.pending.clone();
+        // Captured: the recheck below may run where this task's call deadline is not visible.
+        let brain = goat2_host_ports::brain_deadline::call_brain_deadline();
         match remove(
             &git,
             &host.inner.worktree_snapshots,
@@ -529,11 +558,20 @@ async fn host_remove_worktree_with_path_inner(
                         "could not close terminals in worktree before removal"
                     );
                 }
+                // The last check before the folder moves (after the terminal close, which may
+                // wait): the Pool brain permit still holds.
+                if brain.is_some_and(|d| d.passed()) {
+                    return Some(BRAIN_PERMIT_RAN_OUT.into());
+                }
                 None
             },
         )
         .await
         {
+            // The brain permit ran out during the removal's checks: typed, so its key is released.
+            RemovalOutcome::Kept { reason } if reason == BRAIN_PERMIT_RAN_OUT => {
+                return Err(RemoveRefusal::BrainFenced(reason));
+            }
             RemovalOutcome::Kept { reason } => {
                 return Err(RemoveRefusal::InUse(format!(
                     "Refused to remove {shown}: {reason}."
