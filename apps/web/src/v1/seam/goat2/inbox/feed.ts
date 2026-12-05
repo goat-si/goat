@@ -90,6 +90,18 @@ function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem[
 
 const feeds = new WeakMap<Goat2InboxSource, DecisionFeed>();
 
+/** Open asks plus open resends (card.openResends; openAsks leaves resends out), as the bell counts them, at least one. */
+const cardAsks = (card: Card) => Math.max(1, (card.openAsks ?? 0) + (card.openResends ?? 0));
+
+function placeholderItems(threadId: string, card: Card, from: FeedItem["from"]): FeedItem[] {
+  const asks = cardAsks(card);
+  const items: FeedItem[] = [];
+  for (let i = 0; i < asks; i++) {
+    items.push(feedItem(JSON.stringify(["pending", threadId, "goat2-loading-" + i]), from, card.needsYou?.summary ?? "", card.updatedAt, threadId, "goat2-loading-" + i));
+  }
+  return items;
+}
+
 export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
   const cached = feeds.get(source);
   if (cached) return cached;
@@ -103,13 +115,43 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
       items.push(...loadedItems(threadId, thread, from));
       continue;
     }
-    // Open asks plus open resends (card.openResends; openAsks leaves resends out), as the bell counts them, at least one.
-    const asks = Math.max(1, (card.openAsks ?? 0) + (card.openResends ?? 0));
-    for (let i = 0; i < asks; i++) {
-      items.push(feedItem(JSON.stringify(["pending", threadId, "goat2-loading-" + i]), from, card.needsYou?.summary ?? "", card.updatedAt, threadId, "goat2-loading-" + i));
-    }
+    items.push(...placeholderItems(threadId, card, from));
+  }
+  // Waiting threads the bridge does not watch (past its limit, or on another machine) count per ask too; the inbox
+  // lists them as card rows (InboxScreen), so the count and the list agree at any fleet size.
+  for (const threadId of source.unwatched ?? []) {
+    const card = source.cards[threadId];
+    if (!card) continue;
+    items.push(...placeholderItems(threadId, card, fromOf(card, source.cards)));
   }
   const feed: DecisionFeed = { items };
   feeds.set(source, feed);
   return feed;
+}
+
+/** One row per unwatched waiting thread, oldest first: its title, machine (remote only), what it waits on, since when. */
+export interface InboxCardRow {
+  readonly key: string;
+  readonly title: string;
+  readonly machineName: string | null;
+  readonly summary: string;
+  readonly at: string;
+  /** Requests the thread waits on (counted like the feed's placeholders, so the inbox header and the rail agree). */
+  readonly asks: number;
+}
+export function inboxCardRows(source: Goat2InboxSource): ReadonlyArray<InboxCardRow> {
+  const rows: InboxCardRow[] = [];
+  for (const key of source.unwatched ?? []) {
+    const card = source.cards[key];
+    if (!card) continue;
+    rows.push({
+      key,
+      title: card.title,
+      machineName: card.machine ? card.machine.name || card.machine.nodeId : null,
+      summary: card.needsYou?.summary ?? "",
+      at: card.updatedAt,
+      asks: cardAsks(card),
+    });
+  }
+  return rows;
 }
