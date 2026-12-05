@@ -20,12 +20,10 @@ import {
   inspectElfArch, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, publicKeyPemSha256, readBundledPublicKeySha256,
 } from "./verify-binary-format.ts";
 import { stageDesktopAppFixture } from "./desktop-fuses.ts";
-
 const TEST_SHA = "0123456789abcdef0123456789abcdef01234567";
 const TEST_SHORT_SHA = "0123456789ab";
 const NIGHTLY_VERSION = "0.2.0-nightly.20261203.1";
 const STABLE_VERSION = "0.2.0";
-
 function makeValidInfoPlistXml(
   version: string,
   sha: string,
@@ -650,12 +648,10 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       const pubPath = join(work, "pub.pem");
       await writeFile(pubPath, pubPem, "utf8");
       await seedWindowsStagedApp(stagedAppDir, "stable", "x64", pubPem);
-
       const winDesktop = desktopPackageFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "windows", "x64");
       const winCli = cliArchiveFileName("windows", "x64");
       await writeFile(join(dir, winDesktop), buildMinimalNsisPeBuffer("x86"));
       await writeFile(join(dir, winCli), Buffer.from("zip-bytes"));
-
       const report = await verifyPlatformArtifacts(
         { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "verify-win-x64.json"), stagedAppDir, expectPublicKeyFile: pubPath },
         createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem }),
@@ -663,23 +659,13 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       assert.equal(report.ok, true);
       assert.equal(report.key, "win-x64");
       assert.equal(report.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
-
-      const hostOnly = await verifyPlatformArtifacts(
-        { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "verify-win-host-only.json"), hostOnly: true },
-        createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem }),
-      );
-      assert.equal(hostOnly.ok, true);
-
-      // A desktop report must not succeed without inspecting the installed app.
+      const winOptions = { platform: "windows" as const, arch: "x64" as const, dir, version: STABLE_VERSION, channel: "stable" as const, sha: TEST_SHA };
+      const winRunner = () => createMockPlatformRunner({ ...winOptions, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem });
+      assert.equal((await verifyPlatformArtifacts({ ...winOptions, reportPath: join(work, "verify-win-host-only.json"), hostOnly: true }, winRunner())).ok, true);
       const missingStageReport = join(work, "verify-win-no-stage.json");
-      await assert.rejects(() => verifyPlatformArtifacts(
-        { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: missingStageReport },
-        createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem }),
-      ));
+      await assert.rejects(() => verifyPlatformArtifacts({ ...winOptions, reportPath: missingStageReport }, winRunner()));
       const missingStage = JSON.parse(await readFile(missingStageReport, "utf8")) as PlatformVerifyReport;
-      assert.equal(missingStage.ok, false);
-      assert.match(missingStage.problems.join("\n"), /--staged-app-dir/u);
-
+      assert.equal(missingStage.ok, false); assert.match(missingStage.problems.join("\n"), /--staged-app-dir/u);
       // 4-byte MZ stub, wrong PE arch in host zip, and symlink in zip must all fail closed.
       await writeFile(join(dir, winDesktop), Buffer.from([0x4d, 0x5a, 0x90, 0x00]));
       await assert.rejects(() =>
@@ -694,7 +680,6 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       const badReport = JSON.parse(await readFile(join(work, "verify-win-x64-bad.json"), "utf8")) as PlatformVerifyReport;
       assert.match(badReport.problems.join("\n"), /too small/u);
       assert.match(badReport.problems.join("\n"), /symlink or special entry/u);
-
       // PE arch mismatch in extracted host zip fails closed.
       await writeFile(join(dir, winDesktop), buildMinimalNsisPeBuffer("x86"));
       await assert.rejects(() =>
@@ -712,7 +697,6 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       await rm(work, { recursive: true, force: true });
     }
   });
-
   it("verifies Linux extracted desktop tree + ELF arch + .desktop Exec + key and rejects bare Exec=goat2 and wrong ELF arch", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-verify-linux-"));
     try {
