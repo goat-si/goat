@@ -1,23 +1,48 @@
+import { createWebGLFrameRenderer, type WebGLFrameRenderer } from "../../../../seam/goat2/device/webglFrameRenderer";
+
 /** A synchronous, borrowed frame. The producer releases its source after present returns. */
 export interface DeviceFrameSink {
   readonly present: (source: CanvasImageSource, width: number, height: number) => boolean;
+  readonly reclaim?: () => void;
+  readonly dispose?: () => void;
 }
 
-export function createCanvasFrameSink(
-  canvas: HTMLCanvasElement,
-  onFrame?: (width: number, height: number) => void,
-): DeviceFrameSink {
-  const context = canvas.getContext("2d", { alpha: false, desynchronized: true }) ?? canvas.getContext("2d");
-  return {
-    present(source, width, height) {
-      if (!context) return false;
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+const renderers = new WeakMap<HTMLCanvasElement, WebGLFrameRenderer>();
+const active = new Set<{ canvas: WeakRef<HTMLCanvasElement>; renderer: WeakRef<WebGLFrameRenderer> }>();
+let listening = false;
+function ensureVisibilityListener() {
+  if (listening || typeof document === "undefined" || typeof WeakRef === "undefined") return;
+  listening = true;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return;
+    for (const entry of active) {
+      const canvas = entry.canvas.deref();
+      const renderer = entry.renderer.deref();
+      if (!canvas || !renderer || renderers.get(canvas) !== renderer) { active.delete(entry); continue; }
+      const alreadyZeroed = !canvas.isConnected && canvas.width === 0 && canvas.height === 0;
+      if (alreadyZeroed) {
+        renderer.dispose(); renderers.delete(canvas); active.delete(entry);
+      } else {
+        renderer.reclaim();
       }
-      context.drawImage(source, 0, 0, width, height);
-      onFrame?.(width, height);
-      return true;
-    },
+    }
+  });
+}
+export function presentCanvasRgbaSnapshot(canvas: HTMLCanvasElement, pixels: Uint8Array, width: number, height: number, flipY = false): boolean {
+  return renderers.get(canvas)?.presentRgba(pixels, width, height, flipY) ?? false;
+}
+export function reclaimCanvasFrameSink(canvas: HTMLCanvasElement): void { renderers.get(canvas)?.reclaim(); }
+export function disposeCanvasFrameSink(canvas: HTMLCanvasElement): void { renderers.get(canvas)?.dispose(); renderers.delete(canvas); }
+
+export function createCanvasFrameSink(canvas: HTMLCanvasElement, onFrame?: (width: number, height: number) => void): DeviceFrameSink {
+  disposeCanvasFrameSink(canvas);
+  const renderer = createWebGLFrameRenderer(canvas);
+  renderers.set(canvas, renderer);
+  if (typeof WeakRef !== "undefined") active.add({ canvas: new WeakRef(canvas), renderer: new WeakRef(renderer) });
+  ensureVisibilityListener();
+  return {
+    present(source, width, height) { const ok = renderer.present(source, width, height); if (ok) onFrame?.(width, height); return ok; },
+    reclaim: () => renderer.reclaim(),
+    dispose() { renderer.dispose(); if (renderers.get(canvas) === renderer) renderers.delete(canvas); },
   };
 }
