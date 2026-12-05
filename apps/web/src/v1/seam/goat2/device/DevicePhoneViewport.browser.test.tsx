@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
 import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/device/stream";
 import { DevicePhoneViewport } from "../../../components/device/DevicePhoneViewport";
-import { deviceModel } from "../../../components/device/deviceModels";
+import { deviceKeyboard, deviceModel } from "../../../components/device/deviceModels";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -28,6 +28,45 @@ function makeTestSourceCanvas(): HTMLCanvasElement {
 }
 
 describe("DevicePhoneViewport 3D GLB rendering", () => {
+  it("loads the iPad and Magic Keyboard and renders them in WebGL", async () => {
+    const model = deviceModel("ios", "GOAT Dev iPad")!;
+    const accessory = deviceKeyboard("ios", "GOAT Dev iPad")!;
+    for (const asset of [model, accessory]) {
+      const response = await fetch(asset.url);
+      expect(response.ok).toBe(true);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      expect(String.fromCharCode(...bytes.slice(0, 4))).toBe("glTF");
+      expect(bytes.length).toBeGreaterThan(1000);
+    }
+    const screen: DeviceScreenSize = { width: 2064, height: 2752, orientation: "portrait" };
+    const profile = resolveDeviceShape({
+      platform: "ios",
+      name: "GOAT Dev iPad",
+      portraitAspect: screen.width / screen.height,
+    });
+    const onUnavailable = vi.fn();
+    let reset: (() => void) | null = null;
+    const host = document.createElement("div");
+    host.style.cssText = "width:480px;height:760px;position:relative";
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { root.unmount(); host.remove(); });
+    const client: DeviceStreamClient = {
+      start: () => {}, stop: () => {}, sendTouch: () => {}, sendKey: () => {},
+      sendText: () => {}, pressButton: () => {}, rotate: () => {}, setDuoPanels: () => {},
+      controlDuo: () => Promise.resolve(null),
+    };
+    root.render(<DevicePhoneViewport profile={profile} model={model} accessory={accessory}
+      source={makeTestSourceCanvas()} screen={screen} foldAngle={null} client={client}
+      onFrameListener={() => {}} onResetReady={(value) => { reset = value; }}
+      onInputCancel={() => {}} onUnavailable={onUnavailable} />);
+    await vi.waitFor(() => {
+      expect(host.querySelector("canvas")).not.toBeNull();
+      expect(reset).not.toBeNull();
+    }, { timeout: 15_000 });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
   it("loads iphone-18-pro.glb, renders the 3D frame onto WebGL, and forwards touch input", async () => {
     const model = deviceModel("ios", "iPhone 18 Pro");
     expect(model).not.toBeNull();
@@ -42,7 +81,11 @@ describe("DevicePhoneViewport 3D GLB rendering", () => {
 
     const source = makeTestSourceCanvas();
     const screen: DeviceScreenSize = { width: 390, height: 844, orientation: "portrait" };
-    const profile = resolveDeviceShape("ios", "iPhone 18 Pro", screen);
+    const profile = resolveDeviceShape({
+      platform: "ios",
+      name: "iPhone 18 Pro",
+      portraitAspect: screen.width / screen.height,
+    });
     const touches: Array<{ type: string; x: number; y: number }> = [];
     const onUnavailable = vi.fn();
     let frameListener: (() => void) | null = null;

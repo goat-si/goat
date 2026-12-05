@@ -44,7 +44,7 @@ const mockState = vi.hoisted(() => ({
       status: "connecting" | "streaming" | "error";
       detail: string | undefined;
       hasFrame: boolean;
-      screen: { width: number; height: number; orientation: "portrait" } | null;
+      screen: { width: number; height: number; orientation: "portrait" | "portrait_upside_down" | "landscape_left" | "landscape_right"; supportsHingeAngle?: boolean } | null;
       mjpegUrl: string | null;
       mjpegGeneration: number;
       input: { connected: boolean };
@@ -63,13 +63,21 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock("./DevicePhoneViewport", () => ({
   preloadPhoneViewer: vi.fn(),
-  DevicePhoneViewport: (props: { model: { id: string } | null }) => {
+  DevicePhoneViewport: (props: { model: { id: string } | null; accessory: { id: string } | null }) => {
     mockState.phoneViewportMounts++;
     return createElement("div", {
       "data-testid": "mock-phone-viewport",
       "data-model-id": props.model?.id ?? "procedural",
+      "data-accessory-id": props.accessory?.id ?? "none",
     });
   },
+}));
+
+vi.mock("./DeviceDuoViewport", () => ({
+  DeviceDuoViewport: () => createElement("div", { "data-testid": "mock-duo-viewport" }),
+}));
+vi.mock("./DeviceDuoControls", () => ({
+  DeviceDuoControls: () => createElement("div", { "data-testid": "mock-duo-controls" }),
 }));
 
 vi.mock("./deviceStreamSession", async (importOriginal) => {
@@ -209,6 +217,48 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     globalThis.EventSource = originalEventSource;
     globalThis.ResizeObserver = originalResizeObserver;
     document.body.innerHTML = "";
+  });
+
+  it("attaches the iPad keyboard and requests landscape orientation", async () => {
+    let controls: DeviceViewControls | null = null;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, {
+        environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, deviceName: "GOAT Dev iPad",
+        hostId: HOST_ID, visible: true, allowPhoneView: true,
+        renderControls: (view) => { controls = view; return null; },
+      })));
+    });
+    expect(host.querySelector('[data-model-id="ipad-pro-13-m5"]')).not.toBeNull();
+    expect(controls?.keyboard).not.toBeNull();
+    await act(async () => { controls?.keyboard?.toggle(); });
+    expect(host.querySelector('[data-accessory-id="ipad-pro-13-m5-magic-keyboard"]')).not.toBeNull();
+    expect(mockState.session?.stream.setOrientation).toHaveBeenCalledWith("landscape_right");
+    await act(async () => { root.unmount(); });
+  });
+
+  it("reclaims the Duo viewport when the document is hidden", async () => {
+    let visibility: DocumentVisibilityState = "visible";
+    const spy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    mockState.session = makeSession({ screen: { width: 390, height: 844, orientation: "portrait", supportsHingeAngle: true } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, {
+        environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, deviceName: "iPhone Duo",
+        hostId: HOST_ID, visible: true, allowPhoneView: true, renderControls: (view) => view.foldingControls,
+      })));
+    });
+    expect(host.querySelector('[data-testid="mock-duo-viewport"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mock-duo-controls"]')).not.toBeNull();
+    visibility = "hidden";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(host.querySelector('[data-testid="mock-duo-viewport"]')).toBeNull();
+    spy.mockRestore();
+    await act(async () => { root.unmount(); });
   });
 
   it("defaults to 3D phone view with resolved GOAT Dev iPhone model, falls back to framed flat bezel, and caches pointer rect during drag", async () => {

@@ -1,6 +1,5 @@
 // Adapted from v1 apps/web/src/components/device/DeviceStreamView.tsx @ 916b5ccc1b2:
-// Stage 1 trims later-stage Duo and Android fold viewports/controls; local iPhone 3D & flat
-// streaming, accessibility overlay, touch, keyboard, and paste remain verbatim.
+// Includes Duo and Android fold controls, tablet models, and visibility reclamation.
 import type { DevicePlatform, EnvironmentId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
@@ -9,17 +8,21 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
-import { useDeviceHubAccess } from "~/state/device";
+import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import { DevicePhoneViewport, preloadPhoneViewer } from "./DevicePhoneViewport";
+import { DeviceDuoViewport } from "./DeviceDuoViewport";
+import { DeviceDuoControls } from "./DeviceDuoControls";
+import { DeviceAndroidFoldControls } from "./DeviceAndroidFoldControls";
 import { useDocumentVisible } from "./useDocumentVisible";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import type { DeviceAxElement } from "./deviceHubApi";
-import { deviceAxElementsAtom } from "./deviceHubAtoms";
+import { androidFoldViewAtom, deviceAxElementsAtom } from "./deviceHubAtoms";
 import {
   deviceStreamSessionAtom,
+  deviceScreenKey,
   type DeviceStreamSession,
   IDLE_DEVICE_STREAM_STATE,
 } from "./deviceStreamSession";
@@ -35,8 +38,10 @@ const NO_AX_ATOM = Atom.make(AsyncResult.initial<ReadonlyArray<DeviceAxElement>,
 );
 const CONTROLS_RAIL_WIDTH = 56;
 
-function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null): number {
-  if (!screen) return platform === "ios" ? 9 / 19.5 : 9 / 20;
+function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null, isTablet: boolean): number {
+  if (!screen) return isTablet ? 3 / 4 : platform === "ios" ? 9 / 19.5 : 9 / 20;
+  // Android and landscape-native iOS frames arrive already oriented.
+  if (platform === "android" || screen.width > screen.height) return screen.width / screen.height;
   const landscape =
     screen.orientation === "landscape_left" || screen.orientation === "landscape_right";
   const w = landscape
@@ -48,7 +53,7 @@ function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null)
   return w / h;
 }
 
-// serve-sim sends raw portrait framebuffers even when iOS reports landscape; rotate the display.
+// Portrait-native iOS frames need rotation; landscape-native and Android frames are already oriented.
 function screenRotation(platform: DevicePlatform, screen: DeviceScreenSize | null): number {
   if (platform !== "ios" || !screen || screen.width > screen.height) return 0;
   switch (screen.orientation) {
@@ -95,6 +100,8 @@ export function DeviceStreamView(props: {
   /** Lets a parent read this view's own stream state, such as its screen size. */
   readonly viewId?: string;
 }) {
+  const model = deviceModel(props.platform, props.deviceName ?? "");
+  const isDuo = model?.id === "iphone-duo";
   const [presentation, setPresentation] = useState<"phone" | "flat">(() => props.allowPhoneView ? "phone" : "flat");
   const [keyboardAttached, setKeyboardAttached] = useState(false);
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
@@ -125,10 +132,11 @@ export function DeviceStreamView(props: {
   );
   const client = session?.stream ?? null;
   const canvas = session?.canvas ?? null;
-  const { status, detail, hasFrame, screen, mjpegUrl, mjpegGeneration } =
+  const { status, detail, hasFrame, screen, mjpegUrl, mjpegGeneration, duoControl } =
     session?.state ?? IDLE_DEVICE_STREAM_STATE;
   const inputState = session?.state.input ?? IDLE_DEVICE_STREAM_STATE.input;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
+  const foldAngle = useAtomValue(androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId))).angle;
   const attachMjpegImage = (image: HTMLImageElement | null) => {
     if (!client || !image) return;
     client.setMjpegImage(image);
@@ -141,11 +149,16 @@ export function DeviceStreamView(props: {
   };
 
   useEffect(() => {
-    if (props.allowPhoneView && activeVisible && presentation === "phone")
+    if (props.allowPhoneView && activeVisible && presentation === "phone" && !isDuo)
       preloadPhoneViewer(deviceModel(props.platform, props.deviceName ?? ""));
-  }, [props.allowPhoneView, activeVisible, props.platform, props.deviceName, presentation]);
+  }, [props.allowPhoneView, activeVisible, props.platform, props.deviceName, presentation, isDuo]);
 
-  const aspect = screenAspect(props.platform, screen);
+  const fallbackProfile = resolveDeviceShape({
+    platform: props.platform,
+    name: props.deviceName ?? "",
+    portraitAspect: 9 / 19.5,
+  });
+  const aspect = screenAspect(props.platform, screen, fallbackProfile.id === "ios-tablet");
 
   const retainingFrame =
     status === "connecting" && hasFrame && inputState.connected && screen !== null;
@@ -158,7 +171,8 @@ export function DeviceStreamView(props: {
     presentation === "phone" &&
     !phoneUnavailable &&
     !mjpegUrl &&
-    !props.axOverlay;
+    !props.axOverlay &&
+    (!isDuo || screen?.supportsHingeAngle === true);
   const controlsInset = props.renderControls && !showPhone ? CONTROLS_RAIL_WIDTH : 0;
 
   // Fit the frame in both dimensions; pinned CSS height plus a width clamp distorts aspect-ratio.
@@ -227,7 +241,9 @@ export function DeviceStreamView(props: {
     client?.sendTouch("end", x, y);
   };
 
-  const phoneUnavailableReason = phoneUnavailable
+  const phoneUnavailableReason = isDuo && !screen?.supportsHingeAngle
+    ? "iPhone Duo 3D requires Device Hub 0.11.0 or newer"
+    : phoneUnavailable
     ? "3D is unavailable on this browser"
     : mjpegUrl
       ? "3D requires the H.264 stream"
@@ -238,7 +254,7 @@ export function DeviceStreamView(props: {
   const keyboardSource = deviceKeyboard(props.platform, props.deviceName ?? "");
   const resetView = () => {
     const orientation = keyboardAttached ? "landscape_right" : "portrait";
-    if (screen?.orientation !== orientation) client?.setOrientation(orientation);
+    if (!isDuo && screen?.orientation !== orientation) client?.setOrientation(orientation);
     resetViewRef.current?.();
   };
   const profile = resolveDeviceShape({
@@ -267,7 +283,16 @@ export function DeviceStreamView(props: {
             phone: !!showPhone,
             streaming: status === "streaming",
             phoneUnavailableReason,
-            foldingControls: null,
+            foldingControls: props.platform === "android" && access ? (
+              <DeviceAndroidFoldControls key={`${props.hostId}:${props.deviceId}`} access={access}
+                deviceId={props.deviceId} visible={activeVisible} enabled={status === "streaming"}
+                screenWidth={screen?.width} screenHeight={screen?.height}
+                deviceKey={deviceScreenKey(props.environmentId, props.hostId, props.deviceId)}
+                renewAccess={() => renewDeviceHubAccess(props.environmentId, props.hostId)} />
+            ) : showPhone && isDuo && screen?.supportsHingeAngle ? (
+              <DeviceDuoControls screen={screen} state={duoControl} enabled={inputState.connected}
+                onCommand={(command) => { cancelPhoneInput(); client?.controlDuo(command); }} />
+            ) : null,
             keyboard:
               showPhone && keyboardSource
                 ? {
@@ -413,7 +438,13 @@ export function DeviceStreamView(props: {
           ) : null}
         </div>
         </div>
-        {session && showPhone ? (
+        {session && showPhone && isDuo && model ? (
+          <DeviceDuoViewport onFrameListener={session.setFrameListener}
+            onControlRejectedListener={session.setControlRejectedListener} model={model}
+            hingePreview={duoControl.requested?.control === "angle" ? duoControl.requested.value : null}
+            source={session.canvas} client={session.stream} onInputCancel={onInputCancel}
+            onResetReady={onResetReady} screen={screen} onUnavailable={session.markPhoneUnavailable} />
+        ) : session && showPhone ? (
           <DevicePhoneViewport
             profile={profile}
             model={deviceModel(props.platform, props.deviceName ?? "")}
@@ -425,7 +456,7 @@ export function DeviceStreamView(props: {
             onInputCancel={onInputCancel}
             onResetReady={onResetReady}
             screen={screen}
-            foldAngle={null}
+            foldAngle={foldAngle}
             onUnavailable={session.markPhoneUnavailable}
           />
         ) : null}

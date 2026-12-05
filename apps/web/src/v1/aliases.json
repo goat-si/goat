@@ -15,6 +15,7 @@
   "@goat/client-runtime/clock": "apps/web/src/v1/packages/client-runtime/src/clock.ts",
   "@goat/client-runtime/connection": "apps/web/src/v1/seam/packages/client-runtime/src/connection/index.ts",
   "@goat/client-runtime/device/duo-control": "apps/web/src/v1/packages/client-runtime/src/device/duoControl.ts",
+  "@goat/client-runtime/device/duo-viewer": "apps/web/src/v1/packages/client-runtime/src/device/duoViewer.ts",
   "@goat/client-runtime/device/frame": "apps/web/src/v1/packages/client-runtime/src/device/frame.ts",
   "@goat/client-runtime/device/model": "apps/web/src/v1/packages/client-runtime/src/device/model.ts",
   "@goat/client-runtime/device/phone-interaction": "apps/web/src/v1/packages/client-runtime/src/device/phoneInteraction.ts",

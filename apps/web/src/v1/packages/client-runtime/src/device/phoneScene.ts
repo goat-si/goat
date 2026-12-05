@@ -59,7 +59,7 @@ export function phoneDisplayLayout(
           ? Math.PI
           : 0;
   return {
-    aspect: Math.min(width, height) / Math.max(width, height),
+    aspect: landscape ? Math.min(width, height) / Math.max(width, height) : width / height,
     rotation,
     landscape,
     rawLandscape: width > height,
@@ -254,8 +254,8 @@ export function updateDisplayUv(
     const v = (position.getY(i) + height / 2) / height;
     uv.setXY(
       i,
-      layout.rawLandscape ? (layout.rotation > 0 ? 1 - v : v) : u,
-      layout.rawLandscape ? (layout.rotation > 0 ? u : 1 - u) : v,
+      layout.rawLandscape && layout.landscape ? (layout.rotation > 0 ? 1 - v : v) : u,
+      layout.rawLandscape && layout.landscape ? (layout.rotation > 0 ? u : 1 - u) : v,
     );
   }
   uv.needsUpdate = true;

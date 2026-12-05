@@ -17,3 +17,17 @@ describe("modern iPhone model mapping", () => {
     expect(resolveDeviceModelId("android", "iPhone 17 Pro")).toBeNull();
   });
 });
+
+describe("physical and tablet models", () => {
+  it("matches iPads and modern iPhone product identifiers, but excludes legacy home buttons", () => {
+    for (const name of ["GOAT Dev iPad", "iPad Pro 11-inch (M4)", "iPad Air", "iPad mini", "iPad (A16)", "iPad (10th generation)", "iPad16,6"]) {
+      expect(resolveDeviceModelId("ios", name), name).toBe("ipad-pro-13-m5");
+    }
+    for (const name of ["iPhone14,3", "iPhone14,8", "iPhone15,3", "iPhone15,5", "iPhone16,2", "iPhone17,2", "iPhone17,4", "iPhone18,2", "iPhone18,4"]) {
+      expect(resolveDeviceModelId("ios", name), name).toBe("iphone-18-pro-max");
+    }
+    expect(resolveDeviceModelId("ios", "iPhone17,1")).toBe("iphone-18-pro");
+    for (const name of ["iPhone8,4", "iPhone10,1", "iPhone12,8", "iPhone14,6"]) expect(resolveDeviceModelId("ios", name), name).toBeNull();
+    expect(resolveDeviceModelId("android", "iPad16,6")).toBeNull();
+  });
+});
