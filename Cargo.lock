@@ -1412,6 +1412,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-host-testkit",
+ "goat2-thread-store",
  "serde",
  "serde_json",
  "tempfile",
