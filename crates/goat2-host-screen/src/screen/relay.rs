@@ -1291,6 +1291,19 @@ mod tests {
         assert!(relay.watch_owners(&ThreadId::new("t")).0.is_empty());
     }
 
+    #[test]
+    fn changing_between_unknown_controller_values_advances_the_owner_sequence() {
+        let relay = relay();
+        let (seq, _) = holding(&relay);
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab_ref = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Nobody));
+        let first = relay.watch_owners(&ThreadId::new("t")).0[0].sequence;
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Unknown("future".into())));
+        let second = relay.watch_owners(&ThreadId::new("t")).0[0].sequence;
+        assert!(second > first, "controller changes must advance even when both map to unknown");
+    }
+
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
