@@ -6907,6 +6907,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn non_local_thread_subscription_does_not_send_browser_owners() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, _url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 1 << 20).for_subscription();
+        let (_resync, resync_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(thread(
+            host.clone(),
+            tx,
+            "s".into(),
+            ThreadId::new("t"),
+            None,
+            TailBudget::from_subscribe(None, None, None),
+            false,
+            false,
+            resync_rx,
+            Coalesce {
+                every: Duration::from_millis(50),
+                bytes: 1024,
+            },
+            false,
+        ));
+        let mut seen_caught_up = false;
+        loop {
+            let outgoing = receiver.recv().await.unwrap();
+            let frame: serde_json::Value = serde_json::from_str(&outgoing.into_text()).unwrap();
+            assert_ne!(frame["type"], "browser_tab_owner");
+            assert_ne!(frame["type"], "browser_tab_owners_caught_up");
+            seen_caught_up |= frame["type"] == "thread_caught_up";
+            if seen_caught_up && frame["text"] == "hello" {
+                break;
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), receiver.recv())
+                .await
+                .is_err()
+        );
+        relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), receiver.recv())
+                .await
+                .is_err()
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_end() {
         use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
         let (_dir, host, url) = setup().await;
