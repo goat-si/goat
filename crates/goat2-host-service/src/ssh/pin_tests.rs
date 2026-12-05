@@ -180,7 +180,7 @@ fn forget_removes_only_goats_own_files() {
 /// The conf GOAT writes is what the real OpenSSH resolves (`ssh -F <file> -G`, no network).
 #[test]
 fn real_openssh_resolves_the_written_pin() {
-    if std::process::Command::new(super::super::host_key::openssh_program("ssh"))
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-V")
         .output()
         .is_err()
@@ -197,7 +197,7 @@ fn real_openssh_resolves_the_written_pin() {
         format!("Include {}/*.conf\n", hosts_dir(home.path()).display()),
     )
     .unwrap();
-    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh"))
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-F")
         .arg(&probe_config)
         .args(["-G", "--", alias])
@@ -323,7 +323,7 @@ fn a_managed_alias_is_refused_when_the_config_moves_it_or_its_files_are_wrong() 
 /// With a stanza placed before GOAT's Include, real OpenSSH resolves the alias elsewhere; GOAT refuses to use it.
 #[test]
 fn real_openssh_override_before_the_include_is_refused() {
-    if std::process::Command::new(super::super::host_key::openssh_program("ssh"))
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-V")
         .output()
         .is_err()
@@ -347,7 +347,7 @@ fn real_openssh_override_before_the_include_is_refused() {
         &hosts_dir(home.path()).join(format!("{alias}.known_hosts")),
         "ssh-ed25519",
     );
-    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh"))
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-F")
         .arg(&probe_config)
         .arg("-G")
@@ -589,7 +589,7 @@ async fn goats_ssh_runner_resolves_the_pin_options_with_real_openssh() {
         "ssh-ed25519",
     ));
     args.extend(["--".to_owned(), alias.to_owned()]);
-    let out = match ProcessSshRunner.ssh(args, PROBE_TIMEOUT).await {
+    let out = match ProcessSshRunner::default().ssh(args, PROBE_TIMEOUT).await {
         Ok(out) => out,
         Err(e) => {
             eprintln!("no ssh to start ({e}); skipped");

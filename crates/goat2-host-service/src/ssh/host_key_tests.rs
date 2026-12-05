@@ -205,6 +205,7 @@ fn the_install_transport_never_shares_a_connection_and_carries_the_pin() {
     let _ = pinned;
     let t = ProcessSshTransport {
         extra: pin_options("goat2-x", Path::new("/p"), "ssh-rsa"),
+        ..ProcessSshTransport::default()
     };
     let exec = t.exec_args("goat2-x", "true");
     for needed in [
@@ -237,7 +238,7 @@ fn the_install_transport_never_shares_a_connection_and_carries_the_pin() {
 /// Real OpenSSH (no network): an IPv6 destination resolves bare, and the jump options turn ProxyJump off.
 #[test]
 fn real_openssh_reads_ipv6_and_the_flattened_route() {
-    if std::process::Command::new(super::super::host_key::openssh_program("ssh"))
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-V")
         .output()
         .is_err()
@@ -254,7 +255,7 @@ fn real_openssh_reads_ipv6_and_the_flattened_route() {
         "ProxyCommand='ssh' '-W' '[%h]:%p' 'b'".to_owned(),
     ]);
     args.extend(destination_args(&dest));
-    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh"))
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .args(&args)
         .output()
         .unwrap();
@@ -280,4 +281,271 @@ fn private_files_are_written_through_fresh_temp_files_only() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "b\n");
     // No temp file left behind.
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// Windows takes ssh and scp only from <system folder>\OpenSSH, never from PATH; without them it fails closed with a
+/// typed error that says how to install Windows' OpenSSH Client (review R1 P1-2). The rule is checked on every platform.
+#[test]
+fn the_windows_rule_takes_only_system_openssh_and_fails_closed_without_it() {
+    let system = tempfile::tempdir().unwrap();
+    for name in ["ssh", "scp"] {
+        match windows_openssh_program(Some(system.path()), name) {
+            Err(SshTransportError::ClientMissing(message)) => {
+                assert!(message.contains("OpenSSH Client"), "{message}");
+                assert!(
+                    message.contains("Settings > System > Optional features"),
+                    "{message}"
+                );
+                assert!(
+                    message
+                        .contains("Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"),
+                    "{message}"
+                );
+            }
+            other => panic!("{name} without Windows OpenSSH must fail closed, got {other:?}"),
+        }
+        assert!(matches!(
+            windows_openssh_program(None, name),
+            Err(SshTransportError::ClientMissing(_))
+        ));
+    }
+    let openssh = system.path().join("OpenSSH");
+    std::fs::create_dir_all(&openssh).unwrap();
+    for name in ["ssh.exe", "scp.exe"] {
+        std::fs::write(openssh.join(name), "").unwrap();
+    }
+    assert_eq!(
+        windows_openssh_program(Some(system.path()), "ssh"),
+        Ok(openssh.join("ssh.exe"))
+    );
+    assert_eq!(
+        windows_openssh_program(Some(system.path()), "scp"),
+        Ok(openssh.join("scp.exe"))
+    );
+}
+
+/// Without Windows OpenSSH every way GOAT starts ssh fails closed with the typed error: the probe runner, the install
+/// transport's exec and scp upload, and the flattened jump route. A PATH ssh is never started (review R1 P1-2).
+#[tokio::test]
+async fn every_ssh_start_fails_closed_without_windows_openssh() {
+    use super::super::host_prepare::{ProcessSshTransport, SshTransport as _};
+    let system = tempfile::tempdir().unwrap();
+    let client = OpenSshClient::WindowsSystemDir(system.path().to_path_buf());
+    let runner = ProcessSshRunner {
+        client: client.clone(),
+    };
+    assert!(
+        matches!(
+            runner.ssh(vec!["-V".into()], PROBE_TIMEOUT).await,
+            Err(SshTransportError::ClientMissing(_))
+        ),
+        "probe runner"
+    );
+    let transport = ProcessSshTransport {
+        client: client.clone(),
+        ..ProcessSshTransport::default()
+    };
+    assert!(
+        matches!(
+            transport.exec("devbox", "true", PROBE_TIMEOUT).await,
+            Err(SshTransportError::ClientMissing(_))
+        ),
+        "exec"
+    );
+    let file = system.path().join("payload");
+    std::fs::write(&file, "x").unwrap();
+    assert!(
+        matches!(
+            transport
+                .upload_file("devbox", &file, "/tmp/payload", PROBE_TIMEOUT)
+                .await,
+            Err(SshTransportError::ClientMissing(_))
+        ),
+        "scp upload"
+    );
+    let pinned = transport
+        .with_options(vec!["-o".into(), "x=y".into()])
+        .unwrap();
+    assert!(
+        matches!(
+            pinned.exec("devbox", "true", PROBE_TIMEOUT).await,
+            Err(SshTransportError::ClientMissing(_))
+        ),
+        "a pinned copy keeps the client"
+    );
+
+    /// The jump fake's -G answers with the production runner's program choice.
+    struct JumpWith(OpenSshClient);
+    #[async_trait]
+    impl SshRunner for JumpWith {
+        async fn ssh(
+            &self,
+            args: Vec<String>,
+            t: Duration,
+        ) -> Result<SshExecOutput, SshTransportError> {
+            JumpG.ssh(args, t).await
+        }
+        fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+            self.0.program("ssh")
+        }
+    }
+    let missing = windows_openssh_program(Some(system.path()), "ssh")
+        .err()
+        .map(|e| e.to_string());
+    let route = jump_options(&JumpWith(client), Some("bastion")).await;
+    assert!(
+        route.is_err(),
+        "jump route without Windows OpenSSH: {route:?}"
+    );
+    assert_eq!(route.err(), missing);
+}
+
+/// The Windows system folder comes from the OS, never from the environment: a launcher that points SystemRoot, windir
+/// and PATH at a folder holding a fake ssh.exe still gets <real system folder>\OpenSSH\ssh.exe (review R1 P1-1). Runs
+/// this test binary again as a child with the hostile environment.
+#[cfg(windows)]
+#[test]
+fn a_hostile_system_root_or_path_never_chooses_the_ssh() {
+    const CHILD: &str = "GOAT2_TEST_OPENSSH_RESOLVE_OUT";
+    if let Some(out) = std::env::var_os(CHILD) {
+        let resolved = match openssh_program("ssh") {
+            Ok(p) => p.display().to_string(),
+            Err(e) => format!("ERR {e}"),
+        };
+        std::fs::write(out, resolved).unwrap();
+        return;
+    }
+    // This test's own environment is the runner's, untouched: the real system folder.
+    let real = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("OpenSSH")
+        .join("ssh.exe");
+    assert!(real.is_file(), "the probe machine has Windows OpenSSH");
+    let hostile = tempfile::tempdir().unwrap();
+    let fake_dir = hostile.path().join("System32").join("OpenSSH");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    std::fs::copy(&real, fake_dir.join("ssh.exe")).unwrap();
+    std::fs::copy(&real, hostile.path().join("ssh.exe")).unwrap();
+    let out = hostile.path().join("resolved.txt");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ssh::host_key::tests::a_hostile_system_root_or_path_never_chooses_the_ssh",
+            "--test-threads=1",
+        ])
+        .env("SystemRoot", hostile.path())
+        .env("windir", hostile.path())
+        .env("PATH", hostile.path())
+        .env(CHILD, &out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let resolved = std::fs::read_to_string(&out).expect("the child wrote its choice");
+    assert!(
+        resolved.eq_ignore_ascii_case(&real.display().to_string()),
+        "resolved {resolved}, expected {}",
+        real.display()
+    );
+}
+
+/// Real OpenSSH runs a flattened two-hop jump route whose hop program sits at a path with spaces (review R1 P2). The
+/// first hop dials 127.0.0.1 port 1, where nothing listens, so its refusal can only come from the inner hop having
+/// started with its quoted program path, options, -W and destination intact inside the outer hop's ProxyCommand
+/// (POSIX: through the shell; Windows OpenSSH: CommandLineToArgvW rules). No host is reached, so this proves the
+/// quoting and nesting run, not a host key check on a live hop.
+#[tokio::test]
+async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
+    let Ok(program) = openssh_program("ssh") else {
+        eprintln!("no Windows OpenSSH; skipped");
+        return;
+    };
+    let source = if program.is_absolute() {
+        Some(program.clone())
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join(&program))
+                .find(|p| p.is_file())
+        })
+    };
+    let Some(source) = source else {
+        eprintln!("no ssh on PATH; skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let spaced = dir.path().join("hop dir with spaces");
+    std::fs::create_dir_all(&spaced).unwrap();
+    // Windows OpenSSH may load DLLs from its own folder: copy the folder's files with it.
+    let parent = source.parent().unwrap();
+    let files: Vec<PathBuf> = if cfg!(windows) {
+        std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect()
+    } else {
+        vec![source.clone()]
+    };
+    for f in files {
+        std::fs::copy(&f, spaced.join(f.file_name().unwrap())).unwrap();
+    }
+    let hop_program = spaced.join(source.file_name().unwrap());
+
+    struct Hops(PathBuf);
+    #[async_trait]
+    impl SshRunner for Hops {
+        async fn ssh(
+            &self,
+            _args: Vec<String>,
+            _t: Duration,
+        ) -> Result<SshExecOutput, SshTransportError> {
+            Ok(SshExecOutput {
+                exit_code: 0,
+                stdout: "hostname x\nport 22\nproxyjump none\n".into(),
+                stderr: String::new(),
+            })
+        }
+        fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+            Ok(self.0.clone())
+        }
+    }
+    let opts = jump_options(
+        &Hops(hop_program.clone()),
+        Some("ops@127.0.0.1:1,ops@hop2.invalid:2"),
+    )
+    .await
+    .unwrap();
+    let proxy = opts[3].strip_prefix("ProxyCommand=").unwrap();
+    assert_eq!(
+        proxy.matches(&*hop_program.to_string_lossy()).count(),
+        2,
+        "{proxy}"
+    );
+    let mut cmd = tokio::process::Command::new(&program);
+    cmd.args([
+        "-F",
+        "none",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ConnectTimeout=5",
+    ])
+    .args(&opts)
+    .args(["--", "final.invalid", "true"])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .expect("ssh ended")
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("127.0.0.1 port 1"),
+        "the inner hop did not run as quoted: {stderr}"
+    );
 }

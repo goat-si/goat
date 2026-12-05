@@ -21,23 +21,51 @@ use super::host_prepare::{SshExecOutput, SshTransportError, redact_sensitive};
 /// Bounded wait for one probe (connect timeout is 10 s inside ssh).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The OpenSSH client program GOAT starts (`ssh`, `scp`). On Windows that is Windows OpenSSH
-/// (`%SystemRoot%\System32\OpenSSH\<name>.exe`) when it is installed, whatever comes first on PATH: GOAT's pin settings
-/// are Windows paths and `NUL`, and Git for Windows' MSYS ssh, first on PATH in Git Bash, refuses the quoted paths GOAT
-/// passes ("invalid quotes") and reads absolute `C:\` Include paths as relative to ~/.ssh. Without Windows OpenSSH, and
-/// on every other platform, the name is looked up on PATH as before.
-pub fn openssh_program(name: &str) -> PathBuf {
-    #[cfg(windows)]
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        let program = PathBuf::from(root)
-            .join("System32")
-            .join("OpenSSH")
-            .join(format!("{name}.exe"));
-        if program.is_file() {
-            return program;
+/// Where GOAT looks for the OpenSSH client.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OpenSshClient {
+    /// This computer ([openssh_program]).
+    #[default]
+    System,
+    /// The Windows rule against the given Windows system folder, on any platform (tests).
+    WindowsSystemDir(PathBuf),
+}
+
+impl OpenSshClient {
+    /// The program to start for `name` (`ssh`, `scp`).
+    pub fn program(&self, name: &str) -> Result<PathBuf, SshTransportError> {
+        match self {
+            Self::System => openssh_program(name),
+            Self::WindowsSystemDir(dir) => windows_openssh_program(Some(dir), name),
         }
     }
-    PathBuf::from(name)
+}
+
+/// The OpenSSH client program GOAT starts (`ssh`, `scp`). On Windows that is Windows OpenSSH
+/// (`%SystemRoot%\System32\OpenSSH\<name>.exe`) when it is installed, whatever comes first on PATH. Without Windows
+/// OpenSSH, and on every other platform, the name is looked up on PATH as before.
+pub fn openssh_program(name: &str) -> Result<PathBuf, SshTransportError> {
+    #[cfg(windows)]
+    {
+        let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"));
+        windows_openssh_program(system.as_deref(), name)
+    }
+    #[cfg(not(windows))]
+    Ok(PathBuf::from(name))
+}
+
+/// The Windows rule: `<system folder>\OpenSSH\<name>.exe`.
+pub fn windows_openssh_program(
+    system_dir: Option<&Path>,
+    name: &str,
+) -> Result<PathBuf, SshTransportError> {
+    if let Some(program) = system_dir
+        .map(|d| d.join("OpenSSH").join(format!("{name}.exe")))
+        .filter(|p| p.is_file())
+    {
+        return Ok(program);
+    }
+    Ok(PathBuf::from(name))
 }
 
 /// Runs `ssh` with arguments, stdin closed, output captured. Injectable for tests.
@@ -48,11 +76,19 @@ pub trait SshRunner: Send + Sync + 'static {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError>;
+
+    /// The ssh program a flattened jump route starts for each hop ([jump_options]).
+    fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+        openssh_program("ssh")
+    }
 }
 
 /// The system `ssh` (OpenSSH), spawned under the spawn lock.
 #[derive(Debug, Clone, Default)]
-pub struct ProcessSshRunner;
+pub struct ProcessSshRunner {
+    /// Where the ssh program is found.
+    pub client: OpenSshClient,
+}
 
 #[async_trait]
 impl SshRunner for ProcessSshRunner {
@@ -61,7 +97,7 @@ impl SshRunner for ProcessSshRunner {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
-        let mut cmd = Command::new(openssh_program("ssh"));
+        let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -80,6 +116,10 @@ impl SshRunner for ProcessSshRunner {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+        self.client.program("ssh")
     }
 }
 
@@ -480,6 +520,11 @@ pub async fn jump_options(
             }
         }
     }
+    let program = runner
+        .ssh_program()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned();
     let mut proxy: Option<String> = None;
     for hop in &hops {
         let dest =
@@ -487,7 +532,7 @@ pub async fn jump_options(
                 .map_err(|_| {
                     "A jump host in ~/.ssh/config is not a valid SSH destination.".to_owned()
                 })?;
-        let mut args: Vec<String> = vec![openssh_program("ssh").to_string_lossy().into_owned()];
+        let mut args: Vec<String> = vec![program.clone()];
         args.extend(PROBE_FLOOR.iter().map(|s| (*s).to_owned()));
         args.extend([
             "-o".to_owned(),
