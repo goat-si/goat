@@ -2796,7 +2796,7 @@ impl FleetBackend for LiveFleetBackend {
                 ..Default::default()
             };
             let prep_res = crate::ssh::host_prepare::prepare_host_with_config(
-                &crate::ssh::host_prepare::ProcessSshTransport,
+                &crate::ssh::host_prepare::ProcessSshTransport::default(),
                 &prep_req,
                 &prep_cfg,
             )

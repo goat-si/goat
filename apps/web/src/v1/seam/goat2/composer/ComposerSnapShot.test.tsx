@@ -14,6 +14,7 @@ import {
   handleIncomingSnapShotEvent,
   resetSnapShotStoreForTest,
   snapShotResultToFile,
+  updateDesktopSnapShotSettings,
   type SnapShotCaptureSuccess,
 } from "../../../../desktop/snapShot.ts";
 import type {
@@ -38,6 +39,24 @@ if (!Range.prototype.getBoundingClientRect) {
 }
 
 const VALID_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+
+/** A desktop SnapShot state with Settings > SnapShots > Enable SnapShots on (the composer button needs it). */
+function enabledSnapShotState(platform: string): DesktopSnapShotState {
+  const supported = platform === "darwin";
+  return {
+    supported,
+    platform,
+    unsupportedReason: supported ? null : "macOS only",
+    screenRecordingStatus: "granted",
+    accessibilityGranted: true,
+    shortcutRegistered: false,
+    shortcutError: null,
+    capturing: false,
+    settings: { enabled: true, shortcut: "CommandOrControl+Shift+2", includeAccessibility: true, defaultMode: "interactive", playSound: false },
+  };
+}
+
+const settleSnapShotState = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
 
 let host: HTMLDivElement;
 let root: Root;
@@ -212,6 +231,7 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
         rm: async () => undefined,
       },
       checkAccessibilityAccess: () => true,
+      initialSettings: { ...enabledSnapShotState("darwin").settings, playSound: true },
       readActiveWindowContext: async () => {
         contextReadCalls += 1;
         return {
@@ -255,6 +275,7 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
 
     const uploadsHarness = createFakeComposerUploads(true);
     renderComposer(uploadsHarness);
+    await settleSnapShotState();
 
     const button = host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]')!;
     expect(button).not.toBeNull();
@@ -388,10 +409,12 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       setNotificationBadge: async () => undefined,
       openPermissionGuide,
       captureMacSnapShot,
+      getSnapShotState: async () => enabledSnapShotState("darwin"),
     };
 
     const uploadsHarness = createFakeComposerUploads(true);
     renderComposer(uploadsHarness);
+    await settleSnapShotState();
 
     const button = host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]')!;
     await act(async () => {
@@ -438,10 +461,12 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
         code: "UNSUPPORTED_PLATFORM",
         message: "macOS snapshot capture is only supported on darwin (got linux)",
       }),
+      getSnapShotState: async () => enabledSnapShotState("linux"),
     };
 
     const uploadsHarness = createFakeComposerUploads(true);
     renderComposer(uploadsHarness);
+    await settleSnapShotState();
 
     const button = host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]')!;
     expect(button.getAttribute("data-snapshot-supported")).toBe("false");
@@ -457,3 +482,72 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
     expect(uploadsHarness.getItems()).toHaveLength(0);
   });
 });
+
+describe("Composer SnapShot button is off until Settings > SnapShots enables it (owner 2026-12-05)", () => {
+  function installDesktopBridge() {
+    const { ipcMain, handlers } = createInMemoryIpcMain();
+    const controller = installMacSnapShotIpc({
+      ipcMain,
+      isTrustedInvoke: () => true,
+      deps: {
+        platform: "darwin",
+        checkScreenRecordingAccess: () => "granted",
+        mkdtemp: async () => "/tmp/fake-snapshot-dir",
+        execFile: async () => ({ stdout: "", stderr: "" }),
+        readFile: async () => VALID_PNG,
+        rm: async () => undefined,
+      },
+      checkAccessibilityAccess: () => true,
+      getBroadcastTargets: () => [],
+    });
+    const trustedEvent: MacSnapShotIpcEvent = { sender: {}, senderFrame: {} };
+    window.goat2Desktop = {
+      platform: "darwin",
+      revealWindow: async () => undefined,
+      setNotificationBadge: async () => undefined,
+      captureMacSnapShot: (options: MacSnapShotOptions) =>
+        Promise.resolve(handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!(trustedEvent, options)) as ReturnType<
+          NonNullable<Goat2DesktopBridge["captureMacSnapShot"]>
+        >,
+      getSnapShotState: () =>
+        Promise.resolve(handlers.get(IPC_CHANNELS.SNAPSHOT_GET_STATE)!(trustedEvent)) as Promise<DesktopSnapShotState>,
+      updateSnapShotSettings: (patch: DesktopSnapShotSettingsPatch) =>
+        Promise.resolve(handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!(trustedEvent, patch)) as Promise<DesktopSnapShotState>,
+      onSnapShotEvent: () => () => {},
+    };
+    return controller;
+  }
+  const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+  const snapShotButton = () => host.querySelector('[data-composer-snapshot-button="true"]');
+
+  it("shows no Take snapshot button with default settings, in the desktop app and in a browser", async () => {
+    const controller = installDesktopBridge();
+    renderComposer(createFakeComposerUploads(true));
+    await settle();
+    expect(snapShotButton()).toBeNull();
+    expect(host.querySelector('[aria-label="Take snapshot"]')).toBeNull();
+    controller.dispose();
+    act(() => root.unmount());
+    delete (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop;
+    resetSnapShotStoreForTest();
+    root = createRoot(host);
+    renderComposer(createFakeComposerUploads(true));
+    await settle();
+    expect(snapShotButton()).toBeNull();
+  });
+
+  it("shows the Take snapshot button once Enable SnapShots is turned on", async () => {
+    const controller = installDesktopBridge();
+    renderComposer(createFakeComposerUploads(true));
+    await settle();
+    expect(snapShotButton()).toBeNull();
+    await act(async () => { await updateDesktopSnapShotSettings({ enabled: true }); });
+    await settle();
+    expect(snapShotButton()).not.toBeNull();
+    await act(async () => { await updateDesktopSnapShotSettings({ enabled: false }); });
+    await settle();
+    expect(snapShotButton()).toBeNull();
+    controller.dispose();
+  });
+});
+

@@ -1,0 +1,6 @@
+{
+  "type": "ssh_connect",
+  "reqId": "req-ssh-connect-1",
+  "clientRequestId": "cli-ssh-connect-1",
+  "target": "build-linux-1"
+}

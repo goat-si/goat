@@ -120,8 +120,11 @@ export function PreviewSessionPicture({ card, stopped = false }: { readonly card
   const reason = event?.type === "unavailable" ? event.reason : undefined;
 
   const sameCardMemory = memory?.cardId === card.id ? memory : null;
+  // A stream that failed for this card (its machine's link lost, livePictureSource onDisconnect)
+  // counts as a disconnect until a fresh frame: retained pixels are dropped, never shown on stop.
   const disconnected = !connected
-    || (sameCardMemory !== null && sameCardMemory.disconnectEpoch !== disconnectEpoch);
+    || (sameCardMemory !== null && sameCardMemory.disconnectEpoch !== disconnectEpoch)
+    || (currentLive === null && wasPreviewCardDisconnected(card.id));
   const liveNow = disconnected ? null : currentLive;
   if (reason === "private") {
     markPreviewCardPrivate(card.id);

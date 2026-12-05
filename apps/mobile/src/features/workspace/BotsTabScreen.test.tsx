@@ -56,6 +56,7 @@ const mocks = vi.hoisted(() => ({
   },
   inboxItems: [] as Array<Record<string, unknown>>,
   threads: [] as Array<Record<string, unknown>>,
+  homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
   inboxAtom: Symbol("inboxAtom"),
   inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
@@ -181,6 +182,17 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
+vi.mock("../../state/entities", () => ({
+  useThreadShell: (ref: { readonly environmentId: string; readonly threadId: string } | null) =>
+    ref === null
+      ? null
+      : (mocks.threads.find(
+          (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
+        ) ?? null),
+}));
+vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({
+  useMobileGoatBotHomeMode: () => ({ botRef: mocks.homeBotRef }),
+}));
 vi.mock("../goat-bot/GoatBotFace", () => ({
   GoatBotFace: () => <span data-testid="goat-bot-face" />,
 }));
@@ -292,6 +304,29 @@ function renderBots() {
   };
 }
 
+const CODING_THREAD_TITLES = [
+  "Nightly .7 + TestFlight",
+  "PR host methods",
+  "Fleet health",
+  "Refactor Pen relay",
+  "Build Android APK",
+  "Wire mobile tabs live",
+  "Confirm SQLite migration",
+];
+
+function hasExactText(host: HTMLElement, value: string): boolean {
+  return Array.from(host.querySelectorAll("span")).some(
+    (node) => node.textContent?.trim() === value,
+  );
+}
+
+/** The labels of the bot faces and rows, in screen order. */
+function botButtonLabels(host: HTMLElement): string[] {
+  return Array.from(host.querySelectorAll("button[aria-label]"))
+    .map((node) => node.getAttribute("aria-label") ?? "")
+    .filter((label) => label.startsWith("Open "));
+}
+
 describe("BotsTabScreen live production data", () => {
   beforeEach(() => {
     resetFleetUiState();
@@ -304,6 +339,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
     mocks.threads = [];
+    mocks.homeBotRef = null;
   });
 
   it("shows a selected remote machine from fleet presence even before it has cards", () => {
@@ -319,97 +355,59 @@ describe("BotsTabScreen live production data", () => {
     screen.unmount();
   });
 
-  it("renders deduplicated Now cards with resolved machine labels and working durations, and never demo fixtures", () => {
+  it("never shows Now cards, Bot activity, Needs you rows or coding threads when no member bots exist", () => {
     mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
       {
-        environmentId: "env-uuid-mac",
-        environmentLabel: "Mac Studio",
-        connectionState: "connected",
-      },
-      {
-        environmentId: "env-uuid-linux",
-        environmentLabel: "Linux Box",
-        connectionState: "connected",
+        kind: "main",
+        profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" },
       },
     ];
+    mocks.threads = CODING_THREAD_TITLES.map((title, index) =>
+      makeShell({
+        id: "t-code-" + index,
+        environmentId: "env-uuid-mac",
+        title,
+        status: index % 2 === 0 ? "running" : "waiting",
+        hasPendingApprovals: index % 2 === 1,
+        activityStartedAt: "2026-12-01T14:50:00.000Z",
+        latestAnswerExcerpt: index === 0 ? "Shipped the TestFlight build" : undefined,
+        updatedAt: "2026-12-01T14:59:0" + index + ".000Z",
+      }),
+    );
     mocks.inboxItems = [
       {
-        id: "dec-1",
+        id: "dec-code",
         kind: "approval",
-        ref: { environmentId: "env-uuid-mac", threadId: "t-wait-1" },
-        routing: { routedTo: "person", threadTitle: "Deploy helper" },
+        ref: { environmentId: "env-uuid-mac", threadId: "t-code-1" },
+        routing: { routedTo: "person", threadTitle: "PR host methods" },
         request: { appName: "Allow git push?" },
       },
-    ];
-    mocks.threads = [
-      // Duplicate of inbox item on same environmentId:threadId — must be deduped!
-      makeShell({
-        id: "t-wait-1",
-        environmentId: "env-uuid-mac",
-        title: "Deploy helper",
-        status: "waiting",
-        hasPendingApprovals: true,
-      }),
-      // Separate waiting thread NOT in inbox — must appear in Now strip + Needs you section
-      makeShell({
-        id: "t-wait-2",
-        environmentId: "env-uuid-linux",
-        title: "Confirm SQLite migration",
-        status: "waiting",
-        pendingRuntimeRequest: { id: "req-2", kind: "user_input" },
-      }),
-      // Working thread with activityStartedAt 5m ago
-      makeShell({
-        id: "t-work-1",
-        environmentId: "env-uuid-mac",
-        title: "Refactor Pen relay",
-        status: "running",
-        activityStartedAt: "2026-12-01T14:55:00.000Z",
-      }),
-      // Fourth thread should be capped at 3 in the Now strip
-      makeShell({
-        id: "t-work-2",
-        environmentId: "env-uuid-linux",
-        title: "Build Android APK",
-        status: "running",
-      }),
     ];
 
     const { host, unmount } = renderBots();
     const text = host.textContent ?? "";
 
-    // Human-readable machine labels, NEVER raw UUIDs
-    expect(text).toContain("Mac Studio");
-    expect(text).toContain("Linux Box");
-    expect(text).not.toContain("env-uuid-mac");
-    expect(text).not.toContain("env-uuid-linux");
-
-    // Honest working duration subtitle
-    expect(text).toContain("Working 5m · Mac Studio");
-
-    // Deduped needs-you items (Allow git push? + Confirm SQLite migration) + 1 working card = 3 Now cards
-    const nowCards = host.querySelectorAll('[data-testid="bots-now-card"]');
-    expect(nowCards.length).toBe(3);
-
-    // Waiting shell thread appears in Needs you section too
-    expect(text).toContain("Needs you");
-    expect(text).toContain("Confirm SQLite migration");
-
-    // Never render demo fixture copy
-    expect(text).not.toContain("CI Watch");
-    expect(text).not.toContain("Release Notes");
-    expect(text).not.toContain("Merge PR #7712?");
+    expect(host.querySelectorAll('[data-testid="bots-now-card"]').length).toBe(0);
+    expect(hasExactText(host, "Now")).toBe(false);
+    expect(hasExactText(host, "Bot activity")).toBe(false);
+    expect(hasExactText(host, "Needs you")).toBe(false);
+    for (const title of CODING_THREAD_TITLES) expect(text).not.toContain(title);
+    expect(text).not.toContain("Allow git push?");
+    expect(text).not.toContain("Shipped the TestFlight build");
+    // Only the main bot, with its own quiet status: no session activity, nothing it owns waits.
+    expect(botButtonLabels(host)).toEqual(["Open GOAT. Main assistant"]);
+    expect(host.querySelector('[data-testid="bots-needs-you-dot"]')).toBeNull();
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
 
     unmount();
   });
 
-  it("derives live roster subtitles from threads and surfaces bot-kind shell threads in Bot activity", () => {
+  it("keeps bot-kind child threads out of the Bots tab and lists only the bots", () => {
     mocks.workspace.environments = [
-      {
-        environmentId: "env-uuid-mac",
-        environmentLabel: "Mac Studio",
-        connectionState: "connected",
-      },
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
     ];
     mocks.roster.bots = [
       { kind: "main", profile: { name: "GOAT" } },
@@ -423,26 +421,225 @@ describe("BotsTabScreen live production data", () => {
           sessionThreadId: "t-bot-1",
         },
       },
+    ];
+    mocks.threads = [
+      makeShell({ id: "t-bot-1", environmentId: "env-uuid-mac", title: "Ops Bot", status: "idle" }),
+      makeShell({
+        id: "t-sub-1",
+        environmentId: "env-uuid-mac",
+        title: "Audit mobile tabs",
+        status: "running",
+        createdBy: "agent",
+        relationshipToParent: "subagent",
+      }),
+      makeShell({
+        id: "t-server-1",
+        environmentId: "env-uuid-mac",
+        title: "Server sweep",
+        status: "waiting",
+        hasPendingUserInput: true,
+        creationSource: "server",
+      }),
+    ];
+
+    const { host, unmount } = renderBots();
+    const text = host.textContent ?? "";
+
+    expect(hasExactText(host, "Bot activity")).toBe(false);
+    expect(text).not.toContain("Audit mobile tabs");
+    expect(text).not.toContain("Server sweep");
+    expect(botButtonLabels(host)).toEqual(["Open GOAT", "Open Ops Bot"]);
+
+    unmount();
+  });
+
+  it("marks only the bot that owns a wait with the blue dot and says it to the screen reader", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
       {
-        kind: "member",
-        profile: {
-          botId: "bot-2",
-          name: "Docs Bot",
-          purpose: "Updates docs",
-          environmentId: "env-uuid-mac",
-          sessionThreadId: "t-bot-2",
-        },
+        kind: "main",
+        profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" },
       },
+      ...["Ops Bot", "Docs Bot", "Nightly Bot"].map((name, index) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + (index + 1),
+          name,
+          purpose: "Purpose " + (index + 1),
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + (index + 1),
+        },
+      })),
+    ];
+    mocks.threads = [
+      makeShell({ id: "t-goat", environmentId: "env-uuid-mac", title: "GOAT", status: "idle" }),
+      // Nightly Bot's own conversation waits on the person.
+      makeShell({
+        id: "t-bot-3",
+        environmentId: "env-uuid-mac",
+        title: "Nightly Bot",
+        status: "waiting",
+        hasPendingUserInput: true,
+      }),
+      makeShell({
+        id: "t-code-1",
+        environmentId: "env-uuid-mac",
+        title: "Fleet health",
+        status: "waiting",
+        hasPendingApprovals: true,
+      }),
+    ];
+    mocks.inboxItems = [
+      // Asked by work Ops Bot launched: the server names Ops Bot's conversation as its parent.
       {
-        kind: "member",
-        profile: {
-          botId: "bot-3",
-          name: "Nightly Bot",
-          purpose: "Checks nightly runs",
-          environmentId: "env-uuid-mac",
-          sessionThreadId: "t-bot-3",
+        id: "dec-ops",
+        kind: "decision",
+        ref: { environmentId: "env-uuid-mac", threadId: "t-ops-child" },
+        routing: {
+          routedTo: "person",
+          threadTitle: "Rotate build cache",
+          parentRef: { environmentId: "env-uuid-mac", threadId: "t-bot-1" },
         },
+        decision: { title: "Rotate the build cache?" },
       },
+      // Asked by the main bot's own conversation.
+      {
+        id: "dec-main",
+        kind: "decision",
+        ref: { environmentId: "env-uuid-mac", threadId: "t-goat" },
+        routing: { routedTo: "person" },
+        decision: { title: "Pick a release name" },
+      },
+      // A person's coding thread: no bot owns it.
+      {
+        id: "dec-code",
+        kind: "approval",
+        ref: { environmentId: "env-uuid-mac", threadId: "t-code-1" },
+        routing: { routedTo: "person", threadTitle: "Fleet health" },
+        request: { appName: "Allow git push?" },
+      },
+      // Docs Bot's work asks Docs Bot first: it does not need the person yet.
+      {
+        id: "dec-docs",
+        kind: "user_input",
+        ref: { environmentId: "env-uuid-mac", threadId: "t-docs-child" },
+        routing: {
+          routedTo: "parent",
+          parentRef: { environmentId: "env-uuid-mac", threadId: "t-bot-2" },
+        },
+        request: { questions: [{ question: "Which changelog?" }] },
+      },
+    ];
+
+    const { host, unmount } = renderBots();
+    const text = host.textContent ?? "";
+
+    expect(botButtonLabels(host)).toEqual([
+      "Open GOAT, needs you",
+      "Open Ops Bot, needs you",
+      "Open Docs Bot",
+      "Open Nightly Bot. Needs you · Mac Studio",
+    ]);
+    expect(host.querySelector('[data-testid="bots-needs-you-dot"]')).not.toBeNull();
+    const needsYouOf = (name: string) =>
+      host
+        .querySelector('button[aria-label^="Open ' + name + '"] [data-needs-you]')
+        ?.getAttribute("data-needs-you");
+    expect(needsYouOf("Ops Bot")).toBe("true");
+    expect(needsYouOf("Docs Bot")).toBe("false");
+    expect(needsYouOf("Nightly Bot")).toBe("true");
+    expect(text).not.toContain("Fleet health");
+    expect(text).not.toContain("Allow git push?");
+    expect(text).not.toContain("Rotate the build cache?");
+    expect(text).not.toContain("Which changelog?");
+    expect(hasExactText(host, "Needs you")).toBe(false);
+
+    unmount();
+  });
+
+  it("finds the main bot's conversation through the bot home when the server has no bot profiles", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [{ kind: "main", profile: null }];
+    mocks.homeBotRef = { environmentId: "env-uuid-mac", threadId: "t-home" };
+    mocks.inboxItems = [
+      {
+        id: "dec-home",
+        kind: "decision",
+        ref: { environmentId: "env-uuid-mac", threadId: "t-home" },
+        routing: { routedTo: "person" },
+        decision: { title: "Pick a release name" },
+      },
+    ];
+
+    const { host, unmount } = renderBots();
+
+    expect(botButtonLabels(host)).toEqual(["Open GOAT. 1 item needs you"]);
+    expect(host.querySelector('[data-testid="bots-needs-you-dot"]')).not.toBeNull();
+
+    unmount();
+  });
+
+  it("derives bot status lines from each bot's own conversation and never borrows a coding thread", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
+      {
+        kind: "main",
+        profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" },
+      },
+    ];
+    mocks.threads = [
+      makeShell({
+        id: "t-goat",
+        environmentId: "env-uuid-mac",
+        title: "GOAT",
+        status: "running",
+        activityStartedAt: "2026-12-01T14:55:00.000Z",
+        updatedAt: "2026-12-01T14:40:00.000Z",
+      }),
+      // Newer than the bot's conversation, with an answer excerpt: never the main bot's subtitle.
+      makeShell({
+        id: "t-live-1",
+        environmentId: "env-uuid-mac",
+        title: "Wire mobile tabs live",
+        status: "idle",
+        latestAnswerExcerpt: "Done wiring tabs",
+        updatedAt: "2026-12-01T14:59:00.000Z",
+      }),
+    ];
+
+    const { host, unmount } = renderBots();
+    const text = host.textContent ?? "";
+
+    expect(text).toContain("Working 5m · Mac Studio");
+    expect(text).not.toContain("Wire mobile tabs live");
+    expect(text).not.toContain("Done wiring tabs");
+    expect(text).not.toContain("env-uuid-mac");
+
+    unmount();
+  });
+
+  it("shows member bots past the pinned three with live subtitles from their conversations", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "GOAT" } },
+      ...["Ops Bot", "Docs Bot", "Nightly Bot", "Release Bot"].map((name, index) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + (index + 1),
+          name,
+          purpose: index === 3 ? "" : "Purpose " + (index + 1),
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + (index + 1),
+        },
+      })),
     ];
     mocks.threads = [
       makeShell({
@@ -452,77 +649,24 @@ describe("BotsTabScreen live production data", () => {
         status: "running",
         activityStartedAt: "2026-12-01T14:52:00.000Z",
       }),
-      makeShell({
-        id: "t-sub-1",
-        environmentId: "env-uuid-mac",
-        title: "Audit mobile tabs",
-        status: "running",
-        createdBy: "agent",
-        relationshipToParent: "subagent",
-      }),
     ];
 
     const { host, unmount } = renderBots();
     const text = host.textContent ?? "";
 
-    // Fourth roster entry appears in Bots list with derived live thread subtitle (not static "Member bot")
-    expect(text).toContain("Nightly Bot");
+    expect(hasExactText(host, "Bots")).toBe(true);
     expect(text).toContain("Working 8m · Mac Studio");
-    expect(text).not.toContain("Member bot");
-
-    // Bot-kind / subagent shell thread appears in Bot activity and navigates to Thread on press
-    expect(text).toContain("Audit mobile tabs");
-    expect(text).toContain("Working · Mac Studio");
-
-    const activityButton = host.querySelector(
-      'button[aria-label*="Audit mobile tabs"]',
-    ) as HTMLButtonElement | null;
-    expect(activityButton).not.toBeNull();
-    act(() => {
-      activityButton?.click();
-    });
-    expect(mocks.selectDetail).toHaveBeenCalledWith({
-      name: "Thread",
-      params: { environmentId: "env-uuid-mac", threadId: "t-sub-1" },
-    });
-
-    unmount();
-  });
-
-  it("shows recent non-archived live shell threads when no member bots exist on a GOAT 2 host", () => {
-    mocks.workspace.environments = [
-      {
-        environmentId: "env-uuid-mac",
-        environmentLabel: "Mac Studio",
-        connectionState: "connected",
-      },
-    ];
-    mocks.roster.bots = [{ kind: "main", profile: null }];
-    mocks.threads = [
-      makeShell({
-        id: "t-live-1",
-        environmentId: "env-uuid-mac",
-        title: "Wire mobile tabs live",
-        status: "idle",
-      }),
-    ];
-
-    const { host, unmount } = renderBots();
-    const text = host.textContent ?? "";
-
-    expect(text).toContain("Wire mobile tabs live");
-    expect(text).toContain("Mac Studio");
-
+    expect(text).toContain("Member bot");
     const row = host.querySelector(
-      'button[aria-label*="Wire mobile tabs live"]',
+      'button[aria-label^="Open Nightly Bot"]',
     ) as HTMLButtonElement | null;
     expect(row).not.toBeNull();
     act(() => {
       row?.click();
     });
     expect(mocks.selectDetail).toHaveBeenCalledWith({
-      name: "Thread",
-      params: { environmentId: "env-uuid-mac", threadId: "t-live-1" },
+      name: "GoatBot",
+      params: { botId: "bot-3" },
     });
 
     unmount();

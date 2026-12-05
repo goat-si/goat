@@ -18,7 +18,7 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 
-/** The machines GOAT Bot's running work uses, from its task list. */
+/** This bot's running work, grouped by the computer each task runs on, from its task list. */
 export function MobileBotComputer(props: {
   readonly environmentId: EnvironmentId | null;
   readonly connected: boolean;
@@ -59,23 +59,21 @@ export function MobileBotComputer(props: {
   if (!connected)
     return (
       <Text className="text-foreground-muted">
-        Machines are unavailable while {botName} is offline.
+        Running work is unavailable while {botName} is offline.
       </Text>
     );
   if (!known)
     return (
       <Text className="text-foreground-muted">
-        Machines can't be listed from this server right now.
+        Running work can't be listed from this server right now.
       </Text>
     );
   if (accessDenied(tasks.cause))
-    return (
-      <Text className="text-foreground-muted">This device can't read {botName}'s machines.</Text>
-    );
+    return <Text className="text-foreground-muted">This device can't read {botName}'s work.</Text>;
   if (tasks.cause !== null)
     return (
       <View className="gap-1">
-        <Text className="text-danger-foreground">Couldn't load {botName}'s machines.</Text>
+        <Text className="text-danger-foreground">Couldn't load {botName}'s running work.</Text>
         <Pressable
           accessibilityRole="button"
           onPress={refresh}
@@ -85,13 +83,14 @@ export function MobileBotComputer(props: {
         </Pressable>
       </View>
     );
-  if (tasks.data === null) return <Text className="text-foreground-muted">Loading machines…</Text>;
+  if (tasks.data === null)
+    return <Text className="text-foreground-muted">Loading running work…</Text>;
   const groups = botComputers(tasks.data.tasks);
   if (groups.length === 0)
     return (
       <MobileBotPanelEmpty
-        title="No work running"
-        next={`Machines ${botName} works on will appear here.`}
+        title="Nothing running"
+        next={`Work ${botName} starts shows here with the computer it runs on.`}
       />
     );
   return (

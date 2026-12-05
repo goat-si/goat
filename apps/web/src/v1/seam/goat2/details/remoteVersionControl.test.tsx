@@ -213,3 +213,72 @@ describe("Commit on another machine (lane goat2_right_panel_git_pr S4)", () => {
     }
   });
 });
+
+describe("Thread details of a lane on another machine (lane goat2_remote_workspace_identity)", () => {
+  // As thread.read shows the fleet's lanes: a GOAT-managed worktree of goat2 on cc-13, no projectId on this host.
+  const lane: ThreadCard = {
+    ...base, id: "remote-lane", projectId: null, machine: { nodeId: "node-cc13", name: "cc-13" },
+    engine: { ...base.engine, cwd: "/home/ubuntu/Developer/goat2" },
+    effectiveCwd: "/home/ubuntu/.goat2/worktrees/goat2/goat2_perf_invariants-1f604bf5e95a4c1e",
+    workspace: { mode: "worktree", root: "/home/ubuntu/Developer/goat2", worktreePath: "/home/ubuntu/.goat2/worktrees/goat2/goat2_perf_invariants-1f604bf5e95a4c1e",
+      branch: "goat2_perf_invariants", baseRef: "goat2", managed: true, preparation: "ready" },
+  };
+  async function renderLane(handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void, setup?: (client: HostClient) => void) {
+    const { client, transport } = makeClient({ [threadKey(lane.id, lane.machine)]: lane }, handler);
+    setup?.(client);
+    const box = document.createElement("div");
+    document.body.appendChild(box);
+    const root = createRoot(box);
+    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(lane.id), "inline", true);
+    await act(async () => {
+      root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <V1StartedThreadDetailsProvider>
+          <V1ThreadDetailsPopover threadId={lane.id} card={lane} cards={{ [lane.id]: lane }} />
+          <V1StartedThreadCanvas threadId={lane.id} card={lane} cards={{ [lane.id]: lane }}><div /></V1StartedThreadCanvas>
+        </V1StartedThreadDetailsProvider>
+      </HostProvider></V1I18n>);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+    if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
+    return { transport, cleanup: () => { act(() => root.unmount()); client.close(); box.remove(); } };
+  }
+
+  it("shows the worktree on its machine and the branch, as a local thread shows them, never the raw folder", async () => {
+    // The owner's Git status read is still on its way: the card already names the workspace and the branch.
+    const { cleanup } = await renderLane(() => {});
+    try {
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      const runContext = document.querySelector("[data-thread-panel-run-context] [data-composer-context-control]");
+      expect(runContext?.getAttribute("aria-label")).toBe("Run context: cc-13, Worktree · cc-13");
+      expect(runContext?.textContent).toContain("Worktree · cc-13");
+      expect(document.querySelector("[data-thread-details-branch]")?.textContent).toBe("goat2_perf_invariants");
+      expect(document.body.textContent).not.toContain("Remote workspace on");
+      expect(document.body.textContent).not.toContain(lane.workspace!.worktreePath!);
+    } finally { cleanup(); }
+  });
+
+  it("ends a Git status read the owner never answers with an error and Retry, which reads again", async () => {
+    const { transport, cleanup } = await renderLane((frame, emit) => {
+      if ("reqId" in frame && frame.type === "thread_pull_request") {
+        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
+      }
+      // git_status: no answer, ever (a peer panel request stuck on the owner).
+    }, (client) => { (client as unknown as { remoteGitStatusTimeoutMs: number }).remoteGitStatusTimeoutMs = 300; });
+    try {
+      expect(document.querySelector("[data-git-status-loading]")).not.toBeNull();
+      const alert = await vi.waitFor(() => {
+        const found = [...document.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("cc-13 did not answer"));
+        expect(found).toBeDefined();
+        return found!;
+      }, { timeout: 3000, interval: 50 });
+      expect(document.querySelector("[data-git-status-loading]")).toBeNull();
+      const sent = transport.sent.filter((f) => f.type === "git_status").length;
+      const retry = [...alert.querySelectorAll("button")].find((b) => b.textContent === "Retry")!;
+      await act(async () => { retry.click(); await new Promise((r) => setTimeout(r, 30)); });
+      expect(transport.sent.filter((f) => f.type === "git_status").length).toBe(sent + 1);
+      expect(document.querySelector("[data-git-status-loading]")).not.toBeNull();
+    } finally { cleanup(); }
+  });
+});
+
