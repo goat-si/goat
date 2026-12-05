@@ -4240,9 +4240,44 @@ GOAT 1 @ `916b5ccc1b2` (read from the ~/Developer/goat_v1_ref export of that pin
 | `apps/web/src/v1/seam/openVsxThemeLibrary.ts`, `seam/goat2/appearanceHostSync.ts` (`replaceImportedCustomThemes`) | `apps/web/src/themePalette.ts:1159-1214` (`replaceCustomThemeCollection`) | written new for GOAT 2: an extension's themes share a `custom-ovx-<sha256 prefix>-` id prefix because host theme records have no collection field |
 | `apps/web/src/v1/seam/goat2/ThemeSearchRow.tsx` | `apps/web/src/components/settings/ThemeImportDialog.tsx:447-456` | adapted: the search sits in its own Settings > Appearance row instead of the import dialog |
 | `apps/web/src/v1/seam/npm/noble-hashes-sha2.ts` | none | seam npm alias: v1 imports `@noble/hashes/sha2` (1.x); GOAT 2's 2.x exports `sha2.js` |
+
+## Offline voice input: live capture and streaming (goat2_ts_p6_voice_offline S1, 2026-12-05)
+
+GOAT 1 source pin: `916b5ccc1b2`.
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `apps/web/src/voice/streamingPcmEncoder.ts` | `apps/web/src/speech/streamingPcmEncoder.ts` | Verbatim logic (16 kHz PCM16 one-second frames); constants from the lifted `voice.ts`; parameter properties written as fields for `erasableSyntaxOnly`. |
+| `apps/web/src/voice/pcmCaptureWorklet.ts`, `pcmCaptureWorkletUrl.ts`, `voiceCapture.ts` | `apps/web/src/lib/voiceRecorder.ts:191-378` | Adapted: AudioWorklet in place of the deprecated ScriptProcessorNode (lane brief), same 2048-sample slices, mono mix, getUserMedia constraints, cold-microphone zero skip and five-minute cap; the worklet is a same-origin build chunk for the desktop CSP. |
+| `apps/web/src/voice/speechStream.ts` | `apps/web/src/speech/liveSpeechFramePump.ts`, `liveSpeechSession.ts`, `apps/web/src/rpc/liveSpeechTransport.ts` | Adapted to the GOAT 2 host relay `/ws/speech/{session}` (ticket auth as `host/transport.ts`): 15 pending frames before ready, any loss fails the stream, 120 s final timeout (`SpeechInference.ts:117`). |
+| `apps/web/src/v1/seam/goat2/composer/ComposerVoiceControl.tsx` | `apps/web/src/components/chat/useComposerVoiceController.ts:220-376`, `ComposerVoiceRecorderBar.tsx:19-24,54-58,137-145` | Adapted: live preview while listening, "Listening live · m:ss", "Transcribes on this device" for a loopback host, and the after-stop transcription of the whole recording when the live stream fails. |
 ## Desktop app row in the Update dialog follows the app's own updater (`goat2_ts_desktop_app_update_row`, 2026-12-05)
 
 | GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
 |---|---|---|
 | `apps/desktop/src/updates/DesktopUpdates.ts` (`wantsAutomaticDownload`, `setInstallPolicy`) | `apps/desktop/src/updates/DesktopUpdates.ts:552-557` (automatic downloads refused while installs are paused), `:1366-1371` (turning installs back on resumes the update) | ported: GOAT 2 downloaded on its own even while paused; now paused waits and turning the automatic switch back on starts the download (v1 runs a new check there; GOAT 2 already holds the offer and downloads it) |
 | `apps/web/src/v1/seam/goat2/updates/DesktopAppRow.tsx`, `UpdateEverythingDialog.tsx` (`withDesktopAppRow` in `updateEverything.logic.ts`) | `apps/desktop/src/electron/ElectronUpdater.ts:149` (autoDownload), `apps/web/src/components/desktopUpdate.toast.tsx:55-72` ("Update downloaded" with its restart) | adapted: v1 said a downloaded update in a toast and restarted from the update button; GOAT 2 says each updater state in the dialog's App row (checking, downloading with progress, ready with Restart to update, error with Retry and the GitHub download) and the dialog's main button restarts when nothing else is picked; another machine's app, or a browser, gets one muted line. goat2-host's reason text is mapped in TS, never shown |
+| `apps/web/src/v1/seam/goat2/browser/BrowserEnginePill.tsx`, `browser/localMachineName.ts` | `apps/web/src/components/preview/PreviewView.tsx:959-967` (look only) | written new for GOAT 2 (PRD part3/engines.md:92,181, no v1 engine pill): v1's outline Badge with tooltip in the address row's leading slot, text "in GOAT browser · <machine>"; shown in `V1BrowserTab` (machine name alone below a 34rem tab) and on agent browser cards (`PreviewSessionStack.tsx`). Lane doc `docs/lanes/goat2_ts_p3_right_sidebar_parity.md`. |
+## Fleet connection path and machine order (goat2_ts_p4_fleet_surface, 2026-12-05), from goat-si/goat `916b5ccc1b2` (MIT)
+
+| GOAT 2 path | GOAT 1 source @ 916b5ccc1b2 | How |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/fleet/FleetMachinesTable.tsx` `ConnectionCell` | `apps/web/src/components/settings/HubLinkLines.tsx:14-26` (route words "direct" / "relay") | adapted: the Machines table's Connection column names the host-reported `MachineStatus.path` (Direct / Relay) for an answering machine, with the relay bytes beside it when the host reports them; a dash otherwise (the host sets a path only for a connected remote) |
+| `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` `machineOf` subtitle | `packages/client-runtime/src/state/fleet.ts:572-573`, `fleetMachineDescription.ts:63` ("via Pen" under a machine reached through Pen) | adapted: a machine on the relay path gets "via relay" as its graph subtitle; a direct link gets none, as in GOAT 1 |
+| `apps/web/src/v1/seam/goat2/fleet/fleetHelpers.ts` `fleetTableOrder` | `apps/web/src/components/fleet/FleetPage.tsx:87-95` (busy machines listed, idle after), `packages/client-runtime/src/state/fleetLayout.ts:120-124` (busy ahead of idle) | adapted: busy machines first, then idle; inside each group this machine, then by name (GOAT 1 keeps the order machines were added, which GOAT 2 does not have) |
+| `apps/web/src/v1/seam/goat2/rightPanel/reopenClosedTab.ts`, `rightPanel/V1ThreadRightPanel.tsx` `toggleThreadBrowser`, `ui-state/shortcuts.ts` + `v1ShortcutsDispatch.ts` (`view.reopenClosed`, `preview.toggle`) | `apps/web/src/reopenClosedView.ts`, `components/ReopenClosedViewShortcut.tsx`, `components/preview/closePreviewSession.ts:44`, `shortcuts/chatRouteCommands.ts:118-136`, `components/chat/useRightPanelActions.ts:186-199` | ported: v1 planNextReopen / reopenClosedView semantics over GOAT 2's previewStateStore browser tabs (a person-closed Browser tab is remembered with its page by Goat2BrowserHost; agent and idle-sweep closes are not); Cmd+Shift+J without v1's mini-player float. Lane doc `docs/lanes/goat2_ts_p3_right_sidebar_parity.md`. |
+
+## Overlay scrollbars (`goat2_ts_overlay_scrollbars`, 2026-12-05)
+
+| GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `apps/web/src/app.css` ("Overlay scrollbars" block, `--goat2-scrollbar-thumb-shown`), `apps/web/src/shell/overlayScrollbars.ts` | `apps/web/src/index.css:115,170` (thumb colours), `:2168-2191` (global webkit scrollbar), `:2193-2203` (`scrollbar-on-hover`) | written new: GOAT 1 paints an always-on thumb; GOAT 2 hides every thumb until hover or scroll (owner 2026-12-05), with GOAT 1's colours and the standard properties GOAT 1's `scrollbar-on-hover` uses |
+## Thread-scoped cards hold a running child's streaming tick (2026-12-05, goat2_ts_p3_many_agents_perf)
+
+`apps/web/src/threads/threadScopedCards.ts` (`sameApartFromStreaming`) ports GOAT 1's quiet shell rule,
+`packages/client-runtime/src/state/threadShell.ts:120-147,302-316` @ `916b5ccc1b2` (read by the relationships view,
+`apps/web/src/state/entities.ts:508-536`): a running child's or launched thread's card change that moves only
+`updatedAt`, `appliedSeq`, `cardSeq` and `latestAnswerExcerpt` does not change the open thread's scoped cards; the first
+answer (GOAT 1: item count 0 -> >0) and every other field still do. Ported over GOAT 2 cards; GOAT 1 also applies it to
+the open thread itself, which GOAT 2 reads through its own card selector and leaves unchanged. Nested fields compare by
+value (each host frame is decoded on its own).

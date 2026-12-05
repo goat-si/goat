@@ -1,43 +1,29 @@
 // @vitest-environment jsdom
+// The after-stop path (no host relay): the whole recording goes to POST /api/speech/transcribe as raw PCM16.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerVoiceControl } from "./ComposerVoiceControl.tsx";
 import { transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
+import { installFakeMicrophone, type FakeMicrophone } from "../../../../voice/voiceTestFakes.ts";
 
 vi.mock("../../components/chat/ComposerVoiceButton.tsx", () => ({
   ComposerVoiceButton: ({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) => createElement("button", { onClick, disabled }, "Voice"),
   transcribeSpeechAudio: vi.fn(),
 }));
+vi.mock("../../../../voice/pcmCaptureWorkletUrl.ts", () => ({ default: "/assets/pcm-capture-worklet.js" }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
-let stopped: ReturnType<typeof vi.fn>;
-let instance: FakeRecorder;
-class FakeRecorder {
-  state: RecordingState = "inactive";
-  mimeType = "audio/webm";
-  ondataavailable: ((event: { data: Blob }) => void) | null = null;
-  onstop: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor() { instance = this; }
-  start() { this.state = "recording"; }
-  stop() { this.state = "inactive"; this.ondataavailable?.({ data: new Blob(["audio"]) }); this.onstop?.(); }
-}
-const tick = async () => { await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); }); };
+let mic: FakeMicrophone;
+const tick = async () => { await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); }); };
 const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+const ok = (text: string) => ({ ok: true as const, text, accelerator: "cpu", fallbackActive: false, totalBytes: 8 });
 
 beforeEach(() => {
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
-  stopped = vi.fn();
-  vi.stubGlobal("MediaRecorder", FakeRecorder);
-  vi.stubGlobal("AudioContext", class {
-    decodeAudioData = vi.fn(async () => ({ length: 4, sampleRate: 24000, numberOfChannels: 1, getChannelData: () => new Float32Array([0.5, -0.5, 0.25, 0]) }));
-    close = vi.fn(async () => {});
-  });
-  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopped }] })) } });
-  Object.defineProperty(Blob.prototype, "arrayBuffer", { configurable: true, value: vi.fn(async () => new ArrayBuffer(4)) });
+  mic = installFakeMicrophone();
   vi.mocked(transcribeSpeechAudio).mockReset();
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -45,17 +31,27 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(
 describe("ComposerVoiceControl", () => {
   it("records, stops tracks, sends raw PCM16 and inserts a nonempty transcript", async () => {
     const insert = vi.fn();
-    vi.mocked(transcribeSpeechAudio).mockResolvedValue({ ok: true, text: "hello", accelerator: "cpu", fallbackActive: false, totalBytes: 8 });
+    vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("hello"));
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: insert })));
     click("button"); await tick();
     expect(host.textContent).toContain("Listening");
+    act(() => mic.speak(0.5));
     click('[aria-label="Confirm voice text"]'); await tick();
-    expect(stopped).toHaveBeenCalledOnce();
+    expect(mic.stopped).toHaveBeenCalledOnce();
     const request = vi.mocked(transcribeSpeechAudio).mock.calls[0]![0];
     expect(request.sampleRateHz).toBe(24000);
     expect(atob(request.audioBase64).slice(0, 4)).not.toBe("RIFF");
-    expect(atob(request.audioBase64).length % 2).toBe(0);
+    expect(atob(request.audioBase64).length).toBe(24_000);
     expect(insert).toHaveBeenCalledWith("hello");
+  });
+  it("skips the cold microphone's leading digital silence", async () => {
+    vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("hi"));
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    click("button"); await tick();
+    act(() => mic.worklet!.port.onmessage?.({ data: { type: "samples", samples: new Float32Array(4800) } }));
+    act(() => mic.speak(0.1));
+    click('[aria-label="Confirm voice text"]'); await tick();
+    expect(atob(vi.mocked(transcribeSpeechAudio).mock.calls[0]![0].audioBase64).length).toBe(4_800);
   });
   it("cancels with Escape and ignores late microphone access", async () => {
     let grant!: (value: unknown) => void;
@@ -64,8 +60,9 @@ describe("ComposerVoiceControl", () => {
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: insert })));
     click("button");
     act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    await act(async () => { grant({ getTracks: () => [{ stop: stopped }] }); await Promise.resolve(); });
-    expect(stopped).toHaveBeenCalledOnce();
+    await act(async () => { grant({ getTracks: () => [{ stop: mic.stopped }] }); await Promise.resolve(); });
+    await tick();
+    expect(mic.stopped).toHaveBeenCalledOnce();
     expect(insert).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Voice");
   });
@@ -74,35 +71,51 @@ describe("ComposerVoiceControl", () => {
     vi.mocked(transcribeSpeechAudio).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const insert = vi.fn();
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: insert })));
-    click("button"); await tick(); click('[aria-label="Confirm voice text"]'); await tick();
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "two", onTranscript: insert })));
-    await act(async () => { finish({ ok: true, text: "stale", accelerator: "cpu", fallbackActive: false, totalBytes: 1 }); await Promise.resolve(); });
+    await act(async () => { finish(ok("stale")); await Promise.resolve(); });
     expect(insert).not.toHaveBeenCalled();
     // A keyed parent remounts the control on scope changes.
     act(() => root.render(createElement(ComposerVoiceControl, { key: "fresh", scopeKey: "two", onTranscript: insert })));
     vi.mocked(transcribeSpeechAudio).mockResolvedValueOnce({ ok: false, code: "failed", message: "Service failed" });
-    click("button"); await tick(); click('[aria-label="Confirm voice text"]'); await tick();
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Service failed");
-    vi.mocked(transcribeSpeechAudio).mockResolvedValueOnce({ ok: true, text: "  ", accelerator: "cpu", fallbackActive: false, totalBytes: 1 });
-    click("button"); await tick(); click('[aria-label="Confirm voice text"]'); await tick();
+    vi.mocked(transcribeSpeechAudio).mockResolvedValueOnce(ok("  "));
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("No speech");
     expect(insert).not.toHaveBeenCalled();
   });
-  it("automatically stops after five minutes", async () => {
+  it("says no audio was captured when the microphone stayed silent", async () => {
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    click("button"); await tick();
+    click('[aria-label="Confirm voice text"]'); await tick();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("No audio was captured");
+    expect(transcribeSpeechAudio).not.toHaveBeenCalled();
+  });
+  it("stops and says no sound is reaching GOAT when the microphone gives only silence for four seconds", async () => {
     vi.useFakeTimers();
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
+    click("button"); await tick();
+    act(() => mic.worklet!.port.onmessage?.({ data: { type: "samples", samples: new Float32Array(2048) } }));
+    act(() => vi.advanceTimersByTime(4_000)); await tick();
+    expect(mic.stopped).toHaveBeenCalledOnce();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("No sound is reaching GOAT from the microphone");
+    expect(host.textContent).toContain("Voice");
+    expect(transcribeSpeechAudio).not.toHaveBeenCalled();
+  });
+  it("automatically stops after five minutes", async () => {
     vi.mocked(transcribeSpeechAudio).mockResolvedValue({ ok: false, code: "failed", message: "Service failed" });
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
     click("button"); await tick();
-    act(() => vi.advanceTimersByTime(300000)); await tick();
-    expect(instance.state).toBe("inactive");
-    expect(stopped).toHaveBeenCalledOnce();
+    act(() => mic.speak(301)); await tick();
+    expect(mic.stopped).toHaveBeenCalledOnce();
+    expect(atob(vi.mocked(transcribeSpeechAudio).mock.calls[0]![0].audioBase64).length).toBe(300 * 24_000 * 2);
   });
   it("releases recording on unmount without transcribing", async () => {
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
     click("button"); await tick();
     act(() => root.render(null));
-    expect(stopped).toHaveBeenCalledOnce();
-    expect(instance.state).toBe("inactive");
+    expect(mic.stopped).toHaveBeenCalledOnce();
     expect(transcribeSpeechAudio).not.toHaveBeenCalled();
   });
   it("cancels an active transcription when disabled and never inserts late text", async () => {
@@ -110,10 +123,10 @@ describe("ComposerVoiceControl", () => {
     vi.mocked(transcribeSpeechAudio).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const insert = vi.fn();
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", disabled: false, onTranscript: insert })));
-    click("button"); await tick(); click('[aria-label="Confirm voice text"]'); await tick();
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
     act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", disabled: true, onTranscript: insert })));
     expect(host.textContent).toContain("Voice");
-    await act(async () => { finish({ ok: true, text: "late", accelerator: "cpu", fallbackActive: false, totalBytes: 1 }); await Promise.resolve(); });
+    await act(async () => { finish(ok("late")); await Promise.resolve(); });
     expect(insert).not.toHaveBeenCalled();
   });
 });

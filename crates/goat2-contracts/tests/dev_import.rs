@@ -75,6 +75,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
             waiting_thread_ids: vec![],
             max_runs: None,
         },
+        folders_not_responding: vec![],
         phones: None,
         workspace_files_thread_scope: false,
         remote_panels: false,

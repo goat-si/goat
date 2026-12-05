@@ -2515,9 +2515,26 @@ mod route_health_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         assert_eq!(down.state, ProviderRouteState::Unreachable);
-        assert_eq!(
-            down.reason.as_deref(),
-            Some(format!("the model endpoint at 127.0.0.1:{port} refused the connection").as_str())
+        let refused = format!("the model endpoint at 127.0.0.1:{port} refused the connection");
+        // Windows answers a connect to a closed local port with retried SYNs (about 2 s) before it
+        // reports the refusal, so the 2 s route check can time out first there. Either way the
+        // route is down and its reason names the endpoint.
+        #[cfg(windows)]
+        let expected = [
+            refused.clone(),
+            format!(
+                "the model endpoint at 127.0.0.1:{port} did not answer within {} s",
+                goat2_host_engines::providers::routes::ROUTE_CHECK_TIMEOUT.as_secs()
+            ),
+        ];
+        #[cfg(not(windows))]
+        let expected = [refused];
+        assert!(
+            down.reason
+                .as_deref()
+                .is_some_and(|r| expected.iter().any(|e| e == r)),
+            "{:?} is not one of {expected:?}",
+            down.reason
         );
         assert!(
             !format!("{down:?}").contains("secret"),

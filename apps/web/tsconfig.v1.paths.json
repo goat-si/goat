@@ -407,6 +407,9 @@
       "@goat/shared/changedFileKind": [
         "./src/v1/packages/shared/src/changedFileKind.ts"
       ],
+      "@goat/shared/chartJson": [
+        "./../../packages/v1/shared/src/chartJson.ts"
+      ],
       "@goat/shared/chatList": [
         "./src/v1/packages/shared/src/chatList.ts"
       ],
@@ -625,6 +628,9 @@
       ],
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
+      ],
+      "@goat/shared/vizChartRuntime": [
+        "./../../packages/v1/shared/src/vizChartRuntime.ts"
       ],
       "@goat/source-control-azure-devops/shared/definition": [
         "./src/v1/packages/source-control-azure-devops/src/shared/definition.ts"

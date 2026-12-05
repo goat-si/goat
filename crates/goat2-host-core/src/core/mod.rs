@@ -30,6 +30,7 @@ pub mod production;
 pub mod provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
+pub mod repository_keys;
 mod restart_recovery_helpers;
 pub mod sched;
 pub(crate) mod secret_ledger;
@@ -58,6 +59,44 @@ pub use goat2_host_ports::core::{
 };
 
 /// GOAT 1 resolveInteractionMode, OrchestratorMcpService.ts:443-455.
+/// Folders whose disk checks do not answer in time (fs_gate), as host_status shows them: oldest
+/// first, at most 32, each with the hint for this platform.
+pub(crate) fn folders_not_responding() -> Vec<goat2_contracts::HostFolderNotResponding> {
+    let macos = cfg!(target_os = "macos");
+    goat2_host_worktree::fs_gate::not_responding_folders()
+        .into_iter()
+        .take(32)
+        .map(|folder| goat2_contracts::HostFolderNotResponding {
+            path: folder.path.to_string_lossy().into_owned(),
+            since: chrono::DateTime::<chrono::Utc>::from(folder.since)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            likely_macos_permission: macos,
+            hint: folder_hint(macos).to_owned(),
+        })
+        .collect()
+}
+
+/// What a person can do about a folder that does not answer. On macOS the usual cause is a privacy
+/// (TCC) prompt nobody answered, for example after an update moved this binary so its Full Disk
+/// Access grant no longer applies (macmini 2026-12-05).
+fn folder_hint(macos: bool) -> &'static str {
+    static HINT: OnceLock<String> = OnceLock::new();
+    HINT.get_or_init(|| {
+        if macos {
+            // The running binary's path (no disk access: the loader's own record of it).
+            let exe = std::env::current_exe()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "goat2-host".to_owned());
+            format!(
+                "macOS is probably waiting for permission to open this folder. Answer the prompt on this Mac, or allow {exe} in System Settings > Privacy & Security > Full Disk Access, then try again."
+            )
+        } else {
+            "The disk or network share this folder is on is not answering. Requests for it fail until it answers again."
+                .to_owned()
+        }
+    })
+}
+
 pub(crate) fn child_interaction_mode(
     parent_plan: bool,
     requested: Option<goat2_contracts::ChildInteractionMode>,
@@ -732,6 +771,8 @@ pub struct Inner {
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
     /// number of marks gets them all when it resumes; it holds at most one entry per thread.
     read_refreshes: Mutex<HashMap<ThreadId, u64>>,
+    /// The repository key of each card folder, served on every card ([repository_keys]).
+    pub(crate) repository_keys: repository_keys::RepositoryKeys,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
     pub storage_cleanup: crate::worktree::storage::StorageCleanup,
     /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
@@ -981,6 +1022,12 @@ impl Inner {
         card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
         card.start_hold = rt.and_then(|rt| rt.start_hold.clone());
         card.run_stop = rt.and_then(|rt| rt.run_stop.clone());
+        drop(runtime);
+        // The repository key of the card's folder ([repository_keys]), never stored. A card relayed from
+        // another machine keeps the key its owner served: its folder is on that machine.
+        if card.machine.is_none() {
+            card.repository_key = self.repository_keys.key_for(&card);
+        }
         card
     }
 
@@ -1454,6 +1501,7 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 read_refreshes: Mutex::new(HashMap::new()),
+                repository_keys: repository_keys::RepositoryKeys::default(),
                 tokens: Mutex::new(HashMap::new()),
                 client_tokens,
                 screen: Arc::new(
@@ -1981,6 +2029,7 @@ impl Host {
         }
         self.spawn_auto_pull_sweep();
         self.spawn_repository_identity_sync();
+        self.spawn_repository_keys();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
         self.start_memory_v2_subsystems();
@@ -1993,6 +2042,7 @@ impl Host {
         pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
+        self.spawn_folder_status_watch();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -4446,6 +4496,13 @@ impl Host {
         self.track(&task);
     }
 
+    /// Keeps the repository key of every card folder known, for cards served to other machines
+    /// ([repository_keys]).
+    fn spawn_repository_keys(&self) {
+        let task = tokio::spawn(repository_keys::sync(Arc::downgrade(&self.inner)));
+        self.track(&task);
+    }
+
     /// Startup, reactive (project update), and periodic fast-forward-only `auto_pull` sweep for
     /// projects with `auto_pull == Some(true)`. Projects without `auto_pull == Some(true)` are
     /// skipped without invoking git.
@@ -4859,6 +4916,41 @@ impl Host {
     /// Wake `subscribe_host_status` subscribers after a host-status field changes.
     pub fn notify_host_status(&self) {
         self.inner.sched.touch();
+    }
+
+    /// Wake `subscribe_host_status` subscribers whenever the folders that do not answer change
+    /// (fs_gate): at once when a probe times out or a stuck one returns, and within 5 s otherwise
+    /// (a backoff that runs out, or a probe whose request was cancelled turning stuck, wakes nobody
+    /// by itself; the recheck is one scan of the gate's small map).
+    pub(crate) fn spawn_folder_status_watch(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let mut changes = goat2_host_worktree::fs_gate::watch_changes();
+        let task = tokio::spawn(async move {
+            let mut last: Vec<std::path::PathBuf> = Vec::new();
+            loop {
+                let listed: Vec<std::path::PathBuf> =
+                    goat2_host_worktree::fs_gate::not_responding_folders()
+                        .into_iter()
+                        .map(|folder| folder.path)
+                        .collect();
+                if listed != last {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    Host { inner }.notify_host_status();
+                    last = listed;
+                }
+                let recheck = Duration::from_secs(5);
+                tokio::select! {
+                    changed = changes.changed() => if changed.is_err() { return },
+                    _ = tokio::time::sleep(recheck) => {}
+                }
+                if weak.strong_count() == 0 {
+                    return;
+                }
+            }
+        });
+        self.track(&task);
     }
 
     /// Current Dev-to-Nightly/Release import availability and one-time prompt state.

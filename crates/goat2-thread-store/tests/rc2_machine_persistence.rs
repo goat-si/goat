@@ -30,6 +30,7 @@ fn imported_machine_never_reappears_in_new_disk_writes() {
         let mut card: Value = serde_json::from_slice(&std::fs::read(&card_path).unwrap()).unwrap();
         card["card"]["machine"] = json!({"nodeId":"remote","name":"Remote"});
         card["card"]["fenced"] = json!({"at":"2026-11-29T00:00:00Z","reason":"log_write_failed"});
+        card["card"]["repositoryKey"] = json!("github.com/goat-si/goat");
         std::fs::write(&card_path, serde_json::to_vec(&card).unwrap()).unwrap();
         let mut lines: Vec<Value> = std::fs::read_to_string(&log)
             .unwrap()
@@ -47,6 +48,7 @@ fn imported_machine_never_reappears_in_new_disk_writes() {
         checkpoint["card"]["machine"] = json!({"nodeId":"remote","name":"Remote"});
         checkpoint["card"]["fenced"] =
             json!({"at":"2026-11-29T00:00:00Z","reason":"log_write_failed"});
+        checkpoint["card"]["repositoryKey"] = json!("github.com/goat-si/goat");
         let data = lines
             .iter()
             .map(|v| serde_json::to_string(v).unwrap() + "\n")
@@ -82,7 +84,7 @@ fn imported_machine_never_reappears_in_new_disk_writes() {
             ("index", doc.as_bytes()),
         ] {
             let text = String::from_utf8_lossy(bytes);
-            for field in ["\"machine\"", "\"fenced\""] {
+            for field in ["\"machine\"", "\"fenced\"", "\"repositoryKey\""] {
                 assert!(!text.contains(field), "{source} {name} contains {field}");
             }
         }
