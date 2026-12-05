@@ -4553,3 +4553,9 @@ Written new: GOAT 1 has no MCP resources and no server-pushed reply notification
 | --- | --- | --- |
 | `apps/web/src/bot-home/BotStallDock.tsx` (one notice per quiet stretch, its text) | `apps/server/src/channels/channelWorkerStall.ts:6-43` (STALLED_AFTER_MS, stallNotice, `stall:<task>:<run>:<activityAt>` key) | adapted: the host writes v1's notice (goat2_p7_host_events S2); GOAT 1 asked the person to say "stop", GOAT 2 adds Open task and Keep waiting buttons in the composer dock (a direct Stop waits for the host's run-fenced work_stall_stop) |
 | `BotStallDock.tsx` "Keep waiting" | `apps/mobile/src/features/threads/floating-working-status.ts:104` (`cancelText: "Keep waiting"`) | verbatim label |
+## Lane `goat2_mobile_perf_long_threads` S3 — Streaming Markdown AST Sharing & Settled-Prefix Caching (2026-12-06)
+
+| GOAT 2 path | Source (MIT) | Treatment |
+|---|---|---|
+| `apps/mobile/src/lib/markdownDocument.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: shares parsed read-only `mdast` `Root` AST and normalized markdown across unchanged transform passes via a bounded 4-entry LRU cache (`parse`, `normalizedMarkdown`). |
+| `apps/mobile/src/lib/markdownDocument.ts` | `stablyai/orca` `main` (`mobile/src/components/markdown/parsing/mobile-markdown-growing-tree.ts`, MIT) | adapted: incremental settled-prefix streaming cache (`findSafeSettledPrefixEnd` + 4-entry ring cache) for `markdownForNativeRendering`, `markdownForNativeRenderingWithFileEmbeds`, and `markdownDocumentImageSources`, falling back cleanly on `\r`, reference definitions (`]:`), multiline HTML blocks / `<details>`, unclosed top-level fences, and continuation lines. |

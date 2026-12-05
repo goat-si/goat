@@ -159,4 +159,36 @@ Before Slice 2, we audited the local reference corpus (`/Users/jun/Developer/cod
 
 - Leaf-subscriber isolation in `ThreadRouteScreen` / `ThreadFeed`: `quietThreadAtomUpdates` (`59`) vs `loudThreadAtomUpdates` (`253`, **-76.7%** fewer root updates), `timelineVisibleItemsAtomUpdates` (`53`) vs `visibleItemsAtomUpdates` (`150`, **-64.7%** fewer feed rebuilds), `pendingHandoffsAtomUpdates = 0`, `runStopAtomUpdates = 0`, `checkpointSummariesAtomUpdates = 5`, `markdown100ChunksMs = 189.8 ms` (next target: Slice 3).
 
+### Slice 3 — Streaming Markdown AST Sharing, Incremental Settled-Prefix Preprocessing, Single-Pass `wideMarkdownBlocks` & Memoized `skillRegex`
+
+- **Changes**:
+  - `apps/mobile/src/lib/markdownDocument.ts`:
+    - Added 4-entry LRU read-only AST cache (`parse`) and normalization cache (`normalizedMarkdown`) shared across unchanged transform passes (`markdownWithHtml`, `markdownReferenceDefinitions`, `transformNativeMarkdown`, `markdownWithImageParagraphs`, `markdownWithFileEmbeds`, `parseMarkdownDocument`; `markdownWithLeadingWhitespace` keeps a fresh uncached parse to prevent AST mutation), adapted from MIT `pingdotgg/t3code` `#49247` (`de88e313c2`).
+    - Added incremental append-only settled-prefix streaming engine (`findSafeSettledPrefixEnd` + 4-entry ring cache) for `markdownForNativeRendering`, unified `markdownForNativeRenderingWithFileEmbeds` (skips separate `markdownWithFileEmbeds` + `markdownWithTableBreaks` passes when no `![` is present), and `markdownDocumentImageSources`, adapted from MIT `stablyai/orca` (`mobile-markdown-growing-tree.ts`). Falls back cleanly to whole-document transforms on `\r`, reference definitions (`]:`), Type 1–5 HTML blocks / `<details>`, unclosed top-level fences, or continuation lines (whitespace, BOM, list markers).
+  - `apps/mobile/src/lib/wideMarkdownBlocks.ts`: replaced up to 4 `.split("\n")` full-string array allocations per chunk with a single `indexOf("\n")` pass and fast-path blockquote prefix check.
+  - `apps/mobile/src/native/EnrichedMarkdownText.tsx`: switched to unified `markdownForNativeRenderingWithFileEmbeds`, hoisted `globalSkillRegex` via `useMemo` instead of compiling `new RegExp(...)` on every chunk, and switched `imageRouteKey` to incremental `markdownDocumentImageSources`.
+- **Red-first regression tests**:
+  - `apps/mobile/src/lib/markdownDocument.streaming.test.ts` (7/7 red -> green): proves 100% byte-for-byte parity against unsplit cold full-document transforms across 17-char-stride streaming torture fixtures, O(N) parsed-character scaling (`< 25%` of cumulative O(N²) input chars over 100 chunks), non-mutation of `parseCache` when preserving leading whitespace, list-nested & HTML-mixed fence safety (incl. lists interrupting headings/paragraphs), HTML-synthesized ref defs & leading-tag continuation guards, tail-continuation validation on cached prefix hits, mixed `<video>` + `<img>` extraction, and `<video>` / `<img>` `settledFileEmbedLabel` locking.
+  - `apps/mobile/src/lib/wideMarkdownBlocks.test.ts`: expanded to 3/3 tests covering fenced code, blockquotes, ordered/nested ordered lists, GFM tables, and empty/newline inputs.
+  - All 9 markdown & PR test suites (`157/157` tests, incl. every-character prefix tests in `markdownInlineFileLinks.test.ts`) and React Compiler coverage (`EnrichedMarkdownText.tsx`, `markdownDocument.ts`, `wideMarkdownBlocks.ts`) passed.
+- **Before vs After (3-run medians)**:
+
+#### JS Markdown Pipeline (`long-thread-perf.test.tsx`, V8, 100 streaming chunks, cold caches per run)
+
+| Metric (3-run median) | Baseline (`fa370539a8d`) | After Slice 2 (`1ec2f0cbe15`) | After Slice 3 | Delta vs Slice 2 (vs Baseline) |
+|---|---:|---:|---:|---:|
+| **`markdown100ChunksMs`** | 449.77 ms | 189.77 ms | **32.15 ms** | **-83.1% (-92.9%, 14.0× faster)** |
+| **`markdownMaxChunkMs`** | 30.90 ms | 11.75 ms | **1.92 ms** | **-83.7% (-93.8%, 16.1× faster)** |
+
+#### Real iOS Simulator (`GOAT Dev iPhone`, Hermes, 3-run medians)
+
+| Metric (3-run median) | After Slice 2 (`1ec2f0cbe15`) | After Slice 3 | Delta |
+|---|---:|---:|---|
+| **Idle avg CPU / Hermes Heap** | 1.6% / 152 MB | **1.2% / 148 MB** | **-0.4 pp / -4 MB** |
+| **Streaming avg / peak CPU %** | 88.4% / 112.2% | **87.0% / 111.8%** | **-1.4 pp / -0.4 pp** |
+| **Background avg / peak CPU % / RSS** | 3.6% / 33.8% / 1,846.6 MB | **2.8% / 24.6% / 1,844.7 MB** | **-0.8 pp / -9.2 pp / -1.9 MB** |
+
+*(Simulator `commits=112`, `renders=16,196`, `PresentationSource`/`GlassView` `142` renders remain dominated by non-markdown `ThreadDetailBody` / `ThreadFeed` re-renders during tool cycles — next target in Slice 4.)*
+
+
 

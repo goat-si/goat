@@ -101,13 +101,11 @@ import { collectFeedTurnThreadTargets } from "./turnThreadCards.logic";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
 import { markdownWithAssistantInsights } from "../../lib/markdownAssistantInsights";
 import {
-  markdownForNativeParsing,
+  clearMarkdownCachesForTesting,
+  markdownDocumentImageSources,
+  markdownForNativeRenderingWithFileEmbeds,
   markdownReferenceDefinitions,
-  markdownWithFileEmbeds,
-  markdownWithInlineFileLinks,
-  markdownWithTableBreaks,
 } from "../../lib/markdownDocument";
-import { markdownImageSources } from "../../lib/markdownImageSources";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "../../lib/enrichedLinkPresentation";
 import { splitCodexArtifactTemplateMarkdown } from "@goat/shared/codexMarkdownDirectives";
@@ -444,12 +442,12 @@ async function runSingleLongThreadMeasure(options: {
   let markdownMaxChunkMs = 0;
   const dummyEmbedLabel = (href: string) => (href.endsWith(".pdf") ? "Document.pdf" : null);
 
+  clearMarkdownCachesForTesting();
   for (const delta of textDeltas) {
     accumulated += String(delta.frame.text);
     const t0 = performance.now();
-    // Exact sequence executed by MessageImageGalleryScope + ThreadFeed + AssistantMarkdownBlocks + MobileEnrichedMarkdownText:
-    markdownImageSources(accumulated); // MessageImageGalleryScope (outside IsolatedFeedEntry)
-    hasWideMarkdownBlock(accumulated); // ThreadFeed
+    // Exact per-chunk sequence executed by LiveAssistantMarkdownContent -> AssistantMarkdownBlocks -> MobileEnrichedMarkdownText:
+    hasWideMarkdownBlock(accumulated); // LiveAssistantMarkdownContent
     const blocks = splitMarkdownDetails(accumulated);
     for (const block of blocks) {
       if (block.kind === "details") continue;
@@ -458,13 +456,12 @@ async function runSingleLongThreadMeasure(options: {
         for (const piece of splitLiveVisualBlocks(tplSeg.markdown, true)) {
           if (piece.kind !== "markdown") continue;
           const withInsights = markdownWithAssistantInsights(piece.markdown);
-          const content = markdownWithInlineFileLinks(
-            markdownForNativeParsing(withInsights),
+          markdownForNativeRenderingWithFileEmbeds(
+            withInsights,
             ENRICHED_INLINE_FILE_LINK_REGEX,
+            dummyEmbedLabel,
           );
-          const files = markdownWithFileEmbeds(content, dummyEmbedLabel);
-          markdownWithTableBreaks(files.markdown);
-          markdownImageSources(files.markdown); // EnrichedMarkdownText
+          markdownDocumentImageSources(withInsights); // EnrichedMarkdownText imageRouteKey
         }
       }
     }

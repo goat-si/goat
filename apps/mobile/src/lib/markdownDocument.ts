@@ -15,6 +15,73 @@ import {
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
 
+const PARSE_CACHE_CAPACITY = 4;
+const NORMALIZE_CACHE_CAPACITY = 4;
+const STREAM_CACHE_CAPACITY = 4;
+const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set();
+
+interface ParseCacheEntry {
+  readonly markdown: string;
+  readonly tree: Root;
+}
+
+interface NormalizeCacheEntry {
+  readonly raw: string;
+  readonly normalized: string;
+}
+
+const parseCache: ParseCacheEntry[] = [];
+const normalizeCache: NormalizeCacheEntry[] = [];
+let parseCallsForTesting = 0;
+let parsedCharsForTesting = 0;
+
+/**
+ * Shared read-only AST cache across unchanged transform passes (adapted from T3 Code #49247).
+ * Callers in this module and `parseMarkdownDocument` consumers never mutate the returned `Root`.
+ */
+function parse(markdown: string): Root {
+  for (let i = parseCache.length - 1; i >= 0; i -= 1) {
+    const entry = parseCache[i]!;
+    if (entry.markdown === markdown) {
+      if (i !== parseCache.length - 1) {
+        parseCache.splice(i, 1);
+        parseCache.push(entry);
+      }
+      return entry.tree;
+    }
+  }
+  parseCallsForTesting += 1;
+  parsedCharsForTesting += markdown.length;
+  const tree = parser.parse(markdown);
+  if (parseCache.length >= PARSE_CACHE_CAPACITY) {
+    parseCache.shift();
+  }
+  parseCache.push({ markdown, tree });
+  return tree;
+}
+
+export function getMarkdownParseStatsForTesting(): {
+  readonly totalParseCalls: number;
+  readonly totalParsedChars: number;
+} {
+  return {
+    totalParseCalls: parseCallsForTesting,
+    totalParsedChars: parsedCharsForTesting,
+  };
+}
+
+export function resetMarkdownParseStatsForTesting(): void {
+  parseCallsForTesting = 0;
+  parsedCharsForTesting = 0;
+}
+
+export function clearMarkdownCachesForTesting(): void {
+  parseCache.length = 0;
+  normalizeCache.length = 0;
+  streamRenderCache.length = 0;
+  streamImageCache.length = 0;
+}
+
 interface MarkdownEdit {
   readonly start: number;
   readonly end: number;
@@ -340,7 +407,7 @@ export function markdownWithHtml(markdown: string): string {
       edits.push({ start, end, content });
     }
   };
-  visit(parser.parse(markdown), false, false);
+  visit(parse(markdown), false, false);
   return applyMarkdownEdits(markdown, edits);
 }
 
@@ -362,7 +429,7 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
     if (!("children" in node)) return;
     for (const child of node.children) visit(child, quotes + (node.type === "blockquote" ? 1 : 0));
   };
-  visit(parser.parse(flattened), 0);
+  visit(parse(flattened), 0);
   return definitions;
 }
 
@@ -478,7 +545,7 @@ function transformNativeMarkdown(
         visit(child);
       });
   };
-  visit(parser.parse(markdown));
+  visit(parse(markdown));
   // Rewritten pipes can change table structure, so preserve the original pass ordering.
   if (breakTables && rewritesPipe)
     return markdownWithTableBreaks(applyMarkdownEdits(markdown, fileEdits));
@@ -571,7 +638,7 @@ function markdownWithImageParagraphs(markdown: string): string {
     const ending = /\r\n?|\n/.exec(gap)?.[0] ?? "\n";
     edits.set(start, { start, end: start + gap.length, content: ending.repeat(2) });
   };
-  for (const block of parser.parse(markdown).children) {
+  for (const block of parse(markdown).children) {
     const blockStart = block.position?.start.offset;
     const blockEnd = block.position?.end.offset;
     if (block.type !== "paragraph" || blockStart === undefined || blockEnd === undefined) continue;
@@ -607,9 +674,24 @@ function markdownWithImageParagraphs(markdown: string): string {
 
 // HTML wrappers can expose Markdown that wasn't in the first AST, so normalize them first.
 function normalizedMarkdown(markdown: string): string {
-  return markdownWithCommonMarkCjkEmphasis(
+  for (let i = normalizeCache.length - 1; i >= 0; i -= 1) {
+    const entry = normalizeCache[i]!;
+    if (entry.raw === markdown) {
+      if (i !== normalizeCache.length - 1) {
+        normalizeCache.splice(i, 1);
+        normalizeCache.push(entry);
+      }
+      return entry.normalized;
+    }
+  }
+  const normalized = markdownWithCommonMarkCjkEmphasis(
     markdownWithWindowsPathDestinations(markdownWithHtml(markdown)),
   );
+  if (normalizeCache.length >= NORMALIZE_CACHE_CAPACITY) {
+    normalizeCache.shift();
+  }
+  normalizeCache.push({ raw: markdown, normalized });
+  return normalized;
 }
 
 export function markdownForNativeParsing(markdown: string): string {
@@ -617,7 +699,399 @@ export function markdownForNativeParsing(markdown: string): string {
 }
 
 export function parseMarkdownDocument(markdown: string): Root {
-  return parser.parse(normalizedMarkdown(markdown));
+  return parse(normalizedMarkdown(markdown));
+}
+
+// CommonMark Type 1-5 HTML blocks (and <details> folds) are the only HTML blocks that can
+// continue across a blank line (`\n\n`).
+const MULTILINE_HTML_BLOCK_HINT =
+  /<!--|<\?|<![A-Z[]|<\/?(?:pre|script|style|textarea|details)\b/i;
+const BLOCK_HTML_TAG_HINT = /<(?:!--|\?|![A-Z[]|\/?[a-z])/i;
+const FENCE_MARKER_HINT = /`{3,}|~{3,}/;
+const TOP_LEVEL_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
+// A line starting with whitespace, BOM, HTML tag (which markdownWithHtml may strip to expose
+// leading spaces), or a list marker can continue an indented code block or loose list across
+// a blank line, so never settle a split immediately before it.
+const CONTINUATION_LINE_START = /^(?:[ \t]|\uFEFF|<|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/;
+
+function requiresWholeDocumentTransform(markdown: string): boolean {
+  return (
+    markdown.includes("\r") ||
+    markdown.includes("]:") ||
+    (markdown.includes("]<") && markdown.includes(":"))
+  );
+}
+
+function isClosingFence(trimmedLine: string, fenceChar: "`" | "~", minLength: number): boolean {
+  let index = 0;
+  while (index < trimmedLine.length && trimmedLine[index] === fenceChar) {
+    index += 1;
+  }
+  if (index < minLength) return false;
+  while (index < trimmedLine.length) {
+    const ch = trimmedLine[index];
+    if (ch !== " " && ch !== "\t") return false;
+    index += 1;
+  }
+  return true;
+}
+
+/**
+ * Validates that a tail slice after a cached `settledSource` cannot continue or alter the
+ * preceding block (e.g. extra blank lines followed by an indented code/list line, list item,
+ * or mid-document BOM).
+ */
+function tailStartsWithSafeNonContinuation(markdown: string, offset: number): boolean {
+  let cursor = offset;
+  while (cursor < markdown.length && markdown[cursor] === "\n") {
+    cursor += 1;
+  }
+  if (cursor >= markdown.length) return false;
+  const nl = markdown.indexOf("\n", cursor);
+  const firstLine = nl === -1 ? markdown.slice(cursor) : markdown.slice(cursor, nl);
+  return !CONTINUATION_LINE_START.test(firstLine);
+}
+
+/**
+ * Finds the furthest offset in `markdown` (starting from a previously settled `startOffset`)
+ * where all preceding top-level blocks are permanently closed by a strictly empty blank line
+ * followed by a complete non-continuation line. Returns `0` if whole-document parsing is
+ * required (e.g. CR/CRLF line endings or reference definitions `]:`).
+ */
+function findSafeSettledPrefixEnd(markdown: string, startOffset: number): number {
+  if (requiresWholeDocumentTransform(markdown)) return 0;
+  let safeEnd = startOffset;
+  let cursor = startOffset;
+  let openFenceChar: "`" | "~" | null = null;
+  let openFenceLen = 0;
+  let sawNonBlankSinceSplit = false;
+  let sawBlankAfterBlock = false;
+  let inListOrIndentedBlock = false;
+  let blockHasHtmlTag = false;
+  let blockHasFenceHint = false;
+
+  while (cursor < markdown.length) {
+    const nl = markdown.indexOf("\n", cursor);
+    // An unterminated trailing line may still gain list markers on the next streamed chunk.
+    if (nl === -1) break;
+    const lineStart = cursor;
+    const line = markdown.slice(lineStart, nl);
+    cursor = nl + 1;
+
+    if (openFenceChar !== null) {
+      const trimmed = line.replace(/^ {0,3}/, "");
+      if (isClosingFence(trimmed, openFenceChar, openFenceLen)) {
+        openFenceChar = null;
+        openFenceLen = 0;
+      }
+      continue;
+    }
+
+    if (line.length === 0) {
+      if (sawNonBlankSinceSplit) {
+        sawBlankAfterBlock = true;
+      }
+      continue;
+    }
+
+    const isContinuationLine = CONTINUATION_LINE_START.test(line);
+    if (sawBlankAfterBlock) {
+      if (!isContinuationLine) {
+        safeEnd = lineStart;
+        sawNonBlankSinceSplit = false;
+        inListOrIndentedBlock = false;
+        blockHasHtmlTag = false;
+        blockHasFenceHint = false;
+      } else {
+        // Blank line followed by a continuation line stays inside the current list/indented block.
+        inListOrIndentedBlock = true;
+      }
+      sawBlankAfterBlock = false;
+    }
+
+    sawNonBlankSinceSplit = true;
+    if (isContinuationLine) {
+      inListOrIndentedBlock = true;
+    }
+
+    // Only open a clean top-level code fence when not inside a list/indented or HTML block.
+    if (!inListOrIndentedBlock && !blockHasHtmlTag) {
+      const fenceMatch = TOP_LEVEL_FENCE_OPEN.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] ?? "";
+        if (marker !== undefined && (marker[0] !== "`" || !info.includes("`"))) {
+          openFenceChar = marker[0] as "`" | "~";
+          openFenceLen = marker.length;
+          continue;
+        }
+      }
+    }
+
+    if (MULTILINE_HTML_BLOCK_HINT.test(line)) {
+      // Type 1-5 HTML blocks and <details> can span blank lines; stop advancing safeEnd.
+      break;
+    }
+
+    const lineHasHtmlTag = BLOCK_HTML_TAG_HINT.test(line);
+    const lineHasFenceHint = FENCE_MARKER_HINT.test(line);
+    if (lineHasHtmlTag) blockHasHtmlTag = true;
+    if (lineHasFenceHint) blockHasFenceHint = true;
+
+    // Bail out of further settling when a block mixes lists or HTML with fence markers
+    // (prevents fence parity desync or HTML-stripped tags exposing a column-0 fence).
+    if ((inListOrIndentedBlock && lineHasFenceHint) || (blockHasHtmlTag && blockHasFenceHint)) {
+      break;
+    }
+  }
+
+  return safeEnd;
+}
+
+type FileEmbedLabeler = (href: string, standalone: boolean) => string | null;
+
+interface StreamRenderCacheEntry {
+  readonly fileLinkSource: string;
+  readonly fileLinkFlags: string;
+  readonly preserveLeadingWhitespace: boolean;
+  readonly hasFileEmbedLabel: boolean;
+  settledFileEmbedLabel: FileEmbedLabeler | undefined;
+  lastFileEmbedLabel: FileEmbedLabeler | undefined;
+  settledSource: string;
+  settledOutput: string;
+  settledFileHrefs: ReadonlySet<string>;
+  lastInput: string;
+  lastOutput: string;
+  lastFileHrefs: ReadonlySet<string>;
+}
+
+const streamRenderCache: StreamRenderCacheEntry[] = [];
+
+function renderNativeMarkdownSegment(
+  markdown: string,
+  fileLink: RegExp,
+  fileEmbedLabel: FileEmbedLabeler | undefined,
+  preserveLeadingWhitespace: boolean,
+): {
+  readonly markdown: string;
+  readonly fileHrefs: ReadonlySet<string>;
+  readonly usedFileEmbedLabel: boolean;
+} {
+  const parsed = markdownForNativeParsing(markdown);
+  if (fileEmbedLabel === undefined) {
+    const content = transformNativeMarkdown(parsed, fileLink, true);
+    if (!preserveLeadingWhitespace) {
+      return { markdown: content, fileHrefs: EMPTY_FILE_HREFS, usedFileEmbedLabel: false };
+    }
+    // markdownWithLeadingWhitespace mutates the AST in place; pass a fresh uncached parse.
+    return {
+      markdown: markdownWithLeadingWhitespace(content, (text) => parser.parse(text)),
+      fileHrefs: EMPTY_FILE_HREFS,
+      usedFileEmbedLabel: false,
+    };
+  }
+  if (!parsed.includes("![")) {
+    const combined = transformNativeMarkdown(parsed, fileLink, true);
+    if (!combined.includes("![")) {
+      return { markdown: combined, fileHrefs: EMPTY_FILE_HREFS, usedFileEmbedLabel: false };
+    }
+  }
+  const content = markdownWithInlineFileLinks(parsed, fileLink);
+  const files = markdownWithFileEmbeds(content, fileEmbedLabel);
+  return {
+    markdown: markdownWithTableBreaks(files.markdown),
+    fileHrefs: files.fileHrefs,
+    usedFileEmbedLabel: true,
+  };
+}
+
+export function renderNativeMarkdownUnsplitForTesting(
+  markdown: string,
+  fileLink: RegExp,
+  preserveLeadingWhitespace = false,
+): string {
+  return renderNativeMarkdownSegment(markdown, fileLink, undefined, preserveLeadingWhitespace)
+    .markdown;
+}
+
+function unionFileHrefs(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (a.size === 0) return b;
+  if (b.size === 0) return a;
+  const merged = new Set<string>(a);
+  for (const href of b) merged.add(href);
+  return merged;
+}
+
+function renderNativeMarkdownCached(
+  markdown: string,
+  fileLink: RegExp,
+  fileEmbedLabel: FileEmbedLabeler | undefined,
+  preserveLeadingWhitespace: boolean,
+): { readonly markdown: string; readonly fileHrefs: ReadonlySet<string> } {
+  const fileLinkSource = fileLink.source;
+  const fileLinkFlags = fileLink.flags;
+  const hasFileEmbedLabel = fileEmbedLabel !== undefined;
+
+  // 1. Exact repeat hit on any cached entry.
+  for (let i = streamRenderCache.length - 1; i >= 0; i -= 1) {
+    const entry = streamRenderCache[i];
+    if (
+      entry !== undefined &&
+      entry.lastInput === markdown &&
+      entry.fileLinkSource === fileLinkSource &&
+      entry.fileLinkFlags === fileLinkFlags &&
+      entry.preserveLeadingWhitespace === preserveLeadingWhitespace &&
+      entry.hasFileEmbedLabel === hasFileEmbedLabel &&
+      (!hasFileEmbedLabel || entry.lastFileEmbedLabel === fileEmbedLabel)
+    ) {
+      if (i !== streamRenderCache.length - 1) {
+        streamRenderCache.splice(i, 1);
+        streamRenderCache.push(entry);
+      }
+      return { markdown: entry.lastOutput, fileHrefs: entry.lastFileHrefs };
+    }
+  }
+
+  // 2. Append-only streaming continuation hit (reuse already-transformed settled prefix).
+  let matchedEntry: StreamRenderCacheEntry | undefined;
+  let matchedIndex = -1;
+  if (!requiresWholeDocumentTransform(markdown)) {
+    for (let i = streamRenderCache.length - 1; i >= 0; i -= 1) {
+      const entry = streamRenderCache[i];
+      if (
+        entry !== undefined &&
+        entry.fileLinkSource === fileLinkSource &&
+        entry.fileLinkFlags === fileLinkFlags &&
+        entry.preserveLeadingWhitespace === preserveLeadingWhitespace &&
+        entry.hasFileEmbedLabel === hasFileEmbedLabel &&
+        (!hasFileEmbedLabel ||
+          entry.settledFileEmbedLabel === undefined ||
+          entry.settledFileEmbedLabel === fileEmbedLabel) &&
+        entry.settledSource.length > 0 &&
+        markdown.length >= entry.settledSource.length &&
+        markdown.startsWith(entry.settledSource) &&
+        tailStartsWithSafeNonContinuation(markdown, entry.settledSource.length)
+      ) {
+        matchedEntry = entry;
+        matchedIndex = i;
+        break;
+      }
+    }
+  }
+
+  if (matchedEntry !== undefined) {
+    if (matchedIndex !== streamRenderCache.length - 1) {
+      streamRenderCache.splice(matchedIndex, 1);
+      streamRenderCache.push(matchedEntry);
+    }
+    const prevSettledLen = matchedEntry.settledSource.length;
+    const nextSettledLen = findSafeSettledPrefixEnd(markdown, prevSettledLen);
+    if (nextSettledLen > prevSettledLen) {
+      const deltaSource = markdown.slice(prevSettledLen, nextSettledLen);
+      const deltaResult = renderNativeMarkdownSegment(
+        deltaSource,
+        fileLink,
+        fileEmbedLabel,
+        preserveLeadingWhitespace,
+      );
+      matchedEntry.settledSource = markdown.slice(0, nextSettledLen);
+      matchedEntry.settledOutput += deltaResult.markdown;
+      matchedEntry.settledFileHrefs = unionFileHrefs(
+        matchedEntry.settledFileHrefs,
+        deltaResult.fileHrefs,
+      );
+      if (deltaResult.usedFileEmbedLabel) {
+        matchedEntry.settledFileEmbedLabel = fileEmbedLabel;
+      }
+    }
+    const tailSource = markdown.slice(matchedEntry.settledSource.length);
+    const tailResult =
+      tailSource.length === 0
+        ? { markdown: "", fileHrefs: EMPTY_FILE_HREFS, usedFileEmbedLabel: false }
+        : renderNativeMarkdownSegment(
+            tailSource,
+            fileLink,
+            fileEmbedLabel,
+            preserveLeadingWhitespace,
+          );
+    const output = matchedEntry.settledOutput + tailResult.markdown;
+    const fileHrefs = unionFileHrefs(matchedEntry.settledFileHrefs, tailResult.fileHrefs);
+    matchedEntry.lastInput = markdown;
+    matchedEntry.lastOutput = output;
+    matchedEntry.lastFileHrefs = fileHrefs;
+    matchedEntry.lastFileEmbedLabel = fileEmbedLabel;
+    return { markdown: output, fileHrefs };
+  }
+
+  // 3. Cold transform (seed settled prefix if safe boundaries already exist).
+  const initialSettledLen = findSafeSettledPrefixEnd(markdown, 0);
+  if (initialSettledLen > 0) {
+    const settledSource = markdown.slice(0, initialSettledLen);
+    const settledResult = renderNativeMarkdownSegment(
+      settledSource,
+      fileLink,
+      fileEmbedLabel,
+      preserveLeadingWhitespace,
+    );
+    const tailSource = markdown.slice(initialSettledLen);
+    const tailResult =
+      tailSource.length === 0
+        ? { markdown: "", fileHrefs: EMPTY_FILE_HREFS, usedFileEmbedLabel: false }
+        : renderNativeMarkdownSegment(
+            tailSource,
+            fileLink,
+            fileEmbedLabel,
+            preserveLeadingWhitespace,
+          );
+    const output = settledResult.markdown + tailResult.markdown;
+    const fileHrefs = unionFileHrefs(settledResult.fileHrefs, tailResult.fileHrefs);
+    if (streamRenderCache.length >= STREAM_CACHE_CAPACITY) {
+      streamRenderCache.shift();
+    }
+    streamRenderCache.push({
+      fileLinkSource,
+      fileLinkFlags,
+      preserveLeadingWhitespace,
+      hasFileEmbedLabel,
+      settledFileEmbedLabel: settledResult.usedFileEmbedLabel ? fileEmbedLabel : undefined,
+      lastFileEmbedLabel: fileEmbedLabel,
+      settledSource,
+      settledOutput: settledResult.markdown,
+      settledFileHrefs: settledResult.fileHrefs,
+      lastInput: markdown,
+      lastOutput: output,
+      lastFileHrefs: fileHrefs,
+    });
+    return { markdown: output, fileHrefs };
+  }
+
+  const fullResult = renderNativeMarkdownSegment(
+    markdown,
+    fileLink,
+    fileEmbedLabel,
+    preserveLeadingWhitespace,
+  );
+  if (streamRenderCache.length >= STREAM_CACHE_CAPACITY) {
+    streamRenderCache.shift();
+  }
+  streamRenderCache.push({
+    fileLinkSource,
+    fileLinkFlags,
+    preserveLeadingWhitespace,
+    hasFileEmbedLabel,
+    settledFileEmbedLabel: undefined,
+    lastFileEmbedLabel: fileEmbedLabel,
+    settledSource: "",
+    settledOutput: "",
+    settledFileHrefs: EMPTY_FILE_HREFS,
+    lastInput: markdown,
+    lastOutput: fullResult.markdown,
+    lastFileHrefs: fullResult.fileHrefs,
+  });
+  return fullResult;
 }
 
 export function markdownForNativeRendering(
@@ -625,9 +1099,143 @@ export function markdownForNativeRendering(
   fileLink: RegExp,
   preserveLeadingWhitespace = false,
 ): string {
-  const content = transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true);
-  if (!preserveLeadingWhitespace) return content;
-  return markdownWithLeadingWhitespace(content, (text) => parser.parse(text));
+  return renderNativeMarkdownCached(markdown, fileLink, undefined, preserveLeadingWhitespace)
+    .markdown;
+}
+
+export function markdownForNativeRenderingWithFileEmbeds(
+  markdown: string,
+  fileLink: RegExp,
+  fileEmbedLabel: FileEmbedLabeler,
+): { readonly markdown: string; readonly fileHrefs: ReadonlySet<string> } {
+  return renderNativeMarkdownCached(markdown, fileLink, fileEmbedLabel, false);
+}
+
+interface StreamImageCacheEntry {
+  settledSource: string;
+  settledSources: readonly string[];
+  lastInput: string;
+  lastSources: readonly string[];
+}
+
+const streamImageCache: StreamImageCacheEntry[] = [];
+
+function extractImageSourcesFromRoot(root: Root): string[] {
+  const definitions = new Map<string, string>();
+  const collect = (node: MarkdownNode) => {
+    if (node.type === "definition") {
+      const identifier = node.identifier.toUpperCase();
+      if (!definitions.has(identifier)) definitions.set(identifier, node.url);
+    }
+    if ("children" in node) node.children.forEach(collect);
+  };
+  collect(root);
+  const sources = new Set<string>();
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "image") sources.add(node.url);
+    if (node.type === "imageReference") {
+      const url = definitions.get(node.identifier.toUpperCase());
+      if (url !== undefined) sources.add(url);
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(root);
+  return [...sources];
+}
+
+function extractImageSourcesFromSegment(segment: string): string[] {
+  if (!segment.includes("![") && !/<(?:img|video)\b/i.test(segment)) return [];
+  return extractImageSourcesFromRoot(parseMarkdownDocument(segment));
+}
+
+function mergeUniqueStrings(
+  first: readonly string[],
+  second: readonly string[],
+): string[] {
+  if (first.length === 0) return [...second];
+  if (second.length === 0) return [...first];
+  const merged = new Set<string>(first);
+  for (const item of second) merged.add(item);
+  return [...merged];
+}
+
+/**
+ * Incremental streaming-friendly counterpart to `markdownImageSources` using settled-prefix
+ * caching when no CR/CRLF or reference definitions are present.
+ */
+export function markdownDocumentImageSources(markdown: string): string[] {
+  if (!markdown.includes("![") && !/<img[\s>]/i.test(markdown)) return [];
+
+  for (let i = streamImageCache.length - 1; i >= 0; i -= 1) {
+    const entry = streamImageCache[i];
+    if (entry !== undefined && entry.lastInput === markdown) {
+      if (i !== streamImageCache.length - 1) {
+        streamImageCache.splice(i, 1);
+        streamImageCache.push(entry);
+      }
+      return [...entry.lastSources];
+    }
+  }
+
+  if (!requiresWholeDocumentTransform(markdown)) {
+    for (let i = streamImageCache.length - 1; i >= 0; i -= 1) {
+      const entry = streamImageCache[i];
+      if (
+        entry !== undefined &&
+        entry.settledSource.length > 0 &&
+        markdown.length >= entry.settledSource.length &&
+        markdown.startsWith(entry.settledSource) &&
+        tailStartsWithSafeNonContinuation(markdown, entry.settledSource.length)
+      ) {
+        if (i !== streamImageCache.length - 1) {
+          streamImageCache.splice(i, 1);
+          streamImageCache.push(entry);
+        }
+        const prevLen = entry.settledSource.length;
+        const nextLen = findSafeSettledPrefixEnd(markdown, prevLen);
+        if (nextLen > prevLen) {
+          const delta = extractImageSourcesFromSegment(markdown.slice(prevLen, nextLen));
+          entry.settledSource = markdown.slice(0, nextLen);
+          entry.settledSources = mergeUniqueStrings(entry.settledSources, delta);
+        }
+        const tail = extractImageSourcesFromSegment(markdown.slice(entry.settledSource.length));
+        const combined = mergeUniqueStrings(entry.settledSources, tail);
+        entry.lastInput = markdown;
+        entry.lastSources = combined;
+        return [...combined];
+      }
+    }
+
+    const initialSettledLen = findSafeSettledPrefixEnd(markdown, 0);
+    if (initialSettledLen > 0) {
+      const settledSource = markdown.slice(0, initialSettledLen);
+      const settledSources = extractImageSourcesFromSegment(settledSource);
+      const tailSources = extractImageSourcesFromSegment(markdown.slice(initialSettledLen));
+      const combined = mergeUniqueStrings(settledSources, tailSources);
+      if (streamImageCache.length >= STREAM_CACHE_CAPACITY) {
+        streamImageCache.shift();
+      }
+      streamImageCache.push({
+        settledSource,
+        settledSources,
+        lastInput: markdown,
+        lastSources: combined,
+      });
+      return [...combined];
+    }
+  }
+
+  const fullSources = extractImageSourcesFromRoot(parseMarkdownDocument(markdown));
+  if (streamImageCache.length >= STREAM_CACHE_CAPACITY) {
+    streamImageCache.shift();
+  }
+  streamImageCache.push({
+    settledSource: "",
+    settledSources: [],
+    lastInput: markdown,
+    lastSources: fullSources,
+  });
+  return [...fullSources];
 }
 
 /** Native media slots only cover standalone images; nested file embeds must become links. */
@@ -637,7 +1245,7 @@ export function markdownWithFileEmbeds(
 ): { markdown: string; fileHrefs: ReadonlySet<string> } {
   const fileHrefs = new Set<string>();
   if (!markdown.includes("![")) return { markdown, fileHrefs };
-  const root = parser.parse(markdown);
+  const root = parse(markdown);
   const topLevelBlocks = new Set<MarkdownNode>(root.children);
   const definitions = new Map<string, string>();
   const collect = (node: MarkdownNode) => {

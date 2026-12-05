@@ -9,11 +9,9 @@ import {
   formatComposerContextReference,
 } from "@goat/shared/composerContextReferences";
 import {
+  markdownDocumentImageSources,
   markdownForNativeRendering,
-  markdownWithFileEmbeds,
-  markdownForNativeParsing,
-  markdownWithInlineFileLinks,
-  markdownWithTableBreaks,
+  markdownForNativeRenderingWithFileEmbeds,
 } from "../lib/markdownDocument";
 import {
   isValidElement,
@@ -42,7 +40,6 @@ import { useAppearancePreferences } from "../features/settings/appearance/Appear
 import { Menu } from "../components/ui/Menu";
 import { useEnrichedLinkVariants } from "./useEnrichedLinkVariants";
 import { useRetryingImageSource } from "./useRetryingImageSource";
-import { markdownImageSources } from "../lib/markdownImageSources";
 import { enrichedStyle } from "./enrichedMarkdownStyle";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
 import type { HighlightScheme } from "../lib/highlights";
@@ -102,6 +99,8 @@ function codeBlockElement(
   return undefined;
 }
 
+const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set();
+
 export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const gt = useGT();
   const selectionMenuConfig = useMemo<TextSelectionMenuConfig>(
@@ -119,7 +118,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
   const { markdown, fileHrefs } = useMemo(() => {
     if (props.preserveMarkdownSource) {
-      return { markdown: props.markdown, fileHrefs: new Set<string>() };
+      return { markdown: props.markdown, fileHrefs: EMPTY_FILE_HREFS };
     }
     if (!fileEmbedLabel) {
       return {
@@ -128,15 +127,14 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           ENRICHED_INLINE_FILE_LINK_REGEX,
           props.preserveLeadingWhitespace,
         ),
-        fileHrefs: new Set<string>(),
+        fileHrefs: EMPTY_FILE_HREFS,
       };
     }
-    const content = markdownWithInlineFileLinks(
-      markdownForNativeParsing(props.markdown),
+    return markdownForNativeRenderingWithFileEmbeds(
+      props.markdown,
       ENRICHED_INLINE_FILE_LINK_REGEX,
+      fileEmbedLabel,
     );
-    const files = markdownWithFileEmbeds(content, fileEmbedLabel);
-    return { ...files, markdown: markdownWithTableBreaks(files.markdown) };
   }, [
     props.markdown,
     props.preserveMarkdownSource,
@@ -153,14 +151,15 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     );
   }, []);
   const skillRegex = useMemo(() => enrichedSkillLinkRegex(props.skills), [props.skills]);
+  const globalSkillRegex = useMemo(
+    () => (skillRegex ? new RegExp(skillRegex.source, "gu") : null),
+    [skillRegex],
+  );
   // Skill links come from linkRecognition, which runs as the text is drawn, so
   // onLinksChange never reports them. Joined so a streaming tick keeps the value.
   const skillLinkKey = useMemo(
-    () =>
-      skillRegex
-        ? [...new Set(markdown.match(new RegExp(skillRegex.source, "gu")) ?? [])].join("\n")
-        : "",
-    [markdown, skillRegex],
+    () => (globalSkillRegex ? [...new Set(markdown.match(globalSkillRegex) ?? [])].join("\n") : ""),
+    [markdown, globalSkillRegex],
   );
   const linkUrls = useMemo(
     () =>
@@ -293,7 +292,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     const routeKey = resolveImageSource?.routeKey;
     if (!routeKey) return "";
     return (
-      markdownImageSources(props.markdown)
+      markdownDocumentImageSources(props.markdown)
         .map(routeKey)
         .find((key) => key !== null) ?? ""
     );

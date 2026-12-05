@@ -23,4 +23,20 @@ describe("hasWideMarkdownBlock", () => {
     expect(hasWideMarkdownBlock("before\n    \nafter")).toBe(false);
     expect(hasWideMarkdownBlock("before\n \t\nafter")).toBe(false);
   });
+
+  it("detects fenced code, blockquotes, ordered lists, nested ordered lists, and tables", () => {
+    expect(hasWideMarkdownBlock("intro\n```ts\nconst x = 1;\n```")).toBe(true);
+    expect(hasWideMarkdownBlock("intro\n~~~sh\nls\n~~~")).toBe(true);
+    expect(hasWideMarkdownBlock("> quoted text")).toBe(false);
+    expect(hasWideMarkdownBlock("> quoted text", { includeBlockquotes: true })).toBe(true);
+    expect(hasWideMarkdownBlock("1. first item")).toBe(true);
+    expect(hasWideMarkdownBlock("1. first item", { includeOrderedLists: false })).toBe(false);
+    expect(hasWideMarkdownBlock("> 2) quoted ordered")).toBe(true);
+    expect(hasWideMarkdownBlock("- parent\n    1. nested ordered")).toBe(true);
+    expect(hasWideMarkdownBlock("- parent\n\n    1. nested ordered after blank")).toBe(true);
+    expect(hasWideMarkdownBlock("a | b\n--- | ---\n1 | 2")).toBe(true);
+    expect(hasWideMarkdownBlock("a | b\n:---: | ---:")).toBe(true);
+    expect(hasWideMarkdownBlock("")).toBe(false);
+    expect(hasWideMarkdownBlock("\n\n")).toBe(false);
+  });
 });
