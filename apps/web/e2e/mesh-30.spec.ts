@@ -1,6 +1,6 @@
 import { chromium, expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 // mesh-30 (PRD perf.md #14, lane D's gate; contract docs/parity/mesh-30.md "The spec's JSON" and "Phases and gates").
@@ -74,22 +74,15 @@ const PROBES = String.raw`(() => {
     nextTask("focus", t0);
   };
   addEventListener("keydown", (e) => { log.inputs.push({ t: Date.now(), delay: Math.max(0, performance.now() - e.timeStamp) }); }, true);
-  // The client asks the host for a one-time WebSocket ticket first (src/host/transport.ts) and, when that request cannot
-  // reach the host at all, retries it forever. lane D's fake host serves only /ws, with no CORS on that port, so the
-  // browser fails the request before it is sent and the app never connected (2026-12-05: 0 connections, boot timed out).
-  // Until the fake host answers /auth/ws-ticket, a ticket request that cannot reach it is answered 404, which is how the
-  // client sees an older host without tickets: it then connects with ?token=. A host that answers is left alone.
-  const realFetch = window.fetch.bind(window);
-  window.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    try {
-      return await realFetch(input, init);
-    } catch (error) {
-      if (error?.name === "AbortError" || !new URL(url, location.href).pathname.endsWith("/auth/ws-ticket")) throw error;
-      log.events.push({ name: "ws_ticket_unreachable", t: epoch() });
-      return new Response(null, { status: 404 });
+  const NativeWebSocket = window.WebSocket;
+  window.WebSocket = class extends NativeWebSocket {
+    constructor(url, protocols) {
+      const parsed = new URL(url, location.href);
+      if (parsed.pathname === "/ws") log.events.push({ name: parsed.searchParams.has("ticket") && !parsed.searchParams.has("token") ? "ws_ticket_connect" : "ws_non_ticket_connect", t: epoch() });
+      super(url, protocols);
     }
   };
+
 })();`;
 
 /** A minimal CDP client over the page target's WebSocket. */
@@ -127,9 +120,7 @@ interface Phase { name: string; at: number; extra: Record<string, unknown> }
 
 test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overflow, epoch", async ({ baseURL }) => {
   await expect.poll(async () => (await fetch(CONTROL!.replace(/\/$/, "") + "/ready")).status, { timeout: 120_000 }).toBe(200);
-  const profile = join(dirname(OUT!), "mesh30-chrome");
-  rmSync(profile, { recursive: true, force: true });
-  mkdirSync(profile, { recursive: true });
+  const profile = mkdtempSync(join(dirname(OUT!), "chrome-"));
   const browser: ChildProcess = spawn(chromium.executablePath(), [
     // No macOS Keychain prompt for the cookie key (lane D: without it Chromium hangs on about:blank in an agent shell
     // with no keychain session; Playwright passes the same flags).
@@ -162,12 +153,7 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
       const inside = (t: number) => t >= p.at && t < until;
       return { name: p.name, at: p.at, longtasks: log.longtasks.filter((l) => inside(l.start)), notificationBanners: log.banners.filter(inside).length, ...p.extra };
     });
-    // How often the page answered an unreachable /auth/ws-ticket itself (PROBES): nonzero means this run measured the
-    // ?token= connect path, not the ticket path a real host takes. Written beside the phases so a reader of the result
-    // sees it (the gate reads only the phases).
-    const wsTicketFallbacks = log.events.filter((e) => e.name === "ws_ticket_unreachable").length;
-    if (wsTicketFallbacks > 0) console.log(`mesh-30: the host did not answer /auth/ws-ticket ${wsTicketFallbacks} time(s); the page connected with ?token= instead`);
-    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries, wsTicketFallbacks } : { phases: entries, wsTicketFallbacks, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
+    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries } : { phases: entries, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
     written = true;
   };
   try {
@@ -196,6 +182,11 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
         return found !== undefined;
       }, { timeout, intervals: [100, 250, 500] }).toBe(true);
       return found!;
+    };
+    const requireTicketConnection = async (after: number) => {
+      const events = (await pageLog()).events.filter((e) => e.t >= after && (e.name === "ws_ticket_connect" || e.name === "ws_non_ticket_connect"));
+      expect(events.some((e) => e.name === "ws_ticket_connect")).toBe(true);
+      expect(events.some((e) => e.name === "ws_non_ticket_connect")).toBe(false);
     };
     // First-interaction delay: a key press's input delay, as the page measured it (how long its main thread held it).
     const firstInteraction = async () => {
@@ -236,6 +227,7 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     const boot = await mark("boot");
     await cdp.send("Page.navigate", { url: new URL("/?host=" + encodeURIComponent(HOST!) + "&token=" + encodeURIComponent(TOKEN!), baseURL).toString() });
     await waitEvent("cards_caught_up", boot.at, (e) => e.cards === CARDS);
+    await requireTicketConnection(boot.at);
     // Thread mode: its sidebar is the app's card view, whose commits the gate times (rail "Threads"). The rail button is
     // named by aria-label now (it had a title when this spec was written); the app opens on Bot home, so without this
     // click no thread list renders and cards_committed never comes (2026-12-05).
@@ -288,6 +280,7 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     const drop = await mark("drop");
     await control("/drop");
     const resumed = await waitEvent("cards_caught_up", drop.at);
+    await requireTicketConnection(drop.at);
     await new Promise((r) => setTimeout(r, HOLD_MS));
     const rechecks = (await pageLog()).events.filter((e) => e.name === "notifications.recheck" && e.t >= resumed.t);
     // No re-check measured: the field stays out, so the gate fails rather than read a zero (review P2 on 1e1fd26).
@@ -304,6 +297,7 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     await control("/epoch");
     const reset = await waitEvent("cards_reset", epoch.at);
     const caughtUp = await waitEvent("cards_caught_up", reset.t);
+    await requireTicketConnection(epoch.at);
     // On screen: React committed the reset cards (PerfCommitProbe reports the count it rendered), and that frame painted.
     const committed = await waitEvent("cards_committed", caughtUp.t, (e) => e.cards === CARDS);
     const rendered = await waitEvent("cards_rendered", committed.t, (e) => e.commit === committed.commit);

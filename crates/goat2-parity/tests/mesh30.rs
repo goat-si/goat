@@ -514,3 +514,52 @@ fn unsubscribe_drops_the_frames_it_had_queued() {
     assert!(m.connections[0].closed_at.is_none());
     drop(ws);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_preflight_mint_upgrade_and_replay() {
+    use std::io::{Read, Write};
+    use tungstenite::client::IntoClientRequest;
+    let host = goat2_parity::mesh30::server::start(Default::default())
+        .await
+        .unwrap();
+    let addr = host.ws_addr;
+    let token = host.ready.token.clone();
+    tokio::task::spawn_blocking(move || {
+        let request = |method: &str, headers: &str| {
+            let mut s = TcpStream::connect(addr).unwrap();
+            write!(s, "{method} /auth/ws-ticket HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{headers}Content-Length: 0\r\n\r\n").unwrap();
+            let mut response = String::new();
+            s.read_to_string(&mut response).unwrap();
+            response
+        };
+        let origin = "http://localhost:5733";
+        let preflight = request("OPTIONS", &format!("Origin: {origin}\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: authorization\r\n"));
+        assert!(preflight.starts_with("HTTP/1.1 204"), "{preflight}");
+        assert!(preflight.to_ascii_lowercase().contains("access-control-allow-headers: authorization"));
+        assert!(request("OPTIONS", "Origin: null\r\n").starts_with("HTTP/1.1 403"));
+        assert!(request("POST", &format!("Origin: http://evil.example\r\nAuthorization: Bearer {token}\r\n")).starts_with("HTTP/1.1 403"));
+        assert!(request("POST", &format!("Origin: {origin}\r\nAuthorization: Bearer wrong\r\n")).starts_with("HTTP/1.1 401"));
+        let wrong_origin_ticket = request("POST", &format!("Origin: {origin}\r\nAuthorization: Bearer {token}\r\n"));
+        let wrong_body = wrong_origin_ticket.split_once("\r\n\r\n").unwrap().1;
+        let wrong_value: serde_json::Value = serde_json::from_str(wrong_body).unwrap();
+        let wrong_url = format!("ws://{addr}/ws?ticket={}", wrong_value["ticket"].as_str().unwrap());
+        let mut wrong_request = wrong_url.into_client_request().unwrap();
+        wrong_request.headers_mut().insert("Origin", "http://127.0.0.1:5733".parse().unwrap());
+        assert!(matches!(tungstenite::connect(wrong_request), Err(tungstenite::Error::Http(r)) if r.status() == 401));
+        let minted = request("POST", &format!("Origin: {origin}\r\nAuthorization: Bearer {token}\r\n"));
+        assert!(minted.starts_with("HTTP/1.1 200"));
+        let body = minted.split_once("\r\n\r\n").unwrap().1;
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["expiresInSecs"], 30);
+        assert!(value["expiresAtMs"].as_u64().unwrap() > 0);
+        let ticket = value["ticket"].as_str().unwrap();
+        let url = format!("ws://{addr}/ws?ticket={ticket}");
+        let mut ws_request = url.clone().into_client_request().unwrap();
+        ws_request.headers_mut().insert("Origin", origin.parse().unwrap());
+        let (socket, _) = tungstenite::connect(ws_request).unwrap();
+        drop(socket);
+        let mut replay = url.into_client_request().unwrap();
+        replay.headers_mut().insert("Origin", origin.parse().unwrap());
+        assert!(matches!(tungstenite::connect(replay), Err(tungstenite::Error::Http(r)) if r.status() == 401));
+    }).await.unwrap();
+}
