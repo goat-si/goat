@@ -1,52 +1,9 @@
 {
   "apps/web/src/App.tsx": [
-    "{} · built {}",
     "Back to overview",
     "Editing a queued message ·",
     "Cancel",
     "Message {}"
-  ],
-  "apps/web/src/agents/AgentListRow.tsx": [
-    "Uses {}",
-    "Open agent"
-  ],
-  "apps/web/src/agents/AgentRunningChip.tsx": [
-    "{} running, {} need you; show agents",
-    "running",
-    "need you"
-  ],
-  "apps/web/src/agents/AgentTimelineSection.tsx": [
-    "Agent",
-    "Kicked off",
-    "Ran",
-    "subagent",
-    "subagents",
-    "loaded",
-    "· history partial",
-    "need you",
-    "failed",
-    "Stop all",
-    "Stop all",
-    "View all",
-    "loaded"
-  ],
-  "apps/web/src/agents/AgentsSurface.tsx": [
-    "Stop all",
-    "Agents",
-    "Native history is incomplete.",
-    "Agent information may be out of date.",
-    "Stopping",
-    "agent",
-    "agents",
-    "Could not load agents:",
-    "Retry history",
-    "Loading agents",
-    "Loading agents…",
-    "No agents loaded yet",
-    "No agents in this thread",
-    "Native agent history is incomplete. Retry loading history to check for delegated runs.",
-    "Subagents and delegated tasks started from this thread will appear here while they run and after they finish.",
-    "Retry history"
   ],
   "apps/web/src/paper/parts.tsx": [
     "Search",
@@ -72,33 +29,8 @@
     "Working",
     "Queued"
   ],
-  "apps/web/src/threads/BotCodingFold.tsx": [
-    "Running bot coding work",
-    "Bots ·",
-    "running"
-  ],
   "apps/web/src/threads/ThreadMode.tsx": [
-    "Agent",
-    "Not connected to GOAT host",
-    "Updating",
-    "Agent activity is unavailable",
-    "Loading agent activity…",
-    "Working for {}",
-    "Send to main thread ({})",
-    "Send to main thread",
-    "Starting thread…",
-    "Retry",
-    "Dismiss",
-    "Dismiss",
-    "Editing a queued message ·",
-    "Cancel editing",
-    "Cancel",
-    "Ask anything. @ files, $ skills, / commands",
-    "New thread"
-  ],
-  "apps/web/src/threads/settledLines.tsx": [
-    "Loading thread",
-    "Loading thread…"
+    "Working for {}"
   ],
   "apps/web/src/v1/seam/components/RightPanelTab.tsx": [
     "Device tab name",
@@ -186,109 +118,9 @@
     "Showing first {} matches (truncated)",
     "↑↓ Navigate · ↵ Open · Esc Close"
   ],
-  "apps/web/src/v1/seam/components/sidebar/SidebarOpenSubagent.tsx": [
-    "Open subagent",
-    "No active run to stop",
-    "Stop task",
-    "No active run to stop",
-    "Stop task {}"
-  ],
-  "apps/web/src/v1/seam/components/sidebar/SidebarSnoozeMenuButton.tsx": [
-    "Snooze thread",
-    "Snooze thread",
-    "Could not snooze thread",
-    "That snooze time has passed. Choose another time.",
-    "Custom…"
-  ],
-  "apps/web/src/v1/seam/fixture/V1Fixture.tsx": [
-    "Run",
-    "Ran 3 commands",
-    "hover",
-    "Tooltip text",
-    "open",
-    "Popover text",
-    "Run",
-    "Ran 3 commands",
-    "Heading"
-  ],
-  "apps/web/src/v1/seam/goat2/ConfirmDialogHost.tsx": [
-    "Cancel",
-    "Confirm",
-    "Confirm"
-  ],
   "apps/web/src/v1/seam/goat2/NewThreadCanvas.tsx": [
     "Start a thread to run \"{}\"",
     "Send a message to start this thread, then run project scripts in its terminal."
-  ],
-  "apps/web/src/v1/seam/goat2/NewThreadHero.tsx": [
-    "Project",
-    "Project"
-  ],
-  "apps/web/src/v1/seam/goat2/NewThreadMachinePicker.tsx": [
-    "Run on",
-    "Run on",
-    "This machine",
-    "Retry",
-    "Loading machine options…"
-  ],
-  "apps/web/src/v1/seam/goat2/NewThreadToolbar.tsx": [
-    "Workspace",
-    "Workspace",
-    "Current workspace",
-    "New worktree",
-    "Project details unavailable"
-  ],
-  "apps/web/src/v1/seam/goat2/ThreadSidebarTopBar.tsx": [
-    "Toggle Sidebar",
-    "GOAT",
-    "Toggle main sidebar",
-    "Toggle main sidebar (⌘B)",
-    "Open GOAT Bot",
-    "Notifications"
-  ],
-  "apps/web/src/v1/seam/goat2/agents/V1AgentInlineRow.tsx": [
-    "Open agent",
-    "Open agent"
-  ],
-  "apps/web/src/v1/seam/goat2/agents/V1AgentsDetailsSection.tsx": [
-    "Show",
-    "more",
-    "Collapse launched threads list ({})",
-    "Expand launched threads list ({})",
-    "Launched",
-    "need you",
-    "running",
-    "failed",
-    "done",
-    "Launched threads",
-    "Open launched thread: {}",
-    "Open running agent: {}",
-    "Needs you",
-    "Queued",
-    "Running",
-    "Open previous agent: {}",
-    "Needs you",
-    "Lineage · {} running",
-    "Lineage",
-    "Open Agents in right panel",
-    "Agents",
-    "This related thread is unavailable",
-    "Launcher thread",
-    "This related thread is unavailable",
-    "Parent thread",
-    "This related thread is unavailable",
-    "Open parent thread: {}{}",
-    "Parent thread",
-    "Running agents",
-    "Previous agents",
-    "Open Previous agents in right panel",
-    "Previous agents",
-    "failed",
-    "need you",
-    "Collapse previous agents list",
-    "Expand previous agents list",
-    "Previous agents list",
-    "No previous agents yet."
   ],
   "apps/web/src/v1/seam/goat2/browser/PreviewMoreMenu.tsx": [
     "Preview menu",
@@ -504,111 +336,5 @@
     "Main thread:",
     "Toggle side chat",
     "Side chat"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/Goat2SidebarLaunchGroup.tsx": [
-    "Launched threads: {}. {}",
-    "Launched threads: {}",
-    "Launched threads",
-    "more"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/RailMorePopover.tsx": [
-    "More and customize rail",
-    "Hidden destinations",
-    "Hidden destinations",
-    "Planned",
-    "Bots on rail",
-    "Bots on rail",
-    "Search bots",
-    "Filter bots…",
-    "{} — always on rail",
-    "Remove {} from rail",
-    "Pin {} to rail",
-    "Always on rail",
-    "Always on rail",
-    "Pinned",
-    "Pin",
-    "No matching bots.",
-    "Customize rail",
-    "Customize rail",
-    "Reset to defaults",
-    "Show {} on rail",
-    "Move {} up",
-    "Move {} down"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/SidebarResizeHandle.tsx": [
-    "Resize sidebar",
-    "Drag to resize sidebar · Double-click to reset"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/SidebarSearchResults.tsx": [
-    "Thread search results",
-    "Searching thread messages…",
-    "No threads found"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarHeader.tsx": [
-    "Filter threads by project (unavailable: {})",
-    "Projects are not available yet: {}"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx": [
-    "Pinned",
-    "Threads"
-  ],
-  "apps/web/src/v1/seam/goat2/sidebar/threadMenu.ts": [
-    "Could not fork thread",
-    "Not connected to GOAT host.",
-    "Could not stop task",
-    "Not connected to GOAT host.",
-    "Could not stop task",
-    "Could not stop task"
-  ],
-  "apps/web/src/v1/seam/goat2/timeline/ThreadStatusLineBanner.tsx": [
-    "Snoozed, {} left",
-    "Snoozed",
-    "Waking...",
-    "Wake now",
-    "Settled {}",
-    "Settled",
-    "Un-settling...",
-    "Un-settle",
-    "Woke from snooze",
-    "Dismiss"
-  ],
-  "apps/web/src/v1/seam/goat2/timeline/TimelineOverlays.tsx": [
-    "Scroll to end",
-    "Scroll to end"
-  ],
-  "apps/web/src/v1/seam/goat2/timeline/TurnForkMenu.tsx": [
-    "Fork from this response",
-    "Forking…",
-    "Fork from here in same worktree",
-    "Fork from here",
-    "Forking…",
-    "Fork from here in new worktree"
-  ],
-  "apps/web/src/v1/seam/goat2/timeline/V1ThreadTimeline.tsx": [
-    "Could not run command",
-    "Could not fork thread",
-    "Not connected to GOAT host.",
-    "Could not roll back checkpoint",
-    "The target turn for this checkpoint could not be identified.",
-    "Some inherited history is unavailable.",
-    "1 item in this thread could not be shown.",
-    "{} items in this thread could not be shown."
-  ],
-  "packages/bot-face/src/FaceGallery.tsx": [
-    "GOAT · BOT FACES",
-    "One face engine for every bot.",
-    "The GOAT bot draws GOAT 1's head. Every other bot draws its own shape in its color, with the same eyes, states and timings. Only the eyes move.",
-    "Shapes",
-    "A member bot's body is the only thing that changes shape; the eyes sit where the shape puts them.",
-    "Colors",
-    "Zinc is the default. Red is not offered: blue means “needs you”.",
-    "States",
-    "GOAT 1's states, the same for every bot: reading sweeps the eyes, working blinks and glances, the rest hold still. A waiting face carries the blue dot.",
-    "Sizes",
-    "Reads from 64px down to 16px."
-  ],
-  "packages/provider-icons/src/ProviderChip.tsx": [
-    "Working",
-    "Needs you"
   ]
 }

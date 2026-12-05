@@ -13,6 +13,7 @@ import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
 import { useUiStateStore } from "../../uiStateStore.ts";
 import { cardShell, effectiveWokeAt } from "../sidebar/cardShell.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 
 function readClockMinuteIso(nowDate: Date): string {
   return `${nowDate.toISOString().slice(0, 16)}:00.000Z`;
@@ -140,6 +141,7 @@ export function useThreadStatusLineNode(input: {
   const hostNow = useOptionalHostNow();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const [busyAction, setBusyAction] = useState<"unsnooze" | "unsettle" | null>(null);
+  const t = useWebT();
 
   const card = input.card;
   if (!card) return null;
@@ -191,9 +193,9 @@ export function useThreadStatusLineNode(input: {
     return (
       <ThreadStatusLine
         icon={<AlarmClockIcon />}
-        label={snoozeWake && snoozeWake !== "now" ? `Snoozed, ${snoozeWake} left` : "Snoozed"}
+        label={snoozeWake && snoozeWake !== "now" ? t("timeline.status.snoozedLeft", { time: snoozeWake }) : t("timeline.status.snoozed")}
         clockMinute={nowMinute}
-        actionLabel={busyAction === "unsnooze" ? "Waking..." : "Wake now"}
+        actionLabel={busyAction === "unsnooze" ? t("timeline.status.waking") : t("timeline.status.wakeNow")}
         actionDisabled={!canOperate || busyAction === "unsnooze"}
         onAction={handleWakeNow}
       />
@@ -221,9 +223,9 @@ export function useThreadStatusLineNode(input: {
     return (
       <ThreadStatusLine
         icon={<CircleCheckIcon />}
-        label={settledAt ? `Settled ${formatRelativeTimeLabel(settledAt, nowDate.getTime())}` : "Settled"}
+        label={settledAt ? t("timeline.status.settledAt", { time: formatRelativeTimeLabel(settledAt, nowDate.getTime()) }) : t("timeline.status.settled")}
         clockMinute={nowMinute}
-        actionLabel={busyAction === "unsettle" ? "Un-settling..." : "Un-settle"}
+        actionLabel={busyAction === "unsettle" ? t("timeline.status.unsettling") : t("timeline.status.unsettle")}
         actionDisabled={!canOperate || busyAction === "unsettle"}
         onAction={handleUnsettle}
       />
@@ -234,8 +236,8 @@ export function useThreadStatusLineNode(input: {
     return (
       <ThreadStatusLine
         icon={<AlarmClockIcon />}
-        label="Woke from snooze"
-        actionLabel="Dismiss"
+        label={t("timeline.status.wokeFromSnooze")}
+        actionLabel={t("thread.dismiss")}
         onAction={() => useUiStateStore.getState().markThreadVisited(visitedKey, rawWokeAt)}
       />
     );

@@ -6,6 +6,7 @@ import type {
   PaletteUnavailableSearchHost,
 } from "../palette/search.ts";
 import { SearchStatusFooter } from "../palette/SearchStatusFooter.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import {
   SIDEBAR_VIRTUALIZE_THRESHOLD,
   ThreadSidebarVirtualSearchList,
@@ -31,6 +32,7 @@ export interface SidebarSearchResultsProps {
 }
 
 export function SidebarSearchResults(props: SidebarSearchResultsProps) {
+  const t = useWebT();
   const {
     searchResults,
     keyOf,
@@ -95,7 +97,7 @@ export function SidebarSearchResults(props: SidebarSearchResultsProps) {
           <ul
             id="sidebar-thread-search-results"
             role="listbox"
-            aria-label="Thread search results"
+            aria-label={t("sidebar.list.searchResultsAria")}
             className="flex flex-col gap-px"
           >
             {searchResults.map(renderResult)}
@@ -103,7 +105,7 @@ export function SidebarSearchResults(props: SidebarSearchResultsProps) {
         )
       ) : showEmptyFallback ? (
         <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-          {isPending ? "Searching thread messages…" : "No threads found"}
+          {t(isPending ? "sidebar.search.searching" : "sidebar.search.noResults")}
         </p>
       ) : null}
       {/* Keep SearchStatusFooter mounted across pending query transitions so its live region and announcement history persist. */}

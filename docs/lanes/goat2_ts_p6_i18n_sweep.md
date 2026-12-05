@@ -30,3 +30,23 @@ lacks (new hard-coded English) and on any baseline entry that is no longer there
   same English, its translations are reused word for word.
 - Left English, as GOAT 1 does: product, provider and model names, example values in inputs (URLs, commands, ids),
   keyboard key names.
+- Text that only bot surfaces render (`App.tsx` bot chat composer and diff panel, `threads/ThreadMode.tsx` WorkFold used by
+  `bot-home/WorkerPanel.tsx`, `paper/parts.tsx` bot parts and the New bot dialog) stays in the baseline for the Part 7
+  lane; the gate keeps it from growing.
+- Kept English on purpose (`HARDCODED_UI_KEEP`): the GOAT wordmark, example values in inputs (URLs, commands, ids,
+  Slack token prefixes), Git protocol names, keyboard key names, the seam's v1 fixture scene and the bot-face design
+  gallery (design scene 2D0-1), and `packages/provider-icons` ProviderChip labels (no surface imports it).
+- Desktop (apps/desktop): GOAT 1 left its native menus English (v1 `apps/desktop/src/window/DesktopApplicationMenu.ts:223`,
+  `tray/trayMenu.ts:128` @916b5ccc1b2). The owner's request for this lane names apps/desktop, so slice S4 localizes the
+  menus, tray, dialogs and notifications from the same catalog (`desktop.*` keys sent by the renderer).
+
+## Slices
+
+| Slice | Area | Branch |
+|---|---|---|
+| gate | hard-coded text scanner, baseline, keep list | goat2_ts_p6_i18n_sweep (d78c574460) |
+| S1a | thread view, sidebar, rail More, agents and lineage, timeline banners, new-thread controls | goat2_ts_p6_i18n_sweep |
+| S1b | composer, chat timeline items, code-cell approval, details, terminals, fork/copy/rollback toasts | goat2_ts_p6_i18n_sweep_s1b |
+| S2 | right panel: pull requests, git actions, changes, browser preview, files, search, side chat | goat2_ts_p6_i18n_sweep_s2 |
+| S3 | usage, settings leftovers, fleet, planned | goat2_ts_p6_i18n_sweep_s3 |
+| S4 | desktop menus, tray, dialogs, notifications | goat2_ts_p6_i18n_sweep_s4 |

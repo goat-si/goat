@@ -33,6 +33,7 @@ import { openThreadFindForId } from "../timeline/openThreadFind.ts";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
 import { getClientSettings } from "../../hooks/useSettings.ts";
 import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
+import { webT } from "../../../../i18n/index.ts";
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
@@ -125,12 +126,12 @@ export function delegatedChildMenuItems(
   options: { readonly isStopping?: boolean; readonly canStop?: boolean } = {},
 ): ReadonlyArray<ContextMenuItem<DelegatedChildMenuId>> {
   return [
-    { id: "open", label: "Open" },
+    { id: "open", label: webT("sidebar.childMenu.open") },
     ...((options.canStop ?? canStopSidebarDelegatedChild(shell))
-      ? [{ id: "stop" as const, label: "Stop", disabled: options.isStopping === true }]
+      ? [{ id: "stop" as const, label: webT("sidebar.childMenu.stop"), disabled: options.isStopping === true }]
       : []),
     ...(isSidebarDelegatedChildThread(shell)
-      ? [{ id: "archive" as const, label: "Archive", disabled: !threadRuntimeCanArchive(shell.runtime) }]
+      ? [{ id: "archive" as const, label: webT("sidebar.childMenu.archive"), disabled: !threadRuntimeCanArchive(shell.runtime) }]
       : []),
   ];
 }
@@ -139,15 +140,15 @@ export function delegatedChildMenuItems(
 export function copyToastTitle(what: string): string {
   switch (what) {
     case "path":
-      return "Path copied";
+      return webT("sidebar.copied.path");
     case "branch":
-      return "Branch copied";
+      return webT("sidebar.copied.branch");
     case "thread link":
-      return "Thread copied";
+      return webT("sidebar.copied.thread");
     case "thread ID":
-      return "Thread ID copied";
+      return webT("sidebar.copied.threadId");
     default:
-      return "Copied";
+      return webT("sidebar.copied.other");
   }
 }
 
@@ -328,8 +329,8 @@ export async function forkSidebarThread(input: {
   if (!input.client) {
     toastManager.add({
       type: "error",
-      title: "Could not fork thread",
-      description: "Not connected to GOAT host.",
+      title: webT("sidebar.toast.forkFailed"),
+      description: webT("sidebar.toast.notConnected"),
     });
     return false;
   }
@@ -375,7 +376,7 @@ export async function stopDelegatedChildThread(input: {
   readonly machine?: import("@goat2/contracts-rs").MachineRef | null | undefined;
 }): Promise<boolean> {
   if (!input.client) {
-    toastManager.add({ type: "error", title: "Could not stop task", description: "Not connected to GOAT host." });
+    toastManager.add({ type: "error", title: webT("sidebar.toast.stopFailed"), description: webT("sidebar.toast.notConnected") });
     return false;
   }
   try {
@@ -387,7 +388,7 @@ export async function stopDelegatedChildThread(input: {
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: "Could not stop task",
+        title: webT("sidebar.toast.stopFailed"),
         ...(result.error?.message ? { description: result.error.message } : {}),
       });
       return false;
@@ -396,7 +397,7 @@ export async function stopDelegatedChildThread(input: {
   } catch (error) {
     toastManager.add({
       type: "error",
-      title: "Could not stop task",
+      title: webT("sidebar.toast.stopFailed"),
       ...(error instanceof Error && error.message ? { description: error.message } : {}),
     });
     return false;

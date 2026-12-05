@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { V1AgentTimeLabel } from '@v1/surfaces'
+import { useWebT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar, NeedsYouDot } from './AgentAvatar'
 import { agentName, agentTask } from './agentTitle'
 import type { AgentEntry } from './model'
@@ -12,22 +13,33 @@ export function AgentListRow({ agent, onOpen, provider, bot, index = 0 }: {
   bot?: BotProfile | null
   index?: number
 }) {
+  const t = useWebT()
   const name = agentName(agent, index)
   const task = agentTask(agent.task)
   const tooltip = [agent.model, agent.effort].filter(Boolean).join(' · ')
   const content = <><span className="block truncate font-medium text-foreground">{name}</span>{task && <span className="block truncate text-xs text-muted-foreground">{task}</span>}</>
   return (
-    <div data-agent-row={agent.key} title={tooltip ? `Uses ${tooltip}` : undefined} className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-sm text-muted-foreground">
+    <div data-agent-row={agent.key} title={tooltip ? t('agents.row.uses', { model: tooltip }) : undefined} className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-sm text-muted-foreground">
       <AgentAvatar agent={agent} provider={provider ?? null} bot={bot ?? null} />
-      {onOpen && (agent.canOpen || agent.canOpenDetail) ? <button type="button" aria-label="Open agent" className="min-w-0 flex-1 text-left" onClick={() => onOpen(agent)}>{content}</button> : <span className="min-w-0 flex-1">{content}</span>}
+      {onOpen && (agent.canOpen || agent.canOpenDetail) ? <button type="button" aria-label={t('agents.row.open')} className="min-w-0 flex-1 text-left" onClick={() => onOpen(agent)}>{content}</button> : <span className="min-w-0 flex-1">{content}</span>}
       <AgentRowStatus agent={agent} />
     </div>
   )
 }
 
+function rowStatusKey(agent: AgentEntry): WebTranslationKey {
+  if (agent.needsYou) return 'agents.row.status.waiting'
+  if (agent.lifecycle === 'running' || agent.lifecycle === 'queued') return 'agents.status.working'
+  if (agent.lifecycle === 'done') return 'agents.row.status.completed'
+  if (agent.lifecycle === 'failed') return 'agents.status.failed'
+  if (agent.lifecycle === 'interrupted') return 'agents.row.status.interrupted'
+  return 'agents.row.status.idle'
+}
+
 // Adapted from v1 mobile threadAgentsPresentation.ts:41-80 and SubagentStatusDot.tsx:6-18 (916b5ccc1b2).
 export function AgentRowStatus({ agent, action }: { agent: AgentEntry; action?: ReactNode }) {
-  const status = agent.needsYou ? 'Waiting' : agent.lifecycle === 'running' || agent.lifecycle === 'queued' ? 'Working' : agent.lifecycle === 'done' ? 'Completed' : agent.lifecycle === 'failed' ? 'Failed' : agent.lifecycle === 'interrupted' ? 'Interrupted' : 'Idle'
+  const t = useWebT()
+  const status = t(rowStatusKey(agent))
   const tone = agent.lifecycle === 'failed' ? 'text-destructive' : 'text-muted-foreground'
   return <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs tabular-nums">
     {agent.needsYou ? <NeedsYouDot /> : <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${tone}`} />}<span className={tone}>{status}</span>

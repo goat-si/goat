@@ -10,7 +10,9 @@ import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+
+type Translate = ReturnType<typeof useWebT>;
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
 import { agentName as agentTitleName } from "../../../../agents/agentTitle";
@@ -145,23 +147,15 @@ function cardLineageStatus(card: ThreadCard): string {
   return "idle";
 }
 
-function lineageStatusLabel(status: string): string {
-  switch (status) {
-    case "running":
-      return "Running";
-    case "queued":
-      return "Queued";
-    case "waiting":
-      return "Waiting";
-    case "completed":
-      return "Done";
-    case "failed":
-      return "Failed";
-    case "interrupted":
-      return "Stopped";
-    default:
-      return "Idle";
-  }
+function lineageStatusLabel(status: string, t: Translate): string {
+  const key: WebTranslationKey = status === "running" ? "lineage.status.running"
+    : status === "queued" ? "agents.status.queued"
+    : status === "waiting" ? "agents.row.status.waiting"
+    : status === "completed" ? "lineage.status.done"
+    : status === "failed" ? "agents.status.failed"
+    : status === "interrupted" ? "agents.status.stopped"
+    : "agents.row.status.idle";
+  return t(key);
 }
 
 function lineageStatusDotClass(status: string): string {
@@ -178,6 +172,7 @@ function StatusBadgedIcon({
   readonly icon: typeof RocketIcon;
   readonly status: string | null;
 }) {
+  const t = useWebT();
   const badge = (
     <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
       <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
@@ -198,12 +193,13 @@ function StatusBadgedIcon({
   return (
     <Tooltip>
       <TooltipTrigger delay={200} render={badge} />
-      <TooltipPopup side="top">{lineageStatusLabel(status)}</TooltipPopup>
+      <TooltipPopup side="top">{lineageStatusLabel(status, t)}</TooltipPopup>
     </Tooltip>
   );
 }
 
 function ShowMoreRow({ hiddenCount, onShowMore }: { readonly hiddenCount: number; readonly onShowMore: () => void }) {
+  const t = useWebT();
   if (hiddenCount <= 0) return null;
   return (
     <button
@@ -215,7 +211,7 @@ function ShowMoreRow({ hiddenCount, onShowMore }: { readonly hiddenCount: number
       )}
     >
       <PlusIcon aria-hidden className="size-4 shrink-0" />
-      <span>Show {Math.min(hiddenCount, THREAD_LINEAGE_PAGE_COUNT)} more</span>
+      <span>{t("lineage.showMore", { count: Math.min(hiddenCount, THREAD_LINEAGE_PAGE_COUNT) })}</span>
     </button>
   );
 }
@@ -245,6 +241,7 @@ function LaunchedThreadGroup({
   readonly onOpenThread: (threadId: string) => void;
 }) {
   const launchedListId = useId();
+  const t = useWebT();
   const [prevThreadId, setPrevThreadId] = useState(threadId);
   const [expanded, setExpanded] = useState(false);
   const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
@@ -263,11 +260,11 @@ function LaunchedThreadGroup({
     waitingCount > 0 ? "waiting" : runningCount > 0 ? "running" : failedCount > 0 ? "failed" : null;
   const showDoneBadge = doneCount > 0 && waitingCount === 0 && failedCount === 0;
   const summaryParts: string[] = [];
-  if (waitingCount > 0) summaryParts.push(`${waitingCount} need you`);
-  if (runningCount > 0) summaryParts.push(`${runningCount} running`);
-  if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
-  if (showDoneBadge) summaryParts.push(`${doneCount} done`);
-  summaryParts.push(`${rows.length} total`);
+  if (waitingCount > 0) summaryParts.push(t("agents.chip.needYou", { count: waitingCount }));
+  if (runningCount > 0) summaryParts.push(t("agents.chip.running", { count: runningCount }));
+  if (failedCount > 0) summaryParts.push(t("agents.summary.failed", { count: failedCount }));
+  if (showDoneBadge) summaryParts.push(t("lineage.doneCount", { count: doneCount }));
+  summaryParts.push(t("lineage.totalCount", { count: rows.length }));
   const summarySuffix = summaryParts.join(", ");
   const visibleRows = rows.slice(0, visibleCount);
   const hiddenCount = rows.length - visibleRows.length;
@@ -281,8 +278,8 @@ function LaunchedThreadGroup({
         aria-controls={expanded ? launchedListId : undefined}
         aria-label={
           expanded
-            ? `Collapse launched threads list (${summarySuffix})`
-            : `Expand launched threads list (${summarySuffix})`
+            ? t("lineage.launched.collapseAria", { summary: summarySuffix })
+            : t("lineage.launched.expandAria", { summary: summarySuffix })
         }
         data-lineage-launched-toggle=""
         className={cn(expanded && "bg-black/[0.035] dark:bg-white/[0.08]")}
@@ -290,23 +287,23 @@ function LaunchedThreadGroup({
       >
         <StatusBadgedIcon icon={RocketIcon} status={summaryDotStatus} />
         <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-          Launched
+          {t("lineage.launched.title")}
         </span>
         {waitingCount > 0 ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
             <NeedsYouDot />
-            <span>{waitingCount} need you</span>
+            <span>{t("agents.chip.needYou", { count: waitingCount })}</span>
           </span>
         ) : null}
         {runningCount > 0 ? (
           <span className="shrink-0 text-2xs tabular-nums text-info">
-            {runningCount} running
+            {t("agents.chip.running", { count: runningCount })}
           </span>
         ) : null}
-        {failedCount > 0 ? <SectionHeaderStatus>{failedCount} failed</SectionHeaderStatus> : null}
+        {failedCount > 0 ? <SectionHeaderStatus>{t("agents.summary.failed", { count: failedCount })}</SectionHeaderStatus> : null}
         {showDoneBadge ? (
           <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-            {doneCount} done
+            {t("lineage.doneCount", { count: doneCount })}
           </span>
         ) : null}
         <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
@@ -324,7 +321,7 @@ function LaunchedThreadGroup({
       {expanded ? (
         <div id={launchedListId} data-lineage-launched-list="" className="mt-0.5 pl-2">
           <ul
-            aria-label="Launched threads"
+            aria-label={t("sidebar.launch.listAria")}
             className="scrollbar-on-hover m-0 max-h-[13.5rem] list-none overflow-x-hidden overflow-y-auto p-0"
           >
             {visibleRows.map((row) => (
@@ -333,7 +330,7 @@ function LaunchedThreadGroup({
                   size="sm"
                   variant="ghost"
                   part="row"
-                  aria-label={`Open launched thread: ${row.title}`}
+                  aria-label={t("lineage.launched.openAria", { title: row.title })}
                   onClick={() => onOpenThread(row.threadId)}
                 >
                   <StatusBadgedIcon icon={RocketIcon} status={row.status} />
@@ -352,7 +349,7 @@ function LaunchedThreadGroup({
                       row.status === "failed" ? "text-destructive" : "text-muted-foreground",
                     )}
                   >
-                    {lineageStatusLabel(row.status)}
+                    {lineageStatusLabel(row.status, t)}
                   </span>
                 </ThreadDetailsControl>
               </li>
@@ -490,6 +487,7 @@ function ActiveAgentRow({
   readonly provider: ServerProviderEntry | null;
   readonly onSelect: () => void;
 }) {
+  const t = useWebT();
   const name = agentTitleName(agent, index);
   const driver = provider?.driver ?? agent.driver ?? agent.providerInstanceId ?? null;
   const dotStatus = agent.needsYou ? "waiting" : agent.lifecycle === "queued" ? "queued" : "running";
@@ -499,7 +497,7 @@ function ActiveAgentRow({
         size="sm"
         variant="ghost"
         part="row"
-        aria-label={`Open running agent: ${name}`}
+        aria-label={t("lineage.openRunningAgentAria", { name })}
         onClick={onSelect}
       >
         <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
@@ -519,7 +517,7 @@ function ActiveAgentRow({
         {agent.needsYou ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info">
             <NeedsYouDot />
-            <span>Needs you</span>
+            <span>{t("agents.status.needsYou")}</span>
           </span>
         ) : agent.lifecycle === "running" && agent.createdAt !== null ? (
           <span className="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
@@ -527,7 +525,7 @@ function ActiveAgentRow({
           </span>
         ) : (
           <span className="shrink-0 text-2xs text-muted-foreground">
-            {agent.lifecycle === "queued" ? "Queued" : "Running"}
+            {t(agent.lifecycle === "queued" ? "agents.status.queued" : "lineage.status.running")}
           </span>
         )}
       </ThreadDetailsControl>
@@ -546,6 +544,7 @@ function PreviousAgentRow({
   readonly provider: ServerProviderEntry | null;
   readonly onSelect: () => void;
 }) {
+  const t = useWebT();
   const name = agentTitleName(agent, index);
   const driver = provider?.driver ?? agent.driver ?? agent.providerInstanceId ?? null;
   const dotStatus = agentLineageStatus(agent);
@@ -555,7 +554,7 @@ function PreviousAgentRow({
         size="sm"
         variant="ghost"
         part="row"
-        aria-label={`Open previous agent: ${name}`}
+        aria-label={t("lineage.openPreviousAgentAria", { name })}
         onClick={onSelect}
       >
         <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
@@ -582,7 +581,7 @@ function PreviousAgentRow({
         {agent.needsYou ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info">
             <NeedsYouDot />
-            <span>Needs you</span>
+            <span>{t("agents.status.needsYou")}</span>
           </span>
         ) : (
           <span
@@ -591,7 +590,7 @@ function PreviousAgentRow({
               agent.lifecycle === "failed" ? "text-destructive" : "text-muted-foreground",
             )}
           >
-            {lineageStatusLabel(dotStatus)}
+            {lineageStatusLabel(dotStatus, t)}
           </span>
         )}
       </ThreadDetailsControl>
@@ -704,7 +703,7 @@ export function V1AgentsDetailsSection({
   const launcherTitle =
     launcherCard?.title ?? launchedBy?.title ?? launchedBy?.threadTitle ?? launchedBy?.threadId ?? "";
   const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : RocketIcon;
-  const launcherLabel = launchedBy?.kind === "promotion" ? "Promoted from" : "Launched by";
+  const launcherLabel = webT(launchedBy?.kind === "promotion" ? "lineage.promotedFrom" : "lineage.launchedBy");
 
   const visibleActiveAgents = activeAgents.slice(0, activeVisibleCount);
   const hiddenActiveCount = activeAgents.length - visibleActiveAgents.length;
@@ -726,17 +725,17 @@ export function V1AgentsDetailsSection({
   return (
     <ThreadDetailsSection
       headingId="thread-details-lineage-heading"
-      title={runningCount > 0 ? `Lineage · ${runningCount} running` : "Lineage"}
+      title={runningCount > 0 ? webT("lineage.titleRunning", { count: runningCount }) : webT("lineage.title")}
       actions={
         subagentEntries.length > 0 ? (
           <button
             type="button"
             data-lineage-open-agents=""
-            aria-label="Open Agents in right panel"
+            aria-label={webT("lineage.openAgentsAria")}
             onClick={() => openAgentAndClose()}
             className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-muted-foreground hover:bg-black/[0.055] hover:text-foreground dark:hover:bg-white/[0.075]"
           >
-            Agents
+            {webT("agents.surfaceAria")}
           </button>
         ) : undefined
       }
@@ -751,8 +750,8 @@ export function V1AgentsDetailsSection({
               part="row"
               multiline
               disabled={!delegatedFromCard}
-              title={!delegatedFromCard ? "This related thread is unavailable" : undefined}
-              aria-label={`${webT("agents.delegatedFromAria", { title: delegatedFromTitle })}${!delegatedFromCard ? " (unavailable)" : ""}`}
+              title={!delegatedFromCard ? webT("lineage.relatedUnavailable") : undefined}
+              aria-label={delegatedFromCard ? webT("agents.delegatedFromAria", { title: delegatedFromTitle }) : webT("lineage.unavailableAria", { label: webT("agents.delegatedFromAria", { title: delegatedFromTitle }) })}
               onClick={() => delegatedFromCard && openThreadAndClose(threadKey(delegatedFromCard.id, delegatedFromCard.machine))}
             >
               <StatusBadgedIcon
@@ -780,7 +779,7 @@ export function V1AgentsDetailsSection({
       ) : null}
 
       {showLaunchedBy && launchedBy ? (
-        <ul aria-label="Launcher thread" className="m-0 list-none p-0">
+        <ul aria-label={webT("lineage.launcherAria")} className="m-0 list-none p-0">
           <li className="group relative flex items-center rounded-lg">
             <ThreadDetailsControl
               size="sm"
@@ -788,8 +787,8 @@ export function V1AgentsDetailsSection({
               part="row"
               multiline
               disabled={!launcherCard}
-              title={!launcherCard ? "This related thread is unavailable" : undefined}
-              aria-label={`${launcherLabel}: ${launcherTitle}${!launcherCard ? " (unavailable)" : ""}`}
+              title={!launcherCard ? webT("lineage.relatedUnavailable") : undefined}
+              aria-label={launcherCard ? webT("lineage.labelTitle", { label: launcherLabel, title: launcherTitle }) : webT("lineage.unavailableAria", { label: webT("lineage.labelTitle", { label: launcherLabel, title: launcherTitle }) })}
               onClick={() => launcherCard && openThreadAndClose(threadKey(launcherCard.id, launcherCard.machine))}
             >
               <LauncherIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
@@ -814,15 +813,15 @@ export function V1AgentsDetailsSection({
       ) : null}
 
       {parentRef ? (
-        <ul aria-label="Parent thread" className="m-0 list-none p-0">
+        <ul aria-label={webT("thread.parentFallbackTitle")} className="m-0 list-none p-0">
           <li className="group relative flex h-8 items-center rounded-lg">
             <ThreadDetailsControl
               size="sm"
               variant="ghost"
               part="row"
               disabled={!parentCard}
-              title={!parentCard ? "This related thread is unavailable" : undefined}
-              aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}${!parentCard ? " (unavailable)" : ""}`}
+              title={!parentCard ? webT("lineage.relatedUnavailable") : undefined}
+              aria-label={parentCard ? webT("lineage.openParentAria", { title: parentCard.title }) : webT("lineage.unavailableAria", { label: webT("lineage.openParentAria", { title: webT("thread.parentFallbackTitle") }) })}
               onClick={() => parentCardKey && openThreadAndClose(parentCardKey)}
             >
               <StatusBadgedIcon
@@ -831,7 +830,7 @@ export function V1AgentsDetailsSection({
               />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
-                  {parentCard?.title ?? "Parent thread"}
+                  {parentCard?.title ?? webT("thread.parentFallbackTitle")}
                 </span>
               </span>
               <ArrowRightIcon
@@ -846,7 +845,7 @@ export function V1AgentsDetailsSection({
       {activeAgents.length > 0 ? (
         <div data-lineage-active-agents="">
           <ul
-            aria-label="Running agents"
+            aria-label={webT("lineage.runningAgents")}
             className="scrollbar-on-hover m-0 max-h-[13.5rem] list-none overflow-x-hidden overflow-y-auto p-0"
           >
             {visibleActiveAgents.map((agent, index) => (
@@ -872,7 +871,7 @@ export function V1AgentsDetailsSection({
       {previousAgents.length > 0 ? <div data-lineage-previous-group="">
         <div
           role="group"
-          aria-label="Previous agents"
+          aria-label={webT("lineage.previousAgents")}
           className={cn(
             THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
             previousExpanded && "bg-black/[0.035] dark:bg-white/[0.08]",
@@ -882,19 +881,19 @@ export function V1AgentsDetailsSection({
             size="sm"
             variant="ghost"
             part="primary"
-            aria-label="Open Previous agents in right panel"
+            aria-label={webT("lineage.openPreviousAria")}
             data-lineage-previous-open=""
             onClick={() => openAgentAndClose()}
           >
             <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
             <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-              Previous agents
+              {webT("lineage.previousAgents")}
             </span>
-            {failedCount > 0 ? <SectionHeaderStatus>{failedCount} failed</SectionHeaderStatus> : null}
+            {failedCount > 0 ? <SectionHeaderStatus>{webT("agents.summary.failed", { count: failedCount })}</SectionHeaderStatus> : null}
             {needsYouCount > 0 ? (
               <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
                 <NeedsYouDot />
-                <span>{needsYouCount} need you</span>
+                <span>{webT("agents.chip.needYou", { count: needsYouCount })}</span>
               </span>
             ) : null}
           </ThreadDetailsControl>
@@ -913,7 +912,7 @@ export function V1AgentsDetailsSection({
             aria-expanded={previousExpanded}
             aria-controls={previousExpanded ? previousListId : undefined}
             aria-label={
-              previousExpanded ? "Collapse previous agents list" : "Expand previous agents list"
+              webT(previousExpanded ? "lineage.collapsePreviousAria" : "lineage.expandPreviousAria")
             }
             data-lineage-previous-toggle=""
             className={cn(
@@ -940,7 +939,7 @@ export function V1AgentsDetailsSection({
             {previousAgents.length > 0 ? (
               <>
                 <ul
-                  aria-label="Previous agents list"
+                  aria-label={webT("lineage.previousListAria")}
                   className="scrollbar-on-hover m-0 max-h-[13.5rem] list-none overflow-x-hidden overflow-y-auto p-0"
                 >
                   {visiblePreviousAgents.map((agent, index) => (
@@ -969,7 +968,7 @@ export function V1AgentsDetailsSection({
                 data-lineage-previous-empty=""
                 className="px-2.5 py-1.5 text-xs text-muted-foreground"
               >
-                No previous agents yet.
+                {webT("lineage.noPrevious")}
               </p>
             )}
           </div>

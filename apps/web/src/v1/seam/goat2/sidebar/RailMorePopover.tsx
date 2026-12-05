@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { GOAT2_POPUP_TEXT, popupRoot } from "../../../../popup/popupRoot.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 
 export interface RailMoreBotEntry {
   readonly botId: string;
@@ -89,6 +90,7 @@ export function RailMorePopover({
   onClose,
 }: RailMorePopoverProps) {
   const [query, setQuery] = useState("");
+  const t = useWebT();
   const ref = useRef<HTMLDivElement>(null);
   const [geometry, setGeometry] = useState<PopoverGeometry>(() => computePopoverGeometry(anchorRef?.current ?? null));
 
@@ -139,7 +141,7 @@ export function RailMorePopover({
     <div
       ref={ref}
       role="dialog"
-      aria-label="More and customize rail"
+      aria-label={t("rail.more.dialogAria")}
       data-rail-more-popover=""
       data-rail-search=""
       style={{
@@ -166,7 +168,7 @@ export function RailMorePopover({
     >
       {/* Section 1: Hidden destinations (quick-jump without un-hiding) */}
       {hiddenDestinations.length > 0 ? (
-        <section aria-label="Hidden destinations" data-rail-section="hidden">
+        <section aria-label={t("rail.more.hiddenDestinations")} data-rail-section="hidden">
           <div
             style={{
               color: "var(--goat2-faint)",
@@ -178,7 +180,7 @@ export function RailMorePopover({
               textTransform: "uppercase",
             }}
           >
-            Hidden destinations
+            {t("rail.more.hiddenDestinations")}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             {hiddenDestinations.map((dest) => (
@@ -233,7 +235,7 @@ export function RailMorePopover({
                     {dest.badgeCount}
                   </span>
                 ) : !dest.live ? (
-                  <span style={{ color: "var(--goat2-faint)", fontSize: 11 }}>Planned</span>
+                  <span style={{ color: "var(--goat2-faint)", fontSize: 11 }}>{t("rail.more.planned")}</span>
                 ) : null}
               </button>
             ))}
@@ -243,7 +245,7 @@ export function RailMorePopover({
       ) : null}
 
       {/* Section 2: Bots on rail (filter + pin/unpin; main bot locked) */}
-      <section aria-label="Bots on rail" data-rail-section="bots">
+      <section aria-label={t("rail.more.botsOnRail")} data-rail-section="bots">
         <div
           style={{
             color: "var(--goat2-faint)",
@@ -255,7 +257,7 @@ export function RailMorePopover({
             textTransform: "uppercase",
           }}
         >
-          Bots on rail
+          {t("rail.more.botsOnRail")}
         </div>
         <div
           style={{
@@ -279,8 +281,8 @@ export function RailMorePopover({
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            aria-label="Search bots"
-            placeholder="Filter bots…"
+            aria-label={t("rail.more.searchBots")}
+            placeholder={t("rail.more.filterBots")}
             style={{
               all: "unset",
               color: "var(--goat2-ink)",
@@ -305,10 +307,10 @@ export function RailMorePopover({
                 disabled={isMain}
                 aria-label={
                   isMain
-                    ? `${bot.name} — always on rail`
+                    ? t("rail.more.botAlwaysAria", { name: bot.name })
                     : onRail
-                      ? `Remove ${bot.name} from rail`
-                      : `Pin ${bot.name} to rail`
+                      ? t("rail.more.unpinBotAria", { name: bot.name })
+                      : t("rail.more.pinBotAria", { name: bot.name })
                 }
                 onClick={() => {
                   if (isMain) return;
@@ -340,13 +342,13 @@ export function RailMorePopover({
                     {bot.name}
                   </span>
                   <span style={{ color: "var(--goat2-faint)", display: "block", fontSize: 11.5, lineHeight: "15px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {isMain ? "Always on rail" : bot.line}
+                    {isMain ? t("rail.more.alwaysOnRail") : bot.line}
                   </span>
                 </span>
                 {isMain ? (
                   <span
                     data-rail-bot-locked=""
-                    title="Always on rail"
+                    title={t("rail.more.alwaysOnRail")}
                     style={{
                       alignItems: "center",
                       color: "var(--goat2-faint)",
@@ -379,7 +381,7 @@ export function RailMorePopover({
                     <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M5 12l5 5L20 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
-                    Pinned
+                    {t("rail.more.pinned")}
                   </span>
                 ) : (
                   <span
@@ -396,14 +398,14 @@ export function RailMorePopover({
                     <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                     </svg>
-                    Pin
+                    {t("rail.more.pin")}
                   </span>
                 )}
               </button>
             );
           })}
           {filteredBots.length === 0 ? (
-            <div style={{ color: "var(--goat2-faint)", fontSize: 12, padding: "6px 8px" }}>No matching bots.</div>
+            <div style={{ color: "var(--goat2-faint)", fontSize: 12, padding: "6px 8px" }}>{t("rail.more.noMatchingBots")}</div>
           ) : null}
         </div>
       </section>
@@ -411,7 +413,7 @@ export function RailMorePopover({
       <div style={{ backgroundColor: "var(--goat2-border)", height: 1, margin: "2px 2px" }} />
 
       {/* Section 3: Customize rail (all 7 destinations: toggle + ↑/↓ + Reset) */}
-      <section aria-label="Customize rail" data-rail-section="customize">
+      <section aria-label={t("rail.more.customize")} data-rail-section="customize">
         <div
           style={{
             alignItems: "center",
@@ -430,7 +432,7 @@ export function RailMorePopover({
               textTransform: "uppercase",
             }}
           >
-            Customize rail
+            {t("rail.more.customize")}
           </span>
           <button
             type="button"
@@ -449,7 +451,7 @@ export function RailMorePopover({
               padding: "2px 6px",
             }}
           >
-            Reset to defaults
+            {t("rail.more.resetDefaults")}
           </button>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -474,7 +476,7 @@ export function RailMorePopover({
                   type="button"
                   role="switch"
                   aria-checked={dest.shown}
-                  aria-label={`Show ${dest.label} on rail`}
+                  aria-label={t("rail.more.showOnRailAria", { name: dest.label })}
                   data-rail-toggle={dest.id}
                   onClick={() => onToggleDestination(dest.id, !dest.shown)}
                   style={{
@@ -524,7 +526,7 @@ export function RailMorePopover({
                   <button
                     type="button"
                     data-rail-move-up={dest.id}
-                    aria-label={`Move ${dest.label} up`}
+                    aria-label={t("rail.more.moveUpAria", { name: dest.label })}
                     disabled={isFirst}
                     onClick={() => onMoveDestination(dest.id, -1)}
                     style={{
@@ -552,7 +554,7 @@ export function RailMorePopover({
                   <button
                     type="button"
                     data-rail-move-down={dest.id}
-                    aria-label={`Move ${dest.label} down`}
+                    aria-label={t("rail.more.moveDownAria", { name: dest.label })}
                     disabled={isLast}
                     onClick={() => onMoveDestination(dest.id, 1)}
                     style={{

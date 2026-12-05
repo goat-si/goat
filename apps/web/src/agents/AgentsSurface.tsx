@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
+import { useWebT } from '../i18n/index.ts'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
 import { AgentsVirtualList, orderAgentsForList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
@@ -21,7 +22,16 @@ export interface AgentsSurfaceProps {
   selectionRevision?: number
 }
 
+const STOP_RESULT_KEYS = {
+  stopped: 'agents.surface.result.stopped',
+  stopping: 'agents.surface.result.stopping',
+  not_running: 'agents.surface.result.notRunning',
+  unsupported: 'agents.surface.result.unsupported',
+  failed: 'agents.surface.result.failed',
+} as const
+
 export function AgentsSurface({ projection, providers, bot = null, visible, onOpenThread, loadDetail, sendMessage, onOpenAgent, stopAgents, error, onRetryHistory, selectedAgentKey = null, selectionRevision }: AgentsSurfaceProps) {
+  const t = useWebT()
   const [activeKey, setActiveKey] = useState<string | null>(selectedAgentKey)
   useEffect(() => { setActiveKey(selectedAgentKey) }, [selectedAgentKey, selectionRevision])
   const [pending, setPending] = useState<Set<string>>(() => new Set())
@@ -63,7 +73,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const stopAllButton = canStopAll ? (
     <button
       type="button"
-      aria-label="Stop all"
+      aria-label={t('agents.stopAll')}
       className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onClick={() => void submit(projection.entries)}
     >
@@ -73,24 +83,24 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
     </button>
   ) : null
   const activeProvider = active ? (providers.find(p => p.instanceId === active.providerInstanceId) ?? null) : null
-  return <section aria-label="Agents" className="flex h-full min-h-0 flex-col bg-background text-foreground">
+  return <section aria-label={t('agents.surfaceAria')} className="flex h-full min-h-0 flex-col bg-background text-foreground">
     {hasNotice && (
       <div className="shrink-0 space-y-1 border-b border-border px-3 py-2 text-xs text-muted-foreground">
-        {partial && <p>Native history is incomplete.</p>}
-        {projection.stale && <p>Agent information may be out of date.</p>}
-        {pending.size > 0 && <p role="status" className="text-foreground">Stopping {pending.size} {pending.size === 1 ? 'agent' : 'agents'}…</p>}
-        {results.size > 0 && <p role="status">{(['stopped', 'stopping', 'not_running', 'unsupported', 'failed'] as const).map(status => ({ status, count: [...results.values()].filter(result => result.status === status).length })).filter(item => item.count).map(item => `${item.count} ${item.status.replace('_', ' ')}`).join(' · ')}</p>}
+        {partial && <p>{t('agents.surface.historyIncomplete')}</p>}
+        {projection.stale && <p>{t('agents.surface.stale')}</p>}
+        {pending.size > 0 && <p role="status" className="text-foreground">{t(pending.size === 1 ? 'agents.surface.stoppingOne' : 'agents.surface.stoppingOther', { count: pending.size })}</p>}
+        {results.size > 0 && <p role="status">{(['stopped', 'stopping', 'not_running', 'unsupported', 'failed'] as const).map(status => ({ status, count: [...results.values()].filter(result => result.status === status).length })).filter(item => item.count).map(item => t(STOP_RESULT_KEYS[item.status], { count: item.count })).join(' · ')}</p>}
       </div>
     )}
-    {error && <div role="alert" className="shrink-0 border-b border-border px-3 py-2 text-xs">Could not load agents: {error} {partial && onRetryHistory && <button type="button" className="underline" onClick={onRetryHistory}>Retry history</button>}</div>}
+    {error && <div role="alert" className="shrink-0 border-b border-border px-3 py-2 text-xs">{t('agents.surface.loadError', { message: error })} {partial && onRetryHistory && <button type="button" className="underline" onClick={onRetryHistory}>{t('agents.surface.retryHistory')}</button>}</div>}
     {projection.loading && (
       <div
         role="status"
-        aria-label="Loading agents"
+        aria-label={t('agents.surface.loadingAria')}
         data-agents-loading-skeleton=""
         className="space-y-2 p-3"
       >
-        <span className="sr-only">Loading agents…</span>
+        <span className="sr-only">{t('agents.surface.loading')}</span>
         {[0, 1, 2].map(index => (
           <div key={index} className="flex items-center gap-2 rounded-lg px-2 py-1.5">
             <span aria-hidden="true" className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
@@ -106,12 +116,10 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
     {!projection.loading && !error && entries.length === 0 && (
       <div data-agents-empty-state="" className="m-auto max-w-xs space-y-2 px-6 py-8 text-center text-sm text-muted-foreground">
         <p className="font-medium text-foreground">
-          {partial ? 'No agents loaded yet' : 'No agents in this thread'}
+          {t(partial ? 'agents.surface.emptyPartialTitle' : 'agents.surface.emptyTitle')}
         </p>
         <p className="text-xs leading-relaxed">
-          {partial
-            ? 'Native agent history is incomplete. Retry loading history to check for delegated runs.'
-            : 'Subagents and delegated tasks started from this thread will appear here while they run and after they finish.'}
+          {t(partial ? 'agents.surface.emptyPartialBody' : 'agents.surface.emptyBody')}
         </p>
         {partial && onRetryHistory && (
           <button
@@ -119,7 +127,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
             onClick={onRetryHistory}
             className="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Retry history
+            {t('agents.surface.retryHistory')}
           </button>
         )}
       </div>

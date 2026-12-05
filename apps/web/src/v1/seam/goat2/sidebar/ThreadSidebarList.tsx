@@ -56,6 +56,7 @@ import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
 import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
 
@@ -245,6 +246,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId } = props;
+  const tl = useWebT();
   const rowLayout = useSidebarRowLayout();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const openedChild = openSubagent(cards, activeThreadId);
@@ -959,9 +961,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           {priorityWindow.hidden > 0 ? <ShowMoreRow id="priority:more" count={priorityWindow.next} onClick={() => setPriorityCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
           {/* Pinned comes after Priority, as v1 lists them (Sidebar.tsx:3131-3208). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-              <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
-            </li>
+            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
@@ -971,7 +971,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             marker="settled-header"
             className="mt-auto"
             hostsUndoNotice
-            label="Threads"
+            label={tl("sidebar.list.threads")}
             count={shelf.count}
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
           />

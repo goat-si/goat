@@ -3,6 +3,7 @@
 import type { Ref } from "react";
 import { ChevronDownIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
+import { useWebT } from "../../../../i18n/index.ts";
 
 /** Sits `bottom` pixels up inside its positioned host, horizontally aligned to `--chat-lane-inset-start/end`. */
 export function ScrollToEndButton(props: {
@@ -10,6 +11,7 @@ export function ScrollToEndButton(props: {
   readonly buttonRef?: Ref<HTMLButtonElement>;
   readonly onScrollToEnd: () => void;
 }) {
+  const t = useWebT();
   return (
     <div
       data-scroll-to-end-overlay=""
@@ -19,7 +21,7 @@ export function ScrollToEndButton(props: {
       <Button
         ref={props.buttonRef}
         type="button"
-        aria-label="Scroll to end"
+        aria-label={t("timeline.scrollToEnd")}
         data-scroll-to-end=""
         onPointerDown={(event) => event.preventDefault()}
         onClick={props.onScrollToEnd}
@@ -28,7 +30,7 @@ export function ScrollToEndButton(props: {
         variant="glass"
       >
         <ChevronDownIcon className="size-3.5" aria-hidden="true" />
-        Scroll to end
+        {t("timeline.scrollToEnd")}
       </Button>
     </div>
   );

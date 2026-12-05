@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { LogLine } from "../host/wire.ts";
 import type { ThreadView } from "../host/store.ts";
+import { useWebT } from "../i18n/index.ts";
 
 const NO_LINES: readonly LogLine[] = [];
 
@@ -29,9 +30,10 @@ export function useSettledLines(view: ThreadView | undefined): SettledLines {
 
 /** Stands in for a timeline whose history is still on its way (nothing kept to show yet). */
 export function TimelineReplaySkeleton() {
+  const t = useWebT();
   return (
-    <div role="status" aria-label="Loading thread" data-timeline-replay-skeleton="" className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-4 px-4 pb-6">
-      <span className="sr-only">Loading thread…</span>
+    <div role="status" aria-label={t("thread.loadingAria")} data-timeline-replay-skeleton="" className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-4 px-4 pb-6">
+      <span className="sr-only">{t("thread.loading")}</span>
       {[0, 1, 2].map((index) => (
         <div key={index} aria-hidden="true" className={index % 2 === 0 ? "ml-auto w-2/5 space-y-2" : "w-4/5 space-y-2"}>
           <span className="block h-3.5 w-full animate-pulse rounded bg-muted" />

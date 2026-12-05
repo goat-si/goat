@@ -2,6 +2,7 @@
 // fork into either the current workspace/worktree or a new git worktree.
 import { useEffect, useRef } from "react";
 import { GitBranchIcon, GitForkIcon } from "../../../components/solar";
+import { useWebT } from "../../../../i18n/index.ts";
 
 export interface TurnForkMenuState {
   readonly sourceThreadId: string;
@@ -30,6 +31,7 @@ export function TurnForkMenu({
   onClose,
 }: TurnForkMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const t = useWebT();
 
   // ratchet-allow react-effect-hooks -- manages menu initial focus and window Escape/outside-click dismissal listeners
   useEffect(() => {
@@ -80,7 +82,7 @@ export function TurnForkMenu({
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Fork from this response"
+      aria-label={t("timeline.fork.menuAria")}
       data-turn-fork-menu=""
       style={{ position: "fixed", left, top, width: MENU_WIDTH }}
       className="z-popover flex flex-col gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
@@ -95,7 +97,7 @@ export function TurnForkMenu({
       >
         <GitForkIcon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">
-          {busy ? "Forking…" : state.inWorktree ? "Fork from here in same worktree" : "Fork from here"}
+          {busy ? t("editFromHere.forking") : state.inWorktree ? t("timeline.fork.sameWorktree") : t("timeline.fork.here")}
         </span>
       </button>
       <button
@@ -108,7 +110,7 @@ export function TurnForkMenu({
       >
         <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">
-          {busy ? "Forking…" : "Fork from here in new worktree"}
+          {busy ? t("editFromHere.forking") : t("timeline.fork.newWorktree")}
         </span>
       </button>
     </div>
