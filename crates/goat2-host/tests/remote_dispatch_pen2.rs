@@ -6247,6 +6247,79 @@ async fn failed_cancel_persistence_does_not_change_a_combined_model_and_tools_up
 }
 
 #[tokio::test]
+async fn cascade_stays_pending_until_grandchild_acknowledges() {
+    let members = &["peer-a", "peer-b", "peer-c"];
+    let a = make_peer("peer-a", members, manual_script()).await;
+    let b = make_peer("peer-b", members, manual_script()).await;
+    let c = make_peer("peer-c", members, manual_script()).await;
+    let da = LoopbackMeshDialer::new("peer-a", "peer-a");
+    da.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(da);
+    let db = LoopbackMeshDialer::new("peer-b", "peer-b");
+    db.register("peer-c", "peer-c", c.streams.clone());
+    db.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(db);
+    let dc = LoopbackMeshDialer::new("peer-c", "peer-c");
+    dc.register("peer-b", "peer-b", b.streams.clone());
+    c.host.set_peer_dialer(dc);
+    let bot = create_bot_thread(&a.host, &a.fake, "cascade-partition").await;
+    let (parent, parent_run) = remote_launch_running(&a, &b, &bot, "cascade-p").await;
+    let caller = wait_for_active_caller(&b.host, &b.fake, &parent).await;
+    let (grandchild, run) = remote_launch_running_to(&b, &c, &caller, "cascade-c", "peer-c").await;
+    let partitioned = LoopbackMeshDialer::new("peer-b", "peer-b");
+    partitioned.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(partitioned);
+    narrow_bot_tools(&a.host, &bot.thread_id, "cascade-partition-narrow").await;
+    wait_run_finished(&b.host, &parent, &parent_run).await;
+    goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+    let profile = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|p| p.session_thread_id == bot.thread_id)
+        .unwrap();
+    assert_eq!(
+        profile.pending_remote_stops.len(),
+        1,
+        "B must remain pending while C is partitioned"
+    );
+    assert_eq!(profile.pending_remote_stops[0].machine_node_id, "peer-b");
+    let db = LoopbackMeshDialer::new("peer-b", "peer-b");
+    db.register("peer-c", "peer-c", c.streams.clone());
+    db.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(db);
+    goat2_host::bot::tools::retry_remote_cancels(&b.host).await;
+    wait_run_finished(&c.host, &grandchild, &run).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            goat2_host::bot::tools::retry_remote_cancels(&b.host).await;
+            goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+            let profile = a
+                .host
+                .bots()
+                .into_iter()
+                .find(|p| p.session_thread_id == bot.thread_id)
+                .unwrap();
+            if profile.pending_remote_stops.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "B should acknowledge after C; A pending {}, B pending {}",
+            goat2_host::bot::tools::pending_remote_cancels(&a.host),
+            goat2_host::bot::tools::pending_remote_cancels(&b.host)
+        )
+    });
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+    c.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn narrowing_cascades_to_remote_grandchild() {
     let members = &["peer-a", "peer-b", "peer-c"];
     let a = make_peer("peer-a", members, manual_script()).await;

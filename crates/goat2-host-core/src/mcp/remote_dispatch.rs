@@ -401,6 +401,8 @@ struct PersistedState {
     /// tools narrowed, lane goat2_p7_host_events S1b): retried with backoff until the peer answers.
     #[serde(default)]
     pending_cancels: HashMap<String, PendingCancel>,
+    #[serde(default)]
+    cancel_cascades: HashMap<ThreadId, HashSet<String>>,
     /// Correlations cancelled before their launch binding arrived, scoped to the authenticated peer.
     #[serde(default)]
     cancelled_launches: HashSet<String>,
@@ -1091,6 +1093,58 @@ impl RemoteDispatchService {
     fn has_pending_cancel(&self, correlation_id: &str) -> bool {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.persisted.pending_cancels.contains_key(correlation_id)
+    }
+
+    fn queue_cancel_cascade(
+        &self,
+        root: &ThreadId,
+        origins: &HashSet<ThreadId>,
+        reason: &str,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> std::io::Result<usize> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if self.persist_blocked || self.ui_receipt_store_unreadable {
+            return Err(std::io::Error::other(
+                "remote cancellation ledger unavailable",
+            ));
+        }
+        for origin in origins {
+            *guard.origin_epochs.entry(origin.clone()).or_default() += 1;
+        }
+        let ids: Vec<_> = guard
+            .persisted
+            .dispatched
+            .values()
+            .filter(|d| origins.contains(&d.origin_thread_id))
+            .map(|d| d.correlation_id.clone())
+            .collect();
+        for id in ids {
+            if guard
+                .persisted
+                .cancel_cascades
+                .entry(root.clone())
+                .or_default()
+                .insert(id.clone())
+            {
+                guard
+                    .persisted
+                    .pending_cancels
+                    .entry(id)
+                    .or_insert_with(|| PendingCancel {
+                        reason: reason.to_owned(),
+                        stopped_by: stopped_by.clone(),
+                        attempts: 0,
+                        next_attempt_at_ms: 0,
+                        requested_at_ms: chrono::Utc::now().timestamp_millis(),
+                    });
+            }
+        }
+        self.persist_ui_locked(&guard.persisted)?;
+        Ok(guard.persisted.cancel_cascades.get(root).map_or(0, |ids| {
+            ids.iter()
+                .filter(|id| guard.persisted.pending_cancels.contains_key(*id))
+                .count()
+        }))
     }
 
     pub(crate) fn bot_dispatch_origins(
@@ -3979,6 +4033,11 @@ async fn launch_on_remote_peer(
             .and_then(|d| d.bot_tools_at_launch.clone());
         if final_correlation_id != correlation_id {
             guard.persisted.dispatched.remove(&correlation_id);
+            for ids in guard.persisted.cancel_cascades.values_mut() {
+                if ids.remove(&correlation_id) {
+                    ids.insert(final_correlation_id.clone());
+                }
+            }
             // A cancel queued while the launch was in flight follows the id the peer kept.
             if let Some(cancel) = guard.persisted.pending_cancels.remove(&correlation_id) {
                 guard
@@ -4253,7 +4312,7 @@ pub(crate) enum CancelAttempt {
 }
 
 fn cancel_response_attempt(status: Option<&str>, supports_cancel_v2: bool) -> CancelAttempt {
-    if !supports_cancel_v2 {
+    if !supports_cancel_v2 || status == Some("cascade_pending") {
         CancelAttempt::StoppedOnly
     } else if status == Some("not_launched") {
         CancelAttempt::NotLaunched
@@ -9601,7 +9660,8 @@ async fn handle_remote_cancel(
     let cancel_reason = reason
         .as_deref()
         .unwrap_or("Stopped by the launching machine.");
-    let queued = match host.inner.remote_dispatch.queue_cancels_from(
+    let queued = match host.inner.remote_dispatch.queue_cancel_cascade(
+        &card.id,
         &origins,
         cancel_reason,
         stopped_by.clone(),
@@ -9626,7 +9686,7 @@ async fn handle_remote_cancel(
     SurfaceResult::ok(json!({
         "threadId": card.id,
         "cancelled": outcome.cancelled,
-        "status": outcome.status,
+        "status": if queued > 0 { "cascade_pending" } else { outcome.status },
         "stoppedRunId": outcome.stopped_run_id,
         "descendants": descendants.len(),
     }))
