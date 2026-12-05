@@ -58,6 +58,7 @@ import {
 import { DEFAULT_HOST_SETTINGS } from "./generalSettingsHost.ts";
 import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 import { ThemeImportRow } from "./ThemeImportRow.tsx";
+import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
 function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
@@ -646,6 +647,12 @@ export function AppearanceSettingsScreen() {
             <ThemeImportRow
               resolvedTheme={resolvedTheme}
               setAppearanceMode={setAppearanceMode}
+              onSaved={(saved) =>
+                setStorageWarning(saved ? null : webT("settings.appearance.storageWarning"))
+              }
+            />
+
+            <ThemeSearchRow
               onSaved={(saved) =>
                 setStorageWarning(saved ? null : webT("settings.appearance.storageWarning"))
               }
