@@ -307,6 +307,20 @@ mod tests {
     }
 
     #[test]
+    fn a_host_without_a_load_average_is_ranked_by_its_cpu() {
+        // Windows reports no load average: placement takes CPU busy instead of a flat 0.5.
+        let mut r = reading();
+        r.load_per_core = None;
+        r.cpu_utilization = Some(0.89);
+        let s = host_sample(&r, pressure(), disk(), admission()).unwrap();
+        assert_eq!(
+            s.load_per_core, None,
+            "the Machines card still shows no load"
+        );
+        assert_eq!(placement::cpu_as_load(&s), 0.89);
+    }
+
+    #[test]
     fn no_sample_until_cpu_and_memory_are_read() {
         let mut r = reading();
         r.cpu_utilization = None;
