@@ -348,6 +348,27 @@
   margin-top: 6px;
 }
 
+/* goat-viz in the bot chat: a bubble holding a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded
+   page takes the chat's full width, so the frame is never squeezed by the bubble's fit-content width, and never folds
+   (BotTimelineOverlay marks it data-bot-visual; :has() also covers a reply still streaming). */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"],
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has([data-live-visual], [data-chart-json], iframe) {
+  max-width: 100%;
+  width: 100%;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-live-visual],
+[data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-chart-json] {
+  border-radius: 12px;
+  max-width: 100%;
+  min-width: 0;
+}
+/* A page the bot made with html.render (HtmlRenderFrame) sits in its own row at the chat's width. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="html-render"] {
+  max-width: 100%;
+  min-width: 0;
+  width: 100%;
+}
+
 /* Quiet read receipt ("Read" / "읽음") under the latest read user bubble */
 [data-bot-polish] [data-bot-slot="read-receipt"] {
   display: flex;

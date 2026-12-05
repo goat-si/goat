@@ -106,6 +106,8 @@ type LsReply struct {
 	// TrafficSince (ms) is where those totals start. Both are absent while nothing was counted.
 	Relays24h    []RelayTraffic `json:"relays24h,omitempty"`
 	TrafficSince int64          `json:"trafficSince,omitempty"`
+	// TrafficReading advertises that this daemon counts accepted named-service sessions too.
+	TrafficReading int `json:"trafficReading,omitempty"`
 	// StateDir is this machine's state folder, filled in by the command line for its advice.
 	StateDir string `json:"-"`
 }
@@ -520,7 +522,7 @@ func (d *Daemon) ls() LsReply {
 	v := d.view()
 	s := d.uplinkState()
 	out := LsReply{Self: d.nodeID, MeshID: v.MeshID, Relay: d.relayURL(), Uplink: s,
-		Account: v.Account, Locked: v.Locked, Pending: len(d.pending.all(d.now())), Records: d.mesh().Len()}
+		Account: v.Account, Locked: v.Locked, Pending: len(d.pending.all(d.now())), Records: d.mesh().Len(), TrafficReading: 1}
 	d.mu.Lock()
 	if d.saveErr != nil {
 		out.SaveError = d.saveErr.Error()

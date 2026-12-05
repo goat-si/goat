@@ -1,7 +1,7 @@
 import type { GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId } from "@goat/contracts";
-import { useCallback, useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo } from "react";
 import { Platform, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -17,22 +17,90 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { splitLiveVisualBlocks } from "../threads/liveVisualBlocks";
 import { showGoatBotLinkActions } from "./goatBotLinkActions";
 import { goatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
 import { goatBotChangeRequestLinks } from "./goatBotChangeRequestText";
 
-/**
- * Bot text that holds Markdown, rendered by the chat's native renderer in the transcript's type and
- * colour. Thread links open where the shown history lives; other links leave the app.
- */
-export function GoatBotMarkdown(props: {
+// The thread view's own visual renderers (AssistantMarkdownBlocks.tsx), loaded only when a reply holds a visual.
+const LazyLiveVisualWebView = lazy(() =>
+  import("../threads/LiveVisualWebView").then((module) => ({ default: module.LiveVisualWebView })),
+);
+const LazyNativeChartCard = lazy(() =>
+  import("../threads/NativeChartCard").then((module) => ({ default: module.NativeChartCard })),
+);
+const CHART_CARD_SUSPENSE_HEIGHT = 240;
+
+interface GoatBotMarkdownProps {
   readonly text: string;
   /** The whole reply's repository when this is one card of it; absent, the text is the reply. */
   readonly repository?: GoatBotReplyRepository | null | undefined;
   readonly failed?: boolean;
   readonly environmentId: EnvironmentId | null;
   readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
-}) {
+  /** The reply is still arriving: an unclosed visual keeps drawing as its fence fills. */
+  readonly streaming?: boolean | undefined;
+  /** Names this reply's visuals, so each keeps its web view and measured height while the chat scrolls. */
+  readonly visualScopeId?: string | undefined;
+}
+
+/**
+ * Bot text that holds Markdown, rendered by the chat's native renderer in the transcript's type and
+ * colour. Thread links open where the shown history lives; other links leave the app. Live visuals
+ * (`live-html` pages and `chart-json` charts) draw in place at the bubble's full width, as in the thread view.
+ */
+export function GoatBotMarkdown(props: GoatBotMarkdownProps) {
+  const streaming = props.streaming === true;
+  const segments = useMemo(() => splitLiveVisualBlocks(props.text, streaming), [props.text, streaming]);
+  if (segments.every((segment) => segment.kind === "markdown")) return <GoatBotMarkdownProse {...props} />;
+  const scope = props.visualScopeId ?? "goat-bot";
+  return (
+    <View className="gap-2 self-stretch">
+      {segments.map((segment) => {
+        const key = `${segment.kind}:${segment.sourceOffset}`;
+        if (segment.kind === "live-html") {
+          return (
+            <Suspense key={key} fallback={null}>
+              <LazyLiveVisualWebView
+                id={`${scope}:live-html:${segment.sourceOffset}`}
+                html={segment.html}
+                isFinal={segment.isFinal}
+                mode={segment.mode}
+                title={segment.title}
+              />
+            </Suspense>
+          );
+        }
+        if (segment.kind === "chart-json") {
+          return (
+            <Suspense
+              key={key}
+              fallback={
+                <View
+                  style={{ height: CHART_CARD_SUSPENSE_HEIGHT }}
+                  className="w-full rounded-xl border border-border bg-card"
+                />
+              }
+            >
+              <LazyNativeChartCard
+                rawJson={segment.rawJson}
+                isFinal={segment.isFinal}
+                title={segment.title}
+                renderFallback={(code) => (
+                  <GoatBotMarkdownProse {...props} text={`\`\`\`json\n${code}\n\`\`\``} />
+                )}
+              />
+            </Suspense>
+          );
+        }
+        if (segment.markdown.trim().length === 0) return null;
+        return <GoatBotMarkdownProse key={key} {...props} text={segment.markdown} />;
+      })}
+    </View>
+  );
+}
+
+function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
   const styles = useMarkdownPreviewStyles();
   const bodyText = useScaledTextRole("body");
   const theme = useUniwindTheme();

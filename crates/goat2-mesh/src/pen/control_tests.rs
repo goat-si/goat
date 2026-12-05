@@ -484,3 +484,95 @@ async fn a_vouch_sends_the_contract_line_and_an_older_nodes_unknown_op_refusal_l
     assert_eq!(reg.set_clients(4, &[]).await, Ok(()));
     assert_eq!(reg.vouch_clients(0).await, Err(OpError::Invalid("gen")));
 }
+
+#[tokio::test]
+async fn relay_usage_reads_counted_paths_and_rejects_incomplete_data() {
+    let id = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let reply = serde_json::json!({"trafficReading":1,"members":[
+        {"nodeId":id,"self":false,"traffic24h":{"in":19,"out":23,"relays":[
+            {"url":"direct","in":10,"out":10},
+            {"url":"https://private.example","in":5,"out":2},
+            {"url":"","in":4,"out":11}]}},
+        {"nodeId":"cccccccccccccccccccccccccc","self":false},
+        {"nodeId":"dddddddddddddddddddddddddd","self":true},
+        {"nodeId":"eeeeeeeeeeeeeeeeeeeeeeeeee","self":false,"traffic24h":{"in":2,"out":3,"relays":[{"url":"direct","in":2,"out":3}]}}],
+        "revoked":[{"nodeId":"ffffffffffffffffffffffffff"}]});
+    let (s, request, _hold) = fake_node(vec![reply.to_string()]);
+    let got = relay_bytes_on(s).await.unwrap();
+    assert_eq!(got[id], 22);
+    assert_eq!(got["cccccccccccccccccccccccccc"], 0);
+    assert_eq!(got["eeeeeeeeeeeeeeeeeeeeeeeeee"], 0);
+    assert_eq!(got.len(), 3);
+    assert_eq!(request.await.unwrap(), "{\"op\":\"ls\"}\n");
+    for bad in [
+        serde_json::json!({"members":[]}),
+        serde_json::json!({"trafficReading":1}),
+        serde_json::json!({"trafficReading":1,"members":[{"nodeId":id,"self":false,"traffic24h":{"in":0,"out":0,"relays":[{"url":"","in":-1,"out":0}]}}]}),
+        serde_json::json!({"trafficReading":1,"members":[{"nodeId":id,"self":false,"traffic24h":{"in":9007199254740991u64,"out":1,"relays":[{"url":"","in":9007199254740991u64,"out":1}]}}]}),
+        serde_json::json!({"trafficReading":1,"members":[{"nodeId":id,"self":false,"traffic24h":{"in":2,"out":0,"relays":[{"url":"","in":1,"out":0}]}}]}),
+        serde_json::json!({"trafficReading":1,"members":[{"nodeId":id,"self":false},{"nodeId":id,"self":false}]}),
+    ] {
+        let (s, _request, _hold) = fake_node(vec![bad.to_string()]);
+        assert!(relay_bytes_on(s).await.is_err());
+    }
+    let (s, _request, _hold) = fake_node(vec!["not json".into()]);
+    assert!(relay_bytes_on(s).await.is_err());
+    let (s, peer) = tokio::io::duplex(128);
+    drop(peer);
+    assert!(relay_bytes_on(s).await.is_err());
+}
+
+#[tokio::test]
+async fn relay_usage_handles_100_peers_and_bounds_the_response() {
+    let members: Vec<_> = (0..100)
+        .map(|n| {
+            let mut id = "a".repeat(24);
+            id.push((b'a' + n / 26) as char);
+            id.push((b'a' + n % 26) as char);
+            serde_json::json!({"nodeId":id,"self":false})
+        })
+        .collect();
+    let (s, _, _hold) = fake_node(vec![
+        serde_json::json!({"trafficReading":1,"members":members}).to_string(),
+    ]);
+    assert_eq!(relay_bytes_on(s).await.unwrap().len(), 100);
+    let (s, mut writer) = tokio::io::duplex(65536);
+    tokio::spawn(async move {
+        let _ = writer.write_all(&vec![b'x'; 4 * 1024 * 1024 + 1]).await;
+    });
+    assert!(relay_bytes_on(s).await.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn relay_usage_uses_local_channel_checked_control_socket() {
+    let dir = scratch();
+    std::fs::write(dir.join("channel"), "release\n").unwrap();
+    let node = PenNode {
+        dir: dir.clone(),
+        channel: PenChannel::Release,
+    };
+    let listener = tokio::net::UnixListener::bind(node.socket_path()).unwrap();
+    let task = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let mut r = BufReader::new(s);
+        let mut request = String::new();
+        r.read_line(&mut request).await.unwrap();
+        assert_eq!(request, "{\"op\":\"ls\"}\n");
+        r.get_mut()
+            .write_all(b"{\"trafficReading\":1,\"members\":[]}\n")
+            .await
+            .unwrap();
+    });
+    assert!(relay_bytes_24h(&node).await.unwrap().is_empty());
+    task.await.unwrap();
+    let other = PenNode {
+        channel: PenChannel::Dev,
+        ..node
+    };
+    assert!(matches!(
+        relay_bytes_24h(&other).await,
+        Err(ControlError::Node(_))
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}

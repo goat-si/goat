@@ -588,17 +588,24 @@ function ThreadDetailBody(
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
+  const snoozedUntil = props.selectedThread.snoozedUntil;
+  const appActive = useAppActive();
   useFocusEffect(
     useCallback(() => {
+      if (snoozedUntil === null || !appActive) return;
       setLifecycleNow(new Date().toISOString());
-      const timer = setInterval(() => setLifecycleNow(new Date().toISOString()), 60_000);
+      const wakeAtMs = Date.parse(snoozedUntil);
+      if (Number.isNaN(wakeAtMs) || wakeAtMs <= Date.now()) return;
+      const timer = setInterval(() => {
+        setLifecycleNow(new Date().toISOString());
+        if (Date.now() >= wakeAtMs) clearInterval(timer);
+      }, 60_000);
       return () => clearInterval(timer);
-    }, []),
+    }, [snoozedUntil, appActive]),
   );
   const snoozed =
     props.serverConfig?.environment.capabilities.threadSnooze === true &&
     effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
-  const snoozedUntil = props.selectedThread.snoozedUntil;
   useEffect(() => {
     if (!snoozed || snoozedUntil === null) return;
     const timer = setTimeout(

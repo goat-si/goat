@@ -3,7 +3,7 @@
 // Markdown, never text scraped back out of the rendered page.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
-import { createBotNotifyDeduper, userMessageIdForRequest } from "../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks, userMessageIdForRequest } from "../host/botNotifyDedup.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -23,7 +23,9 @@ export function botAnswers(lines: readonly LogLine[] | undefined): BotAnswer[] {
   if (!lines) return [];
   const byKey = new Map<string, BotAnswer>();
   const deduper = createBotNotifyDeduper();
+  const resultWatermarks = createBotResultWatermarks();
   for (const line of lines) {
+    resultWatermarks.observe(line);
     if (line.type === "user.notified") {
       if (isHostNotice(line)) continue;
       if (!deduper.acceptUserNotified(line.runId, line.kind, line.text)) continue;
@@ -34,6 +36,8 @@ export function botAnswers(lines: readonly LogLine[] | undefined): BotAnswer[] {
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
     if (item.type !== "assistant_message" || item.streaming) continue;
+    // The run's turn-closing chatter after its delivered result is not an answer (botNotifyDedup.ts).
+    if (resultWatermarks.hides(line.runId)) continue;
     if (!deduper.acceptAssistantMessage(line.runId, item.text)) continue;
     const key = item.messageId;
     const ids = item.id === key ? [key] : [key, item.id];
@@ -97,9 +101,34 @@ export function withReplyQuote(answerText: string, message: string): string {
 const LONG_BUBBLE_MIN_CHARS = 500;
 const LONG_BUBBLE_MIN_LINES = 12;
 
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
+const LIVE_VISUAL_LANGS = new Set(["live-html", "chart-json"]);
+
+/**
+ * Whether an answer holds a live visual: a fenced `live-html` page or `chart-json` chart (the goat-viz kit, drawn by
+ * ChatMarkdown's LiveVisualFrame / ChartJsonCard), never one quoted inside another fence.
+ */
+export function botBubbleHasLiveVisual(text: string): boolean {
+  if (!/live-html|chart-json/i.test(text)) return false;
+  let outer: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const open = FENCE_OPEN.exec(line);
+    if (outer !== null) {
+      if (open?.[1] && open[1][0] === outer[0] && open[1].length >= outer.length && open[2] === "") outer = null;
+      continue;
+    }
+    if (!open?.[1]) continue;
+    if (LIVE_VISUAL_LANGS.has((open[2] ?? "").toLowerCase())) return true;
+    outer = open[1];
+  }
+  return false;
+}
+
 export function isLongBotBubble(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
+  // A fold would clip the chart or page.
+  if (botBubbleHasLiveVisual(trimmed)) return false;
   return trimmed.length > LONG_BUBBLE_MIN_CHARS || trimmed.split(/\r?\n/).length > LONG_BUBBLE_MIN_LINES;
 }
 

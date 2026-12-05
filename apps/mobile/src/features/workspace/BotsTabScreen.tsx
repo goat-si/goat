@@ -5,7 +5,7 @@ import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
 import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AppState, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -356,7 +356,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
-  const nowMs = useNowMinuteMs();
+  const isFocused = useIsFocused();
+  const nowMs = useNowMinuteMs(isFocused);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [customPinnedIds, setCustomPinnedIds] = useState<ReadonlyArray<string> | null>(null);
   const [showAllBots, setShowAllBots] = useState(false);

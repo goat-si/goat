@@ -14,6 +14,12 @@ pub mod power;
 pub mod pressure;
 #[cfg(target_os = "linux")]
 pub mod pressure_events;
+#[cfg(windows)]
+#[path = "pressure_events_windows.rs"]
+pub mod pressure_events;
+#[cfg(target_os = "macos")]
+#[path = "pressure_events_macos.rs"]
+pub mod pressure_events;
 pub mod settings;
 pub mod staging;
 pub mod stall;

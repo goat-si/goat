@@ -9,6 +9,8 @@ import type {
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 
+import type { HtmlRenderReference } from "@goat/shared/htmlRender";
+import { htmlRenderFromToolItem } from "@goat/shared/toolOutput";
 import { parseGoatBotQuote } from "./quote.ts";
 import { goatBotPreviewText } from "@goat/shared/goatBotPreviewText";
 import {
@@ -231,6 +233,18 @@ export type GoatBotRow =
       readonly groupPosition: GoatBotGroupPosition;
     }
   | {
+      /**
+       * A page the bot made for the person with `html.render` (a chart, a report), drawn inline in its chat as on
+       * web (apps/web/src/bot-home/botChatRows.ts keeps "html-render"). It reads as the bot's, beside its words.
+       */
+      readonly kind: "html-render";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly render: HtmlRenderReference;
+      readonly firstInGroup: boolean;
+      readonly groupPosition: GoatBotGroupPosition;
+    }
+  | {
       /** A line about the bot itself, such as a rename or a paused routine. */
       readonly kind: "event";
       readonly botProposal?: BotProposalCard;
@@ -283,7 +297,7 @@ export function goatBotConversationPreview(input: {
     !input.active &&
     input.rows.some(
       (row) =>
-        (row.kind === "bot" && Date.parse(row.createdAt) > visitedAt) ||
+        ((row.kind === "bot" || row.kind === "html-render") && Date.parse(row.createdAt) > visitedAt) ||
         (row.kind === "task" && Date.parse(row.card.updatedAt) > visitedAt),
     );
   return {
@@ -294,7 +308,9 @@ export function goatBotConversationPreview(input: {
           ? `You: ${goatBotPreviewText(last.reply ?? last.text) || (last.attachments ?? []).map((file) => file.name).join(", ")}`
           : last.kind === "bot"
             ? goatBotPreviewText(last.text)
-            : `${last.card.statusLabel}: ${last.card.title}`,
+            : last.kind === "html-render"
+              ? goatBotPreviewText(last.render.title)
+              : `${last.card.statusLabel}: ${last.card.title}`,
     at: picked?.at ?? lastAt,
     unread,
   };
@@ -344,6 +360,7 @@ type UngroupedRow =
   | Omit<Extract<ContentRow, { kind: "user" }>, "firstInGroup" | "groupPosition" | "showReceipt">
   | Omit<Extract<ContentRow, { kind: "bot" }>, "firstInGroup" | "groupPosition">
   | Omit<Extract<ContentRow, { kind: "task" }>, "firstInGroup" | "groupPosition">
+  | Omit<Extract<ContentRow, { kind: "html-render" }>, "firstInGroup" | "groupPosition">
   | Omit<Extract<ContentRow, { kind: "event" }>, "firstInGroup" | "groupPosition">;
 
 function itemCreatedAt(item: OrchestrationV2TurnItem): string {
@@ -711,6 +728,15 @@ export function buildGoatBotTimeline(input: {
       if (existing?.kind === "task" && card.revision > existing.card.revision) {
         committed[existingIndex] = { ...existing, card };
       }
+      continue;
+    }
+    if (item.type === "dynamic_tool") {
+      // A finished page the bot made shows in the conversation; a task's own view keeps to that task's messages.
+      const render = input.taskId == null && item.status === "completed" ? htmlRenderFromToolItem(item) : undefined;
+      if (render !== undefined) {
+        committed.push({ kind: "html-render", id: item.id, createdAt: itemCreatedAt(item), render });
+      }
+      continue;
     }
     // Everything else belongs to the worker's coding view.
   }
