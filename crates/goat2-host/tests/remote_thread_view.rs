@@ -1793,6 +1793,99 @@ async fn a_side_chat_and_a_fork_of_a_remote_thread_are_created_on_its_machine() 
     mesh.close().await;
 }
 
+/// Owner report 2026-12-05 (P1, stranded a landing desk): a thread on another machine whose engine could not start
+/// waits on a resend hold ("The engine could not start. Retry or drop?"). The person's view of that thread gets the
+/// hold, and Retry/Drop (resolve_request with the machine) run on the thread's machine.
+#[tokio::test]
+async fn a_remote_thread_s_resend_hold_reaches_the_view_and_is_answered_on_its_machine() {
+    let mesh = Mesh::new().await;
+    mesh.b.fake.set_script(FakeScript {
+        fail_start: Some("engine missing".into()),
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let id = mesh
+        .b
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            context_records: None,
+            interaction_mode: None,
+            machine: None,
+            req_id: "start-fail".into(),
+            client_request_id: "start-fail".into(),
+            kind: ThreadKind::User,
+            title: Some("Desk B".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("land the train".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let request_id = until("resend hold", || {
+        let fold = mesh.b.host.store().fold(&id)?;
+        fold.open_requests
+            .iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+            .map(|r| r.request_id.as_str().to_owned())
+    })
+    .await;
+
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote()}),
+    )
+    .await;
+    let mut seen_hold = false;
+    loop {
+        let frame = receive(&mut ws).await;
+        let text = frame.to_string();
+        if text.contains(&request_id) && text.contains("\"resend\"") {
+            seen_hold = true;
+        }
+        if frame["type"] == "thread_caught_up" || frame["type"] == "error" {
+            assert_eq!(frame["type"], "thread_caught_up", "{frame}");
+            break;
+        }
+    }
+    assert!(
+        seen_hold,
+        "the remote view carries the resend hold {request_id}"
+    );
+
+    mesh.b.fake.set_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    send(&mut ws, json!({"type":"resolve_request","reqId":"drop","clientRequestId":"drop-key","threadId":id,"machine":remote(),"requestId":request_id,"outcome":"dropped"})).await;
+    let dropped = command_result(&mut ws, "drop").await;
+    assert_eq!(dropped["ok"], true, "{dropped}");
+    let fold = mesh.b.host.store().fold(&id).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .all(|r| r.kind != goat2_contracts::RequestKind::Resend),
+        "the hold closed on its machine"
+    );
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
 async fn start_remote_child(host: &Host, parent: &ThreadId) -> ThreadId {
     host.command(ClientFrame::StartThread {
         attachments: None,
