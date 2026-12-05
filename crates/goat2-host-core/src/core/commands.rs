@@ -1635,6 +1635,7 @@ fn replay_client_settings(host: &Host, reply: CommandReply) -> CommandReply {
         .appearance
         .read_preferences()
         .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    value.onboarding_started_at = current.onboarding_started_at;
     value.onboarding_completed_at = current.onboarding_completed_at;
     value.default_model_selection = current.default_model_selection;
     value.main_bot_model_chosen_by_person = WsHost::main_bot_model_chosen_by_person(host);
@@ -7393,6 +7394,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             let value = WsHost::update_client_preferences(host, patch)
                 .map_err(|error| Refused::from(error))?;
             Ok(CommandValue {
+                onboarding_started_at: value.onboarding_started_at,
                 onboarding_completed_at: value.onboarding_completed_at,
                 default_model_selection: value.default_model_selection,
                 main_bot_model_chosen_by_person: WsHost::main_bot_model_chosen_by_person(host),
@@ -10196,9 +10198,13 @@ impl WsHost for Host {
         patch: goat2_contracts::ClientPreferencesPatch,
     ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
         if patch
-            .onboarding_completed_at
+            .onboarding_started_at
             .as_deref()
             .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+            || patch
+                .onboarding_completed_at
+                .as_deref()
+                .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
             || patch
                 .default_model_selection
                 .as_ref()

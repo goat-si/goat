@@ -86,7 +86,11 @@ impl AppearanceStore {
         self.verify_client_disk()?;
         let extra = &self.read_client().extra;
         let mut value = serde_json::Map::new();
-        for key in ["onboardingCompletedAt", "defaultModelSelection"] {
+        for key in [
+            "onboardingStartedAt",
+            "onboardingCompletedAt",
+            "defaultModelSelection",
+        ] {
             if let Some(v) = extra.get(key) {
                 value.insert(key.to_owned(), v.clone());
             }
@@ -99,6 +103,13 @@ impl AppearanceStore {
         let preferences: goat2_contracts::ClientPreferences =
             serde_json::from_value(serde_json::Value::Object(value))
                 .map_err(|_| "invalid client preferences".to_owned())?;
+        if preferences
+            .onboarding_started_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid client preferences".into());
+        }
         if preferences
             .onboarding_completed_at
             .as_deref()
@@ -122,6 +133,13 @@ impl AppearanceStore {
     ) -> Result<goat2_contracts::ClientPreferences, String> {
         self.read_preferences()?;
         if patch
+            .onboarding_started_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid onboarding timestamp".into());
+        }
+        if patch
             .onboarding_completed_at
             .as_deref()
             .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
@@ -137,6 +155,11 @@ impl AppearanceStore {
             return Err("invalid model selection".into());
         }
         let next = self.update_client_when(true, |settings| {
+            if let Some(value) = patch.onboarding_started_at {
+                settings
+                    .extra
+                    .insert("onboardingStartedAt".into(), value.into());
+            }
             if let Some(value) = patch.onboarding_completed_at {
                 settings
                     .extra
@@ -157,7 +180,11 @@ impl AppearanceStore {
             }
         })?;
         let mut value = serde_json::Map::new();
-        for key in ["onboardingCompletedAt", "defaultModelSelection"] {
+        for key in [
+            "onboardingStartedAt",
+            "onboardingCompletedAt",
+            "defaultModelSelection",
+        ] {
             if let Some(v) = next.extra.get(key) {
                 value.insert(key.to_owned(), v.clone());
             }

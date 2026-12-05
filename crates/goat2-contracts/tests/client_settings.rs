@@ -30,3 +30,10 @@ fn client_settings_patch_rejects_invalid_shapes() {
         );
     }
 }
+
+#[test]
+fn onboarding_started_at_round_trips_without_completion() {
+    let frame = json!({"type":"client_settings_update","reqId":"1","clientRequestId":"1","patch":{"onboardingStartedAt":"2026-12-05T00:00:00Z"}});
+    let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+}
