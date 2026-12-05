@@ -263,3 +263,46 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
         .await;
     assert_eq!(refused(mixed), "invalid_params");
 }
+
+/// Review round 1 P1: a queue held by a person's Stop is not busy, but the message in it has not
+/// run: the wait for its reply goes on (`still_running` at the timeout), never `idle`.
+#[tokio::test]
+async fn a_message_in_a_held_queue_is_not_idle() {
+    let t = setup(manual()).await;
+    let b = start_user_thread(&t, "rw4-b", Some("first")).await;
+    let a = start_user_thread(&t, "rw4-a", Some("a works")).await;
+    eventually("a running", || running(&t, &a)).await;
+    eventually("b running", || running(&t, &b)).await;
+    let me = caller(&t, &a).await;
+    let sent = ok(t
+        .host
+        .thread_send(&me, send(&b, "from a", Some(InputMode::Followup)))
+        .await);
+    let input = sent["inputId"].as_str().unwrap().to_owned();
+    let baseline = sent["baselineSeq"].as_u64().unwrap();
+    t.host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "rw4-stop".into(),
+            thread_id: b.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("b stopped", || !running(&t, &b)).await;
+    // Only A (running) is busy: B's held queue is not.
+    eventually("b's held queue is not busy", || t.host.busy_threads() == 1).await;
+    assert_eq!(t.host.store().fold(&b).unwrap().queued_inputs.len(), 1);
+
+    let mine = ok(t
+        .host
+        .thread_wait(&me, reply_args(&b, Some(baseline), Some(&input), 300))
+        .await);
+    assert_eq!(mine["outcome"], "still_running", "{mine}");
+    assert_eq!(mine["nextAfterSeq"], baseline, "{mine}");
+    let any = ok(t
+        .host
+        .thread_wait(&me, reply_args(&b, Some(last_seq(&t, &b)), None, 300))
+        .await);
+    assert_eq!(any["outcome"], "still_running", "{any}");
+}

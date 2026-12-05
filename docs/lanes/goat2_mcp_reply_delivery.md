@@ -36,6 +36,12 @@ old shape is unchanged):
 - `inputId`: only the run that carries this input counts (`run.started.inputIds`, `input.steering`,
   `input.delivered`; a declined steer waits for the run that later takes it). A cancelled or refused input ends the
   wait as `failed`. This is what makes "the reply to my own message" exact when another caller's run is in front.
+  The wait follows the thread fold's rules for that input (goat2-thread-store `fold.rs`): a run consumes it only
+  once the run reached the engine (accepted, an item, an engine request) or the engine accepted the steer. An
+  unknown delivery, a run that never reached the engine with a resend request or an unknown end, or a steer still
+  in its send window when its run ends holds the input for a person: `needs_human` on that resend request, then
+  the run after a resend, or `failed` after a drop. A run that never reached the engine without a resend request
+  leaves the input queued for a later run.
 - `returnReply`: include `replyText`, the run's final `assistant_message` (late items after `run.finished` do not
   count, as in the card fold), cut at 16 000 characters (`replyTruncated: true`; a body moved to a blob is cut too).
 
@@ -46,10 +52,10 @@ reason?, host?}`, `outcome` one of
 | outcome | when | nextAfterSeq |
 |---|---|---|
 | `replied` | the awaited run finished `completed` | the `run.finished` seq |
-| `failed` | it finished otherwise (interrupted, failed, cancelled, unknown), or the input was cancelled/refused | that line's seq |
-| `needs_human` | a request is open on the awaited run (or, while the input is still queued, on the run it waits behind) | max(afterSeq, request seq) |
+| `failed` | it finished otherwise (interrupted, failed, cancelled, unknown), or the input was cancelled, refused, or dropped after a hold | that line's seq |
+| `needs_human` | a request is open on the run that carries the input; while the input is held, its resend request; while it waits in the queue, a request on the active run or any resend request (a resend hold stops the queue). Requests stay open until `request.resolved`, as in the fold | max(afterSeq, request seq) |
 | `still_running` | the timeout passed (at most 60 000 ms); nothing stops | afterSeq (unchanged) |
-| `idle` | nothing is running or queued and no run ended after afterSeq | the last seq read |
+| `idle` | no run ended after afterSeq and one card-and-fold snapshot taken after the log read shows no newer line, no run, and nothing queued, held, steering or starting (a queue held by Stop or a resend is not busy but is not idle) | the last seq read |
 
 `thread.send {waitForReply: true, waitTimeoutMs?}` sends, then waits with `afterSeq = baselineSeq`, `inputId`,
 `returnReply: true`, and returns the send result plus `reply`. The send is never undone or retried by the wait: if the
@@ -66,8 +72,18 @@ outside clients, so reply-mode `thread.wait` is opened to them with `orchestrati
 needs (`check_outside_client_policy`); a plain wait stays thread-only (`thread_credential_required`, naming the reply
 arguments), because a plain wait on a child registers as that run's waiter and its result belongs to the owning thread.
 `thread.send {waitForReply}` needs `orchestration:operate`, as any send. The MCP edge refuses `waitTimeoutMs` above
-60 000 like `timeoutMs`, and its outer guard on a remote reply wait is 60 s + 95 s (handshake up to 30 s plus the 60 s
-answer margin); the host bounds every step itself.
+60 000 like `timeoutMs`. Its outer guard on a reply-mode wait is the wait plus 15 s locally (room for the caller's run
+slot resume, so a full-length wait ends in `still_running`, never `wait_timeout`) and the wait plus 95 s remotely
+(handshake up to 30 s plus the 60 s answer margin); the host bounds every step itself. A send whose log position
+cannot be read keeps `baselineUnavailable` with the reason, and `waitForReply` reports that reason.
+
+Review round 1 (gpt-6.1-terra xhigh, thr_12c6c654, CHANGES at 175519be18): P1 unknown deliveries were attributed to
+the run, P1 idle came from the runtime busy flag, P1 the local edge guard equalled the host's bound, P2 a local log
+failure read as an older peer. All four fixed red-first (`an_unknown_steer_is_held_until_a_person_resends_or_drops_it`,
+`a_run_that_never_reached_the_engine_is_not_the_reply`, `a_message_in_a_held_queue_is_not_idle`,
+`reply_waits_outlast_the_host_bound_at_the_edge`). Left for later (P2, GOAT 1 parity): `followWakes`,
+`ignoreRequestIds` / `pendingRequestIds` / structured `result` on reply waits, and reply text beyond 16 000
+characters (read with `thread.read`).
 
 Remote: `thread.wait` in reply mode with `host` goes over Pen 2 as `PeerRpcBody::WaitThread`, sent only to a peer
 that advertises `remote_dispatch.wait_reply/1`; the RPC deadline is the wait plus GOAT 1's 60 s answer margin. An
@@ -79,11 +95,29 @@ Tests: pure `ReplyWatch` unit tests (`goat2-host-api`), host tests for each argu
 `returnReply`, `waitForReply`) including "two callers, each gets the reply to its own input", contract round trip,
 peer capability gate, two-host remote wait.
 
-## S2: replies resource (planned)
+## S2: replies resource (design, after S1's review)
 
-`goat://threads/<threadId>/replies` with `resources/subscribe` -> `notifications/resources/updated` on run end
-and on a new open request, over stdio and Streamable HTTP, scoped by the `thread.read` authorization. Design after
-S1 lands, from what the MCP server crate (rmcp) supports today.
+What the MCP server supports today: rmcp 3.12 has the whole resources surface (`ServerHandler::list_resource_templates`,
+`read_resource`, `subscribe`, `unsubscribe`; `Peer::notify_resource_updated`), but GOAT's `/mcp` is served
+stateless: `StreamableHttpService` with `NeverSessionManager` and JSON responses
+(`crates/goat2-host-mcp/src/mcp/mod.rs` `router_with_service_challenges_and_breaker`), and the server enables only
+tools. A stateless server has no stream to push a notification on, and the only stdio path, `goat2-acp-mcp-bridge`,
+relays each request to `/mcp` with no session either. So S2 needs a session before it needs a resource.
+
+- Transport: a sibling endpoint `/mcp/session` with the same `Service`, auth middleware and origin check, served by
+  `LocalSessionManager` (stateful Streamable HTTP: `Mcp-Session-Id`, notifications on the GET stream). `/mcp` stays
+  stateless, so no engine's MCP traffic changes. A session is bound to the grant that initialized it (a request with
+  another valid token on that session id is refused), sessions and subscriptions per session are bounded, and an
+  idle session ends with rmcp's keep-alive.
+- Stdio: `goat2-acp-mcp-bridge` gets a session mode (endpoint `/mcp/session`): it keeps the `Mcp-Session-Id` from
+  `initialize`, opens the GET stream and writes its notifications to stdout.
+- Resource: template `goat://threads/{threadId}/replies` (this machine's threads). `resources/read` returns
+  `{threadId, lastSeq, running, lastReply?: ThreadReplyWait, needsHuman?: {requestId, runId}}`;
+  `resources/subscribe` sends `notifications/resources/updated` for that uri on every `run.finished` and
+  `request.opened` line of the thread. Read and subscribe use `thread.read`'s authorization (any local thread for a
+  thread grant; `orchestration:read` for a client token). The notification carries only the uri; the reply itself is
+  read with `resources/read` or `thread.wait` (S1), so nothing reaches a subscriber that `thread.read` would not.
+- Remote threads: out of S2 (a peer would have to push to this machine); `thread.wait` with `host` covers them.
 
 ## S3: per-caller reply inbox (only if S1 and S2 land cleanly)
 

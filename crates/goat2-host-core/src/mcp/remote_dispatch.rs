@@ -7832,12 +7832,8 @@ async fn handle_remote_send(
                 "inputId": input_id,
                 "steeredInto": run_id,
             });
-            if let Some(seq) = host
-                .accepted_baseline(&card.id, &input_id, before_send)
-                .await
-            {
-                value["baselineSeq"] = json!(seq);
-            }
+            host.add_baseline(&mut value, &card.id, &input_id, before_send)
+                .await;
             SurfaceResult::ok(value)
         }
         Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => SurfaceResult::err(

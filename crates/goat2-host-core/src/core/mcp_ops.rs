@@ -120,6 +120,17 @@ fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResu
     SurfaceResult::err(code, reason, message, false)
 }
 
+/// Whether a thread's fold has nothing in flight for a reply wait: no run, and no input queued,
+/// held for a resend, steering, steered, or starting a run.
+fn fold_is_idle(fold: &goat2_contracts::Fold) -> bool {
+    fold.active_run_id.is_none()
+        && fold.queued_inputs.is_empty()
+        && fold.held_inputs.is_empty()
+        && fold.pending_steers.is_empty()
+        && fold.steered_inputs.is_empty()
+        && fold.starting_input_ids.is_empty()
+}
+
 fn internal(e: impl std::fmt::Display) -> SurfaceResult {
     err(ErrorCode::Internal, "internal", e.to_string())
 }
@@ -910,26 +921,44 @@ impl Host {
         )))
     }
 
-    /// `thread.send`'s `baselineSeq`: the log sequence just before `input`'s `input.accepted` line,
-    /// looked for after `from` first (a send reads only what it just wrote), then in the whole log.
-    pub(crate) async fn accepted_baseline(
+    /// Adds `thread.send`'s `baselineSeq` to a send's result: the log sequence just before
+    /// `input`'s `input.accepted` line, looked for after `from` first (a send reads only what it just
+    /// wrote), then in the whole log. A log that cannot be read leaves `baselineUnavailable` with
+    /// the reason instead; the send itself stands.
+    pub(crate) async fn add_baseline(
         &self,
+        value: &mut serde_json::Value,
         thread: &ThreadId,
         input: &goat2_contracts::InputId,
         from: u64,
-    ) -> Option<u64> {
-        let find = |lines: Vec<goat2_contracts::LogLine>| {
-            lines.into_iter().find_map(|l| match l.event {
+    ) {
+        let find = |lines: &[goat2_contracts::LogLine]| {
+            lines.iter().find_map(|l| match &l.event {
                 LogEvent::InputAccepted(a) if &a.input_id == input => Some(l.seq.saturating_sub(1)),
                 _ => None,
             })
         };
         if from > 0
-            && let Some(seq) = self.log_after(thread, from).await.ok().and_then(find)
+            && let Ok(lines) = self.log_after(thread, from).await
+            && let Some(seq) = find(&lines)
         {
-            return Some(seq);
+            value["baselineSeq"] = json!(seq);
+            return;
         }
-        self.log_after(thread, 0).await.ok().and_then(find)
+        let reason = match self.log_after(thread, 0).await {
+            Ok(lines) => match find(&lines) {
+                Some(seq) => {
+                    value["baselineSeq"] = json!(seq);
+                    return;
+                }
+                None => "the message's line was not found in the thread log".to_owned(),
+            },
+            Err(e) => match *e {
+                SurfaceResult::Error { error } => error.message,
+                _ => "the thread log could not be read".to_owned(),
+            },
+        };
+        value["baselineUnavailable"] = json!(reason);
     }
 
     /// Reply mode of `thread.wait` (docs/lanes/goat2_mcp_reply_delivery.md S1): follows `target`'s
@@ -953,8 +982,8 @@ impl Host {
             let mut check_log = true;
             let mut closed = false;
             loop {
-                let idle = closed || (!busy() && live.is_empty());
-                if std::mem::take(&mut check_log) || idle {
+                let quiet = closed || (!busy() && live.is_empty());
+                if std::mem::take(&mut check_log) || quiet {
                     for line in self.log_after(target, watch.last_seq()).await? {
                         if let Some(end) = watch.feed(&line) {
                             return Ok(ReplyWaitState::End(end));
@@ -963,8 +992,21 @@ impl Host {
                     if watch.needs_human().is_some() {
                         return Ok(ReplyWaitState::NeedsHuman);
                     }
-                    if idle {
+                    if closed {
                         return Ok(ReplyWaitState::Idle);
+                    }
+                    // Idle only from one snapshot of the thread taken after the read: no line
+                    // landed since (else read it first), no run, and nothing queued, held (a
+                    // queue held by Stop or a resend is not busy), steering or starting.
+                    if quiet {
+                        match self.inner.store.card_and_fold(target) {
+                            Some((card, _)) if card.applied_seq > watch.last_seq() => {
+                                check_log = true;
+                                continue;
+                            }
+                            Some((_, fold)) if !(fold_is_idle(&fold) && !busy()) => {}
+                            _ => return Ok(ReplyWaitState::Idle),
+                        }
                     }
                 }
                 match live.recv().await {
@@ -1096,10 +1138,14 @@ impl Host {
         let baseline = value["baselineSeq"].as_u64();
         let (Some(thread_id), Some(input_id), Some(baseline)) = (thread_id, input_id, baseline)
         else {
+            let why = match value["baselineUnavailable"].as_str() {
+                Some(reason) => format!(
+                    "The message was sent, but its log position could not be read ({reason}), so there is no reply wait: read the thread with thread.read."
+                ),
+                None => "The machine that took the message did not return baselineSeq (it runs an older GOAT 2), so there is no reply wait: read the thread with thread.read.".to_owned(),
+            };
             value["reply"] = serde_json::Value::Null;
-            value["replyUnavailable"] = json!(
-                "The machine that took the message did not return baselineSeq (it runs an older GOAT 2), so there is no reply wait: read the thread with thread.read."
-            );
+            value["replyUnavailable"] = json!(why);
             return sent;
         };
         let wait = ThreadWaitArgs {
@@ -5161,9 +5207,7 @@ impl McpHost for Host {
                 "messageId": input_id,
                 "deduplicated": true,
             });
-            if let Some(seq) = self.accepted_baseline(&child.id, &input_id, 0).await {
-                value["baselineSeq"] = json!(seq);
-            }
+            self.add_baseline(&mut value, &child.id, &input_id, 0).await;
             return SurfaceResult::ok(value);
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
@@ -5359,12 +5403,8 @@ impl McpHost for Host {
                     "steeredInto": run_id,
                     "runId": run_id,
                 });
-                if let Some(seq) = self
-                    .accepted_baseline(&child.id, &input_id, before_send)
-                    .await
-                {
-                    value["baselineSeq"] = json!(seq);
-                }
+                self.add_baseline(&mut value, &child.id, &input_id, before_send)
+                    .await;
                 SurfaceResult::ok(value)
             }
             Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => {

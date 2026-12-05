@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
     AssistantDelivery, AssistantMessagePhase, DeliveryOutcome, InputId, LogEvent, LogLine,
-    RequestId, RunFinished, RunId, RunOutcome, THREAD_REPLY_TEXT_MAX_CHARS, ThreadId,
-    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
+    RequestId, RequestKind, RequestOutcome, RunFinished, RunId, RunOutcome,
+    THREAD_REPLY_TEXT_MAX_CHARS, ThreadId, ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
 };
 use serde_json::{Value, json};
 
@@ -96,23 +96,45 @@ pub struct ReplyItem {
 }
 
 /// Follows a thread's log for the reply to a send (docs/lanes/goat2_mcp_reply_delivery.md S1): the first
-/// run end after `after_seq`, or, with an input, the end of the run that carries it. Fed every line in
+/// run end after `after_seq`, or, with an input, the end of the run that consumed it. Fed every line in
 /// order from the start of the log (the run that carries the input, its requests and its messages may
 /// come before `after_seq`); only a run end or a dropped input after `after_seq` resolves it. GOAT 1's
 /// CLI waits the same way for the run of its own message (apps/server/src/cli/thread.ts:578-652
 /// @916b5ccc1b2), so another caller's message cannot stand in for the reply.
+///
+/// With an input it follows the thread fold's rules for that input (goat2-thread-store fold.rs
+/// `input.delivered`, `run.finished`, `request.resolved`): a run consumes it only once the run reached
+/// the engine (or the engine accepted the steer); an unknown delivery, a run that never reached the
+/// engine, or a steer still in its send window when its run ends holds it for a person to resend or
+/// drop, and only a resend lets a later run carry it.
 #[derive(Debug, Clone, Default)]
 pub struct ReplyWatch {
     after_seq: u64,
     input: Option<InputId>,
-    /// The run that carries the input (latest delivery), with an input.
+    /// The run the input went into as a turn, or whose steer the engine accepted.
     run: Option<RunId>,
-    /// Open requests: id, run, line.
-    open: Vec<(RequestId, Option<RunId>, u64)>,
+    /// A steer of the input sent into this run and not answered yet.
+    steering: Option<RunId>,
+    /// The run whose resend request holds the input.
+    held: Option<RunId>,
+    /// The thread's active run.
+    active: Option<RunId>,
+    /// Runs that reached the engine (accepted, an item, or an engine request).
+    reached: HashSet<RunId>,
+    /// Open requests (open until `request.resolved`, as in the fold).
+    open: Vec<OpenRequest>,
     /// Per run not yet finished: the best answer and the last message of any kind.
     replies: HashMap<RunId, (Option<ReplyItem>, Option<ReplyItem>)>,
     finished: HashSet<RunId>,
     last_seq: u64,
+}
+
+#[derive(Debug, Clone)]
+struct OpenRequest {
+    id: RequestId,
+    run: Option<RunId>,
+    resend: bool,
+    seq: u64,
 }
 
 impl ReplyWatch {
@@ -140,21 +162,46 @@ impl ReplyWatch {
         let input = self.input.clone();
         let mine = |id: &InputId| input.as_ref() == Some(id);
         match &line.event {
-            LogEvent::RunStarted(s) if s.input_ids.iter().any(mine) => {
-                self.run = Some(s.run_id.clone());
+            LogEvent::RunStarted(s) => {
+                self.active = Some(s.run_id.clone());
+                if s.input_ids.iter().any(mine) {
+                    self.run = Some(s.run_id.clone());
+                    self.held = None;
+                    self.steering = None;
+                }
+            }
+            LogEvent::RunAccepted(a) => {
+                self.reached.insert(a.run_id.clone());
             }
             LogEvent::InputSteering(s) if mine(&s.input_id) => {
-                self.run = Some(s.run_id.clone());
+                self.steering = Some(s.run_id.clone());
             }
-            LogEvent::InputDelivered(d) if mine(&d.input_id) => match d.outcome {
-                DeliveryOutcome::Declined => self.run = None,
-                DeliveryOutcome::Refused if after => {
-                    return Some(ReplyEnd::InputDropped {
-                        reason: "the engine refused the message, so it never ran",
-                        seq: line.seq,
-                    });
+            LogEvent::InputDelivered(d) if mine(&d.input_id) => match &d.outcome {
+                DeliveryOutcome::Accepted => {
+                    self.reached.insert(d.run_id.clone());
+                    self.run = Some(d.run_id.clone());
+                    self.steering = None;
                 }
-                _ => self.run = Some(d.run_id.clone()),
+                // A declined steer is queued again; a declined turn is settled by its run's end.
+                DeliveryOutcome::Declined => self.steering = None,
+                DeliveryOutcome::Refused => {
+                    self.steering = None;
+                    if after {
+                        return Some(ReplyEnd::InputDropped {
+                            reason: "the engine refused the message, so it never ran",
+                            seq: line.seq,
+                        });
+                    }
+                }
+                // Maybe delivered: held for a person to resend or drop, never attributed to the
+                // run (fold.rs: KnownUnknown moves it to the run's held inputs).
+                DeliveryOutcome::KnownUnknown | DeliveryOutcome::Unknown(_) => {
+                    self.held = Some(d.run_id.clone());
+                    self.steering = None;
+                    if self.run.as_ref() == Some(&d.run_id) {
+                        self.run = None;
+                    }
+                }
             },
             LogEvent::InputChanged(c)
                 if mine(&c.input_id) && c.cancelled == Some(true) && after =>
@@ -165,6 +212,7 @@ impl ReplyWatch {
                 });
             }
             LogEvent::ItemCompleted(i) if !self.finished.contains(&i.run_id) => {
+                self.reached.insert(i.run_id.clone());
                 if let TurnItemBody::AssistantMessage {
                     text,
                     phase,
@@ -189,16 +237,72 @@ impl ReplyWatch {
                 }
             }
             LogEvent::RequestOpened(r) => {
-                self.open
-                    .push((r.request_id.clone(), r.run_id.clone(), line.seq));
+                let resend = r.kind == RequestKind::Resend;
+                if let Some(run) = r.run_id.as_ref().filter(|_| !resend) {
+                    self.reached.insert(run.clone());
+                }
+                self.open.push(OpenRequest {
+                    id: r.request_id.clone(),
+                    run: r.run_id.clone(),
+                    resend,
+                    seq: line.seq,
+                });
             }
-            LogEvent::RequestResolved(r) => self.open.retain(|(id, _, _)| id != &r.request_id),
+            LogEvent::RequestResolved(r) => {
+                let closed = self
+                    .open
+                    .iter()
+                    .position(|o| o.id == r.request_id)
+                    .map(|i| self.open.remove(i));
+                if let Some(closed) = closed
+                    && closed.resend
+                    && self.held.is_some()
+                    && closed.run == self.held
+                {
+                    self.held = None;
+                    if r.outcome != RequestOutcome::Resend && after {
+                        return Some(ReplyEnd::InputDropped {
+                            reason: "the message was held and then dropped instead of resent",
+                            seq: line.seq,
+                        });
+                    }
+                }
+            }
             LogEvent::RunFinished(f) => {
-                self.open
-                    .retain(|(_, run, _)| run.as_ref() != Some(&f.run_id));
+                if self.active.as_ref() == Some(&f.run_id) {
+                    self.active = None;
+                }
                 let awaited = match &self.input {
-                    Some(_) => self.run.as_ref() == Some(&f.run_id),
                     None => true,
+                    // A steer still in its send window when its run ends is held.
+                    Some(_) if self.steering.as_ref() == Some(&f.run_id) => {
+                        self.steering = None;
+                        self.held = Some(f.run_id.clone());
+                        false
+                    }
+                    Some(_) if self.run.as_ref() == Some(&f.run_id) => {
+                        if self.reached.contains(&f.run_id) {
+                            true
+                        } else {
+                            // Nothing reached the engine: held when the run ended unknown or
+                            // with a resend request, else queued for a later run.
+                            self.run = None;
+                            let resend_open = self
+                                .open
+                                .iter()
+                                .any(|o| o.resend && o.run.as_ref() == Some(&f.run_id));
+                            if resend_open
+                                || matches!(
+                                    f.outcome,
+                                    RunOutcome::KnownUnknown | RunOutcome::Unknown(_)
+                                )
+                            {
+                                self.held = Some(f.run_id.clone());
+                            }
+                            false
+                        }
+                    }
+                    Some(_) => false,
                 };
                 if after && awaited {
                     return Some(ReplyEnd::Finished {
@@ -216,17 +320,21 @@ impl ReplyWatch {
         None
     }
 
-    /// The open request the reply waits on, if any: one on the input's run, or, while the input is
-    /// not in a run yet, one on any run it may wait behind (GOAT 1 thread.ts:589-604); without an
-    /// input, one on any run.
+    /// The open request the reply waits on, if any. With an input: one on the run that carries
+    /// it; while it is held, its resend request; while it waits in the queue (or in a steer's
+    /// send window), one on the active run it waits behind or any resend request, which holds the
+    /// whole queue (GOAT 1 thread.ts:589-604). Without an input: one on the active run, or a
+    /// resend request.
     pub fn needs_human(&self) -> Option<(&RequestId, Option<&RunId>, u64)> {
+        let on = |run: &Option<RunId>, o: &OpenRequest| run.is_some() && &o.run == run;
         self.open
             .iter()
-            .find(|(_, run, _)| match (&self.input, &self.run) {
-                (Some(_), Some(mine)) => run.as_ref() == Some(mine),
-                _ => run.is_some(),
+            .find(|o| match (&self.input, &self.run, &self.held) {
+                (Some(_), Some(_), _) => on(&self.run, o),
+                (Some(_), None, Some(_)) => o.resend && o.run == self.held,
+                _ => o.resend || on(&self.active, o) || on(&self.steering, o),
             })
-            .map(|(id, run, seq)| (id, run.as_ref(), *seq))
+            .map(|o| (&o.id, o.run.as_ref(), o.seq))
     }
 
     /// The final assistant message of `run` so far.
@@ -450,8 +558,12 @@ mod tests {
                 2,
                 json!({"type": "input.steering", "inputId": "mine", "runId": "r1"}),
             ),
-            said(3, "r1", "both answered", None),
-            run_finished(4, "r1", "interrupted"),
+            line(
+                3,
+                json!({"type": "input.delivered", "inputId": "mine", "runId": "r1", "as": "steer", "outcome": "accepted"}),
+            ),
+            said(4, "r1", "both answered", None),
+            run_finished(5, "r1", "interrupted"),
         ];
         let end = feed_all(&mut steered, &log).expect("steered run ends");
         let out = steered.result(&thread, ReplyWaitState::End(end), true);
@@ -477,6 +589,120 @@ mod tests {
         ];
         let end = feed_all(&mut declined, &log).expect("its own turn ends");
         assert!(matches!(&end, ReplyEnd::Finished { run_id, .. } if run_id == &RunId::new("r2")));
+    }
+
+    fn resend_opened(seq: u64, run: &str) -> LogLine {
+        line(
+            seq,
+            json!({"type": "request.opened", "requestId": format!("resend:{run}"), "runId": run,
+            "itemId": null, "kind": "resend", "summary": "Resend or drop it?"}),
+        )
+    }
+    fn resend_resolved(seq: u64, run: &str, outcome: &str) -> LogLine {
+        line(
+            seq,
+            json!({"type": "request.resolved", "requestId": format!("resend:{run}"), "outcome": outcome}),
+        )
+    }
+
+    /// Review round 1 P1: a steer the engine may or may not have taken (input.delivered unknown)
+    /// is held for a person, so the run it was sent into is another sender's, never this input's
+    /// reply; a resend lets a later run carry it, a drop ends the wait.
+    #[test]
+    fn an_unknown_steer_is_held_until_a_person_resends_or_drops_it() {
+        let thread = ThreadId::new("t");
+        let held = vec![
+            run_started(1, "r1", &["other"]),
+            line(
+                2,
+                json!({"type": "input.steering", "inputId": "mine", "runId": "r1"}),
+            ),
+            line(
+                3,
+                json!({"type": "input.delivered", "inputId": "mine", "runId": "r1", "as": "steer", "outcome": "unknown"}),
+            ),
+            resend_opened(4, "r1"),
+            said(5, "r1", "the other sender's answer", None),
+            run_finished(6, "r1", "completed"),
+        ];
+        let mut watch = ReplyWatch::new(1, Some(InputId::new("mine")));
+        assert_eq!(
+            feed_all(&mut watch, &held),
+            None,
+            "the other run is not this input's reply"
+        );
+        let (request, _, _) = watch.needs_human().expect("its resend request");
+        assert_eq!(request.as_str(), "resend:r1");
+        let out = watch.result(&thread, ReplyWaitState::NeedsHuman, true);
+        assert_eq!(out.outcome, ThreadReplyOutcome::NeedsHuman);
+        assert_eq!(out.reply_text, None);
+
+        let mut resent = watch.clone();
+        let end = feed_all(
+            &mut resent,
+            &[
+                resend_resolved(7, "r1", "resend"),
+                run_started(8, "r2", &["mine"]),
+                said(9, "r2", "my answer", None),
+                run_finished(10, "r2", "completed"),
+            ],
+        )
+        .expect("the resent run ends");
+        let out = resent.result(&thread, ReplyWaitState::End(end), true);
+        assert_eq!(out.reply_text.as_deref(), Some("my answer"));
+
+        let mut dropped = watch;
+        let end = feed_all(&mut dropped, &[resend_resolved(7, "r1", "dropped")]).expect("dropped");
+        assert!(
+            matches!(end, ReplyEnd::InputDropped { seq: 7, .. }),
+            "{end:?}"
+        );
+    }
+
+    /// A run that never reached the engine does not consume its inputs: with a resend request (or
+    /// an unknown end) they are held, else they wait in the queue for a later run (fold.rs).
+    #[test]
+    fn a_run_that_never_reached_the_engine_is_not_the_reply() {
+        let mut held = ReplyWatch::new(0, Some(InputId::new("mine")));
+        let log = vec![
+            run_started(1, "r1", &["mine"]),
+            resend_opened(2, "r1"),
+            run_finished(3, "r1", "failed"),
+        ];
+        assert_eq!(feed_all(&mut held, &log), None);
+        assert!(
+            held.needs_human()
+                .is_some_and(|(id, _, _)| id.as_str() == "resend:r1")
+        );
+
+        let mut queued = ReplyWatch::new(0, Some(InputId::new("mine")));
+        let log = vec![
+            run_started(1, "r1", &["mine"]),
+            run_finished(2, "r1", "failed"),
+            run_started(3, "r2", &["mine"]),
+            line(
+                4,
+                json!({"type": "run.accepted", "runId": "r2", "engineTurnRef": {"driver": "codex", "id": "t2"}}),
+            ),
+            run_finished(5, "r2", "completed"),
+        ];
+        let end = feed_all(&mut queued, &log).expect("the later run consumes it");
+        assert!(
+            matches!(&end, ReplyEnd::Finished { run_id, seq: 5, .. } if run_id == &RunId::new("r2"))
+        );
+
+        // A steer still in its send window when its run ends is held, not delivered.
+        let mut pending = ReplyWatch::new(0, Some(InputId::new("mine")));
+        let log = vec![
+            run_started(1, "r1", &["other"]),
+            line(
+                2,
+                json!({"type": "input.steering", "inputId": "mine", "runId": "r1"}),
+            ),
+            said(3, "r1", "other answer", None),
+            run_finished(4, "r1", "completed"),
+        ];
+        assert_eq!(feed_all(&mut pending, &log), None);
     }
 
     #[test]
