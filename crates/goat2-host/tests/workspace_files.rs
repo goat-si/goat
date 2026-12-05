@@ -52,6 +52,149 @@ fn thread_save(key: &str, cwd: &str, thread: &str, path: &str, contents: &str) -
     .unwrap()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{
+        EngineConfig, EngineDriver, EngineRef, FollowUpMode, ThreadCreated, ThreadId,
+    };
+    use sha2::{Digest, Sha256};
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let id = ThreadId::new("media-test");
+    let uuid = "01234567-89ab-cdef-0123-456789abcdef";
+    let (store, _) = LaneAStore::open(data.path()).unwrap();
+    let engine: EngineConfig = serde_json::from_value(serde_json::json!({"providerInstanceId":"antigravity-test","modelSelection":{"instanceId":"antigravity-test","model":"test"},"runtimeMode":"full-access","cwd":cwd})).unwrap();
+    store
+        .create(
+            &id,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "media".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: Some(EngineRef {
+                    driver: EngineDriver::Antigravity,
+                    id: uuid.into(),
+                }),
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    drop(store);
+    let key = Sha256::digest(b"antigravity-test")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let brain = data
+        .path()
+        .join("providers/antigravity")
+        .join(key)
+        .join("antigravity-acp/brain")
+        .join(uuid)
+        .join(".system_generated/steps/24/media_0.png");
+    let blob = data.path().join("threads/media-test/blobs/shot.png");
+    let other = data.path().join("threads/other/blobs/shot.png");
+    let fake = brain.with_file_name("fake.png");
+    let png = b"\x89PNG\r\n\x1a\nfixture";
+    for path in [&brain, &blob, &other, &fake] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            if path == &fake {
+                b"<html>".as_slice()
+            } else {
+                png.as_slice()
+            },
+        )
+        .unwrap();
+    }
+    let host = Arc::new(host(data.path()).await);
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
+        .merge(goat2_host::assets::router(host.assets().unwrap()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    let mut ask = async |req: &str, path: &str, thread: Option<&str>| -> serde_json::Value {
+        let mut frame = serde_json::json!({"type":"workspace_asset_url","reqId":req,"clientRequestId":req,"cwd":cwd,"relativePath":path});
+        if let Some(thread) = thread {
+            frame["threadId"] = thread.into();
+        }
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == req {
+                    return value;
+                }
+            }
+        }
+    };
+    for (req, path) in [("brain", &brain), ("blob", &blob)] {
+        let response = ask(req, path.to_str().unwrap(), Some(id.as_str())).await;
+        let relative = response["value"]["assetUrl"]["relativeUrl"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{response}"));
+        let response = reqwest::get(format!("http://{addr}{relative}"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(&response.bytes().await.unwrap()[..], png);
+        let ranged = reqwest::Client::new()
+            .get(format!("http://{addr}{relative}"))
+            .header("range", "bytes=0-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ranged.status(), 206);
+        assert_eq!(ranged.headers()["content-type"], "image/png");
+        assert_eq!(ranged.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(&ranged.bytes().await.unwrap()[..], &png[..4]);
+    }
+    for (req, path, thread) in [
+        ("no-thread", brain.to_str().unwrap(), None),
+        ("passwd", "/etc/passwd", Some(id.as_str())),
+        ("other", other.to_str().unwrap(), Some(id.as_str())),
+        ("fake", fake.to_str().unwrap(), Some(id.as_str())),
+    ] {
+        let response = ask(req, path, thread).await;
+        assert_eq!(
+            response["error"]["reason"], "workspace_path_outside_root",
+            "{response}"
+        );
+    }
+    host.shutdown().await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version() {
     let data = tempfile::tempdir().unwrap();

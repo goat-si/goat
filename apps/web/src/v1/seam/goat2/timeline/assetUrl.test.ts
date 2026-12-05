@@ -11,6 +11,7 @@ import {
   mintThreadAssetUrl,
   mintWorkspaceAssetUrl,
   resolveSafeWorkspaceRelativePath,
+  resolveSafeAbsoluteMediaPath,
   sanitizeMediaUrl,
 } from "./assetUrl.ts";
 import { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrls, useAssetUrlState, useAssetUrlRefresh, withLocalMinimumLife } from "../../assets/assetUrls.ts";
@@ -47,6 +48,55 @@ function render(node: ReturnType<typeof createElement>) {
 }
 
 describe("assetUrl safety & minting", () => {
+  it("validates absolute media paths and refuses traversal and network paths", () => {
+    expect(resolveSafeAbsoluteMediaPath("/data/./brain/shot.png?x=1")).toBe("/data/brain/shot.png");
+    expect(resolveSafeAbsoluteMediaPath("C:\\data\\shot.png")).toBe("C:/data/shot.png");
+    for (const path of ["../a", "/a/../b", "/a/%2e%2e/b", "/a/%2f", "/a/%5c", "/a/%00", "file:///a", "javascript:x", "~/a", "//host/a", "\\\\server\\a", "\\\\?\\C:\\a", "\\\\.\\pipe\\x", "/", "C:/", "/" + "a".repeat(513)]) {
+      expect(resolveSafeAbsoluteMediaPath(path), path).toBeNull();
+    }
+  });
+
+  it("mints an owned absolute media path with remote routing", async () => {
+    const machine = { nodeId: "remote-1", name: "Remote" };
+    const workspaceAssetUrl = vi.fn(async () => ({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/remote", expiresAt: 42 } } }));
+    const client = { getSnapshot: () => ({ state: { cards: { remote: { id: "t-remote", machine, effectiveCwd: "/repo" } } } }), workspaceAssetUrl } as unknown as HostClient;
+    const result = await mintAssetResourceUrl(client, { _tag: "media-file", threadId: "t-remote" as never, path: "/data/shot.png" }, { threadId: "t-remote" });
+    expect(result?.sourcePath).toBe("/data/shot.png");
+    expect(workspaceAssetUrl).toHaveBeenCalledWith("/repo", "/data/shot.png", { threadId: "t-remote", machine });
+    expect(await mintAssetResourceUrl(client, { _tag: "media-file", threadId: "t-remote" as never, path: "/data/shot.png", hostOnly: true }, { cwd: "/repo" })).toBeNull();
+    expect(await mintAssetResourceUrl(client, { _tag: "media-file", threadId: "" as never, path: "/data/shot.png" }, { cwd: "/repo" })).toBeNull();
+    expect(await mintAssetResourceUrl(client, { _tag: "workspace-file", threadId: "t-remote" as never, path: "/data/shot.png" }, { cwd: "/repo" })).toBeNull();
+    expect(await mintAssetResourceUrl(client, { _tag: "draft-workspace-file", cwd: "/repo", path: "/data/shot.png" }, {})).toBeNull();
+    // Contextual mismatch on an out-of-workspace absolute path fails closed rather than falling back to a colliding card.
+    const collidingClient = {
+      getSnapshot: () => ({
+        state: {
+          cards: {
+            "t-other": { id: "t-other", effectiveCwd: "/repo" },
+            [threadKey("t-ctx", machine)]: { id: "t-ctx", machine, effectiveCwd: "/repo" },
+          },
+        },
+      }),
+      workspaceAssetUrl,
+    } as unknown as HostClient;
+    expect(
+      await mintAssetResourceUrl(
+        collidingClient,
+        { _tag: "media-file", threadId: "t-other" as never, path: "/data/shot.png" },
+        { threadId: threadKey("t-ctx", machine), cwd: "/repo" },
+      ),
+    ).toBeNull();
+    await mintAssetResourceUrl(client, { _tag: "media-file", threadId: "t-remote" as never, path: "/repo/shot.png" }, { cwd: "/repo" });
+    expect(workspaceAssetUrl).toHaveBeenLastCalledWith("/repo", "shot.png", { threadId: "t-remote", machine });
+  });
+
+  it("uses the card engine cwd when the host has no effective cwd", async () => {
+    const workspaceAssetUrl = vi.fn(async () => ({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/x", expiresAt: 42 } } }));
+    const client = { getSnapshot: () => ({ state: { cards: { t: { id: "t", engine: { cwd: "/repo" } } } } }), workspaceAssetUrl } as unknown as HostClient;
+    const result = await mintAssetResourceUrl(client, { _tag: "media-file", threadId: "t" as never, path: "/data/x.png" }, { cwd: null });
+    expect(result?.sourcePath).toBe("/data/x.png");
+    expect(workspaceAssetUrl).toHaveBeenCalledWith("/repo", "/data/x.png", { threadId: "t" });
+  });
   it("allows safe media schemes and blocks javascript:, file:, vbscript:, protocol-relative, and html/svg data URLs", () => {
     expect(sanitizeMediaUrl("https://example.com/pic.png")).toBe("https://example.com/pic.png");
     expect(sanitizeMediaUrl("http://127.0.0.1:4242/api/assets/abc")).toBe("http://127.0.0.1:4242/api/assets/abc");

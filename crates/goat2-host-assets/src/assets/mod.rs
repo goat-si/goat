@@ -18,6 +18,8 @@
 
 pub mod app_icons;
 mod html_list;
+mod thread_media;
+pub use thread_media::is_absolute_media_path;
 pub mod remote;
 pub mod uploads;
 
@@ -304,6 +306,10 @@ pub enum AssetError {
 /// What a URL serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetSource {
+    ThreadMediaFile {
+        thread_id: ThreadId,
+        path: String,
+    },
     ThreadBlob {
         thread_id: ThreadId,
         attachment_id: String,
@@ -1076,6 +1082,14 @@ impl AssetService {
     /// again when served.
     pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
         let name = match &source {
+            AssetSource::ThreadMediaFile { thread_id, path } => {
+                self.open_thread_media_file(thread_id, path)?;
+                Path::new(path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or(AssetError::Outside)?
+                    .to_owned()
+            }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
@@ -1206,6 +1220,10 @@ impl AssetService {
             claim.source.clone()
         };
         let (file, content_type, enforce_workspace_cap) = match source {
+            AssetSource::ThreadMediaFile { thread_id, path } => {
+                let (file, mime) = self.open_thread_media_file(&thread_id, &path)?;
+                (file, mime, true)
+            }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
