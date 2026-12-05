@@ -448,6 +448,8 @@ export class HostClient {
   private remoteAssetsSupported: boolean | null = null;
   /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
   private remoteSkillsSupported: boolean | null = null;
+  /** The host forwards a side chat start and fork_thread for another machine's thread (host_status remoteSideChatFork). */
+  private remoteSideChatForkSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
@@ -570,7 +572,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -603,6 +605,7 @@ export class HostClient {
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
+      this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
@@ -2064,6 +2067,15 @@ export class HostClient {
     return this.remoteSkillsSupported;
   }
 
+  /**
+   * Whether this host forwards a side chat start and fork_thread of a remote thread to its machine, which creates
+   * them there (host_status remoteSideChatFork; GOAT 1 creates both in the thread's own environment,
+   * SideChatSurface.tsx:92-105, useForkThread.ts:80-82 @ 916b5ccc1b2); null before a host status.
+   */
+  remoteSideChatFork(): boolean | null {
+    return this.remoteSideChatForkSupported;
+  }
+
   /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
   checkpointRevertMarkers(): boolean | null {
     return this.checkpointRevertMarkersSupported;
@@ -2103,7 +2115,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

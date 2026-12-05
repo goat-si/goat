@@ -2619,6 +2619,7 @@ async fn host_status(
                         remote_mark_read: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
+                        remote_side_chat_fork: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
                         remote_secret_answers: true,

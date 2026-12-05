@@ -22,6 +22,7 @@ import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
+import { threadKey } from "../../../../host/threadIdentity";
 
 const PARENT_TONE_CLASSES: Record<SideChatParentTone, { text: string; dot: string }> = {
   active: { text: "text-info-foreground", dot: "bg-info" },
@@ -49,7 +50,8 @@ export function V1SideChatSurface({
   readonly renderThread: (threadId: string, empty: ReactNode) => ReactNode;
 }) {
   const card = cards[threadId];
-  const parentKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(parent.id)));
+  // The main thread by its key (machine-scoped on another machine), as sideChatPort.ts keys its side chats.
+  const parentKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadKey(parent.id, parent.machine))));
 
   // The last viewed side chat of the main thread (v1 selectedSideChats): "/side", mod+/ and the toggle come back here.
   useEffect(() => {

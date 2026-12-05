@@ -80,6 +80,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_panels: false,
         remote_mark_read: false,
         remote_delete_archive: false,
+        remote_side_chat_fork: false,
         soft_delete_receipts: None,
         remote_settings: false,
         keep_awake_while_agents_work: false,

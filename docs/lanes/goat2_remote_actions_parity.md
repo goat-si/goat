@@ -62,6 +62,11 @@ side-chat start of a remote thread under the same scope, so a phone that can alr
 can also fork it or open a side chat on it. No new scope; the peer side still requires `ControlThreads` (workers and
 full peers; phones and voters never).
 
+## Status
+
+- S1 LANDED `0523c218086` (with this inventory).
+- S2 (side chat + fork on the owning machine): branch `goat2_remote_actions_parity`, READY to Desk A after review.
+
 ## Slices
 
 - **S1 (TS-only, self-land):** remote menu picks run when the host forwards them (`runThreadMenuPick` gets the host's

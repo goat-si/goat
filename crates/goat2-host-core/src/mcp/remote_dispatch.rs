@@ -825,6 +825,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
+    supports_ui_side_chat_fork: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1046,6 +1048,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
+        supports_ui_side_chat_fork: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK),
         deadline,
     })
 }
@@ -4956,6 +4963,18 @@ pub(crate) async fn ui_thread_control(
             return Err(outdated(
                 "Update the remote machine to answer its secret requests from here",
             ));
+        }
+        Some(ThreadCommandKind::SideChatFork) if !client.supports_ui_side_chat_fork => {
+            // GOAT 1 creates a side chat or fork in the thread's own environment
+            // (SideChatSurface.tsx:92-105, useForkThread.ts:80-82); an older owner refuses the frame.
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to start side chats and forks of its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
         }
         Some(_) => {}
         None => {

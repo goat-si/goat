@@ -497,10 +497,18 @@ attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy,
 /**
  * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
  */
-title?: string, worktree?: ForkWorktreeOptions, } | { "type": "merge_back", reqId: string, clientRequestId: string, threadId: ThreadId, targetThreadId: ThreadId, runId?: RunId, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+title?: string, worktree?: ForkWorktreeOptions,
+/**
+ * The source thread's machine when it runs on another one: this host forwards the fork there
+ * and the fork is created on that machine (host status `remoteSideChatFork`; a host before it
+ * refuses the field).
+ */
+machine?: MachineRef, } | { "type": "merge_back", reqId: string, clientRequestId: string, threadId: ThreadId, targetThreadId: ThreadId, runId?: RunId, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Destination machine; omitted for the local host. If offline, the UI keeps the send
  * queued. It never automatically resends; `clientRequestId` makes execution at most once.
+ * With `sideChatOf`, the parent's machine: the side chat starts there (host status
+ * `remoteSideChatFork`).
  */
 machine?: MachineRef,
 /**

@@ -21,6 +21,7 @@ import { create } from "zustand";
 import { useStore } from "zustand";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { followUpModeOf } from "../../../../host/followUpMode.ts";
 import { remoteThreadContextUnsupportedError } from "../../../../host/remoteThreadContextCapability.ts";
 import { getWebLocale, webT } from "../../../../i18n/index.ts";
@@ -57,8 +58,26 @@ import { clearSideChatDrafts, setSideChatDraft } from "./sideChatDrafts";
 
 export { useSideChatDraft } from "./sideChatDrafts";
 
-type Client = Pick<HostClient, "command" | "getSnapshot">;
+type Client = Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteSideChatFork">>;
 type Cards = Readonly<Record<string, ThreadCard>>;
+
+/**
+ * The cards as the side chat code sees them for one main thread. A main thread on another machine is known by its
+ * machine-scoped key (the cards map's key, as its right panel is), so its machine's cards are seen by their keys too,
+ * with sideChatOf naming the parent's key: everything below then compares ids as it does for a local thread. A local
+ * main thread sees the cards unchanged.
+ */
+export function sideChatCards(cards: Cards, parentId: string): Cards {
+  const machine = cards[parentId]?.machine;
+  if (!machine) return cards;
+  const scoped: Record<string, ThreadCard> = {};
+  for (const [key, card] of Object.entries(cards)) {
+    if (card.machine?.nodeId !== machine.nodeId) continue;
+    const { machine: _machine, ...rest } = card;
+    scoped[key] = { ...rest, id: key, ...(card.sideChatOf ? { sideChatOf: threadKey(card.sideChatOf, card.machine) } : {}) };
+  }
+  return scoped;
+}
 
 /** The main thread's ref: its right panel (P3-W) and the side chat store's keys. */
 const refOf = (threadId: string): ScopedThreadRef => rightPanelThreadRef(threadId);
@@ -73,7 +92,8 @@ const retired = new Set<string>();
 const rememberedTabTitles = new Map<string, string>();
 
 /** Pure read-only variant of permanent "Side N" labels (safe to call during render without mutating module state). */
-export function readPermanentSideChatLabels(cards: Cards, parentId: string): Map<string, string> {
+export function readPermanentSideChatLabels(allCards: Cards, parentId: string): Map<string, string> {
+  const cards = sideChatCards(allCards, parentId);
   const merged = new Map<string, string>(rememberedTabTitles);
   const existing = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refOf(parentId)).surfaces;
   for (const surface of existing) {
@@ -95,8 +115,9 @@ function resolvePermanentLabels(cards: Cards, parentId: string): Map<string, str
   return resolvePermanentSideChatLabels(cards, parentId);
 }
 
-function permanentLabelFor(cards: Cards, parentId: string, threadId: string): string {
-  const labels = resolvePermanentLabels(cards, parentId);
+function permanentLabelFor(allCards: Cards, parentId: string, threadId: string): string {
+  const labels = resolvePermanentLabels(allCards, parentId);
+  const cards = sideChatCards(allCards, parentId);
   const fromLabels = labels.get(threadId);
   if (fromLabels) return fromLabels;
   const remembered = rememberedTabTitles.get(threadId);
@@ -120,7 +141,7 @@ function sideChatShells(cards: Cards, parentId: string): EnvironmentThreadShell[
 
 /** The main thread's live side chats, oldest first (sideChatTabs.ts listSideChatThreads). */
 export function liveSideChats(cards: Cards, parentId: string): EnvironmentThreadShell[] {
-  return listSideChatThreads(sideChatShells(cards, parentId), refOf(parentId));
+  return listSideChatThreads(sideChatShells(sideChatCards(cards, parentId), parentId), refOf(parentId));
 }
 
 /**
@@ -141,7 +162,16 @@ export function newSideChat(
   const { cards } = client.getSnapshot().state;
   const parent = cards[parentId];
   if (!parent || parent.sideChatOf) return false;
-  if (sideChatStartPending(useSideChatStarts.getState().byParent[parentId], cards)) return false;
+  if (sideChatStartPending(useSideChatStarts.getState().byParent[parentId], sideChatCards(cards, parentId))) return false;
+  // A thread on another machine: its side chat starts there, next to it (GOAT 1 SideChatSurface.tsx:92-105 creates it
+  // in the parent's environment), when this host forwards the start (host_status remoteSideChatFork).
+  const machine = parent.machine ?? null;
+  if (machine && client.remoteSideChatFork?.() !== true) {
+    return startSideChat(parentId, async () => ({
+      ok: false,
+      message: "Update GOAT 2 on this machine to open side chats on " + (machine.name || machine.nodeId) + ".",
+    }));
+  }
   const labels = resolvePermanentLabels(cards, parentId);
   // Count ALL sibling side chats (including archived ones) so closing Side 1 never creates a duplicate Side 1.
   const allSiblings = Array.from(labels.values(), (title) => ({ title }));
@@ -151,8 +181,11 @@ export function newSideChat(
       ? [...options.contextRecords]
       : undefined;
   return startSideChat(parentId, async () => {
-    const created = await client.command({ type: "start_thread", kind: "user", title, sideChatOf: parentId });
-    const threadId = created.ok ? created.value?.threadId : undefined;
+    const created = await client.command(machine
+      ? { type: "start_thread", kind: "user", title, sideChatOf: parent.id, machine }
+      : { type: "start_thread", kind: "user", title, sideChatOf: parentId });
+    // The machine's own id comes back: the side chat is known here by its machine-scoped key.
+    const threadId = created.ok && created.value?.threadId ? threadKey(created.value.threadId, machine) : undefined;
     if (!threadId) return { ok: false, message: created.error?.message ?? "Could not start the side chat." };
     rememberedTabTitles.set(threadId, title);
     if (options.prompt) {
@@ -412,8 +445,9 @@ export function askWaitingQuestions(
         }
         continue;
       }
+      // A side chat on another machine is asked there: its own id and machine (the outbox target), never its key.
       client.sendMessage(
-        { threadId },
+        { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) },
         prompt,
         followUpModeOf(card),
         undefined,
@@ -445,7 +479,7 @@ export function useSideChats(parentId: string | null, cards: Cards) {
   const key = useMemo(() => {
     if (parentId === null) return "";
     const parts: string[] = [];
-    for (const card of Object.values(cards)) {
+    for (const card of Object.values(sideChatCards(cards, parentId))) {
       if (card.sideChatOf === parentId) parts.push(card.id + "\u0000" + card.title + "\u0000" + (card.archivedAt ?? ""));
     }
     return parts.sort().join("\u0001");
@@ -457,7 +491,7 @@ export function useSideChats(parentId: string | null, cards: Cards) {
     const labels = resolvePermanentLabels(now, parentId);
     const liveIds = new Set<string>(live.map((shell) => shell.id));
     const gone = new Set<string>();
-    for (const card of Object.values(now)) if (card.sideChatOf === parentId && !liveIds.has(card.id)) gone.add(card.id);
+    for (const card of Object.values(sideChatCards(now, parentId))) if (card.sideChatOf === parentId && !liveIds.has(card.id)) gone.add(card.id);
     useRightPanelStore.getState().reconcileSideChatSurfaces(
       refOf(parentId), live.map((shell) => ({ threadId: shell.id, title: labels.get(shell.id) ?? shell.title })), gone);
   }, [client, parentId, key]);

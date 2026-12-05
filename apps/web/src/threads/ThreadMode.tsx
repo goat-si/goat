@@ -433,8 +433,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
-  const sideChats = sideChat.useSideChats(sideChatAvailable ? selected.id : null, threadCards);
-  const sideChatShown = sideChat.useSideChatOpen(selected?.id ?? null) && sideChatAvailable;
+  // By the thread's key (its machine-scoped key on another machine), as the right panel is: a remote thread's side
+  // chats start on its machine (host_status remoteSideChatFork) and are its tabs here.
+  const sideChats = sideChat.useSideChats(sideChatAvailable ? selectedKey : null, threadCards);
+  const sideChatShown = sideChat.useSideChatOpen(selectedKey) && sideChatAvailable;
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
   const sideChatsRef = useRef(sideChats);
   sideChatsRef.current = sideChats;

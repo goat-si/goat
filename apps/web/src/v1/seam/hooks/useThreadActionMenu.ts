@@ -176,6 +176,7 @@ export function useThreadActionMenu(input: {
       presets: snoozeSettings.snoozePresets,
       timestampFormat,
       remoteThreadCommands: client?.remoteThreadCommands() === true,
+      remoteSideChatFork: client?.remoteSideChatFork() === true,
     };
     // The machine-scoped key for a remote card: HostClient sends forwarded commands to that machine.
     const cmdThreadId = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -406,7 +407,7 @@ export function useThreadActionMenu(input: {
             );
           },
         },
-        { presets: snoozeSettings.snoozePresets, timestampFormat, remoteThreadCommands: menuOptions.remoteThreadCommands },
+        { presets: snoozeSettings.snoozePresets, timestampFormat, remoteThreadCommands: menuOptions.remoteThreadCommands, remoteSideChatFork: menuOptions.remoteSideChatFork },
       );
 
       await pending;
