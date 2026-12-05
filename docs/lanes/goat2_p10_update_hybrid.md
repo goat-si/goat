@@ -50,6 +50,17 @@ When required, a missing ML-DSA signature, a missing key, an invalid signature o
 (no `SHA256SUMS`) is refused. When not required (a Nightly or dev build with no ML-DSA key and no pin), Ed25519 alone
 is accepted as today. A tampered Ed25519 signature is always refused, whatever ML-DSA says.
 
+One update per prefix at a time (review R1 P1): `stage_and_publish` and `run` hold `<prefix>/.update.lock`
+(`File::try_lock`, cross-process) from reading the pin through publication and activation (launchers, service
+restart); a second update of the same prefix is refused at once ("another goat2-host update is running"). Without it an
+Ed25519-only update that read "no pin" could publish and activate after a concurrent hybrid update pinned the prefix.
+An Ed25519-only release also re-reads the pin right before publish.
+
+Known limit (review R1 P2, fix forward): for a local archive with no `--version`, the release's channel is known only
+from its staged goat2-host, so a keyless Nightly host runs that Ed25519-verified binary's `version` before it refuses a
+Stable one (nothing is published). A keyless host already accepts any Ed25519-signed Nightly, so this adds no trust;
+once the ML-DSA-65 key ships beside goat2-host every release needs both before anything runs.
+
 | Running build | ML-DSA key here | Pin | Release | Result |
 |---|---|---|---|---|
 | Nightly / dev | none | no | Nightly, Ed25519 only | accepted (D-2026-12-03-K rollout) |
@@ -58,7 +69,9 @@ is accepted as today. A tampered Ed25519 signature is always refused, whatever M
 | any | any | yes | Ed25519 only | refused: downgrade |
 | Stable | none | any | any | refused: Stable build without an ML-DSA key cannot verify |
 | any | shipped | any | both valid | accepted, pin written |
-| any | any | any | either signature tampered | refused |
+| any | any | any | Ed25519 signature tampered | refused |
+| any | shipped, or pin | any | ML-DSA-65 signature tampered | refused |
+| Nightly / dev | none | no | ML-DSA-65 signature tampered | ignored (cannot be checked without a key; Ed25519 decides, as for an Ed25519-only release) |
 
 ## Algorithm and library
 
@@ -108,6 +121,11 @@ Ed25519 keys from fixed seeds (`ring::Ed25519KeyPair::from_seed_unchecked`), ML-
 |---|---|---|
 | Desktop app update manifest (Electron) | `apps/desktop/src/updates/updateIntegrity.ts:129` `verifyDetachedSignatureFile`, keys from `desktopUpdateBackend.ts:292` | ML-DSA-65 half with the same policy before Stable |
 | Signed-manifest updater (`--signed-update`) | `crates/goat2-host-service/src/service/updater.rs:178` `verify_manifest_signature` | hybrid keyring or retire the path |
+
+The `--signed-update` route (`config.rs:125-136`, `service/updater.rs:178-201`) stays Ed25519-only: it is a separate
+Stable gate (review R1) and must be upgraded or disabled for Stable builds before the first Stable.
+GOAT 1 parity (review R1): v1 `scripts/install.sh:196-203` also knows a `preview` channel; GOAT 2's `channel_of`
+(`update/release_source.rs:42`) knows Stable and Nightly only, so a future preview channel must decide its signature rule.
 | Install scripts | `scripts/install-goat2-server.sh`, `.ps1` (no signature check today) | verify both, or verify via the installed goat2-host |
 | Pipeline self-check / signer | `scripts/release/release-types.ts:521` `signEd25519Base64`, `verify-release-artifacts.ts:858` | the signer slice above |
 

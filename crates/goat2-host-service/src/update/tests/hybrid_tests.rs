@@ -301,3 +301,46 @@ fn the_mldsa65_flags_parse() {
             .contains("--mldsa65-public-key")
     );
 }
+
+/// One update per prefix at a time (review R1 P1): while another update holds the prefix, from
+/// verification through activation, a second one, Ed25519-only or hybrid, is refused before its
+/// binary runs and publishes nothing. So an Ed25519-only update cannot finish after a concurrent
+/// hybrid one pinned the prefix: it either finished before, or it now meets the pin.
+#[test]
+fn a_concurrent_update_of_the_same_prefix_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = keys(dir.path());
+    let ed_only = local_release(dir.path(), "ed", NIGHTLY, &keys, false);
+    let hybrid = local_release(dir.path(), "hy", NIGHTLY_2, &keys, true);
+    let prefix = dir.path().join("prefix");
+
+    // Another update (a separate lock handle: the same as another process) holds the prefix.
+    let in_flight = super::release_signature::lock_prefix(&prefix).unwrap();
+    for (archive, name) in [(&ed_only, "ed"), (&hybrid, "hy")] {
+        let err = stage_and_publish_as(&local_options(dir.path(), archive, &keys, true), NIGHTLY)
+            .unwrap_err();
+        assert!(
+            err.contains("another goat2-host update is running"),
+            "{err}"
+        );
+        assert!(!dir.path().join(name).join("ran").exists());
+    }
+    let mut run_options = local_options(dir.path(), &ed_only, &keys, false);
+    run_options.stage_only = false;
+    run_options.yes = true;
+    let err = run(&run_options).unwrap_err();
+    assert!(
+        err.contains("another goat2-host update is running"),
+        "{err}"
+    );
+    assert!(!prefix.join("versions").exists());
+    assert!(!prefix.join(HYBRID_PIN_FILE).exists());
+    drop(in_flight);
+
+    // The hybrid update runs alone and pins; the Ed25519-only one that follows meets the pin.
+    stage_and_publish_as(&local_options(dir.path(), &hybrid, &keys, true), NIGHTLY).unwrap();
+    let err = stage_and_publish_as(&local_options(dir.path(), &ed_only, &keys, false), NIGHTLY)
+        .unwrap_err();
+    assert!(err.contains("downgrade"), "{err}");
+    assert!(!prefix.join("versions").join(NIGHTLY).exists());
+}

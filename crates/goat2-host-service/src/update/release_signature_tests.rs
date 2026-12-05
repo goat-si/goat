@@ -365,3 +365,19 @@ fn the_mldsa65_key_resolves_like_the_ed25519_key() {
         assert!(resolve_mldsa65_public_key_from(None, no_env, Some(&linked)).is_err());
     }
 }
+
+/// The update lock admits one holder per prefix (two handles, as two processes would hold it) and
+/// is free again once dropped; every OS (flock on unix, LockFileEx on Windows).
+#[test]
+fn the_prefix_lock_admits_one_update_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("prefix");
+    let first = lock_prefix(&prefix).unwrap();
+    let err = lock_prefix(&prefix).unwrap_err();
+    assert!(
+        err.contains("another goat2-host update is running"),
+        "{err}"
+    );
+    drop(first);
+    drop(lock_prefix(&prefix).unwrap());
+}

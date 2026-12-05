@@ -1473,6 +1473,15 @@ pub(crate) fn stage_and_publish_as(
     options: &Options,
     running_version: &str,
 ) -> Result<StagedRelease, String> {
+    let _lock = release_signature::lock_prefix(&options.prefix)?;
+    stage_and_publish_locked(options, running_version)
+}
+
+/// [stage_and_publish_as] for a caller that holds the prefix's [release_signature::PrefixLock].
+fn stage_and_publish_locked(
+    options: &Options,
+    running_version: &str,
+) -> Result<StagedRelease, String> {
     let versions = options.prefix.join("versions");
     // The ML-DSA-65 key decides whether SHA256SUMS.mldsa65.sig is fetched (and then required).
     let mldsa65_key = resolve_mldsa65_public_key(options)?;
@@ -1606,6 +1615,15 @@ pub(crate) fn stage_and_publish_as(
             release_signature::HybridReason::StableRelease,
         ));
     }
+    // Defense in depth: the lock keeps cooperating updates apart, but never publish an
+    // Ed25519-only release into a prefix that has been pinned since this update read the pin.
+    if verified == release_signature::Verified::Ed25519Only
+        && release_signature::is_pinned(&options.prefix)
+    {
+        return Err(release_signature::needs_hybrid_error(
+            release_signature::HybridReason::Pinned,
+        ));
+    }
     let target = publish_version(&stage, &versions, &version)?;
     Ok(StagedRelease { version, target })
 }
@@ -1628,7 +1646,10 @@ fn resolve_mldsa65_public_key(options: &Options) -> Result<Option<Vec<u8>>, Stri
 /// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
 /// touching launchers or restarting any running service.
 pub fn run(options: &Options) -> Result<String, String> {
-    let StagedRelease { version, target } = stage_and_publish(options)?;
+    // Held through verification, publication and activation (launchers, service restart).
+    let _lock = release_signature::lock_prefix(&options.prefix)?;
+    let StagedRelease { version, target } =
+        stage_and_publish_locked(options, &goat2_host_kit::build_info::version())?;
     if options.stage_only {
         return Ok(format!(
             "Staged {version} at {}; launchers and service unchanged.",

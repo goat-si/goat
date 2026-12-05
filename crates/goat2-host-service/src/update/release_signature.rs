@@ -271,6 +271,40 @@ pub fn pin(prefix: &Path) -> Result<(), String> {
     result.map_err(|e| format!("could not record hybrid release pin: {e}"))
 }
 
+/// The per-prefix update lock file.
+pub const UPDATE_LOCK_FILE: &str = ".update.lock";
+
+/// Held for one whole update of a prefix: verification, pin, publication and activation. A second
+/// update of the same prefix, in this process or another, is refused while it is held, so a
+/// release verified with Ed25519 alone cannot publish or activate after a concurrent hybrid update
+/// pinned the prefix. Released on drop.
+#[derive(Debug)]
+pub struct PrefixLock {
+    _file: fs::File,
+}
+
+/// Takes the update lock of `prefix` without waiting: an update that is already running keeps it.
+pub fn lock_prefix(prefix: &Path) -> Result<PrefixLock, String> {
+    fs::create_dir_all(prefix)
+        .map_err(|e| format!("could not create {}: {e}", prefix.display()))?;
+    let path = prefix.join(UPDATE_LOCK_FILE);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(PrefixLock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => Err(format!(
+            "another goat2-host update is running for {}; try again when it finishes",
+            prefix.display()
+        )),
+        Err(fs::TryLockError::Error(e)) => Err(format!("could not lock {}: {e}", path.display())),
+    }
+}
+
 #[cfg(test)]
 #[path = "release_signature_tests.rs"]
 pub(crate) mod tests;
