@@ -230,6 +230,7 @@ pub type PhysicalIosFactory = Arc<
 pub struct DeviceService {
     physical_ios_factory: PhysicalIosFactory,
     physical_ios_injected: bool,
+    allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
     data_dir: PathBuf,
     ui_token: String,
     host: Arc<dyn DeviceHost>,
@@ -264,7 +265,11 @@ impl Drop for DeviceService {
 impl DeviceService {
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
         let host = Arc::new(LocalDeviceHost::new(data_dir.clone()));
-        Self::with_host(data_dir, ui_token, host)
+        let service = Self::with_host(data_dir, ui_token, host);
+        service
+            .allow_usbmuxd_auto_poll
+            .store(true, std::sync::atomic::Ordering::Release);
+        service
     }
 
     /// Build the service over any `DeviceHost` (`LocalDeviceHost` in production, `test_support::FakeDeviceHost`
@@ -380,6 +385,7 @@ impl DeviceService {
         let service = Arc::new(Self {
             physical_ios_factory,
             physical_ios_injected,
+            allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
             host,
             agent_proxy,
             data_dir,
@@ -767,10 +773,17 @@ impl DeviceService {
 
     pub(crate) fn record_physical_ios_devices(
         &self,
+        phys: &Arc<crate::physical_ios::PhysicalIosService>,
         devices: &[crate::physical_ios::PhysicalDeviceInfo],
     ) {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.shutting_down || !guard.config.enable_device_support {
+        if guard.shutting_down
+            || !guard.config.enable_device_support
+            || !guard
+                .physical_ios
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, phys))
+        {
             return;
         }
         let mut seen = std::collections::HashSet::new();
@@ -805,7 +818,7 @@ impl DeviceService {
         let _ = self.events_tx.send(next);
     }
 
-    fn should_poll_physical_ios_on_list(&self) -> bool {
+    async fn should_poll_physical_ios_on_list(&self) -> bool {
         self.physical_ios_injected
             || self
                 .inner
@@ -817,6 +830,10 @@ impl DeviceService {
                 &self.data_dir.join("device/physical-ios"),
                 false,
             ) && crate::physical_ios::detect_usbmuxd().available)
+            || (self
+                .allow_usbmuxd_auto_poll
+                .load(std::sync::atomic::Ordering::Acquire)
+                && crate::physical_ios::has_attached_usb_ios_devices().await)
     }
 
     async fn readiness(&self, host_id: Option<&str>) -> Result<LocalHostReady, DeviceError> {
@@ -1075,11 +1092,11 @@ impl DeviceService {
                 DeviceHostStatusEntry::simple(DeviceHostStatus::Failed, Some(err.message)),
             );
         }
-        if self.should_poll_physical_ios_on_list()
+        if self.should_poll_physical_ios_on_list().await
             && let Ok(phys) = self.resolve_physical_ios()
             && let Ok(devices) = phys.list_devices().await
         {
-            self.record_physical_ios_devices(&devices);
+            self.record_physical_ios_devices(&phys, &devices);
         }
         Ok(self.state().await)
     }
@@ -1156,7 +1173,7 @@ impl DeviceService {
                 }
             };
             if let Some(phys) = revoke_phys {
-                phys.revoke_sessions();
+                phys.revoke_agent_sessions();
             }
             if !next_cfg.enable_device_support {
                 self.stop_media();

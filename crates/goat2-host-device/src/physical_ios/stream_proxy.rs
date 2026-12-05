@@ -219,6 +219,7 @@ pub fn router(state: PhysicalIosProxyState) -> Router {
     let guard = state.http_guard.clone();
     Router::new()
         .route("/api/device/physical-ios/devices", any(dispatch))
+        .route("/api/device/physical-ios/agent-token", any(dispatch))
         .route("/api/device/physical-ios/{udid}/{action}", any(dispatch))
         .with_state(state)
         .layer(middleware::from_fn_with_state(
@@ -228,6 +229,12 @@ pub fn router(state: PhysicalIosProxyState) -> Router {
         .layer(middleware::from_fn_with_state(guard, decorate))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AgentTokenInput {
+    #[serde(default)]
+    project_id: Option<String>,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LockInput {
@@ -258,8 +265,8 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
     let path = parts.uri.path().to_owned();
     let suffix = path.strip_prefix("/api/device/physical-ios/").unwrap_or("");
     let method = parts.method.clone();
-    let (id, action) = if suffix == "devices" {
-        ("", "devices")
+    let (id, action) = if suffix == "devices" || suffix == "agent-token" {
+        ("", suffix)
     } else {
         match suffix.split_once('/') {
             Some(p) => p,
@@ -270,7 +277,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         "devices" | "stream.hevc" | "input" | "screenshot" | "apps" | "icons" => "GET, OPTIONS",
         "control-lock" => "POST, DELETE, OPTIONS",
         "observe" | "act" | "wait-stable" | "wait-auth" | "pair-wifi" | "pause" | "resume"
-        | "control-mode" | "stop-all-streams" => "POST, OPTIONS",
+        | "control-mode" | "stop-all-streams" | "agent-token" => "POST, OPTIONS",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if method == axum::http::Method::OPTIONS {
@@ -296,7 +303,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
         }
     };
-    let operator_only = action == "resume" || action == "control-mode";
+    let operator_only = action == "resume" || action == "control-mode" || action == "agent-token";
     let permitted = match &principal {
         PhysicalIosPrincipal::Operator => true,
         PhysicalIosPrincipal::Agent { .. } => !operator_only && action != "stream.hevc",
@@ -312,6 +319,46 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 PhysicalIosError::Forbidden
             },
         );
+    }
+    if action == "agent-token" {
+        let ProxyMode::DeviceService(device_service) = &state.mode else {
+            return error_response(&state.http_guard, &headers, PhysicalIosError::NotFound);
+        };
+        if !device_service.is_enabled_and_active() {
+            return error_response(
+                &state.http_guard,
+                &headers,
+                PhysicalIosError::SidecarUnavailable("device support unavailable".into()),
+            );
+        }
+        let bytes = match to_bytes(body, 1024 * 1024).await {
+            Ok(b) => b,
+            Err(_) => return error_response(&state.http_guard, &headers, invalid()),
+        };
+        if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
+        {
+            return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
+        }
+        if !device_service.is_enabled_and_active() {
+            return error_response(
+                &state.http_guard,
+                &headers,
+                PhysicalIosError::SidecarUnavailable("device support unavailable".into()),
+            );
+        }
+        let input: AgentTokenInput = if bytes.is_empty() {
+            AgentTokenInput::default()
+        } else {
+            match parse(&bytes) {
+                Ok(v) => v,
+                Err(e) => return error_response(&state.http_guard, &headers, e),
+            }
+        };
+        return match device_service.issue_physical_ios_agent_token(input.project_id.as_deref()) {
+            Ok(token) => Json(json!({"ok": true, "token": token, "projectId": input.project_id}))
+                .into_response(),
+            Err(_) => error_response(&state.http_guard, &headers, PhysicalIosError::Forbidden),
+        };
     }
     let owner = match &principal {
         PhysicalIosPrincipal::Operator => "operator",
@@ -404,10 +451,21 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             }
         });
     }
+    if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
+    {
+        return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
+    }
+    if matches!(&state.mode, ProxyMode::DeviceService(svc) if !svc.is_enabled_and_active()) {
+        return error_response(
+            &state.http_guard,
+            &headers,
+            PhysicalIosError::SidecarUnavailable("device support unavailable".into()),
+        );
+    }
     if action == "devices" {
         let result = service.list_devices().await.map(|devices| {
             if let ProxyMode::DeviceService(device_service) = &state.mode {
-                device_service.record_physical_ios_devices(&devices);
+                device_service.record_physical_ios_devices(&service, &devices);
             }
             json!({"ok":true,"devices":devices})
         });
@@ -423,6 +481,17 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         Ok(b) => b,
         Err(_) => return error_response(&state.http_guard, &headers, invalid()),
     };
+    if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
+    {
+        return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
+    }
+    if matches!(&state.mode, ProxyMode::DeviceService(svc) if !svc.is_enabled_and_active()) {
+        return error_response(
+            &state.http_guard,
+            &headers,
+            PhysicalIosError::SidecarUnavailable("device support unavailable".into()),
+        );
+    }
     let result: Result<Value, PhysicalIosError> = match action {
         "observe" => match parse(&bytes) { Ok(v) => service.observe(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
         "act" => match parse(&bytes) { Ok(v) => service.execute_action(&id, &owner, v).await.map(|x| json!(x)), Err(e) => Err(e) },

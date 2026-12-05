@@ -207,6 +207,8 @@ pub struct SidecarBackend {
     config: SidecarConfig,
     client: reqwest::Client,
     running: Mutex<Option<Running>>,
+    stop_epoch: std::sync::atomic::AtomicU64,
+    stop_tx: tokio::sync::watch::Sender<u64>,
     wifi_hosts: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 fn venv_python(dir: &Path) -> PathBuf {
@@ -243,15 +245,31 @@ impl Drop for InstallLock {
         let _ = fs::remove_file(&self.0);
     }
 }
-async fn execute(cmd: &mut Command) -> Result<(), PhysicalIosError> {
+async fn run_cancellable(
+    cmd: &mut Command,
+    rx: &mut tokio::sync::watch::Receiver<u64>,
+) -> Result<std::process::ExitStatus, PhysicalIosError> {
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let status = goat2_engine_api::spawn_guard::tokio_status(cmd)
-        .await
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if rx.has_changed().unwrap_or(true) {
+        return Err(unavailable("Sidecar stopped during startup"));
+    }
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|_| unavailable("Sidecar installer could not start"))?;
-    if status.success() {
+    tokio::select! {
+        biased;
+        _ = rx.changed() => { let _ = child.kill().await; let _ = child.wait().await; Err(unavailable("Sidecar stopped during startup")) }
+        status = child.wait() => status.map_err(|_| unavailable("Sidecar installer failed")),
+    }
+}
+async fn execute(
+    cmd: &mut Command,
+    rx: &mut tokio::sync::watch::Receiver<u64>,
+) -> Result<(), PhysicalIosError> {
+    if run_cancellable(cmd, rx).await?.success() {
         Ok(())
     } else {
         Err(unavailable("Sidecar installation failed"))
@@ -270,6 +288,8 @@ impl SidecarBackend {
             config,
             client,
             running: Mutex::new(None),
+            stop_epoch: std::sync::atomic::AtomicU64::new(0),
+            stop_tx: tokio::sync::watch::channel(0).0,
             wifi_hosts: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -302,6 +322,16 @@ impl SidecarBackend {
         Ok(script)
     }
     pub async fn ensure_installed(&self) -> Result<PathBuf, PhysicalIosError> {
+        let mut rx = self.stop_tx.subscribe();
+        self.ensure_installed_cancellable(&mut rx).await
+    }
+    async fn ensure_installed_cancellable(
+        &self,
+        rx: &mut tokio::sync::watch::Receiver<u64>,
+    ) -> Result<PathBuf, PhysicalIosError> {
+        if rx.has_changed().unwrap_or(true) {
+            return Err(unavailable("Sidecar stopped during startup"));
+        }
         let dir = self.tools_dir();
         fs::create_dir_all(&dir).map_err(|_| unavailable("Cannot prepare sidecar directory"))?;
         let lock_path = dir.join(".install.lock");
@@ -327,7 +357,7 @@ impl SidecarBackend {
         let valid = self.is_venv_installed();
         if !valid {
             let stage = dir.join(format!(".venv-staging-{}", Uuid::new_v4()));
-            let result = self.install_venv(&stage, &manifest).await;
+            let result = self.install_venv(&stage, &manifest, rx).await;
             if let Err(e) = result {
                 let _ = fs::remove_dir_all(&stage);
                 return Err(e);
@@ -359,7 +389,12 @@ impl SidecarBackend {
         &self,
         stage: &Path,
         manifest: &serde_json::Value,
+        rx: &mut tokio::sync::watch::Receiver<u64>,
     ) -> Result<(), PhysicalIosError> {
+        if rx.has_changed().unwrap_or(true) {
+            return Err(unavailable("Sidecar stopped during startup"));
+        }
+        let start_epoch = *rx.borrow();
         let mut selected = None;
         for name in if cfg!(windows) {
             vec!["python", "py"]
@@ -376,10 +411,11 @@ impl SidecarBackend {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            if goat2_engine_api::spawn_guard::tokio_status(&mut check)
-                .await
-                .is_ok_and(|s| s.success())
-            {
+            let status = run_cancellable(&mut check, rx).await;
+            if *rx.borrow() != start_epoch {
+                return Err(unavailable("Sidecar stopped during startup"));
+            }
+            if status.is_ok_and(|s| s.success()) {
                 selected = Some(name);
                 break;
             }
@@ -387,7 +423,7 @@ impl SidecarBackend {
         let used_uv = if let Some(python) = selected {
             let mut cmd = Command::new(python);
             cmd.arg("-m").arg("venv").arg(stage);
-            execute(&mut cmd).await?;
+            execute(&mut cmd, rx).await?;
             false
         } else {
             let mut probe = Command::new("uv");
@@ -397,16 +433,17 @@ impl SidecarBackend {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            if !goat2_engine_api::spawn_guard::tokio_status(&mut probe)
-                .await
-                .is_ok_and(|s| s.success())
-            {
+            let status = run_cancellable(&mut probe, rx).await;
+            if *rx.borrow() != start_epoch {
+                return Err(unavailable("Sidecar stopped during startup"));
+            }
+            if !status.is_ok_and(|s| s.success()) {
                 return Err(unavailable("Compatible Python 3.10+ or uv not found"));
             }
             let mut cmd = Command::new("uv");
             cmd.args(["venv", "--no-python-downloads", "--python", ">=3.10"])
                 .arg(stage);
-            execute(&mut cmd).await?;
+            execute(&mut cmd, rx).await?;
             true
         };
         if used_uv {
@@ -418,7 +455,7 @@ impl SidecarBackend {
             if self.config.install_mjpeg_fallback {
                 uv_pip.arg(PYAV_PIN);
             }
-            execute(&mut uv_pip).await?;
+            execute(&mut uv_pip, rx).await?;
         } else {
             let mut pip = Command::new(venv_python(stage));
             pip.args([
@@ -432,7 +469,7 @@ impl SidecarBackend {
             if self.config.install_mjpeg_fallback {
                 pip.arg(PYAV_PIN);
             }
-            execute(&mut pip).await?;
+            execute(&mut pip, rx).await?;
         }
         fs::write(
             stage.join("manifest.json"),
@@ -443,6 +480,8 @@ impl SidecarBackend {
         Ok(())
     }
     async fn ensure_running(&self) -> Result<(u16, String), PhysicalIosError> {
+        let mut rx = self.stop_tx.subscribe();
+        let start_epoch = *rx.borrow_and_update();
         let mut guard = self.running.lock().await;
         if let Some(r) = guard.as_mut()
             && r.child
@@ -453,10 +492,14 @@ impl SidecarBackend {
             return Ok((r.port, r.token.token.clone()));
         }
         *guard = None;
+        drop(guard);
         let python = match &self.config.python_override {
             Some(p) => p.clone(),
-            None => self.ensure_installed().await?,
+            None => self.ensure_installed_cancellable(&mut rx).await?,
         };
+        if self.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != start_epoch {
+            return Err(unavailable("Sidecar stopped during startup"));
+        }
         let script = self
             .config
             .script_override
@@ -490,15 +533,19 @@ impl SidecarBackend {
         }
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
-        let read = tokio::time::timeout(SIDECAR_READY_TIMEOUT, async {
+        let read = tokio::select! {
+            biased;
+            _ = rx.changed() => { let _ = child.kill().await; let _ = child.wait().await; return Err(unavailable("Sidecar stopped during startup")); }
+            read = tokio::time::timeout(SIDECAR_READY_TIMEOUT, async {
             (&mut reader)
                 .take((SIDECAR_READY_MAX_BYTES + 1) as u64)
                 .read_until(b'\n', &mut line)
                 .await
-        })
-        .await;
+        }) => read,
+        };
         if !matches!(read, Ok(Ok(n)) if n > 0) || line.last() != Some(&b'\n') {
             let _ = child.kill().await;
+            let _ = child.wait().await;
             return Err(unavailable("Sidecar readiness timed out or was invalid"));
         }
         let port = match std::str::from_utf8(&line)
@@ -508,23 +555,45 @@ impl SidecarBackend {
             Some(p) => p,
             None => {
                 let _ = child.kill().await;
+                let _ = child.wait().await;
                 return Err(unavailable("Invalid sidecar ready message"));
             }
         };
         tokio::spawn(async move {
             let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
         });
-        let healthy = self
+        let healthy = tokio::select! {
+            biased;
+            _ = rx.changed() => { let _ = child.kill().await; let _ = child.wait().await; return Err(unavailable("Sidecar stopped during startup")); }
+            result = self
             .client
             .get(format!("http://127.0.0.1:{port}/healthz"))
             .bearer_auth(&token.token)
             .timeout(SIDECAR_READY_TIMEOUT)
             .send()
-            .await
-            .is_ok_and(|r| r.status().is_success());
+            => result.is_ok_and(|r| r.status().is_success()),
+        };
         if !healthy {
             let _ = child.kill().await;
+            let _ = child.wait().await;
             return Err(unavailable("Sidecar health check failed"));
+        }
+        let mut guard = self.running.lock().await;
+        if self.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != start_epoch {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(unavailable("Sidecar stopped during startup"));
+        }
+        if let Some(r) = guard.as_mut()
+            && r.child
+                .try_wait()
+                .map_err(|_| unavailable("Cannot inspect sidecar"))?
+                .is_none()
+        {
+            let result = (r.port, r.token.token.clone());
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Ok(result);
         }
         let result = (port, token.token.clone());
         *guard = Some(Running { child, token, port });
@@ -855,6 +924,11 @@ impl PhysicalIosBackend for SidecarBackend {
         Ok(())
     }
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
+        let next = self
+            .stop_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1);
+        self.stop_tx.send_replace(next);
         let mut guard = self.running.lock().await;
         if let Some(mut running) = guard.take() {
             let _ = self
@@ -886,4 +960,36 @@ impl PhysicalIosBackend for SidecarBackend {
     async fn input_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
         self.ws(udid, "input").await
     }
+}
+
+/// Whether a usbmuxd ListDevices response contains an attached device.
+pub fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {
+    xml.split_once("<key>DeviceList</key>")
+        .and_then(|(_, tail)| {
+            let tail = tail.trim_start();
+            tail.strip_prefix("<array>")
+        })
+        .and_then(|tail| tail.split_once("</array>"))
+        .is_some_and(|(array, _)| array.contains("<dict>"))
+}
+
+pub async fn has_attached_usb_ios_devices() -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    tokio::time::timeout(Duration::from_millis(300), async {
+        #[cfg(unix)]
+        let mut stream = tokio::net::UnixStream::connect("/var/run/usbmuxd").await.ok()?;
+        #[cfg(windows)]
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", 27015)).await.ok()?;
+        const REQUEST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>MessageType</key><string>ListDevices</string><key>ClientVersionString</key><string>GOAT</string><key>ProgName</key><string>GOAT</string></dict></plist>";
+        let len = (16 + REQUEST.len()) as u32;
+        for word in [len, 1, 8, 1] { stream.write_all(&word.to_le_bytes()).await.ok()?; }
+        stream.write_all(REQUEST.as_bytes()).await.ok()?;
+        let mut header = [0u8; 16];
+        stream.read_exact(&mut header).await.ok()?;
+        let len = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
+        if !(16..=1024 * 1024 + 16).contains(&len) { return None; }
+        let mut body = vec![0; len - 16];
+        stream.read_exact(&mut body).await.ok()?;
+        Some(parse_usbmuxd_list_has_devices(std::str::from_utf8(&body).ok()?))
+    }).await.ok().flatten().unwrap_or(false)
 }

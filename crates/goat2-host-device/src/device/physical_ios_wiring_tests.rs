@@ -1084,10 +1084,25 @@ print('{}', flush=True)
 "#,
     )
     .unwrap();
+    let mut python = None;
+    for name in ["python3", "python"] {
+        let mut cmd = tokio::process::Command::new(name);
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        cmd.arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
+            .await
+            .is_ok_and(|s| s.success())
+        {
+            python = Some(name);
+            break;
+        }
+    }
     let backend = SidecarBackend::new(SidecarConfig {
         data_dir: dir.path().join("sidecar"),
         install_mjpeg_fallback: false,
-        python_override: Some("python3".into()),
+        python_override: Some(python.expect("Python required").into()),
         script_override: Some(script),
         extra_env: vec![(
             "PHYSICAL_IOS_SCRUB_RESULT".into(),
@@ -1107,4 +1122,277 @@ print('{}', flush=True)
         b"completed",
     )
     .unwrap();
+}
+
+#[test]
+fn physical_ios_usbmuxd_device_list_parsing() {
+    use crate::physical_ios::parse_usbmuxd_list_has_devices as parse;
+    assert!(!parse("<key>DeviceList</key><array/>"));
+    assert!(!parse("<key>DeviceList</key><array></array>"));
+    assert!(parse("<key>DeviceList</key><array><dict></dict></array>"));
+}
+
+#[tokio::test]
+async fn physical_ios_agent_token_route_and_inflight_revocation() {
+    let f = Fixture::new(UI).await;
+    let token_url = format!("{}/api/device/physical-ios/agent-token", f.base);
+    expect_code(
+        f.client.post(&token_url).send().await.unwrap(),
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+    expect_code(
+        f.post(&token_url, UI, json!({})).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "sidecar_unavailable",
+    )
+    .await;
+    enable_device_support(&f.service, false).await;
+    let calls_disabled_agent = f.factory_calls.load(Ordering::SeqCst);
+    expect_code(
+        f.post(&token_url, UI, json!({"projectId":"proj-a"})).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    )
+    .await;
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), calls_disabled_agent);
+    let ticket: Value = f
+        .client
+        .post(format!("{}/api/device-hub/ticket", f.base))
+        .bearer_auth(UI)
+        .header("Origin", "goat2://app")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ticket = ticket["ticket"].as_str().unwrap();
+    expect_code(
+        f.client
+            .post(format!("{token_url}?wsTicket={ticket}"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::FORBIDDEN,
+        "operator_only",
+    )
+    .await;
+    enable_device_support(&f.service, true).await;
+    let calls_before = f.factory_calls.load(Ordering::SeqCst);
+    let minted: Value = f
+        .post(&token_url, UI, json!({"projectId":"proj-a"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(minted["ok"], true);
+    let token = minted["token"].as_str().unwrap().to_owned();
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), calls_before);
+    expect_code(
+        f.post(&token_url, &token, json!({})).await,
+        StatusCode::FORBIDDEN,
+        "operator_only",
+    )
+    .await;
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl":true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut state = f.backend.state.lock().unwrap();
+        state.fg_entered = Some(entered.clone());
+        state.fg_release = Some(release.clone());
+    }
+    let client = f.client.clone();
+    let url = f.physical("act");
+    let agent = token.clone();
+    let action = tokio::spawn(async move {
+        client
+            .post(url)
+            .bearer_auth(agent)
+            .json(&json!({"command":{"type":"tap","x":0.5,"y":0.5}}))
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"projectAgentAccess":{"proj-a":false}})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    release.notify_one();
+    expect_code(
+        action.await.unwrap(),
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+    assert!(
+        !f.backend
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BackendCall::SendInput { .. }))
+    );
+    expect_code(
+        f.post(&f.physical("control-lock"), &token, json!({"ttlSecs":10}))
+            .await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_old_generation_cannot_record_devices() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let old = f.service.resolve_physical_ios().unwrap();
+    assert_eq!(
+        f.post(
+            &format!("{}/api/device/configure", f.base),
+            UI,
+            json!({"enabled":false})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    enable_device_support(&f.service, true).await;
+    let current = f.service.resolve_physical_ios().unwrap();
+    assert!(!Arc::ptr_eq(&old, &current));
+    f.service.record_physical_ios_devices(&current, &[]);
+    let devices = f.backend.state.lock().unwrap().devices.clone();
+    f.service.record_physical_ios_devices(&old, &devices);
+    assert!(
+        !f.service
+            .state()
+            .await
+            .devices
+            .iter()
+            .any(|device| device.physical)
+    );
+    f.finish().await;
+}
+
+async fn find_test_python() -> Option<&'static str> {
+    for name in ["python3", "python"] {
+        let mut cmd = tokio::process::Command::new(name);
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
+            .await
+            .is_ok_and(|s| s.success())
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn physical_ios_shutdown_cancels_inflight_sidecar_startup_without_orphan() {
+    let Some(python) = find_test_python().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("slow_start.py");
+    let started_marker = dir.path().join("started.pid");
+    std::fs::write(
+        &script,
+        r#"
+import os, time
+target = os.environ['PHYSICAL_IOS_START_MARKER']
+tmp = target + '.tmp'
+with open(tmp, 'w', encoding='utf-8') as f:
+    f.write(str(os.getpid()))
+    f.flush()
+os.replace(tmp, target)
+time.sleep(60)
+"#,
+    )
+    .unwrap();
+    let backend = Arc::new(
+        SidecarBackend::new(SidecarConfig {
+            data_dir: dir.path().join("sidecar"),
+            install_mjpeg_fallback: false,
+            python_override: Some(python.into()),
+            script_override: Some(script),
+            extra_env: vec![(
+                "PHYSICAL_IOS_START_MARKER".into(),
+                started_marker.to_string_lossy().into_owned(),
+            )],
+        })
+        .unwrap(),
+    );
+    let service = Arc::new(PhysicalIosService::new(backend));
+    let svc_for_list = service.clone();
+    let list_task = tokio::spawn(async move { svc_for_list.list_devices().await });
+
+    // AGENTS.md fake-child rule: wait up to 10s for the child to prove it started before arming the deadline.
+    let wait_start = std::time::Instant::now();
+    let child_pid: i32 = loop {
+        if let Ok(text) = std::fs::read_to_string(&started_marker)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(10),
+            "fake sidecar child did not prove startup within 10s"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let cancel_start = std::time::Instant::now();
+    let report = tokio::time::timeout(Duration::from_secs(5), service.shutdown())
+        .await
+        .expect("shutdown must cancel in-flight sidecar startup promptly");
+    assert!(report.stopped_sidecar);
+    let list_result = tokio::time::timeout(Duration::from_secs(5), list_task)
+        .await
+        .expect("cancelled list_devices task must return promptly")
+        .unwrap();
+    assert!(matches!(
+        list_result,
+        Err(PhysicalIosError::SidecarUnavailable(_))
+    ));
+    assert!(
+        cancel_start.elapsed() < Duration::from_secs(5),
+        "cancellation took {:?}",
+        cancel_start.elapsed()
+    );
+    #[cfg(unix)]
+    {
+        // Confirm the cancelled child was killed and reaped (no orphan process left behind).
+        let alive = unsafe { libc::kill(child_pid, 0) == 0 };
+        assert!(
+            !alive,
+            "cancelled sidecar child {child_pid} must not survive shutdown"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = child_pid;
 }

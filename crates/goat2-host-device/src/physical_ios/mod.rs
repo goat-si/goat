@@ -20,7 +20,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -205,6 +205,7 @@ pub struct PhysicalIosService {
     observations: StdMutex<HashMap<String, ObserveResult>>,
     extra_blocked: Vec<String>,
     revocation_tx: watch::Sender<u64>,
+    agent_revocation_epoch: AtomicU64,
     shutting_down: AtomicBool,
     last_list_activity: StdMutex<Option<Instant>>,
     list_idle_close_after: Duration,
@@ -233,6 +234,7 @@ impl PhysicalIosService {
             observations: StdMutex::new(HashMap::new()),
             extra_blocked,
             revocation_tx,
+            agent_revocation_epoch: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             last_list_activity: StdMutex::new(None),
             list_idle_close_after,
@@ -280,6 +282,16 @@ impl PhysicalIosService {
     }
     pub(crate) fn revoke_sessions(&self) {
         self.revoke();
+    }
+    pub(crate) fn revoke_agent_sessions(&self) {
+        self.agent_revocation_epoch.fetch_add(1, Ordering::AcqRel);
+        self.revoke();
+    }
+    fn ensure_agent_not_revoked(&self, owner: &str, epoch: u64) -> Result<(), PhysicalIosError> {
+        if owner != "operator" && self.agent_revocation_epoch.load(Ordering::Acquire) != epoch {
+            return Err(PhysicalIosError::Unauthorized);
+        }
+        Ok(())
     }
     fn ensure_running(&self) -> Result<(), PhysicalIosError> {
         if self.shutting_down.load(Ordering::Acquire) {
@@ -475,6 +487,8 @@ impl PhysicalIosService {
         request: PhysicalActionRequest,
         now: Instant,
     ) -> Result<PhysicalActionResult, PhysicalIosError> {
+        let start_agent_epoch = self.agent_revocation_epoch.load(Ordering::Acquire);
+        self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         let start_epoch = self.control_epoch(&id);
@@ -483,6 +497,7 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, now);
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
+        self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         if self.control_epoch(&id) != start_epoch {
             return Err(if self.device_policy(&id).paused {
                 PhysicalIosError::DevicePaused
@@ -532,6 +547,7 @@ impl PhysicalIosService {
             _ => {}
         }
         let fg = self.backend.foreground_state(&id).await?;
+        self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         // Re-check revocation & control epoch AFTER awaiting foreground_state so a concurrent
         // pause() or set_control_mode(false) aborts before any HID event can be injected.
         if self.control_epoch(&id) != start_epoch {
@@ -588,6 +604,7 @@ impl PhysicalIosService {
             }
             self.ensure(&id, true)?;
         }
+        self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         let text_strategy = if let PhysicalInputCommand::TypeText { text, strategy } = &mut command
         {
             let s = select_text_input_strategy(text);
@@ -843,12 +860,36 @@ impl PhysicalIosService {
             .stop_media_timeout()
             .saturating_mul(3)
             .max(Duration::from_secs(10));
-        match tokio::time::timeout(timeout, async {
-            let _activity = self.activity_gate.write().await;
+        // If an in-flight call holds activity_gate (e.g. slow install/startup), give brief grace
+        // then cancel sidecar startup so shutdown does not stall behind a blocked startup.
+        let gate_guard = match tokio::time::timeout(
+            Duration::from_millis(250),
+            self.activity_gate.write(),
+        )
+        .await
+        {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                let _ = tokio::time::timeout(timeout, self.backend.stop_sidecar()).await;
+                tokio::time::timeout(timeout, self.activity_gate.write())
+                    .await
+                    .ok()
+            }
+        };
+        let Some(_activity) = gate_guard else {
+            return IdleStepReport {
+                stopped_sidecar: matches!(
+                    tokio::time::timeout(timeout, self.backend.stop_sidecar()).await,
+                    Ok(Ok(()))
+                ),
+                ..Default::default()
+            };
+        };
+        match tokio::time::timeout(
+            timeout,
             self.idle
-                .shutdown_all(self.backend.as_ref(), Instant::now())
-                .await
-        })
+                .shutdown_all(self.backend.as_ref(), Instant::now()),
+        )
         .await
         {
             Ok(report) => report,
