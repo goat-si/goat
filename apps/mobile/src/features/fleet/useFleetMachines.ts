@@ -303,13 +303,14 @@ export function fleetSnapshotEnvironments(
   for (const snapshot of fleetSnapshots) {
     const transport = environments.find((env) => String(env.environmentId) === snapshot.environmentId);
     if (!transport) continue;
-    for (const { status } of snapshot.machines) {
+    for (const { status, work } of snapshot.machines) {
       if (status.machine.nodeId === snapshot.localNodeId) continue;
       remoteEnvironments.push({
         environmentId: remoteMachineKey(transport.environmentId, status.machine.nodeId),
         label: status.machine.name,
         connectionState: status.state === "online" ? "connected" : "disconnected",
         isEnabled: transport.isEnabled,
+        ...(work ? { hostCounts: { running: work.running, waiting: work.attention } } : {}),
       });
     }
   }

@@ -302,6 +302,10 @@ export interface FleetEnvironmentInput {
   readonly connectionState: string;
   readonly isEnabled?: boolean;
   readonly displayUrl?: string;
+  /** The host-maintained running and waiting counts for a remote fleet machine (its FleetMachineWork), known even
+   * when its threads are not loaded here (docs/lanes/goat2_fleet_scale_100.md M1): a floor under the counts derived
+   * from loaded threads. */
+  readonly hostCounts?: { readonly running: number; readonly waiting: number };
 }
 
 export interface FleetThreadActivityLike {
@@ -442,8 +446,8 @@ export function buildFleetMachineSummaries(
       environmentId: env.environmentId,
       label: env.label,
       status,
-      waitingCount: waitingByEnv.get(id) ?? 0,
-      runningCount: runningByEnv.get(id) ?? 0,
+      waitingCount: Math.max(waitingByEnv.get(id) ?? 0, env.hostCounts?.waiting ?? 0),
+      runningCount: Math.max(runningByEnv.get(id) ?? 0, env.hostCounts?.running ?? 0),
       ...(env.displayUrl !== undefined ? { displayUrl: env.displayUrl } : {}),
       ...(env.isEnabled !== undefined ? { isEnabled: env.isEnabled } : {}),
     };
