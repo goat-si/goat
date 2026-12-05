@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{GitStatusResult, VcsStatusUpdateKind};
-use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::worktree::git::Git;
@@ -39,8 +39,8 @@ use crate::worktree::git::Git;
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
 use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
 use super::vcs_broadcaster_loops::{
-    LinuxDirEvent, publish_status_update, read_status_with_lock_retry, run_branch_debouncer,
-    run_status_debouncer, run_upstream_poller, wait_ready,
+    publish_status_update, read_status_with_lock_retry, run_branch_debouncer, run_status_debouncer,
+    run_upstream_poller, wait_ready,
 };
 use super::vcs_noisy_policy::{
     DEFAULT_MAX_STAT_BASELINE_BUCKETS, DirtyFingerprintCache, NoisyDirMap,
@@ -53,7 +53,6 @@ use super::vcs_watcher::{
 
 const STATUS_CHANNEL_CAP: usize = 64;
 const BRANCH_CHANNEL_CAP: usize = 32;
-const LINUX_DIR_EVENT_QUEUE_CAP: usize = 128;
 const DEFAULT_DEGRADED_LOCAL_RESYNC_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Live status payload emitted to `subscribe_vcs_status` subscribers.
@@ -642,8 +641,6 @@ impl VcsStatusBroadcaster {
         let (updates, _) = broadcast::channel(STATUS_CHANNEL_CAP);
         let (ready_tx, ready_rx) = watch::channel(false);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (linux_dir_tx, linux_dir_rx) =
-            mpsc::channel::<LinuxDirEvent>(LINUX_DIR_EVENT_QUEUE_CAP);
 
         let entry = Arc::new(StatusEntry {
             canonical_cwd: canonical.clone(),
@@ -671,8 +668,6 @@ impl VcsStatusBroadcaster {
             self.git.clone(),
             ready_tx,
             shutdown_rx.clone(),
-            linux_dir_tx,
-            linux_dir_rx,
         ));
         let poller_handle = tokio::spawn(run_upstream_poller(
             Arc::clone(&entry),

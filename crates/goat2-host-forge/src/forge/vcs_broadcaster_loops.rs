@@ -13,8 +13,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_contracts::{GitStatusResult, VcsStatusUpdateKind};
-use notify::{Event, EventKind};
-use tokio::sync::{mpsc, watch};
+use notify::Event;
+#[cfg(target_os = "linux")]
+use notify::EventKind;
+#[cfg(target_os = "linux")]
+use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 use crate::worktree::git::Git;
 
@@ -42,11 +46,24 @@ const MIN_AUTO_FETCH_INTERVAL_MS: u32 = 100;
 const WINDOWS_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_PENDING_NOISY_PREFIXES: usize = 64;
 const MAX_PENDING_RELS_PER_PREFIX: usize = 16;
+#[cfg(target_os = "linux")]
+const LINUX_DIR_EVENT_QUEUE_CAP: usize = 128;
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone)]
-pub(super) enum LinuxDirEvent {
+enum LinuxDirEvent {
     Created(PathBuf),
     Removed(PathBuf),
+}
+
+#[cfg(target_os = "linux")]
+async fn recv_linux_dir_event(rx: &mut mpsc::Receiver<LinuxDirEvent>) -> Option<LinuxDirEvent> {
+    rx.recv().await
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn recv_linux_dir_event(_rx: &mut ()) -> Option<()> {
+    std::future::pending().await
 }
 
 pub(super) async fn wait_ready(ready_rx: &watch::Receiver<bool>) {
@@ -159,9 +176,12 @@ pub(super) async fn run_status_debouncer(
     git: Git,
     ready_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
-    linux_dir_tx: mpsc::Sender<LinuxDirEvent>,
-    mut linux_dir_rx: mpsc::Receiver<LinuxDirEvent>,
 ) {
+    #[cfg(target_os = "linux")]
+    let (linux_dir_tx, mut linux_dir_rx) =
+        mpsc::channel::<LinuxDirEvent>(LINUX_DIR_EVENT_QUEUE_CAP);
+    #[cfg(not(target_os = "linux"))]
+    let mut linux_dir_rx = ();
     let initial_repo = resolve_repo_paths(&git, &entry.canonical_cwd).await;
     *entry.repo_paths.lock().unwrap_or_else(|p| p.into_inner()) = initial_repo.clone();
 
@@ -218,26 +238,25 @@ pub(super) async fn run_status_debouncer(
             drop(policies_guard);
             drop(repo_guard);
 
-            if cfg!(target_os = "linux") {
-                match &event.kind {
-                    EventKind::Create(_) => {
-                        for p in &event.paths {
-                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Created(p.clone()));
-                        }
+            #[cfg(target_os = "linux")]
+            match &event.kind {
+                EventKind::Create(_) => {
+                    for p in &event.paths {
+                        let _ = linux_dir_tx.try_send(LinuxDirEvent::Created(p.clone()));
                     }
-                    EventKind::Remove(_) => {
-                        for p in &event.paths {
-                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Removed(p.clone()));
-                        }
-                    }
-                    EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
-                        for p in &event.paths {
-                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Removed(p.clone()));
-                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Created(p.clone()));
-                        }
-                    }
-                    _ => {}
                 }
+                EventKind::Remove(_) => {
+                    for p in &event.paths {
+                        let _ = linux_dir_tx.try_send(LinuxDirEvent::Removed(p.clone()));
+                    }
+                }
+                EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
+                    for p in &event.paths {
+                        let _ = linux_dir_tx.try_send(LinuxDirEvent::Removed(p.clone()));
+                        let _ = linux_dir_tx.try_send(LinuxDirEvent::Created(p.clone()));
+                    }
+                }
+                _ => {}
             }
 
             let mut should_wake = false;
@@ -336,7 +355,7 @@ pub(super) async fn run_status_debouncer(
         if !has_work {
             tokio::select! {
                 _ = entry.wake.notified() => {}
-                Some(dir_event) = linux_dir_rx.recv() => {
+                Some(dir_event) = recv_linux_dir_event(&mut linux_dir_rx) => {
                     handle_linux_dir_event(&entry, &git, dir_event).await;
                     continue;
                 }
@@ -358,7 +377,7 @@ pub(super) async fn run_status_debouncer(
             loop {
                 tokio::select! {
                     _ = &mut debounce => break,
-                    Some(dir_event) = linux_dir_rx.recv() => {
+                    Some(dir_event) = recv_linux_dir_event(&mut linux_dir_rx) => {
                         handle_linux_dir_event(&entry, &git, dir_event).await;
                     }
                     _ = wait_shutdown(&mut shutdown_rx) => return,
@@ -443,117 +462,114 @@ pub(super) async fn run_status_debouncer(
     }
 }
 
-async fn handle_linux_dir_event(entry: &StatusEntry, git: &Git, dir_event: LinuxDirEvent) {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (entry, git, dir_event);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let repo_paths = entry
-            .repo_paths
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        match dir_event {
-            LinuxDirEvent::Removed(removed) => {
-                let watcher_slot = Arc::clone(&entry.watcher);
-                let _ = tokio::task::spawn_blocking(move || {
-                    let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(bundle) = guard.as_mut() {
-                        remove_linux_watches_under(bundle, &removed);
-                    }
-                })
-                .await;
-            }
-            LinuxDirEvent::Created(candidate) => {
-                let Some(repo) = repo_paths else {
-                    return;
-                };
-                if candidate.starts_with(&repo.git_common_dir) {
-                    let watcher_slot = Arc::clone(&entry.watcher);
-                    let degraded = tokio::task::spawn_blocking(move || {
-                        let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
-                        guard
-                            .as_mut()
-                            .is_some_and(|bundle| watch_git_metadata(bundle, &repo))
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if degraded {
-                        entry.fallback_resync_needed.store(true, Ordering::Release);
-                    }
-                    return;
-                }
-                let Ok(rel) = candidate.strip_prefix(&repo.worktree_root) else {
-                    return;
-                };
-                if rel
-                    .components()
-                    .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
-                {
-                    return;
-                }
-                if let Some(prefix) = first_noisy_dir_prefix(rel) {
-                    let existing = entry
-                        .noisy_dir_policies
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .get(&prefix)
-                        .cloned();
-                    let policy = match existing {
-                        Some(p) => p,
-                        None => {
-                            let resolved =
-                                resolve_noisy_dir_policy(git, &repo.worktree_root, &prefix).await;
-                            entry
-                                .noisy_dir_policies
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .insert(prefix, resolved.clone());
-                            resolved
-                        }
-                    };
-                    if matches!(
-                        policy,
-                        NoisyDirPolicy::IgnoreAll | NoisyDirPolicy::TrackedOnly { .. }
-                    ) {
-                        return;
-                    }
-                }
+#[cfg(not(target_os = "linux"))]
+async fn handle_linux_dir_event(_entry: &StatusEntry, _git: &Git, _dir_event: ()) {}
 
-                let policies_snapshot = entry
+#[cfg(target_os = "linux")]
+async fn handle_linux_dir_event(entry: &StatusEntry, git: &Git, dir_event: LinuxDirEvent) {
+    let repo_paths = entry
+        .repo_paths
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    match dir_event {
+        LinuxDirEvent::Removed(removed) => {
+            let watcher_slot = Arc::clone(&entry.watcher);
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(bundle) = guard.as_mut() {
+                    remove_linux_watches_under(bundle, &removed);
+                }
+            })
+            .await;
+        }
+        LinuxDirEvent::Created(candidate) => {
+            let Some(repo) = repo_paths else {
+                return;
+            };
+            if candidate.starts_with(&repo.git_common_dir) {
+                let watcher_slot = Arc::clone(&entry.watcher);
+                let degraded = tokio::task::spawn_blocking(move || {
+                    let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
+                    guard
+                        .as_mut()
+                        .is_some_and(|bundle| watch_git_metadata(bundle, &repo))
+                })
+                .await
+                .unwrap_or(false);
+                if degraded {
+                    entry.fallback_resync_needed.store(true, Ordering::Release);
+                }
+                return;
+            }
+            let Ok(rel) = candidate.strip_prefix(&repo.worktree_root) else {
+                return;
+            };
+            if rel
+                .components()
+                .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
+            {
+                return;
+            }
+            if let Some(prefix) = first_noisy_dir_prefix(rel) {
+                let existing = entry
                     .noisy_dir_policies
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-                let watcher_slot = Arc::clone(&entry.watcher);
-                let max_dirs = entry.config.max_linux_dir_watches;
-                let (installed_any, degraded) = tokio::task::spawn_blocking(move || {
-                    let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(bundle) = guard.as_mut() else {
-                        return (false, false);
-                    };
-                    let before = bundle.watched_dirs.len();
-                    let health = watch_linux_worktree_dirs(
-                        bundle,
-                        &repo.worktree_root,
-                        &candidate,
-                        &policies_snapshot,
-                        max_dirs,
-                    );
-                    (bundle.watched_dirs.len() > before, health.degraded)
-                })
-                .await
-                .unwrap_or((false, false));
-                if degraded {
-                    entry.fallback_resync_needed.store(true, Ordering::Release);
-                    entry.wake.notify_one();
+                    .get(&prefix)
+                    .cloned();
+                let policy = match existing {
+                    Some(p) => p,
+                    None => {
+                        let resolved =
+                            resolve_noisy_dir_policy(git, &repo.worktree_root, &prefix).await;
+                        entry
+                            .noisy_dir_policies
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(prefix, resolved.clone());
+                        resolved
+                    }
+                };
+                if matches!(
+                    policy,
+                    NoisyDirPolicy::IgnoreAll | NoisyDirPolicy::TrackedOnly { .. }
+                ) {
+                    return;
                 }
-                if installed_any {
-                    entry.pending_local.store(true, Ordering::Release);
-                    entry.wake.notify_one();
-                }
+            }
+
+            let policies_snapshot = entry
+                .noisy_dir_policies
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let watcher_slot = Arc::clone(&entry.watcher);
+            let max_dirs = entry.config.max_linux_dir_watches;
+            let (installed_any, degraded) = tokio::task::spawn_blocking(move || {
+                let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(bundle) = guard.as_mut() else {
+                    return (false, false);
+                };
+                let before = bundle.watched_dirs.len();
+                let health = watch_linux_worktree_dirs(
+                    bundle,
+                    &repo.worktree_root,
+                    &candidate,
+                    &policies_snapshot,
+                    max_dirs,
+                );
+                (bundle.watched_dirs.len() > before, health.degraded)
+            })
+            .await
+            .unwrap_or((false, false));
+            if degraded {
+                entry.fallback_resync_needed.store(true, Ordering::Release);
+                entry.wake.notify_one();
+            }
+            if installed_any {
+                entry.pending_local.store(true, Ordering::Release);
+                entry.wake.notify_one();
             }
         }
     }
