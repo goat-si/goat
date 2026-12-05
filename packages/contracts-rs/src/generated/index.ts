@@ -849,6 +849,7 @@ export type * from "./SlackBotBinding.ts";
 export type * from "./SlackChannelOp.ts";
 export type * from "./SlackChannelResult.ts";
 export type * from "./SlackChannelScope.ts";
+export type * from "./SlackChannelSummary.ts";
 export type * from "./SlackConnectionConfig.ts";
 export type * from "./SlackConnectionStatus.ts";
 export type * from "./SlackCredentialsInput.ts";

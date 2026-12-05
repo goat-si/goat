@@ -81,6 +81,15 @@ async fn sidecar_event(host: &Host, rt: &Arc<SlackRuntime>, connection_id: &str,
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // Slack's agent surface (the bridge runs with `agentEvents`): each is checked there.
+    match kind {
+        "agent_session_stopped" => {
+            return super::agent::agent_session_stopped(host, rt, connection_id, event).await;
+        }
+        "surface_opened" => return super::agent::surface_opened(rt, connection_id, event).await,
+        "interaction" => return super::agent::interaction(host, rt, connection_id, event).await,
+        _ => {}
+    }
     // The helper's own lease watchdog fired (renewals did not arrive in time): start again under
     // a new lease, like a lease the host lost.
     if kind == "lease_lost" {
@@ -284,7 +293,8 @@ async fn deliver(
     message_key: &str,
 ) -> Result<(), String> {
     let address = conversation_of(event).1;
-    let Some(thread_id) = conversation_thread(host, rt, connection_id, event, &accepted).await?
+    let Some((thread_id, created)) =
+        conversation_thread(host, rt, connection_id, event, &accepted).await?
     else {
         notice(
             rt,
@@ -316,12 +326,31 @@ async fn deliver(
         model_override: None,
     };
     let ceiling = accepted.effective_runtime_mode.clone();
+    // Where the live status and the stream of the run this message starts go. Noted before the
+    // input lands, so the outbox scan that sees the run start already knows it.
+    let target = super::agent::Target {
+        connection_id: connection_id.to_owned(),
+        team_id: event.team_id.clone(),
+        channel_id: event.channel_id.clone(),
+        user_id: event.user_id.clone(),
+        message_ts: event.message_ts.clone(),
+        inbound_thread_ts: event.thread_ts.clone(),
+        is_dm: event.is_direct_message,
+        conversation_thread_ts: address.thread_ts.clone(),
+    };
+    rt.agent.note_inbound(thread_id.as_str(), target.clone());
     match ask(host, &thread_id, |tx| {
         Msg::InputWithCeiling(input, ceiling, tx)
     })
     .await
     {
-        Ok(_) => commit(rt, connection_id, &accepted).await,
+        Ok(_) => {
+            if created {
+                super::agent::rename_session(rt, &target, event.lease_seq, &event.text);
+            }
+            super::agent::respin_status(rt, thread_id.as_str());
+            commit(rt, connection_id, &accepted).await
+        }
         Err(refusal) if refusal.code == Reason::NotAllowed => {
             notice(
                 rt,
@@ -351,14 +380,15 @@ async fn commit(
 }
 
 /// The conversation's bot thread, created on its first message as a child of the bound bot's
-/// session (a `kind: bot` thread, which the Threads list does not show). [None] = no usable bot.
+/// session (a `kind: bot` thread, which the Threads list does not show), with true when this
+/// message created it. [None] = no usable bot.
 async fn conversation_thread(
     host: &Host,
     rt: &Arc<SlackRuntime>,
     connection_id: &str,
     event: &SlackInboundEvent,
     accepted: &AcceptedSlackInput,
-) -> Result<Option<ThreadId>, String> {
+) -> Result<Option<(ThreadId, bool)>, String> {
     let (key, address) = conversation_of(event);
     let store = rt.conversations.clone();
     let lookup = (connection_id.to_owned(), key.clone());
@@ -367,7 +397,7 @@ async fn conversation_thread(
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
     if let Some(conversation) = existing {
-        return Ok(Some(ThreadId::new(conversation.thread_id)));
+        return Ok(Some((ThreadId::new(conversation.thread_id), false)));
     }
     let bot_id = accepted
         .bound_bot_id
@@ -431,7 +461,8 @@ async fn conversation_thread(
             REQUEST_TIMEOUT,
         )
         .await;
-    Ok(Some(ThreadId::new(stored.thread_id)))
+    let created = stored.thread_id == thread_id.as_str();
+    Ok(Some((ThreadId::new(stored.thread_id), created)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -467,7 +498,10 @@ pub(super) async fn scan_all(host: &Host, rt: &Arc<SlackRuntime>) {
     }
 }
 
-/// Turns new `user.notified` lines of a conversation thread into outbox rows.
+/// Turns new `user.notified` lines of a conversation thread into outbox rows (none that a Slack
+/// stream of the same run already showed; none at all while a stream is being written, so the
+/// watcher scans again when it ends), follows the thread's runs (live status), and keeps a card
+/// in Slack for each open request.
 pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str) {
     let _one_at_a_time = rt.outbound.lock().await;
     let store = rt.conversations.clone();
@@ -483,45 +517,116 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
     let tid = ThreadId::new(conversation.thread_id.clone());
     let after = conversation.notified_seq;
     let reading = rt.reading_store(host.inner.store.clone());
-    let read = tokio::task::spawn_blocking(move || reading.store().read_after(&tid, after));
-    let Ok(Ok(lines)) = read.await else {
+    let read_tid = tid.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let store = reading.store();
+        (store.read_after(&read_tid, after), store.fold(&read_tid))
+    });
+    let Ok((Ok(lines), fold)) = read.await else {
         return;
     };
-    let Some(last) = lines.last().map(|l| l.seq) else {
-        return;
-    };
-    let replies: Vec<(u64, String)> = lines
-        .iter()
-        .filter_map(|line| match &line.event {
-            LogEvent::UserNotified(n) if !n.text.trim().is_empty() => {
-                Some((line.seq, n.text.clone()))
+    let open = fold.map(|f| f.open_requests).unwrap_or_default();
+    let mut replies: Vec<(u64, super::agent::ReplyLine)> = Vec::new();
+    let mut run_started: Option<bool> = None;
+    let mut resolved = Vec::new();
+    // Waiting question items, filed just before their request (actor RequestOpened).
+    let mut filed: HashMap<goat2_contracts::ItemId, goat2_contracts::TurnItem> = HashMap::new();
+    for line in &lines {
+        match &line.event {
+            LogEvent::UserNotified(n) if !n.text.trim().is_empty() => replies.push((
+                line.seq,
+                super::agent::ReplyLine {
+                    text: n.text.clone(),
+                    is_result: n.kind == goat2_contracts::NotifyKind::Result,
+                    run_id: n.run_id.as_ref().map(|r| r.as_str().to_owned()),
+                },
+            )),
+            LogEvent::RunStarted(_) => run_started = Some(true),
+            LogEvent::RunFinished(_) => run_started = Some(false),
+            LogEvent::RequestResolved(r) => resolved.push(r.request_id.clone()),
+            LogEvent::ItemCompleted(done)
+                if matches!(
+                    done.item.body,
+                    goat2_contracts::TurnItemBody::UserInputRequest { .. }
+                ) =>
+            {
+                filed.insert(done.item.id.clone(), done.item.clone());
             }
-            _ => None,
-        })
-        .collect();
-    let manager = rt.manager.clone();
-    let holder = rt.holder.clone();
-    let conversations = rt.conversations.clone();
-    let queued = blocking(move || {
-        for (seq, text) in replies {
-            manager.enqueue_reply(
-                &conversation.connection_id,
-                &holder,
-                lease_seq,
-                format!("notify:{}:{seq}", conversation.thread_id),
-                conversation.reply_address.clone(),
-                text,
-                now_ms(),
-            )?;
+            _ => {}
         }
-        conversations
-            .advance_notified_seq(&conversation.thread_id, last)
-            .map_err(|_| SlackManagerError::SecretStore("slack conversation cursor"))?;
-        Ok(())
-    })
-    .await;
-    if let Err(err) = queued {
-        tracing::debug!(thread = %thread_id, %err, "Slack replies not queued yet");
     }
+    let card = host.inner.store.card(&tid);
+    let bot_name = card
+        .as_ref()
+        .and_then(|c| c.bot_id.clone())
+        .filter(|id| id.as_str() != MAIN_BOT)
+        .and_then(|id| host.bot(&id))
+        .map(|bot| bot.name);
+    rt.agent.set_bot_name(&conversation.thread_id, bot_name);
+    if let Some(last) = lines.last().map(|l| l.seq) {
+        if !replies.is_empty() && rt.agent.stream_open(&conversation.thread_id) {
+            super::agent::reconcile_cards(host, rt, &conversation, lease_seq, &open, &filed);
+            return;
+        }
+        let manager = rt.manager.clone();
+        let holder = rt.holder.clone();
+        let conversations = rt.conversations.clone();
+        let scanned = conversation.clone();
+        let queued = blocking(move || {
+            let cursor = |_| SlackManagerError::SecretStore("slack conversation cursor");
+            let streamed = conversations.streamed(&scanned.thread_id).map_err(cursor)?;
+            let owned: Vec<super::agent::ReplyLine> =
+                replies.iter().map(|(_, l)| l.clone()).collect();
+            let shown = super::agent::plan(&streamed, &owned);
+            let mut consumed = Vec::new();
+            for ((seq, line), shown) in replies.iter().zip(shown) {
+                let text = match shown {
+                    Some((record, super::agent::Covered::All)) => {
+                        consumed.push(record);
+                        continue;
+                    }
+                    Some((record, super::agent::Covered::Rest(rest))) => {
+                        consumed.push(record);
+                        rest
+                    }
+                    None => line.text.clone(),
+                };
+                manager.enqueue_reply(
+                    &scanned.connection_id,
+                    &holder,
+                    lease_seq,
+                    format!("notify:{}:{seq}", scanned.thread_id),
+                    scanned.reply_address.clone(),
+                    text,
+                    now_ms(),
+                )?;
+            }
+            // The cursor and the streams its lines used up move together.
+            conversations
+                .advance_notified_seq_consuming(&scanned.thread_id, last, &consumed)
+                .map_err(cursor)?;
+            Ok(())
+        })
+        .await;
+        if let Err(err) = queued {
+            tracing::debug!(thread = %thread_id, %err, "Slack replies not queued yet");
+            rt.flush.notify_one();
+            return;
+        }
+        if let Some(started) = run_started {
+            // A run that finished with another already running (or started) keeps the bot busy.
+            let busy = started || card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+            super::agent::run_changed(host, rt, &conversation.thread_id, busy);
+        }
+        for request_id in &resolved {
+            super::agent::request_resolved(
+                rt,
+                &conversation.connection_id,
+                lease_seq,
+                request_id.as_str(),
+            );
+        }
+    }
+    super::agent::reconcile_cards(host, rt, &conversation, lease_seq, &open, &filed);
     rt.flush.notify_one();
 }

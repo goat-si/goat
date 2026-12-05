@@ -526,6 +526,88 @@ async fn closing_pen_session_gate_immediately_closes_active_phone_streams() {
     assert!(closed.is_none(), "expected stream close, got {closed:?}");
 }
 
+/// A paired phone reaches the token-free `slack_channel` ops (the Slack runtime answers them: with
+/// no engine helper or no connection that is an error of its own, never the phone policy's), while
+/// `configure` (write-only Slack tokens) and `disconnect` answer `not_authorized` and never run.
+#[tokio::test]
+async fn phone_slack_channel_reaches_safe_ops_and_refuses_configure_and_disconnect() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    let hello = next_json(&mut ws).await.unwrap();
+    assert_eq!(hello["type"], "phone_hello");
+    let caps = hello["hello"]["capabilities"].as_array().unwrap();
+    assert!(
+        !caps.iter().any(|c| c == "slack_channel"),
+        "a host without Slack does not advertise it: {hello}"
+    );
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
+    let send = |req: &str, request: Value| {
+        Message::text(
+            json!({
+                "type": "slack_channel",
+                "reqId": req,
+                "clientRequestId": format!("cid-{req}"),
+                "request": request,
+            })
+            .to_string(),
+        )
+    };
+    let allowed = [
+        ("get", json!({ "op": "get_settings" })),
+        ("list", json!({ "op": "list_channels" })),
+        (
+            "ping",
+            json!({ "op": "test_ping", "connectionId": "slack-default" }),
+        ),
+        (
+            "code",
+            json!({ "op": "issue_link_code", "connectionId": "slack-default" }),
+        ),
+    ];
+    for (req, request) in allowed {
+        ws.send(send(req, request)).await.unwrap();
+        let res = next_json(&mut ws).await.unwrap();
+        assert_eq!(res["type"], "command_result", "{res}");
+        assert_eq!(res["reqId"], req);
+        assert_ne!(res["error"]["reason"], "not_authorized", "{res}");
+        assert_ne!(res["error"]["code"], "permission_denied", "{res}");
+    }
+    let denied = [
+        (
+            "configure",
+            json!({
+                "op": "configure",
+                "enabled": true,
+                "authMode": "linked",
+                "unlinkedRuntimeModeCeiling": "approval-required",
+                "channelScope": "all",
+                "credentials": {
+                    "appToken": concat!("xap", "p-1-A0TEST-1234567890-abcdef"),
+                    "botToken": concat!("xox", "b-1234567890-1234567890123-Secret"),
+                },
+            }),
+        ),
+        (
+            "disconnect",
+            json!({ "op": "disconnect", "connectionId": "slack-default" }),
+        ),
+    ];
+    for (req, request) in denied {
+        ws.send(send(req, request)).await.unwrap();
+        let res = next_json(&mut ws).await.unwrap();
+        assert_eq!(res["type"], "command_result", "{res}");
+        assert_eq!(res["reqId"], req);
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error"]["code"], "permission_denied", "{res}");
+        assert_eq!(res["error"]["reason"], "not_authorized", "{res}");
+    }
+}
+
 #[tokio::test]
 async fn phone_storage_capability_is_hidden_and_command_denied() {
     let h = setup_harness().await;

@@ -3882,6 +3882,21 @@ impl Host {
         });
     }
 
+    /// One running item of the thread (live, [Self::item_started]), e.g. the question a request
+    /// inside a run refers to.
+    pub(crate) fn running_item(
+        &self,
+        id: &ThreadId,
+        item_id: &ItemId,
+    ) -> Option<Arc<goat2_contracts::TurnItem>> {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .and_then(|entry| entry.running_items.get(item_id).cloned())
+    }
+
     /// Whether a tool or other item of the thread is running (live, [Self::item_started]).
     pub(crate) fn has_running_items(&self, id: &ThreadId) -> bool {
         self.inner

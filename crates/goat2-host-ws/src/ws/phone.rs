@@ -104,14 +104,21 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
     }
 }
 
+/// The phone capability of a host that serves the `slack_channel` command's phone-safe ops
+/// ([slack_channel_policy]).
+pub const PHONE_CAP_SLACK_CHANNEL: &str = "slack_channel";
+
 /// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`,
-/// `set_cards_open` and `subscribe_cards.options`).
-pub fn phone_hello_for(services: &PhoneServices, push: bool) -> MeshHello {
+/// `set_cards_open` and `subscribe_cards.options`), and `slack_channel` when it serves Slack.
+pub fn phone_hello_for(services: &PhoneServices, push: bool, slack_channel: bool) -> MeshHello {
     let mut hello = phone_mesh_hello_for(services);
     if push {
         hello
             .capabilities
             .push(goat2_contracts::PUSH_CAPABILITY.to_owned());
+    }
+    if slack_channel {
+        hello.capabilities.push(PHONE_CAP_SLACK_CHANNEL.to_owned());
     }
     hello
 }
@@ -472,7 +479,11 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
-        hello: phone_hello_for(&app.services, app.options.push),
+        hello: phone_hello_for(
+            &app.services,
+            app.options.push,
+            app.host.serves_slack_channel(),
+        ),
         environment_id,
         label,
         phone_id: client.id.clone(),
@@ -1075,8 +1086,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }
         | ClientFrame::RevokeSecret { .. }
-        // - Slack channel settings (write-only Slack tokens, link codes): local UI only
-        | ClientFrame::SlackChannel { .. }
         // - Provider install, auth, and instance management
         | ClientFrame::ProviderInstallStart { .. }
         | ClientFrame::ProviderInstallCancel { .. }
@@ -1144,6 +1153,26 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Desktop live preview frame streams stay local UI only.
         | ClientFrame::SubscribePreviewFrames { .. }
         | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
+
+        ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
+    }
+}
+
+/// The `slack_channel` ops a paired phone may run: none that carries or changes a Slack token.
+/// Reads take `orchestration:read` (v1 RpcAuthorization.ts:88 `slackChannel.getSettings`); the
+/// ops that act on the connection or its linked people take `settings:write`. `configure` (which
+/// carries the write-only `xapp-`/`xoxb-` tokens) and `disconnect` stay on this computer, as v1
+/// kept `slackChannel.configure`/`disconnect` off its phone table. No wildcard arm: a new op
+/// needs its own decision before it compiles.
+pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFramePolicy {
+    use goat2_contracts::SlackChannelOp as Op;
+    match op {
+        Op::GetSettings | Op::ListChannels { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        Op::TestPing { .. }
+        | Op::Reconnect { .. }
+        | Op::IssueLinkCode { .. }
+        | Op::UnlinkUser { .. } => PhoneFramePolicy::Scope("settings:write"),
+        Op::Configure { .. } | Op::Disconnect { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 
@@ -1268,7 +1297,7 @@ mod tests {
     fn phone_hello_lists_push_only_when_the_host_serves_it() {
         let services = PhoneServices::default();
         for push in [false, true] {
-            let caps = phone_hello_for(&services, push).capabilities;
+            let caps = phone_hello_for(&services, push, false).capabilities;
             assert_eq!(
                 caps.iter().any(|c| c == goat2_contracts::PUSH_CAPABILITY),
                 push,
@@ -1280,6 +1309,87 @@ mod tests {
                 base.len() + usize::from(push),
                 "nothing else changes"
             );
+        }
+    }
+
+    #[test]
+    fn phone_hello_lists_slack_channel_only_when_the_host_serves_slack() {
+        let services = PhoneServices::default();
+        for slack in [false, true] {
+            let caps = phone_hello_for(&services, false, slack).capabilities;
+            assert_eq!(
+                caps.iter().any(|c| c == PHONE_CAP_SLACK_CHANNEL),
+                slack,
+                "{caps:?}"
+            );
+        }
+    }
+
+    /// A paired phone runs the Slack settings ops that carry no token; `configure` (write-only
+    /// `xapp-`/`xoxb-` tokens) and `disconnect` stay on this computer for every pairing.
+    #[test]
+    fn phone_slack_channel_ops_allow_only_the_token_free_ones() {
+        let frame = |request: serde_json::Value| -> ClientFrame {
+            serde_json::from_value(json!({
+                "type": "slack_channel",
+                "reqId": "r",
+                "clientRequestId": "c",
+                "request": request,
+            }))
+            .unwrap()
+        };
+        let allowed = [
+            (json!({ "op": "get_settings" }), "orchestration:read"),
+            (json!({ "op": "list_channels" }), "orchestration:read"),
+            (
+                json!({ "op": "list_channels", "connectionId": "slack-default" }),
+                "orchestration:read",
+            ),
+            (
+                json!({ "op": "test_ping", "connectionId": "slack-default" }),
+                "settings:write",
+            ),
+            (
+                json!({ "op": "reconnect", "connectionId": "slack-default" }),
+                "settings:write",
+            ),
+            (
+                json!({ "op": "issue_link_code", "connectionId": "slack-default" }),
+                "settings:write",
+            ),
+            (
+                json!({ "op": "unlink_user", "connectionId": "slack-default", "slackUserId": "U1" }),
+                "settings:write",
+            ),
+        ];
+        for (request, scope) in allowed {
+            let frame = frame(request.clone());
+            assert!(phone_frame_allowed(&frame), "{request}");
+            assert!(
+                phone_frame_allowed_for_scopes(&frame, &[scope]),
+                "{request}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&frame, &["memory:read"]),
+                "{request} needs {scope}"
+            );
+        }
+        let configure = frame(json!({
+            "op": "configure",
+            "enabled": true,
+            "authMode": "linked",
+            "unlinkedRuntimeModeCeiling": "approval-required",
+            "channelScope": "all",
+            "credentials": {
+                "appToken": concat!("xap", "p-1-A0TEST-1234567890-abcdef"),
+                "botToken": concat!("xox", "b-1234567890-1234567890123-Secret"),
+            },
+        }));
+        let disconnect = frame(json!({ "op": "disconnect", "connectionId": "slack-default" }));
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        for denied in [&configure, &disconnect] {
+            assert_eq!(phone_frame_policy(denied), PhoneFramePolicy::LocalUiOnly);
+            assert!(!phone_frame_allowed_for_scopes(denied, &every_scope));
         }
     }
 

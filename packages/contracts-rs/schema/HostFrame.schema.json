@@ -18670,6 +18670,16 @@
     "SlackChannelResult": {
       "description": "Result of a `slack_channel` command: the connection after the op, plus what the op asked for.",
       "properties": {
+        "channels": {
+          "description": "`list_channels` op only.",
+          "items": {
+            "$ref": "#/$defs/SlackChannelSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "config": {
           "anyOf": [
             {
@@ -18724,6 +18734,31 @@
           "type": "string"
         }
       ]
+    },
+    "SlackChannelSummary": {
+      "description": "One Slack channel the bot can see (`list_channels` op).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "isMember": {
+          "description": "The bot is in the channel (it only hears channels it is a member of).",
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "isPrivate",
+        "isMember"
+      ],
+      "type": "object"
     },
     "SlackConnectionConfig": {
       "description": "Public configuration and status snapshot for a Slack connection.\n\nTokens are write-only and never included in this struct.",
