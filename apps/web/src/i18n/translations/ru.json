@@ -2287,6 +2287,7 @@
   "fleetUpdates.dialog.unsupported": "Этот хост пока не поддерживает обновления парка.",
   "fleetUpdates.dialog.emptyAppAndServers": "Приложение и серверы обновлены.",
   "fleetUpdates.dialog.emptyRuntimes": "Все CLI провайдеров и среды выполнения OpenCodex обновлены.",
+  "fleetUpdates.dialog.thisApp": "Это приложение",
   "fleetUpdates.dialog.badgeApp": "Приложение",
   "fleetUpdates.dialog.badgeHome": "Home",
   "fleetUpdates.dialog.badgeChild": "Дочерний",

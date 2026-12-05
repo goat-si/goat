@@ -2287,6 +2287,7 @@
   "fleetUpdates.dialog.unsupported": "이 호스트에서는 아직 플릿 업데이트를 지원하지 않아요.",
   "fleetUpdates.dialog.emptyAppAndServers": "앱과 서버가 모두 최신 상태예요.",
   "fleetUpdates.dialog.emptyRuntimes": "모든 프로바이더 CLI와 OpenCodex 런타임이 최신 상태예요.",
+  "fleetUpdates.dialog.thisApp": "이 앱",
   "fleetUpdates.dialog.badgeApp": "앱",
   "fleetUpdates.dialog.badgeHome": "홈",
   "fleetUpdates.dialog.badgeChild": "하위",

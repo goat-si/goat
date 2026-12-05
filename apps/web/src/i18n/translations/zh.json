@@ -2287,6 +2287,7 @@
   "fleetUpdates.dialog.unsupported": "此主机暂不支持集群更新。",
   "fleetUpdates.dialog.emptyAppAndServers": "应用和服务器均已是最新。",
   "fleetUpdates.dialog.emptyRuntimes": "所有提供方 CLI 和 OpenCodex 运行时均已是最新。",
+  "fleetUpdates.dialog.thisApp": "此应用",
   "fleetUpdates.dialog.badgeApp": "应用",
   "fleetUpdates.dialog.badgeHome": "主节点",
   "fleetUpdates.dialog.badgeChild": "子节点",

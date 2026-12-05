@@ -2287,6 +2287,7 @@
   "fleetUpdates.dialog.unsupported": "Este host ainda não tem suporte para atualizações da frota.",
   "fleetUpdates.dialog.emptyAppAndServers": "O aplicativo e os servidores estão em dia.",
   "fleetUpdates.dialog.emptyRuntimes": "Todas as CLIs de provedores e os runtimes do OpenCodex estão em dia.",
+  "fleetUpdates.dialog.thisApp": "Este aplicativo",
   "fleetUpdates.dialog.badgeApp": "Aplicativo",
   "fleetUpdates.dialog.badgeHome": "Home",
   "fleetUpdates.dialog.badgeChild": "Filho",
