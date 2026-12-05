@@ -5110,6 +5110,39 @@
       "type": "object"
     },
     {
+      "description": "Wait on a stalled worker (the person's Wait next to Stop on the watchdog's notice): its\nwork row leaves \"no progress\" and that quiet stretch is not reported again. Answers\n`not_found` when the host tracks no such worker run.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "work_stall_wait",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "runId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "botId": {
           "$ref": "#/$defs/BotId"

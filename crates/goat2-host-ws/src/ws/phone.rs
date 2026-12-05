@@ -851,6 +851,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::WorkStallWait { .. }
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }

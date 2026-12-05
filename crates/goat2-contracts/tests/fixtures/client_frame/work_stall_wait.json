@@ -1,0 +1,7 @@
+{
+  "type": "work_stall_wait",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thr-worker",
+  "runId": "run-1"
+}

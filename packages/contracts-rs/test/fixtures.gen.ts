@@ -2720,6 +2720,14 @@ export const client_frame__vcs_patch = {
   "type": "vcs_patch"
 } satisfies ClientFrame;
 
+export const client_frame__work_stall_wait = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "runId": "run-1",
+  "threadId": "thr-worker",
+  "type": "work_stall_wait"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_asset_url = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

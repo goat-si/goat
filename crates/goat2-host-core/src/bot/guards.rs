@@ -247,6 +247,7 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
         return;
     };
     let event = LogEvent::UserNotified(UserNotified {
+        stall: None,
         run_id: Some(run.clone()),
         kind: NotifyKind::Ack,
         text: text.clone(),
@@ -490,6 +491,7 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         _ => return Committed::Stale,
     }
     let event = LogEvent::UserNotified(UserNotified {
+        stall: None,
         run_id: p.run.clone(),
         kind: NotifyKind::Ack,
         text,
@@ -639,8 +641,9 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
         return match kind {
             NotifyKind::Ack => state.acks == 0,
             NotifyKind::Result => state.results == 0,
-            // A kind this host does not know is never sent (never grants a line).
-            NotifyKind::Unknown(_) => false,
+            // A kind this host does not know is never sent (never grants a line); a notice is the
+            // host's own (the watchdog), never a session's.
+            NotifyKind::Notice | NotifyKind::Unknown(_) => false,
         };
     }
     match kind {
@@ -649,7 +652,7 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
             .iter()
             .any(|i| guards.pending.get(i).is_some_and(|p| p.receipt.is_none())),
         NotifyKind::Result => state.inputs.iter().any(|i| !state.answered.contains(i)),
-        NotifyKind::Unknown(_) => false,
+        NotifyKind::Notice | NotifyKind::Unknown(_) => false,
     }
 }
 
@@ -682,7 +685,7 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
             }
             next
         }
-        NotifyKind::Unknown(_) => return,
+        NotifyKind::Notice | NotifyKind::Unknown(_) => return,
     };
     if let Some(id) = satisfied
         && let Some(p) = pending.get_mut(&id)
@@ -735,6 +738,7 @@ pub(crate) fn run_finished(
         }
     };
     let event = LogEvent::UserNotified(UserNotified {
+        stall: None,
         run_id: Some(run.clone()),
         kind: NotifyKind::Result,
         text,

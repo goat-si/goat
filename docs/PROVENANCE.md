@@ -7,6 +7,16 @@
 ## DF2 fleet update target count (2026-12-03)
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
+
+## P7 stall watchdog surfaced to the person (lane goat2_p7_host_events S2, 2026-12-05)
+
+| GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |
+| --- | --- | --- |
+| `crates/goat2-host-core/src/bot/work_ledger.rs` `DEFAULT_STALL_MS` | `apps/server/src/channels/channelWorkerStall.ts:10` (`STALLED_AFTER_MS`) | verbatim value: 20 minutes (was 15) |
+| `bot/watchdog.rs` `WatchdogAlert::id` for a started run | `channelWorkerStall.ts:19-26` (`stall:<taskId>:<runId>:<activityAt>`) | adapted: the work id is the worker thread id; one notice per quiet stretch |
+| `bot/watchdog.rs` `notify_stall`, `stall_text`; `goat2-contracts` `UserNotified.stall`, `NotifyKind::Notice`, `NotificationSource::Watchdog` | `channelWorkerStall.ts:12-17,27-42` (`stallNotice`, a receipt to the task's origin) | adapted: the origin surface is the bot's thread, as a `user.notified` notice (no inbox item, the bot is not woken); the copy offers Stop and Wait buttons instead of 'say "stop"' |
+| `work_stall_wait`, `WorkEntry.stall_waited`, `host_status.botStallAlerts` | `channelWorkerStall.ts:17` ("or keep waiting") | written new: GOAT 1's keep waiting is doing nothing; GOAT 2 records it so the work row leaves "no progress" for that stretch |
+
 ## Update dialog lists only what needs updating (2026-12-05)
 
 The Update dialog (`apps/web/src/v1/seam/goat2/updates/`) adapts GOAT 1's rule that items already on the latest version are not listed: `apps/web/src/components/sidebar/updateEverything.logic.ts:67`,`:84` (servers already on the target are in neither list) and `apps/web/src/components/ProviderUpdatesAction.tsx:29-33`,`:71` (a machine is listed only with provider update candidates) @ `bdd74b94d6`. GOAT 2 hides up-to-date runtime, app and server rows, lists only machines with an update or a failed check, starts each machine collapsed to one line (checkbox, disclosure button, update count) and names the up-to-date machines behind one expandable line. The collapsible groups and their copy are new: GOAT 1 has no per-machine list to expand.
