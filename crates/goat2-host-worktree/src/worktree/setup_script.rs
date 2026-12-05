@@ -147,7 +147,7 @@ fn project_for_repository_policy(
             }))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => return Err(e),
+        Err(e) => Err(e),
     }
 }
 
@@ -277,6 +277,14 @@ pub struct SetupScriptEnvOptions<'a> {
     pub scratch_dir: Option<&'a Path>,
     /// User home directory used to locate the single machine-shared `pnpm` store.
     pub home: Option<&'a Path>,
+}
+
+/// Controls cancellation, repository policy revalidation, and start acknowledgment.
+#[derive(Default)]
+pub struct SetupScriptGuardOptions<'a> {
+    pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    pub file_policy_data_dir: Option<&'a Path>,
+    pub started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
 }
 
 static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -1828,8 +1836,10 @@ pub async fn run_setup_script_cancellable(
         worktree,
         opts,
         on_line,
-        cancel,
-        None,
+        SetupScriptGuardOptions {
+            cancel,
+            ..Default::default()
+        },
     )
     .await
 }
@@ -1842,8 +1852,7 @@ pub async fn run_setup_script_guarded(
     worktree: &Path,
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
-    cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    file_policy_data_dir: Option<&Path>,
+    guard: SetupScriptGuardOptions<'_>,
 ) -> std::io::Result<SetupCompletion> {
     run_setup_script_guarded_with_started(
         shell,
@@ -1852,9 +1861,7 @@ pub async fn run_setup_script_guarded(
         worktree,
         opts,
         on_line,
-        cancel,
-        file_policy_data_dir,
-        None,
+        guard,
     )
     .await
 }
@@ -1867,10 +1874,13 @@ pub async fn run_setup_script_guarded_with_started(
     worktree: &Path,
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
-    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    file_policy_data_dir: Option<&Path>,
-    started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
+    guard: SetupScriptGuardOptions<'_>,
 ) -> std::io::Result<SetupCompletion> {
+    let SetupScriptGuardOptions {
+        mut cancel,
+        file_policy_data_dir,
+        started_tx,
+    } = guard;
     if cancel.as_ref().is_some_and(|c| *c.borrow()) {
         return Err(setup_stopped());
     }
@@ -2043,10 +2053,18 @@ pub async fn run_setup_script_guarded(
     worktree: &Path,
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
-    cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    _file_policy_data_dir: Option<&Path>,
+    guard: SetupScriptGuardOptions<'_>,
 ) -> std::io::Result<SetupCompletion> {
-    run_setup_script_cancellable(shell, script, project_root, worktree, opts, on_line, cancel).await
+    run_setup_script_cancellable(
+        shell,
+        script,
+        project_root,
+        worktree,
+        opts,
+        on_line,
+        guard.cancel,
+    )
+    .await
 }
 
 #[cfg(not(unix))]
@@ -2057,10 +2075,13 @@ pub async fn run_setup_script_guarded_with_started(
     worktree: &Path,
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
-    cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    file_policy_data_dir: Option<&Path>,
-    started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
+    guard: SetupScriptGuardOptions<'_>,
 ) -> std::io::Result<SetupCompletion> {
+    let SetupScriptGuardOptions {
+        cancel,
+        file_policy_data_dir,
+        started_tx,
+    } = guard;
     let result = run_setup_script_guarded(
         shell,
         script,
@@ -2068,8 +2089,11 @@ pub async fn run_setup_script_guarded_with_started(
         worktree,
         opts,
         on_line,
-        cancel,
-        file_policy_data_dir,
+        SetupScriptGuardOptions {
+            cancel,
+            file_policy_data_dir,
+            started_tx: None,
+        },
     )
     .await;
     if let Some(tx) = started_tx {

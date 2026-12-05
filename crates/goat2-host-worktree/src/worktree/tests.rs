@@ -6293,7 +6293,7 @@ fn repository_policy_rechecked_before_process_spawn() {
 #[tokio::test]
 async fn guarded_async_setup_reports_refusal_before_execution() {
     use super::setup_script::{
-        SetupScriptEnvOptions, resolve_project_setup_with_source,
+        SetupScriptEnvOptions, SetupScriptGuardOptions, resolve_project_setup_with_source,
         run_setup_script_guarded_with_started,
     };
     let dir = tempfile::tempdir().unwrap();
@@ -6318,9 +6318,11 @@ async fn guarded_async_setup_reports_refusal_before_execution() {
         &root,
         &SetupScriptEnvOptions::default(),
         std::sync::Arc::new(|_| {}),
-        None,
-        Some(dir.path()),
-        Some(tx),
+        SetupScriptGuardOptions {
+            cancel: None,
+            file_policy_data_dir: Some(dir.path()),
+            started_tx: Some(tx),
+        },
     )
     .await;
     assert_eq!(

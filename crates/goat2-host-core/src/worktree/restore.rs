@@ -41,8 +41,8 @@ use super::directory::{
 };
 use super::git::{Git, GitOptions, QUICK_TIMEOUT, complete};
 use super::setup_script::{
-    ProjectScriptSpec, SetupScriptEnvOptions, default_shell, resolve_project_setup_with_source,
-    run_setup_script_guarded_with_started,
+    ProjectScriptSpec, SetupScriptEnvOptions, SetupScriptGuardOptions, default_shell,
+    resolve_project_setup_with_source, run_setup_script_guarded_with_started,
 };
 use super::snapshot::{SnapshotRow, now_ms, sync_dir_after_rename};
 use super::wiring::workspace_changed;
@@ -1642,9 +1642,11 @@ async fn run_restore_setup(
         worktree,
         &opts,
         on_line,
-        None,
-        file_source.then_some(data_dir),
-        started_tx,
+        SetupScriptGuardOptions {
+            cancel: None,
+            file_policy_data_dir: file_source.then_some(data_dir),
+            started_tx,
+        },
     )
     .await
 }

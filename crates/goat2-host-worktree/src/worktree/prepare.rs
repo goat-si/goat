@@ -29,7 +29,7 @@ use super::git::{Git, GitFailureReason};
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
-    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
+    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions, SetupScriptGuardOptions,
     resolve_project_setup_with_source, run_setup_script_guarded,
     run_setup_script_guarded_with_started, setup_script_digest_enforcement_env_enabled,
     verify_setup_script_digest_for_project,
@@ -1012,9 +1012,11 @@ async fn run_setup(
                 &wt,
                 &env_opts,
                 on_line,
-                None,
-                policy_dir.as_deref(),
-                Some(started_tx),
+                SetupScriptGuardOptions {
+                    cancel: None,
+                    file_policy_data_dir: policy_dir.as_deref(),
+                    started_tx: Some(started_tx),
+                },
             )
             .await
             {
@@ -1074,8 +1076,11 @@ async fn run_setup(
         worktree,
         &env_opts,
         on_line,
-        cancel,
-        file_origin.then_some(data_dir),
+        SetupScriptGuardOptions {
+            cancel,
+            file_policy_data_dir: file_origin.then_some(data_dir),
+            started_tx: None,
+        },
     )
     .await
     {
