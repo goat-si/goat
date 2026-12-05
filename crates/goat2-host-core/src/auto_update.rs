@@ -77,7 +77,7 @@ impl AutoUpdateHost for HostAdapter {
     fn start_server_replacement(
         &self,
         version: &str,
-    ) -> Result<crate::service::auto_update::UpdaterDone, String> {
+    ) -> Result<crate::service::auto_update::UpdaterWatch, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
         let log = self.data_dir.join("auto-update.log");
         let deadline = crate::service::auto_update::UPDATER_DEADLINE;

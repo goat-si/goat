@@ -41,9 +41,8 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
     /// Starts replacing this machine's server with `version`, detached from this process, with
-    /// [UPDATER_DEADLINE] as its deadline. The receiver resolves once that updater has ended (it
-    /// may never, when the replacement restarts this host first); a lost watcher drops its sender.
-    fn start_server_replacement(&self, version: &str) -> Result<UpdaterDone, String>;
+    /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater.
+    fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String>;
     fn now_ms(&self) -> u64;
     /// Closes admission of new runs, then answers the hold only when no thread works under it
     /// (GOAT 1 closes admission and rechecks idle before a replacement,
@@ -54,19 +53,27 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     async fn machine_busy(&self, target_id: &str) -> Option<u32>;
 }
 
-/// Resolves when a detached server updater has ended.
-pub type UpdaterDone = tokio::sync::oneshot::Receiver<()>;
+/// A detached server updater this host started.
+pub struct UpdaterWatch {
+    /// Resolves (Ok) once the updater has ended, confirmed: its process exited, or its systemd
+    /// unit is no longer active. It may never resolve when the replacement restarts this host
+    /// first; a lost watcher drops its sender (Err), which never counts as an end.
+    pub done: tokio::sync::oneshot::Receiver<()>,
+    /// Ends the updater by force (its process group, or its systemd unit).
+    pub terminate: Box<dyn FnOnce() + Send>,
+}
 
 /// After this long the detached updater never begins stopping or restarting a server
 /// (`goat2-host update --not-after-ms`); it may still stage and switch launchers. GOAT 1 bounds its
 /// detached replacement script too (sshRuntimeAutoUpdate.ts:51-53).
 pub const UPDATER_DEADLINE: Duration = Duration::from_secs(45 * 60);
-/// How long a server replacement keeps admission closed while this host is still alive: until the
-/// detached updater has ended, and at most this long. It is the updater's deadline plus what a
-/// stop or restart begun just before it may take (a 30 s stop, 90 s for the new version to answer
-/// and 90 s for the previous binary, crate::update::restart_unmanaged), with room to spare, so
-/// admission never reopens while that updater may still stop this server.
+/// When a detached updater still runs this long after it started, this host ends it by force.
+/// Admission reopens only once the updater's end is confirmed (no timer reopens it while the
+/// updater may still stop this server); a healthy updater ends well before, at its own
+/// [UPDATER_DEADLINE] at the latest.
 pub const SERVER_HOLD: Duration = Duration::from_secs(60 * 60);
+/// How long a forced end of the updater may take to be confirmed.
+pub const TERMINATE_GRACE: Duration = Duration::from_secs(2 * 60);
 /// How long a round waits for this machine's own check to finish (FleetUpdater answers after a
 /// 15 s soft budget with `checkingMore`; the probe goes on and a later call joins it).
 pub const LOCAL_CHECK_PATIENCE: Duration = Duration::from_secs(60);
@@ -531,21 +538,8 @@ impl AutoUpdateRunner {
                     failed.push(format!("{SERVER_LABEL}: {error}"));
                     outcomes.push((server, false));
                 }
-                Ok(done) => {
-                    // Admission stays closed until the updater ends; a lost watcher (Err) or an
-                    // updater still running holds until [SERVER_HOLD], past its own deadline.
-                    let cap = tokio::time::Instant::now() + SERVER_HOLD;
-                    tokio::spawn(async move {
-                        tokio::select! {
-                            ended = done => {
-                                if ended.is_err() {
-                                    tokio::time::sleep_until(cap).await;
-                                }
-                            }
-                            () = tokio::time::sleep_until(cap) => {}
-                        }
-                        drop(hold);
-                    });
+                Ok(watch) => {
+                    tokio::spawn(hold_until_updater_ends(watch, hold));
                     return self.state().unwrap_or_else(|| {
                         state(
                             switches,
@@ -930,6 +924,37 @@ fn held_state(
     )
 }
 
+/// Keeps admission closed (`hold`) until the detached updater has ended, confirmed. An updater
+/// still running after [SERVER_HOLD] is ended by force first. When its end cannot be confirmed (a
+/// lost watcher, or a forced end that does not take within [TERMINATE_GRACE]) admission stays
+/// closed until this host restarts: an unconfirmed updater may still stop this server, so new work
+/// never starts under it (GOAT 1 never lets its replacement script stop a server with work,
+/// sshRuntimeAutoUpdate.ts:667-700).
+pub async fn hold_until_updater_ends(watch: UpdaterWatch, hold: Box<dyn Send + Sync>) {
+    let UpdaterWatch {
+        mut done,
+        terminate,
+    } = watch;
+    let ended = tokio::select! {
+        ended = &mut done => ended.is_ok(),
+        () = tokio::time::sleep(SERVER_HOLD) => {
+            tracing::warn!("auto-update: the server updater still runs; ending it");
+            terminate();
+            matches!(tokio::time::timeout(TERMINATE_GRACE, &mut done).await, Ok(Ok(())))
+        }
+    };
+    if ended {
+        drop(hold);
+    } else {
+        tracing::warn!(
+            "auto-update: could not confirm that the server updater ended; new runs stay held"
+        );
+        // Keeps the hold (admission closed) for the rest of this host's life.
+        std::future::pending::<()>().await;
+        drop(hold);
+    }
+}
+
 /// The command that replaces this machine's server: the running `goat2-host` binary's own
 /// `update --yes` (the path `goat2-host update` documents), on this build's release source.
 /// `--restart-unmanaged` lets it restart a server no service manager runs (a cloud VM's keepalive
@@ -968,7 +993,7 @@ pub fn start_detached_server_update(
     version: &str,
     log: &std::path::Path,
     not_after_ms: u64,
-) -> Result<UpdaterDone, String> {
+) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
     let argv = server_update_argv(exe, data_dir, version, not_after_ms);
     let out = std::fs::OpenOptions::new()
@@ -981,7 +1006,14 @@ pub fn start_detached_server_update(
     let user_manager = std::env::var_os("XDG_RUNTIME_DIR")
         .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
     let in_unit = cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some();
-    let unit = format!("goat2-auto-update-{}", std::process::id());
+    // A new name per start: a unit from an earlier attempt is never mistaken for this one.
+    let unit = format!(
+        "goat2-auto-update-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    );
     let mut cmd = if in_unit {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--collect", "--quiet", "--unit"])
@@ -1012,33 +1044,89 @@ pub fn start_detached_server_update(
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
-    // Reap it if this host is still alive when it ends; never wait on it here. Under systemd-run
-    // the client returns at once while the update runs on in its own unit: watch that unit.
+    // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
+    // while the update runs on in its own unit: then the unit is what is watched and ended.
     let (ended, done) = tokio::sync::oneshot::channel();
+    let child = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let watched = std::sync::Arc::clone(&child);
+    let watched_unit = unit.clone();
     std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-        if !in_unit || wait_for_unit_end(&unit, SERVER_HOLD) {
+        if wait_for_child_exit(&watched) && (!in_unit || wait_for_unit_end(&watched_unit)) {
             let _ = ended.send(());
         }
     });
-    Ok(done)
+    let terminate: Box<dyn FnOnce() + Send> = if in_unit {
+        Box::new(move || {
+            let mut cmd = Command::new("systemctl");
+            cmd.args(["--user", "stop", &unit])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = bounded_output(cmd);
+        })
+    } else {
+        Box::new(move || {
+            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+            // Still unreaped, so its process group id cannot have been reused.
+            if let Some(child) = child.as_mut() {
+                #[cfg(unix)]
+                goat2_engine_api::process::GroupGuard::new(Some(child.id())).kill();
+                let _ = child.kill();
+            }
+        })
+    };
+    Ok(UpdaterWatch { done, terminate })
+}
+
+/// Polls the child until it has exited (then reaps it). Errors are retried, never read as an end.
+fn wait_for_child_exit(child: &std::sync::Mutex<Option<std::process::Child>>) -> bool {
+    loop {
+        {
+            let mut slot = child.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(running) = slot.as_mut() else {
+                return true;
+            };
+            if let Ok(Some(_)) = running.try_wait() {
+                *slot = None;
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Runs a short `systemctl` command under the spawn lock and gives it 10 s; a hung one is killed
+/// and counts as no answer.
+fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output> {
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`).
-/// True once it ended; false when `limit` passed first. A failed read is not an end.
-fn wait_for_unit_end(unit: &str, limit: Duration) -> bool {
+/// A failed or hung read is never an end; the host's forced end stops the unit, which then reads
+/// inactive.
+fn wait_for_unit_end(unit: &str) -> bool {
     use std::process::{Command, Stdio};
-    let deadline = std::time::Instant::now() + limit;
-    while std::time::Instant::now() < deadline {
+    loop {
         let mut cmd = Command::new("systemctl");
         cmd.args(["--user", "show", "-p", "ActiveState", "--value", unit])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let state = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-            .and_then(std::process::Child::wait_with_output)
-            .ok()
+        let state = bounded_output(cmd)
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
         if matches!(state.as_deref(), Some("inactive" | "failed")) {
@@ -1046,7 +1134,6 @@ fn wait_for_unit_end(unit: &str, limit: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_secs(5));
     }
-    false
 }
 
 fn which(program: &str) -> Option<std::path::PathBuf> {
