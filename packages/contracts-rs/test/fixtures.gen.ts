@@ -1216,6 +1216,29 @@ export const client_frame__import_from_dev = {
   "type": "import_from_dev"
 } satisfies ClientFrame;
 
+export const client_frame__keybindings_get = {
+  "clientRequestId": "kb-get-1",
+  "reqId": "req-kb-1",
+  "type": "keybindings_get"
+} satisfies ClientFrame;
+
+export const client_frame__keybindings_save = {
+  "clientRequestId": "kb-save-1",
+  "reqId": "req-kb-2",
+  "rules": [
+    {
+      "command": "sidebar.toggle",
+      "key": "mod+shift+l"
+    },
+    {
+      "command": "commandPalette.toggle",
+      "key": "mod+k",
+      "when": "!terminalFocus"
+    }
+  ],
+  "type": "keybindings_save"
+} satisfies ClientFrame;
+
 export const client_frame__link_thread_pull_request = {
   "clientRequestId": "c",
   "pullRequest": {
@@ -5648,6 +5671,16 @@ export const host_frame__item_started = {
   "subId": "s",
   "threadId": "t",
   "type": "item_started"
+} satisfies HostFrame;
+
+export const host_frame__keybindings_updated = {
+  "rules": [
+    {
+      "command": "sidebar.toggle",
+      "key": "mod+shift+l"
+    }
+  ],
+  "type": "keybindings_updated"
 } satisfies HostFrame;
 
 export const host_frame__launch_fold = {

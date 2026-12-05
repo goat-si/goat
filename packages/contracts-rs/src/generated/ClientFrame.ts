@@ -25,6 +25,7 @@ import type { InheritedHistoryCursor } from "./InheritedHistoryCursor.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -138,7 +139,7 @@ machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "typ
  * its frames (host status `remotePreview`), latest-only, with that machine's Pause,
  * Private and Stop applied before any queued picture. A host before it refuses the field.
  */
-machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */

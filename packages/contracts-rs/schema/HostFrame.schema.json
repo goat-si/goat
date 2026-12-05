@@ -1699,6 +1699,17 @@
             }
           ]
         },
+        "keybindings": {
+          "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
+          "items": {
+            "$ref": "#/$defs/KeybindingEntry"
+          },
+          "type": "array"
+        },
+        "keybindingsConfigPath": {
+          "description": "With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),\nshown in Settings > Shortcuts. Absent-only; null is invalid.",
+          "type": "string"
+        },
         "listRefs": {
           "anyOf": [
             {
@@ -6858,6 +6869,28 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "KeybindingEntry": {
+      "description": "One custom keyboard shortcut entry in `<dataDir>/keybindings.json` (GOAT 1 `KeybindingRule`:\n`key` like `mod+shift+k`, a command id, an optional `when` condition). The UI owns the grammar\nof `key` and `when`; the host keeps rules in order and checks only the bounds\n([keybindings_bounds_error]).",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "key"
+      ],
+      "type": "object"
     },
     "LastTitleRegeneration": {
       "properties": {
@@ -22443,6 +22476,10 @@
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"
         },
+        "keybindings": {
+          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,\n`keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to\n`<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
@@ -23928,6 +23965,26 @@
       "required": [
         "type",
         "appearance"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`, in file order), pushed to\nevery connected local UI WebSocket client after each saved change (`keybindings_save` from any\nwindow), so every open window recompiles its shortcuts. Not sent at connect: read with\n`keybindings_get`.",
+      "properties": {
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/KeybindingEntry"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "keybindings_updated",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "rules"
       ],
       "type": "object"
     },

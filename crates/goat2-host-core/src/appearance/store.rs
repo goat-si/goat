@@ -1,5 +1,7 @@
 //! Atomic, fail-closed persistence for `<dataDir>/settings/client.json` and
-//! `<dataDir>/settings/keybindings.json`.
+//! `<dataDir>/keybindings.json` (PRD part6 appearance: the person's keybindings file sits at the top of
+//! the data dir, as GOAT 1 kept `keybindings.json` at the top of its state dir, `apps/server/src/config.ts:163`
+//! @ 916b5ccc1b2).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,6 +17,15 @@ const SETTINGS_DIR: &str = "settings";
 const CLIENT_FILE: &str = "client.json";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 
+/// Why [AppearanceStore::replace_keybindings] wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeybindingsSaveError {
+    /// A rule is outside the bounds (count or field length); the message names no value.
+    Invalid(String),
+    /// The file is frozen (newer schema, unreadable) or the write failed.
+    NotSaved(String),
+}
+
 struct FileSlot<T> {
     path: PathBuf,
     current: watch::Sender<T>,
@@ -23,7 +34,7 @@ struct FileSlot<T> {
     write_lock: Mutex<()>,
 }
 
-/// Host-owned persistence for appearance settings and keybindings under `<dataDir>/settings/`.
+/// Host-owned persistence for appearance settings (`<dataDir>/settings/`) and keybindings (`<dataDir>/`).
 pub struct AppearanceStore {
     client: FileSlot<ClientAppearanceSettings>,
     keybindings: FileSlot<Vec<KeybindingEntry>>,
@@ -31,11 +42,10 @@ pub struct AppearanceStore {
 
 impl AppearanceStore {
     /// Open (or initialize from defaults) `<dataDir>/settings/client.json` and
-    /// `<dataDir>/settings/keybindings.json`.
+    /// `<dataDir>/keybindings.json`.
     pub fn open(data_dir: &Path) -> Self {
-        let dir = data_dir.join(SETTINGS_DIR);
-        let client_path = dir.join(CLIENT_FILE);
-        let keybindings_path = dir.join(KEYBINDINGS_FILE);
+        let client_path = data_dir.join(SETTINGS_DIR).join(CLIENT_FILE);
+        let keybindings_path = data_dir.join(KEYBINDINGS_FILE);
 
         let (client_settings, client_frozen) = load_client_file(&client_path);
         let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
@@ -99,6 +109,24 @@ impl AppearanceStore {
 
     pub fn watch_keybindings(&self) -> watch::Receiver<Vec<KeybindingEntry>> {
         self.keybindings.current.subscribe()
+    }
+
+    /// Where the keybindings file lives (`<dataDir>/keybindings.json`), whether or not it exists yet.
+    pub fn keybindings_path(&self) -> &Path {
+        &self.keybindings.path
+    }
+
+    /// Replace the custom keybindings with `rules` (Settings > Shortcuts' `keybindings_save`). Rules
+    /// outside GOAT 1's bounds are refused before anything is written.
+    pub fn replace_keybindings(
+        &self,
+        rules: Vec<KeybindingEntry>,
+    ) -> Result<Vec<KeybindingEntry>, KeybindingsSaveError> {
+        if let Some(why) = goat2_contracts::keybindings_bounds_error(&rules) {
+            return Err(KeybindingsSaveError::Invalid(why));
+        }
+        self.update_keybindings(|current| *current = rules)
+            .map_err(KeybindingsSaveError::NotSaved)
     }
 
     pub fn update_keybindings(
@@ -344,7 +372,7 @@ mod tests {
         std::fs::create_dir_all(&settings_dir).unwrap();
 
         let client_path = settings_dir.join(CLIENT_FILE);
-        let keybindings_path = settings_dir.join(KEYBINDINGS_FILE);
+        let keybindings_path = dir.path().join(KEYBINDINGS_FILE);
 
         for (body, expected_why) in [
             (
@@ -383,6 +411,67 @@ mod tests {
             assert!(err.contains(expected_why), "{body}: {err}");
             assert_eq!(std::fs::read_to_string(&keybindings_path).unwrap(), body);
         }
+    }
+
+    #[test]
+    fn replace_keybindings_writes_the_top_level_file_and_refuses_out_of_bounds_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            store.keybindings_path(),
+            dir.path().join("keybindings.json")
+        );
+        let mut rx = store.watch_keybindings();
+        rx.borrow_and_update();
+        let rule = |key: &str, command: &str, when: Option<&str>| KeybindingEntry {
+            key: key.into(),
+            command: command.into(),
+            when: when.map(Into::into),
+        };
+        let rules = vec![
+            rule("mod+shift+l", "sidebar.toggle", None),
+            rule("mod+k", "commandPalette.toggle", Some("!terminalFocus")),
+        ];
+        assert_eq!(store.replace_keybindings(rules.clone()).unwrap(), rules);
+        assert!(rx.has_changed().unwrap());
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("keybindings.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            on_disk,
+            serde_json::json!({"version": 1, "bindings": [
+                {"command": "sidebar.toggle", "key": "mod+shift+l"},
+                {"command": "commandPalette.toggle", "key": "mod+k", "when": "!terminalFocus"}
+            ]})
+        );
+        assert!(
+            !dir.path()
+                .join(SETTINGS_DIR)
+                .join(KEYBINDINGS_FILE)
+                .exists()
+        );
+        assert_eq!(AppearanceStore::open(dir.path()).read_keybindings(), rules);
+
+        rx.borrow_and_update();
+        for bad in [
+            vec![rule("", "sidebar.toggle", None)],
+            vec![rule("mod+k", &"x".repeat(65), None)],
+            vec![rule("mod+k", "sidebar.toggle", Some(" "))],
+            vec![rule("mod+k", "sidebar.toggle", None); 257],
+        ] {
+            assert!(matches!(
+                store.replace_keybindings(bad),
+                Err(KeybindingsSaveError::Invalid(_))
+            ));
+        }
+        assert!(!rx.has_changed().unwrap());
+        assert_eq!(store.read_keybindings(), rules);
+
+        assert_eq!(store.replace_keybindings(Vec::new()).unwrap(), Vec::new());
+        assert_eq!(
+            AppearanceStore::open(dir.path()).read_keybindings(),
+            Vec::new()
+        );
     }
 
     #[test]
