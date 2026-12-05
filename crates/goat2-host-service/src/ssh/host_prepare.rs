@@ -258,7 +258,7 @@ impl SshTransport for ProcessSshTransport {
         remote_cmd: &str,
         timeout_duration: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = Command::new(super::host_key::openssh_program("ssh"));
         cmd.args(self.exec_args(host, remote_cmd))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -299,7 +299,7 @@ impl SshTransport for ProcessSshTransport {
         timeout_duration: Duration,
     ) -> Result<(), SshTransportError> {
         let scp_target = format_scp_target(host, remote_path);
-        let mut cmd = Command::new("scp");
+        let mut cmd = Command::new(super::host_key::openssh_program("scp"));
         cmd.args(self.scp_args(local_path, &scp_target))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

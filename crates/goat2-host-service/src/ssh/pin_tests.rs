@@ -147,7 +147,7 @@ fn the_effective_settings_must_be_the_pin() {
     let good = ResolvedSsh {
         host_key_alias: Some(alias.into()),
         user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
-        global_known_hosts_files: vec!["/dev/null".into()],
+        global_known_hosts_files: vec![super::super::host_key::NULL_FILE.into()],
         strict_host_key_checking: "true".into(),
         update_host_keys: "false".into(),
         ..resolved()
@@ -180,7 +180,7 @@ fn forget_removes_only_goats_own_files() {
 /// The conf GOAT writes is what the real OpenSSH resolves (`ssh -F <file> -G`, no network).
 #[test]
 fn real_openssh_resolves_the_written_pin() {
-    if std::process::Command::new("ssh")
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh"))
         .arg("-V")
         .output()
         .is_err()
@@ -197,7 +197,7 @@ fn real_openssh_resolves_the_written_pin() {
         format!("Include {}/*.conf\n", hosts_dir(home.path()).display()),
     )
     .unwrap();
-    let out = std::process::Command::new("ssh")
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh"))
         .arg("-F")
         .arg(&probe_config)
         .args(["-G", "--", alias])
@@ -277,7 +277,7 @@ fn a_managed_alias_is_refused_when_the_config_moves_it_or_its_files_are_wrong() 
     let effective = ResolvedSsh {
         host_key_alias: Some(alias.into()),
         user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
-        global_known_hosts_files: vec!["/dev/null".into()],
+        global_known_hosts_files: vec![super::super::host_key::NULL_FILE.into()],
         strict_host_key_checking: "true".into(),
         update_host_keys: "false".into(),
         ..resolved()
@@ -323,7 +323,7 @@ fn a_managed_alias_is_refused_when_the_config_moves_it_or_its_files_are_wrong() 
 /// With a stanza placed before GOAT's Include, real OpenSSH resolves the alias elsewhere; GOAT refuses to use it.
 #[test]
 fn real_openssh_override_before_the_include_is_refused() {
-    if std::process::Command::new("ssh")
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh"))
         .arg("-V")
         .output()
         .is_err()
@@ -347,7 +347,7 @@ fn real_openssh_override_before_the_include_is_refused() {
         &hosts_dir(home.path()).join(format!("{alias}.known_hosts")),
         "ssh-ed25519",
     );
-    let out = std::process::Command::new("ssh")
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh"))
         .arg("-F")
         .arg(&probe_config)
         .arg("-G")

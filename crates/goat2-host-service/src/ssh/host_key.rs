@@ -6,7 +6,7 @@
 //! (disposable known_hosts, accept-new, no auth, exactly one line for the expected name) @ 916b5ccc1b2. Jump hosts keep
 //! the person's own trust: these options reach only the final hop's ssh.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,6 +20,25 @@ use super::host_prepare::{SshExecOutput, SshTransportError, redact_sensitive};
 
 /// Bounded wait for one probe (connect timeout is 10 s inside ssh).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The OpenSSH client program GOAT starts (`ssh`, `scp`). On Windows that is Windows OpenSSH
+/// (`%SystemRoot%\System32\OpenSSH\<name>.exe`) when it is installed, whatever comes first on PATH: GOAT's pin settings
+/// are Windows paths and `NUL`, and Git for Windows' MSYS ssh, first on PATH in Git Bash, refuses the quoted paths GOAT
+/// passes ("invalid quotes") and reads absolute `C:\` Include paths as relative to ~/.ssh. Without Windows OpenSSH, and
+/// on every other platform, the name is looked up on PATH as before.
+pub fn openssh_program(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let program = PathBuf::from(root)
+            .join("System32")
+            .join("OpenSSH")
+            .join(format!("{name}.exe"));
+        if program.is_file() {
+            return program;
+        }
+    }
+    PathBuf::from(name)
+}
 
 /// Runs `ssh` with arguments, stdin closed, output captured. Injectable for tests.
 #[async_trait]
@@ -42,7 +61,7 @@ impl SshRunner for ProcessSshRunner {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = Command::new(openssh_program("ssh"));
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -468,7 +487,7 @@ pub async fn jump_options(
                 .map_err(|_| {
                     "A jump host in ~/.ssh/config is not a valid SSH destination.".to_owned()
                 })?;
-        let mut args: Vec<String> = vec!["ssh".into()];
+        let mut args: Vec<String> = vec![openssh_program("ssh").to_string_lossy().into_owned()];
         args.extend(PROBE_FLOOR.iter().map(|s| (*s).to_owned()));
         args.extend([
             "-o".to_owned(),

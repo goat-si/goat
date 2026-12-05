@@ -237,7 +237,7 @@ fn the_install_transport_never_shares_a_connection_and_carries_the_pin() {
 /// Real OpenSSH (no network): an IPv6 destination resolves bare, and the jump options turn ProxyJump off.
 #[test]
 fn real_openssh_reads_ipv6_and_the_flattened_route() {
-    if std::process::Command::new("ssh")
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh"))
         .arg("-V")
         .output()
         .is_err()
@@ -254,7 +254,7 @@ fn real_openssh_reads_ipv6_and_the_flattened_route() {
         "ProxyCommand='ssh' '-W' '[%h]:%p' 'b'".to_owned(),
     ]);
     args.extend(destination_args(&dest));
-    let out = std::process::Command::new("ssh")
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh"))
         .args(&args)
         .output()
         .unwrap();
