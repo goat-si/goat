@@ -1,5 +1,7 @@
 import {
   diagnoseGoatBot,
+  goatBotDiagnosticsHome,
+  goatBotDiagnosticsHomeId,
   slackBoundChannelIds,
   slackReachabilityLabel,
   goatBotName,
@@ -28,6 +30,7 @@ import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentServerConfig, useThreadShell } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 import { useComputerRefused } from "./useKeptPerComputer";
 
@@ -68,7 +71,13 @@ export function MobileBotStatusCard(props: {
 }) {
   const { member } = props;
   const home = useMobileGoatBotHomeSettings();
-  const homeId = home.resolution.state === "claimed" ? home.resolution.claim.environmentId : null;
+  // A machine that takes no Home claims (a GOAT 2 host) is the home itself, never "being chosen".
+  const diagnosedHome = goatBotDiagnosticsHome(
+    home,
+    pickMobileGoatBotHomeEnvironment(home.environments, home.botRef),
+    home.environments,
+  );
+  const homeId = goatBotDiagnosticsHomeId(diagnosedHome);
   // Read at the home the card names, never at another machine the sheet happens to show.
   const environmentId = homeId ?? props.environmentId;
   const rowsFromHome = homeId === null || homeId === props.environmentId;
@@ -110,7 +119,7 @@ export function MobileBotStatusCard(props: {
   }, [memberRevision, refreshRows]);
   const now = useNowMinuteMs();
   const diagnostics = diagnoseGoatBot({
-    home: home.resolution,
+    home: diagnosedHome,
     homeRefused,
     homeLabel:
       homeId === null

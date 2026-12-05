@@ -56,6 +56,7 @@ import {
   type PreparedConnection,
 } from "../connection/model.ts";
 import { registerGoat2BotMethods } from "./botMethods.ts";
+import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
 import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "./gitTextGeneration.ts";
@@ -711,6 +712,7 @@ export const goat2Methods: Record<
   registerGoat2GitMethods(),
   registerGoat2SearchMethods(),
   registerGoat2BotMethods(),
+  registerGoat2BotChannelMethods(),
   registerGoat2BotModelPolicyMethods(),
   registerGoat2MediaMethods(),
   registerGoat2MemoryMethods(),
@@ -995,6 +997,8 @@ export const makeGoat2RpcSession = (
             channelLedger: true,
             goatBotStatus: true,
             goatBotTaskChanges: true,
+            // channel.listBotThreads: a bot's Home work, from the threads its session thread started.
+            goatBotTaskThreads: true,
             goatBotProfiles: true,
             goatBotProfileEdit: true,
             goatBotMemberModelEdit: true,

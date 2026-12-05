@@ -15,6 +15,7 @@ import {
   botHomeWork,
   newestBotTaskSummary,
   COLLAPSED_FINISHED,
+  goatBotTaskOwnThread,
   groupBotWork,
   workRowCollapsed,
 } from "./botWork.ts";
@@ -346,4 +347,18 @@ it("orders task evidence by version when timestamps collide or go backwards", ()
   expect(newestBotTaskSummary(newerList, work)).toEqual(newerList);
   expect(currentRequiredResults(work, newerList)).toBeNull();
   expect(currentRequiredResults(work, found)?.accepted).toBe(1);
+});
+
+describe("goatBotTaskOwnThread", () => {
+  it("names the thread of a task that is its own thread, and none for a ledger task", () => {
+    const goat2 = row({ ...coding, taskId: "t-fix", threadId: "t-fix" });
+    const rows = [task("a", null), coding, task("t-fix", null), goat2];
+    expect(goatBotTaskOwnThread(rows, ChannelTaskId.make("t-fix"))).toEqual({
+      environmentId: EnvironmentId.make("env"),
+      threadId: "t-fix",
+    });
+    // A ledger task's coding row is a worker thread with its own id.
+    expect(goatBotTaskOwnThread(rows, ChannelTaskId.make("a"))).toBeNull();
+    expect(goatBotTaskOwnThread([], ChannelTaskId.make("t-fix"))).toBeNull();
+  });
 });

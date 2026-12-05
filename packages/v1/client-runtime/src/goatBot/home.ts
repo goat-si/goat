@@ -28,6 +28,17 @@ export type GoatBotHomeResolution =
       readonly staleTargetIds: ReadonlyArray<EnvironmentId>;
     };
 
+/**
+ * Where no machine takes Home claims (a GOAT 2 host, or servers before claims), the bot lives on
+ * the machine it was picked on, so the home is that machine and is never "being chosen".
+ */
+export interface GoatBotFixedHome {
+  readonly state: "fixed";
+  readonly environmentId: EnvironmentId;
+  readonly homeConnected: boolean;
+  readonly homeSupportsBot: boolean;
+}
+
 /** Resolve raw settings snapshots before choosing a home or planning replication. */
 export function resolveGoatBotHome({
   targets,

@@ -15,7 +15,7 @@ import {
 import { englishDiagnosticMessages, type GoatBotDiagnosticMessages } from "./diagnosticMessages.ts";
 export type { GoatBotDiagnosticMessages } from "./diagnosticMessages.ts";
 import type { GoatBotFaceTaskItem } from "./face.ts";
-import type { GoatBotHomeResolution } from "./home.ts";
+import type { GoatBotFixedHome, GoatBotHomeResolution } from "./home.ts";
 import { deriveGoatBotModelSettings } from "./model.ts";
 
 /** listBotThreads returns at most this many tasks, open and recently finished together. */
@@ -90,8 +90,9 @@ export function goatBotModelStatus(input: {
 }
 
 export interface GoatBotDiagnosticsInput {
-  readonly home: GoatBotHomeResolution;
-  /** The claimed home machine's name. */
+  /** The claimed home, or the one machine the bot runs on where Home claims do not exist. */
+  readonly home: GoatBotHomeResolution | GoatBotFixedHome;
+  /** The home machine's name. */
   readonly homeLabel: string;
   /** The claimed home is in this app's list and refused this device. Absent: not known to be refused. */
   readonly homeRefused?: boolean;
@@ -124,14 +125,26 @@ export interface GoatBotDiagnosticsInput {
   readonly now: number;
 }
 
+/** The machine the diagnosed home names, or null while it is being checked or chosen. */
+export function goatBotDiagnosticsHomeId(
+  home: GoatBotHomeResolution | GoatBotFixedHome,
+): EnvironmentId | null {
+  if (home.state === "claimed") return home.claim.environmentId;
+  if (home.state === "fixed") return home.environmentId;
+  return null;
+}
+
+const homeConnected = (home: GoatBotHomeResolution | GoatBotFixedHome) =>
+  (home.state === "claimed" || home.state === "fixed") && home.homeConnected;
+
 /** Whether the bot can work right now, and why not, as lines with at most one fix each. */
 export function diagnoseGoatBot(
   input: GoatBotDiagnosticsInput,
   messages: GoatBotDiagnosticMessages = englishDiagnosticMessages,
 ): GoatBotDiagnostics {
-  const homeId = input.home.state === "claimed" ? input.home.claim.environmentId : null;
+  const homeId = goatBotDiagnosticsHomeId(input.home);
   // Model, work and Slack would be read from the computer that refused this device.
-  if (input.home.state === "claimed" && input.homeRefused === true && !input.home.homeConnected) {
+  if (homeId !== null && input.homeRefused === true && !homeConnected(input.home)) {
     const text = messages.homeRefused(input.homeLabel);
     return {
       verdict: "down",
@@ -179,6 +192,11 @@ function homeLine(
       return line("pending", messages.checkingHome);
     case "unclaimed":
       return line("pending", messages.choosingHome);
+    case "fixed":
+      // No claims to move: the bot lives on the machine it runs on.
+      if (!input.home.homeConnected) return line("error", messages.offline(input.homeLabel));
+      if (!input.home.homeSupportsBot) return line("error", messages.unsupported(input.homeLabel));
+      return line("ok", messages.home(input.homeLabel));
     case "claimed": {
       const move = moveAction(input, messages);
       if (!input.home.homeConnected) return line("error", messages.offline(input.homeLabel), move);

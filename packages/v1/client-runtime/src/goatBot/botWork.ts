@@ -213,3 +213,21 @@ export function accessDenied(failure: unknown): boolean {
     (failure as { readonly _tag?: unknown })._tag === "EnvironmentAuthorizationError"
   );
 }
+
+/**
+ * The thread a listed task is, when the task is its own thread: a host without ledger tasks (GOAT 2's
+ * channel.listBotThreads) lists each thread a bot started as a task named by that thread's id, with
+ * the thread as its coding row. Such a task has no task screen and no task-scoped chat, so opening it
+ * opens the thread. Null for a ledger task, whose id never names a thread.
+ */
+export function goatBotTaskOwnThread(
+  rows: ReadonlyArray<BotThreadRow>,
+  taskId: ChannelTaskId,
+): { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null {
+  for (const row of rows) {
+    // Different brands of one id: the task is named by its thread.
+    if (row.kind === "coding" && row.taskId === taskId && (row.threadId as string) === taskId)
+      return { environmentId: row.environmentId, threadId: row.threadId };
+  }
+  return null;
+}

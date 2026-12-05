@@ -10,6 +10,7 @@ import {
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
+  CHANNEL_GATEWAY_WS_METHODS,
   GLOBAL_SKILLS_WS_METHODS,
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
@@ -129,8 +130,38 @@ export const GOAT2_PHONE_LOCAL_ONLY_ORCHESTRATION_COMMAND_TYPES: ReadonlySet<str
   "thread.promote",
 ]);
 
+/**
+ * Channel methods a GOAT 2 host does not serve at all: it has no channel ledger, so no task views
+ * (Pin, Mark done) and no task snoozes. A paired phone hides the controls that would send them.
+ */
+export const GOAT2_PHONE_UNSERVED_CHANNEL_METHODS: ReadonlySet<string> = new Set([
+  CHANNEL_GATEWAY_WS_METHODS.updateTaskView,
+  CHANNEL_GATEWAY_WS_METHODS.snoozeBotTask,
+  CHANNEL_GATEWAY_WS_METHODS.unsnoozeBotTask,
+]);
+
+/**
+ * GOAT Bot input tied to a ledger task or question. A GOAT 2 host takes plain messages to a bot
+ * (`send_input` on its session thread) and has no tasks or questions to tie them to.
+ */
+export function isTaskScopedChannelInput(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false;
+  const fields = input as { readonly taskId?: unknown; readonly questionId?: unknown; readonly intent?: unknown };
+  return (
+    fields.taskId !== undefined ||
+    fields.questionId !== undefined ||
+    (fields.intent !== undefined && fields.intent !== "message")
+  );
+}
+
 export function isGoat2PhoneLocalOnlyRpcMethod(method: string, input?: unknown): boolean {
   if (GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS.has(method)) {
+    return true;
+  }
+  if (GOAT2_PHONE_UNSERVED_CHANNEL_METHODS.has(method)) {
+    return true;
+  }
+  if (method === CHANNEL_GATEWAY_WS_METHODS.ingest && isTaskScopedChannelInput(input)) {
     return true;
   }
   if (
