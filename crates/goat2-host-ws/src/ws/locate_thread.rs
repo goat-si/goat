@@ -25,11 +25,16 @@ const LOCATE_DEADLINE: Duration = Duration::from_secs(8);
 /// Per-machine probe budget (dial, hello, one thread answer).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Probes run at once: one per 12 candidates, between 4 and 8, so 100 machines are asked in about 13 rounds without
-/// queueing far past the host's dial gate (goat2_mesh::connect, one slot per 16 peers, at least 4).
+/// Probes one locate runs at once: one per 12 candidates, between 4 and 8, so 100 machines are asked in about 13
+/// rounds inside [LOCATE_DEADLINE].
 fn probe_concurrency(candidates: usize) -> usize {
     candidates.div_ceil(12).clamp(4, 8)
 }
+
+/// Peer streams all running locates may hold at once. The probe path (PenPeerDialer::open_rpc_stream) opens Pen
+/// streams without the mesh dial gate, so this keeps the total where it was before the width grew (4 probes times
+/// the admitted locates); a probe waits here outside its own [PROBE_TIMEOUT].
+static LOCATE_DIALS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 
 /// The order machines are asked in, best first: a machine whose card projection already knows the thread, then
 /// machines with running or waiting work, then online ones, then the rest; within a rank the most recently seen
@@ -42,17 +47,15 @@ struct ProbeRank {
 }
 
 fn fleet_rank(entry: &goat2_contracts::FleetMachine) -> ProbeRank {
+    // Either signal counts: host-maintained work counts, or the sample's admission (running + waiting).
     let busy = entry
         .work
         .as_ref()
-        .map(|w| w.running.saturating_add(w.attention) > 0)
-        .or_else(|| {
-            entry
-                .sample
-                .as_ref()
-                .map(|s| s.admission.running.saturating_add(s.admission.waiting) > 0)
-        })
-        .unwrap_or(false);
+        .is_some_and(|w| w.running.saturating_add(w.attention) > 0)
+        || entry
+            .sample
+            .as_ref()
+            .is_some_and(|s| s.admission.running.saturating_add(s.admission.waiting) > 0);
     let rank = if busy {
         1
     } else if entry.status.state == goat2_contracts::MachineState::Online {
@@ -273,10 +276,13 @@ async fn locate(
         let id = id.clone();
         async move {
             let held = match dialer {
-                Some(dialer) => timeout(PROBE_TIMEOUT, probe(&*dialer, &machine, &id))
-                    .await
-                    .ok()
-                    .flatten(),
+                Some(dialer) => match LOCATE_DIALS.acquire().await {
+                    Ok(_permit) => timeout(PROBE_TIMEOUT, probe(&*dialer, &machine, &id))
+                        .await
+                        .ok()
+                        .flatten(),
+                    Err(_) => None,
+                },
                 None => None,
             };
             (machine, held)
