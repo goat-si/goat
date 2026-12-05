@@ -26,6 +26,8 @@ pub const CURRENT_DIR: &str = "current";
 pub const PREVIOUS_DIR: &str = "previous";
 /// File in an active copy naming the version it holds.
 pub const VERSION_MARKER: &str = ".goat2-version";
+/// File in a copy naming the staging run that made it; the swap journal refers to it.
+const INSTALL_ID: &str = ".goat2-install-id";
 const HOST: &str = "goat2-host";
 
 /// Where a service's stable copy lives.
@@ -48,6 +50,8 @@ pub struct Source {
 pub struct Staged {
     layout: Layout,
     path: PathBuf,
+    id: String,
+    note: Option<String>,
 }
 
 /// A swapped-in copy that is either committed or reverted.
@@ -59,6 +63,16 @@ pub struct Activation {
 }
 
 impl Layout {
+    /// Whether the stable copy holds `version` with the same `goat2-host` as `source`.
+    pub fn holds(&self, source: &Path, version: &str) -> bool {
+        self.version().ok().flatten().as_deref() == Some(version)
+            && fs::symlink_metadata(self.exe()).is_ok_and(|m| m.is_file())
+            && matches!(
+                (file_digest(&source.join(HOST)), file_digest(&self.exe())),
+                (Ok(a), Ok(b)) if a == b
+            )
+    }
+
     /// The stable copy of the service `label` under `prefix` (which must exist).
     pub fn new(prefix: &Path, label: &str) -> Result<Self, String> {
         let valid = !label.is_empty()
@@ -122,14 +136,14 @@ impl Layout {
         }
         let parent = self.root.join(CURRENT_DIR);
         fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let note = self.recover(&parent)?;
         self.remove_leftovers(&parent)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
         let staged = Staged {
             layout: self.clone(),
-            path: parent.join(format!(
-                ".{}.next.{}",
-                self.label,
-                uuid::Uuid::new_v4().simple()
-            )),
+            path: parent.join(format!(".{}.next.{id}", self.label)),
+            id,
+            note,
         };
         copy_tree(source, &staged.path, true).map_err(|e| {
             format!(
@@ -147,10 +161,70 @@ impl Layout {
         marker
             .sync_all()
             .map_err(|e| format!("write version marker: {e}"))?;
+        write_synced(&staged.path.join(INSTALL_ID), &staged.id)?;
         if file_digest(&host)? != file_digest(&staged.path.join(HOST))? {
             return Err("copied goat2-host differs from its version folder".into());
         }
         Ok(staged)
+    }
+
+    /// `<prefix>/current/.<label>.swap`: names the staged copy of a swap not yet settled.
+    fn journal(&self) -> PathBuf {
+        self.root
+            .join(CURRENT_DIR)
+            .join(format!(".{}.swap", self.label))
+    }
+
+    /// Settle a swap an earlier run started but never committed or reverted (it was killed at the
+    /// plist replacement, bootstrap or verification). When the stable folder carries the journal's
+    /// install id the swap happened, so the folder set aside holds the replaced, known-good copy:
+    /// keep it as `previous/<label>`. Otherwise the folder set aside is a disposable staged copy.
+    fn recover(&self, parent: &Path) -> Result<Option<String>, String> {
+        let journal = self.journal();
+        let id = match fs::read_to_string(&journal) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", journal.display())),
+            Ok(text) => text.trim().to_owned(),
+        };
+        let mut note = None;
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) {
+            let aside = parent.join(format!(".{}.next.{id}", self.label));
+            let swapped = fs::read_to_string(self.dir().join(INSTALL_ID))
+                .is_ok_and(|current| current.trim() == id);
+            if swapped && fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+                let version = read_marker(&aside).unwrap_or_else(|_| "unknown".into());
+                self.keep_previous(&aside)?;
+                note = Some(format!(
+                    "an interrupted update had replaced version {version}; it is kept at {}",
+                    self.previous().display()
+                ));
+            }
+        }
+        fs::remove_file(&journal).map_err(|e| format!("{}: {e}", journal.display()))?;
+        Ok(note)
+    }
+
+    /// Make `aside` the kept copy `previous/<label>`, replacing the older one.
+    fn keep_previous(&self, aside: &Path) -> Result<(), String> {
+        let previous = self.previous();
+        let parent = self.root.join(PREVIOUS_DIR);
+        fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        if fs::symlink_metadata(&previous).is_ok() {
+            let trash = parent.join(format!(
+                ".{}.trash.{}",
+                self.label,
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::rename(&previous, &trash).map_err(|e| format!("{}: {e}", previous.display()))?;
+            remove_tree(&trash)?;
+        }
+        fs::rename(aside, &previous).map_err(|e| {
+            format!(
+                "keep the replaced copy at {}: {e} (it is still at {})",
+                previous.display(),
+                aside.display()
+            )
+        })
     }
 
     /// Staging and trash folders a crashed run left for this label (the caller holds its lock).
@@ -175,26 +249,48 @@ impl Staged {
         &self.path
     }
 
+    /// What recovering an interrupted earlier update did, if anything.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Record the swap before making it, so a run killed after it can be settled (`recover`).
+    fn write_journal(&self) -> Result<(), String> {
+        write_synced(&self.layout.journal(), &self.id)
+    }
+
+    #[cfg(test)]
+    fn journal_and_die(self) {
+        self.write_journal().unwrap();
+        std::mem::forget(self);
+    }
+
     /// Swap the staged copy in at the stable path in one atomic step.
     pub fn activate(mut self) -> Result<Activation, String> {
         let dir = self.layout.dir();
+        self.write_journal()?;
+        let journal = self.layout.journal();
+        let clear = |error: String| {
+            let _ = fs::remove_file(&journal);
+            error
+        };
         let had_old = match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 rename_noreplace(&self.path, &dir)
-                    .map_err(|e| format!("activate {}: {e}", dir.display()))?;
+                    .map_err(|e| clear(format!("activate {}: {e}", dir.display())))?;
                 false
             }
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
+            Err(e) => return Err(clear(format!("{}: {e}", dir.display()))),
             Ok(m) if m.is_dir() => {
                 exchange(&self.path, &dir)
-                    .map_err(|e| format!("swap in {}: {e}", dir.display()))?;
+                    .map_err(|e| clear(format!("swap in {}: {e}", dir.display())))?;
                 true
             }
             Ok(_) => {
-                return Err(format!(
+                return Err(clear(format!(
                     "{} is not a folder; refusing to replace it",
                     dir.display()
-                ));
+                )));
             }
         };
         let aside = std::mem::take(&mut self.path);
@@ -221,29 +317,12 @@ impl Activation {
     }
 
     /// Keep the new copy; the replaced one becomes `previous/<label>` (replacing the older one).
+    /// When this fails the journal stays, so the next run keeps the replaced copy (`recover`).
     pub fn commit(self) -> Result<(), String> {
-        if !self.had_old {
-            return Ok(());
+        if self.had_old {
+            self.layout.keep_previous(&self.aside)?;
         }
-        let previous = self.layout.previous();
-        let parent = self.layout.root.join(PREVIOUS_DIR);
-        fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        if fs::symlink_metadata(&previous).is_ok() {
-            let trash = parent.join(format!(
-                ".{}.trash.{}",
-                self.layout.label,
-                uuid::Uuid::new_v4().simple()
-            ));
-            fs::rename(&previous, &trash).map_err(|e| format!("{}: {e}", previous.display()))?;
-            remove_tree(&trash)?;
-        }
-        fs::rename(&self.aside, &previous).map_err(|e| {
-            format!(
-                "keep the replaced copy at {}: {e} (it is still at {})",
-                previous.display(),
-                self.aside.display()
-            )
-        })
+        self.settle()
     }
 
     /// Put the replaced copy back at the stable path and remove the new one.
@@ -260,7 +339,19 @@ impl Activation {
         } else {
             fs::rename(&dir, &self.aside).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
+        // The stable folder no longer carries this run's id: what is aside is the new copy.
+        self.settle()?;
         remove_tree(&self.aside)
+    }
+
+    fn settle(&self) -> Result<(), String> {
+        let journal = self.layout.journal();
+        match fs::remove_file(&journal) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", journal.display()))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -321,13 +412,13 @@ fn read_marker(dir: &Path) -> Result<String, String> {
 }
 
 /// Copy a version folder: folders, regular files (APFS clones them) with their modes, and links
-/// as links. `skip_marker` leaves out a source stable copy's own version marker.
+/// as links. `skip_marker` leaves out a source stable copy's own version marker and install id.
 fn copy_tree(source: &Path, target: &Path, skip_marker: bool) -> io::Result<()> {
     fs::create_dir(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let name = entry.file_name();
-        if skip_marker && name == VERSION_MARKER {
+        if skip_marker && (name == VERSION_MARKER || name == INSTALL_ID) {
             continue;
         }
         let from = entry.path();
@@ -356,6 +447,13 @@ fn remove_tree(path: &Path) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+fn write_synced(path: &Path, text: &str) -> Result<(), String> {
+    let mut file = fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(file, "{text}")
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn file_digest(path: &Path) -> Result<[u8; 32], String> {

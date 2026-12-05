@@ -817,6 +817,12 @@ mod manager {
         let body = service::render_plist(&spec)?;
         // Copy the new version beside the stable folder while the old one still runs.
         let mut staged = Some(layout.prepare(&new_dir, version)?);
+        let mut warnings: Vec<String> = staged
+            .as_ref()
+            .and_then(stable_install::Staged::note)
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
         let mut activation: Option<stable_install::Activation> = None;
         if !ctx.unchanged(&old) || ctx.loaded(Some(&old))? != job {
             return Err("service changed before update; refusing stop".into());
@@ -869,9 +875,13 @@ mod manager {
             if let Some(activation) = activation.take()
                 && let Err(error) = activation.commit()
             {
-                report["warnings"] = json!([format!(
-                    "updated, but the replaced copy was not kept for rollback: {error}"
-                )]);
+                warnings.push(format!(
+                    "updated, but the replaced copy was not moved to {} (the next update keeps it there): {error}",
+                    layout.previous().display()
+                ));
+            }
+            if !warnings.is_empty() {
+                report["warnings"] = json!(warnings);
             }
             return Ok(report);
         };
@@ -957,16 +967,16 @@ mod manager {
                 &mut restore_files,
             )
         };
-        drop(restore_files);
         let kept = activation.as_ref().map_or_else(String::new, |a| {
             format!(
                 "; the replaced version's files are kept at {}",
                 a.aside().display()
             )
         });
+        let noted: String = warnings.iter().map(|w| format!("; {w}")).collect();
         match recovery_result {
             Ok(()) => Err(format!(
-                "update failed: {update_error}; rolled back to {old_version}"
+                "update failed: {update_error}; rolled back to {old_version}{noted}"
             )),
             Err(rollback_error) => {
                 let backup = recovery.temp(&old.bytes);
@@ -1003,7 +1013,7 @@ mod manager {
                     ),
                 };
                 Err(format!(
-                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}{kept}"
+                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}{kept}{noted}"
                 ))
             }
         }
@@ -1129,8 +1139,9 @@ mod manager {
                 let (registered, mut staged) = match stable_install::managed_source(exe) {
                     Some(source) => {
                         let layout = stable_install::Layout::new(&source.prefix, &ctx.label)?;
+                        // Reuse the stable copy only when its goat2-host is this version's.
                         let staged = if source.dir == layout.dir()
-                            || layout.version()?.as_deref() == Some(source.version.as_str())
+                            || layout.holds(&source.dir, &source.version)
                         {
                             None
                         } else {
@@ -1821,6 +1832,58 @@ mod manager {
                 std::fs::read(plist(&agents, &spec)).unwrap(),
                 service::render_plist(&spec).unwrap().as_bytes()
             );
+        }
+
+        /// The updater dies (here: panics) after the swap, at the bootstrap.
+        struct DiesAtBootstrap(Fake);
+        impl ManagerRunner for DiesAtBootstrap {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+                timeout: Duration,
+            ) -> Result<Output, RunError> {
+                assert!(
+                    !(program == "launchctl" && args.first() == Some(&"bootstrap")),
+                    "updater killed at bootstrap"
+                );
+                self.0.run(program, args, timeout)
+            }
+            fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
+                self.0.host_status(dir, timeout)
+            }
+        }
+        impl LaunchdRunner for DiesAtBootstrap {}
+
+        /// Review P1: after an update killed between the swap and its verification, a retry that
+        /// fails again must still leave the last known-good copy on disk.
+        #[test]
+        fn an_update_killed_after_the_swap_keeps_the_known_good_copy() {
+            let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
+            let layout = stable(&prefix, &dir);
+            let dying = DiesAtBootstrap(stopped_runner(&spec, &dir, &spec, "newer"));
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update_with(&dying, &dir, &agents, &prefix, &newer, "newer", 501)
+            }));
+            assert!(killed.is_err());
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
+
+            let retry = RollbackRunner {
+                inner: stopped_runner(&spec, &dir, &spec, "newer"),
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: false,
+            };
+            let error =
+                update_with(&retry, &dir, &agents, &prefix, &newer, "newer", 501).unwrap_err();
+            assert!(error.contains("rolled back to newer"), "{error}");
+            assert!(error.contains("had replaced version new"), "{error}");
+            assert_eq!(
+                std::fs::read(layout.previous().join("goat2-host")).unwrap(),
+                b"new"
+            );
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
         }
 
         #[test]

@@ -321,3 +321,109 @@ fn version_at_reads_only_this_prefixs_stable_copies() {
     let other = tempfile::tempdir().unwrap();
     assert_eq!(version_at(other.path(), &layout.exe()), None);
 }
+
+/// Process death after the swap (at the plist replacement, bootstrap or verification): the
+/// replaced, known-good copy must survive the next run instead of being swept as a leftover.
+#[test]
+fn an_interrupted_swap_keeps_the_known_good_copy_as_previous() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let a = publish(prefix, "1.0.0", "a");
+    let b = publish(prefix, "2.0.0", "b");
+    let layout = layout(prefix);
+    layout
+        .prepare(&a, "1.0.0")
+        .unwrap()
+        .activate()
+        .unwrap()
+        .commit()
+        .unwrap();
+
+    let activation = layout.prepare(&b, "2.0.0").unwrap().activate().unwrap();
+    let aside = activation.aside().to_path_buf();
+    std::mem::forget(activation); // the updater is killed here
+    assert_eq!(read(layout.exe()), "host b");
+    assert_eq!(read(aside.join(HOST)), "host a");
+
+    // The retry stages B again; A is kept, not deleted.
+    let staged = layout.prepare(&b, "2.0.0").unwrap();
+    assert!(
+        staged.note().is_some_and(|n| n.contains("1.0.0")),
+        "{:?}",
+        staged.note()
+    );
+    assert_eq!(read(layout.previous().join(HOST)), "host a");
+    assert_eq!(read(layout.previous().join("node/bin/node")), "node a");
+    assert!(!aside.exists());
+    // A failed retry reverts to what is current (B) and leaves A in previous.
+    staged.activate().unwrap().revert().unwrap();
+    assert_eq!(read(layout.exe()), "host b");
+    assert_eq!(read(layout.previous().join(HOST)), "host a");
+    // The journal is settled: a later prepare finds nothing to recover.
+    let later = layout.prepare(&b, "2.0.0").unwrap();
+    assert_eq!(later.note(), None);
+}
+
+/// Process death after the journal is written but before the swap: the staged copy is the new
+/// version and is disposable; nothing is kept and the current copy is untouched.
+#[test]
+fn an_interrupted_stage_before_the_swap_is_discarded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let a = publish(prefix, "1.0.0", "a");
+    let b = publish(prefix, "2.0.0", "b");
+    let layout = layout(prefix);
+    layout
+        .prepare(&a, "1.0.0")
+        .unwrap()
+        .activate()
+        .unwrap()
+        .commit()
+        .unwrap();
+    let staged = layout.prepare(&b, "2.0.0").unwrap();
+    let path = staged.path().to_path_buf();
+    staged.journal_and_die();
+    assert!(path.exists());
+
+    let next = layout.prepare(&b, "2.0.0").unwrap();
+    assert_eq!(next.note(), None);
+    assert!(!path.exists());
+    assert!(!layout.previous().exists());
+    assert_eq!(read(layout.exe()), "host a");
+}
+
+/// A killed revert that already swapped back leaves the new copy aside: it is discarded.
+#[test]
+fn an_interrupted_first_activation_keeps_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let a = publish(prefix, "1.0.0", "a");
+    let layout = layout(prefix);
+    std::mem::forget(layout.prepare(&a, "1.0.0").unwrap().activate().unwrap());
+    let next = layout.prepare(&a, "1.0.0").unwrap();
+    assert_eq!(next.note(), None);
+    assert!(!layout.previous().exists());
+    assert_eq!(read(layout.exe()), "host a");
+}
+
+#[test]
+fn holds_checks_the_stable_binary_not_only_the_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let a = publish(prefix, "1.0.0", "a");
+    let layout = layout(prefix);
+    assert!(!layout.holds(&a, "1.0.0"));
+    layout
+        .prepare(&a, "1.0.0")
+        .unwrap()
+        .activate()
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert!(layout.holds(&a, "1.0.0"));
+    assert!(!layout.holds(&a, "2.0.0"));
+    fs::write(layout.exe(), "damaged").unwrap();
+    assert!(!layout.holds(&a, "1.0.0"));
+    fs::remove_file(layout.exe()).unwrap();
+    assert!(!layout.holds(&a, "1.0.0"));
+}

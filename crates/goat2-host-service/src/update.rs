@@ -1511,6 +1511,9 @@ pub fn run(options: &Options) -> Result<String, String> {
     } else {
         "goat2-host"
     });
+    // Warnings the service update reports (a replaced copy not kept, an earlier interrupted
+    // update settled) reach the caller with the result.
+    let mut warnings = String::new();
     let restarted = restart_if_approved(
         options.yes,
         io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -1536,16 +1539,22 @@ pub fn run(options: &Options) -> Result<String, String> {
         },
         || {
             crate::service::update(&options.data_dir, &options.prefix, &exe, &version)
-                .map(|_| ())
+                .map(|report| {
+                    for warning in report["warnings"].as_array().into_iter().flatten() {
+                        if let Some(text) = warning.as_str() {
+                            warnings.push_str(&format!(" Warning: {text}."));
+                        }
+                    }
+                })
                 .map_err(|(_, e)| format!("{installed} Service update failed: {e}"))
         },
     )?;
     if !restarted {
         return Ok(pending);
     }
-    switch().map_err(|e| format!("Service restarted on {version}. {e}"))?;
+    switch().map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?;
     Ok(format!(
-        "Installed {version} at {}; service restarted and launchers updated.",
+        "Installed {version} at {}; service restarted and launchers updated.{warnings}",
         target.display()
     ))
 }
