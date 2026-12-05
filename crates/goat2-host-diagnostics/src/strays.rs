@@ -180,41 +180,7 @@ fn parse_ps_line(line: &str) -> Option<ProcessRow> {
     let uid: u32 = uid_tok.parse().ok()?;
     rest = after.trim_start();
 
-    // `lstart` in LC_ALL=C has 5 whitespace-separated fields:
-    //   Weekday Month Day HH:MM:SS Year
-    // Example: `Sun Oct 19 08:20:11 2026` or `Tue Oct  7 09:01:02 2026`
-    let (wday_tok, after) = split_ws_token(rest)?;
-    if !is_ascii_weekday(wday_tok) {
-        return None;
-    }
-    rest = after.trim_start();
-
-    let (mon_tok, after) = split_ws_token(rest)?;
-    let month = parse_month(mon_tok)?;
-    rest = after.trim_start();
-
-    let (day_tok, after) = split_ws_token(rest)?;
-    let day: u32 = day_tok.parse().ok()?;
-    rest = after.trim_start();
-
-    let (time_tok, after) = split_ws_token(rest)?;
-    let time = NaiveTime::parse_from_str(time_tok, "%H:%M:%S").ok()?;
-    rest = after.trim_start();
-
-    let (year_tok, after) = split_ws_token(rest)?;
-    if year_tok.len() != 4 {
-        return None;
-    }
-    let year: i32 = year_tok.parse().ok()?;
-
-    // Command follows at least one space after the year.
-    let command = after.trim_start();
-    if after.len() == command.len() {
-        return None;
-    }
-
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
-    let started_at_ms = date.and_time(time).and_utc().timestamp_millis();
+    let (started_at_ms, command) = parse_lstart_then_rest(rest)?;
 
     Some(ProcessRow {
         pid,
@@ -225,7 +191,45 @@ fn parse_ps_line(line: &str) -> Option<ProcessRow> {
     })
 }
 
-fn split_ws_token(input: &str) -> Option<(&str, &str)> {
+/// Parses `lstart` at the start of `rest` and returns its epoch milliseconds with the text after
+/// it. In `LC_ALL=C` it has 5 whitespace-separated fields, `Weekday Month Day HH:MM:SS Year`
+/// (`Sun Oct 19 08:20:11 2026` or `Tue Oct  7 09:01:02 2026`), read in `TZ=UTC`. The rest (the
+/// command) must follow at least one space after the year.
+pub(crate) fn parse_lstart_then_rest(rest: &str) -> Option<(i64, &str)> {
+    let (wday_tok, after) = split_ws_token(rest)?;
+    if !is_ascii_weekday(wday_tok) {
+        return None;
+    }
+    let rest = after.trim_start();
+
+    let (mon_tok, after) = split_ws_token(rest)?;
+    let month = parse_month(mon_tok)?;
+    let rest = after.trim_start();
+
+    let (day_tok, after) = split_ws_token(rest)?;
+    let day: u32 = day_tok.parse().ok()?;
+    let rest = after.trim_start();
+
+    let (time_tok, after) = split_ws_token(rest)?;
+    let time = NaiveTime::parse_from_str(time_tok, "%H:%M:%S").ok()?;
+    let rest = after.trim_start();
+
+    let (year_tok, after) = split_ws_token(rest)?;
+    if year_tok.len() != 4 {
+        return None;
+    }
+    let year: i32 = year_tok.parse().ok()?;
+
+    let command = after.trim_start();
+    if after.len() == command.len() {
+        return None;
+    }
+
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    Some((date.and_time(time).and_utc().timestamp_millis(), command))
+}
+
+pub(crate) fn split_ws_token(input: &str) -> Option<(&str, &str)> {
     let end = input
         .find(|c: char| c.is_ascii_whitespace())
         .unwrap_or(input.len());
@@ -593,6 +597,101 @@ pub trait ProcessInspector: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemProcessInspector;
 
+/// Output of one bounded `ps` run. The text holds raw process command lines when the format asks
+/// for them: parse it in memory and never log, serialize or return it.
+#[cfg(unix)]
+pub(crate) struct PsOutput {
+    pub(crate) stdout: String,
+    /// True when the output hit [MAX_PS_OUTPUT_BYTES] and its end was dropped.
+    pub(crate) truncated: bool,
+}
+
+/// Runs `LC_ALL=C TZ=UTC ps -axww -o <format>` with a [PS_TIMEOUT] deadline, keeping at most
+/// [MAX_PS_OUTPUT_BYTES] of its output. Errors are fixed text plus an I/O error or exit status, never
+/// any of the output.
+#[cfg(unix)]
+pub(crate) fn run_ps(format: &str) -> Result<PsOutput, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): the stdout pipe is made
+    // there, so no guarded spawn on another thread inherits it (an unguarded one still can until
+    // every site uses the lock). Only the spawn holds the lock.
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
+        Command::new("ps")
+            .args(["-axww", "-o", format])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    })
+    .map_err(|e| format!("failed to spawn ps: {e}"))?;
+
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ps stdout pipe unavailable".to_owned())?;
+
+    let reader_handle = std::thread::spawn(move || -> Result<(Vec<u8>, bool), String> {
+        let mut buf = Vec::new();
+        let mut truncated = false;
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let remaining = MAX_PS_OUTPUT_BYTES.saturating_sub(buf.len());
+                    if n > remaining {
+                        truncated = true;
+                    }
+                    if remaining > 0 {
+                        buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    }
+                }
+                Err(e) => return Err(format!("failed reading ps output: {e}")),
+            }
+        }
+        Ok((buf, truncated))
+    });
+
+    let deadline = Instant::now() + PS_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader_handle.join();
+                    return Err("ps timed out".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_handle.join();
+                return Err(format!("failed waiting for ps: {e}"));
+            }
+        }
+    };
+
+    let (raw_bytes, truncated) = reader_handle
+        .join()
+        .map_err(|_| "ps output reader panicked".to_owned())??;
+
+    if !status.success() {
+        return Err(format!("ps exited with status {status}"));
+    }
+
+    Ok(PsOutput {
+        stdout: String::from_utf8_lossy(&raw_bytes).into_owned(),
+        truncated,
+    })
+}
+
 impl ProcessInspector for SystemProcessInspector {
     fn supported(&self) -> bool {
         cfg!(unix)
@@ -613,79 +712,8 @@ impl ProcessInspector for SystemProcessInspector {
     fn list_processes(&self) -> Result<Vec<ProcessRow>, String> {
         #[cfg(unix)]
         {
-            use std::io::Read;
-            use std::process::{Command, Stdio};
-
-            // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): the stdout pipe is
-            // made there, so no guarded spawn on another thread inherits it (an unguarded one still
-            // can until every site uses the lock). Only the spawn holds the lock.
-            let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
-                Command::new("ps")
-                    .args(["-axww", "-o", "pid=,ppid=,uid=,lstart=,command="])
-                    .env("LC_ALL", "C")
-                    .env("TZ", "UTC")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-            })
-            .map_err(|e| format!("failed to spawn ps: {e}"))?;
-
-            let mut stdout_pipe = child
-                .stdout
-                .take()
-                .ok_or_else(|| "ps stdout pipe unavailable".to_owned())?;
-
-            let reader_handle = std::thread::spawn(move || -> Result<Vec<u8>, String> {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 8192];
-                loop {
-                    match stdout_pipe.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let remaining = MAX_PS_OUTPUT_BYTES.saturating_sub(buf.len());
-                            if remaining > 0 {
-                                buf.extend_from_slice(&chunk[..n.min(remaining)]);
-                            }
-                        }
-                        Err(e) => return Err(format!("failed reading ps output: {e}")),
-                    }
-                }
-                Ok(buf)
-            });
-
-            let deadline = Instant::now() + PS_TIMEOUT;
-            let status = loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            let _ = reader_handle.join();
-                            return Err("ps timed out".to_owned());
-                        }
-                        std::thread::sleep(Duration::from_millis(15));
-                    }
-                    Err(e) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let _ = reader_handle.join();
-                        return Err(format!("failed waiting for ps: {e}"));
-                    }
-                }
-            };
-
-            let raw_bytes = reader_handle
-                .join()
-                .map_err(|_| "ps output reader panicked".to_owned())??;
-
-            if !status.success() {
-                return Err(format!("ps exited with status {status}"));
-            }
-
-            let stdout = String::from_utf8_lossy(&raw_bytes);
-            Ok(parse_ps_rows(&stdout))
+            let output = run_ps("pid=,ppid=,uid=,lstart=,command=")?;
+            Ok(parse_ps_rows(&output.stdout))
         }
         #[cfg(not(unix))]
         {

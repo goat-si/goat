@@ -1,24 +1,32 @@
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import {
   htmlRenderFileName,
   htmlRenderFrameHeight,
-  htmlRenderThemeFragment,
-  htmlRenderThemeMessage,
   type HtmlRenderReference,
-  type HtmlRenderTheme,
 } from "@goat/shared/htmlRender";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, View, type ColorValue } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import {
+  buildGoatVizThemeInjectScript,
+  mobileHtmlRenderTheme,
+  type MobileHtmlRenderTheme,
+} from "../../lib/htmlRenderTheme";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  generateBridgeSecret,
+  mobileWidgetWebViewLru,
+  setCachedWidgetHeight,
+  ThreadWidgetVisibilityContext,
+  useWidgetWebViewSlot,
+} from "./widgetWebViewLru";
 
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
@@ -44,25 +52,51 @@ function useHtmlRenderTheme() {
   );
 }
 
-function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
-  view?.injectJavaScript(
-    `window.postMessage(${JSON.stringify(htmlRenderThemeMessage(theme))}, "*"); true;`,
-  );
+function postTheme(
+  view: WebView<object> | null,
+  theme: Partial<MobileHtmlRenderTheme> & { readonly variables: Readonly<Record<string, string>> },
+) {
+  view?.injectJavaScript(buildGoatVizThemeInjectScript(theme));
 }
 
-const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
+const OVERFLOW_MESSAGE_TYPE = "goat/overflow";
+const BRIDGE_SECRET_HEX_LENGTH = 32;
+const TOUCH_RECENCY_MS = 1500;
 
-const OVERFLOW_SCRIPT = `(function(){var last;function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,o=x+","+y;if(o===last)return;last=o;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y}));}report();if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
+function timingSafeEqualString(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return diff === 0;
+}
+
+function isRecentNativeTouch(lastTouchEndAt: number, now = Date.now()): boolean {
+  return lastTouchEndAt > 0 && now >= lastTouchEndAt && now - lastTouchEndAt <= TOUCH_RECENCY_MS;
+}
+
+function buildBridgeSecretPreloadScript(secret: string): string {
+  const encodedSecret = JSON.stringify(secret)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+  return `(function(){window.__GOAT_BRIDGE_SECRET__=${encodedSecret};})();true;`;
+}
 
 type Overflow = { readonly x: boolean; readonly y: boolean };
 
 const NO_OVERFLOW: Overflow = { x: false, y: false };
 
-function readOverflowMessage(data: string): Overflow | null {
+function readOverflowMessage(data: string, expectedSecret: string): Overflow | null {
+  if (expectedSecret.length !== BRIDGE_SECRET_HEX_LENGTH) return null;
   try {
     const message: unknown = JSON.parse(data);
     return typeof message === "object" &&
       message !== null &&
+      "secret" in message &&
+      typeof message.secret === "string" &&
+      timingSafeEqualString(message.secret, expectedSecret) &&
       "type" in message &&
       message.type === OVERFLOW_MESSAGE_TYPE &&
       "x" in message &&
@@ -86,22 +120,26 @@ export function HtmlRenderWebView(props: {
 }) {
   const theme = useHtmlRenderTheme();
   const openLink = useOpenPullRequest();
-  const [initialTheme] = useState(theme);
+  const [bridgeSecret] = useState(generateBridgeSecret);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
   const webView = useRef<WebView<object>>(null);
   const crashes = useRef(0);
-  const shownTheme = useRef<HtmlRenderTheme | null>(null);
-  const source = useMemo(
-    () => ({ uri: props.uri + htmlRenderThemeFragment(initialTheme) }),
-    [props.uri, initialTheme],
+  const lastTouchEndAt = useRef(0);
+  const shownTheme = useRef<typeof theme | null>(null);
+  const source = useMemo(() => ({ uri: props.uri }), [props.uri]);
+  const bridgeSecretPreloadScript = useMemo(
+    () => buildBridgeSecretPreloadScript(bridgeSecret),
+    [bridgeSecret],
   );
+
   useEffect(() => {
     if (shownTheme.current === null || shownTheme.current === theme) return;
     shownTheme.current = theme;
     postTheme(webView.current, theme);
   }, [theme]);
+
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -113,9 +151,13 @@ export function HtmlRenderWebView(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
+
   const scrollable = !props.nested || overflow.x || overflow.y;
   return (
     <View
+      onTouchEnd={() => {
+        lastTouchEndAt.current = Date.now();
+      }}
       style={
         props.nested
           ? { flex: 1 }
@@ -130,6 +172,12 @@ export function HtmlRenderWebView(props: {
         key={generation}
         ref={webView}
         source={source}
+        allowFileAccess={false}
+        allowFileAccessFromFileURLs={false}
+        allowUniversalAccessFromFileURLs={false}
+        mixedContentMode="never"
+        javaScriptCanOpenWindowsAutomatically={false}
+        setSupportMultipleWindows={true}
         accessibilityLabel={props.title}
         style={{ flex: 1, backgroundColor: "transparent" }}
         allowsInlineMediaPlayback
@@ -143,17 +191,17 @@ export function HtmlRenderWebView(props: {
         nestedScrollEnabled={props.nested && overflow.y}
         overScrollMode={props.nested ? "never" : "always"}
         onShouldStartLoadWithRequest={(request) =>
-          request.isTopFrame === false ||
           withoutFragment(request.url) === withoutFragment(props.uri)
         }
         onOpenWindow={(event) => {
+          if (!isRecentNativeTouch(lastTouchEndAt.current)) return;
           const url = event.nativeEvent.targetUrl;
-          if (/^https?:/i.test(url)) void openLink(url);
+          if (typeof url === "string" && /^https?:\/\//i.test(url)) void openLink(url);
         }}
         onLoadEnd={() => {
           setLoaded(true);
           shownTheme.current = theme;
-          if (theme !== initialTheme) postTheme(webView.current, theme);
+          postTheme(webView.current, theme);
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
@@ -161,9 +209,9 @@ export function HtmlRenderWebView(props: {
         onRenderProcessGone={restart}
         {...(props.nested
           ? {
-              injectedJavaScript: OVERFLOW_SCRIPT,
+              injectedJavaScriptBeforeContentLoaded: bridgeSecretPreloadScript,
               onMessage: (event: WebViewMessageEvent) => {
-                const next = readOverflowMessage(event.nativeEvent.data);
+                const next = readOverflowMessage(event.nativeEvent.data, bridgeSecret);
                 if (next !== null) setOverflow(next);
               },
             }
@@ -179,6 +227,7 @@ export function HtmlRenderWebView(props: {
 }
 
 export function ThreadHtmlRender(props: {
+  readonly slotId?: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly render: HtmlRenderReference;
@@ -187,7 +236,19 @@ export function ThreadHtmlRender(props: {
 }) {
   const navigation = useNavigation();
   const { attachmentId, title } = props.render;
+  const slotId = props.slotId ?? `html-render:${attachmentId}`;
   const height = htmlRenderFrameHeight(props.render, props.frameWidth);
+  const feedVisibility = useContext(ThreadWidgetVisibilityContext);
+  const active = useWidgetWebViewSlot(slotId, {
+    visible: feedVisibility?.visible ?? true,
+    streaming: false,
+    sizeVisible: feedVisibility?.sizeVisible,
+  });
+
+  useEffect(() => {
+    setCachedWidgetHeight(slotId, height);
+  }, [slotId, height]);
+
   const fileName = htmlRenderFileName(title);
   const resource = useMemo(
     () => ({
@@ -251,7 +312,21 @@ export function ThreadHtmlRender(props: {
         ) : null}
       </View>
       <View style={{ height }}>
-        {uri !== null && !failed ? (
+        {!active ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Restore ${title}`}
+            className="flex-1 items-center justify-center rounded-xl border border-border bg-card px-4"
+            onPress={() => mobileWidgetWebViewLru.touchSlot(slotId)}
+          >
+            <Text className="font-goat-medium text-sm text-foreground" numberOfLines={1}>
+              {title}
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              Tap or scroll to restore visual
+            </Text>
+          </Pressable>
+        ) : uri !== null && !failed ? (
           <HtmlRenderWebView
             key={`${uri}:${attempt}`}
             uri={uri}

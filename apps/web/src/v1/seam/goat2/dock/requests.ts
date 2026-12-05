@@ -102,21 +102,27 @@ export const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
   "decline",
   "cancel",
 ]);
-const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "acceptForSession", label: "Always allow this session" },
-  { decision: "accept", label: "Approve" },
-];
-const DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "accept", label: "Approve" },
-];
+// Built at call time so the button labels follow the current language.
+function defaultApprovalOptions(): ReadonlyArray<ProviderApprovalOption> {
+  return [
+    { decision: "cancel", label: webT("dock.approval.option.cancel") },
+    { decision: "decline", label: webT("dock.approval.option.decline") },
+    { decision: "acceptForSession", label: webT("dock.approval.option.acceptForSession") },
+    { decision: "accept", label: webT("dock.approval.option.accept") },
+  ];
+}
+function defaultSingleCallApprovalOptions(): ReadonlyArray<ProviderApprovalOption> {
+  return [
+    { decision: "cancel", label: webT("dock.approval.option.cancel") },
+    { decision: "decline", label: webT("dock.approval.option.decline") },
+    { decision: "accept", label: webT("dock.approval.option.accept") },
+  ];
+}
 export const RESEND_QUESTION_ID = "resend";
 export const SIGNIN_QUESTION_ID = "signin";
 export const SECRET_QUESTION_ID = "secret";
 export const HANDOFF_QUESTION_ID = "handoff";
+// Stable answer values (sent as the option value); the visible labels come from the catalog.
 const RESEND_LABEL = "Resend";
 const DROP_LABEL = "Drop";
 export const SIGNIN_ACCEPT_LABEL = "Continue";
@@ -161,7 +167,7 @@ function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: strin
     CUA_APPROVAL_TEXT_PATTERN.test(r.summary.trim()) ||
     (r.context ? CUA_APPROVAL_TEXT_PATTERN.test(r.context.trim()) : false)
   ) {
-    return { target: "Desktop", isAppTarget: true };
+    return { target: webT("cua.target.desktop"), isAppTarget: true };
   }
   return null;
 }
@@ -192,12 +198,12 @@ function question(q: {
 }
 
 function extractMissingPermissions(text: string): string | null {
-  const missing: string[] = [];
-  if (/accessibility/i.test(text)) missing.push("Accessibility");
-  if (/screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|screen\s*capture/i.test(text)) {
-    missing.push("Screen Recording");
-  }
-  return missing.length > 0 ? missing.join(" and ") : null;
+  const accessibility = /accessibility/i.test(text);
+  const screenRecording = /screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|screen\s*capture/i.test(text);
+  if (accessibility && screenRecording) return webT("cua.permissionName.accessibilityAndScreenRecording");
+  if (accessibility) return webT("cua.permissionName.accessibility");
+  if (screenRecording) return webT("cua.permissionName.screenRecording");
+  return null;
 }
 
 function classifyComputerUseCategory(input: {
@@ -240,7 +246,7 @@ function buildComputerUseApprovalMeta(
   const resolvedInferred = inferredTarget === undefined ? extractComputerUseTarget(r) : inferredTarget;
   if (!appName && !isCuaKind && !resolvedInferred) return null;
 
-  const target = appName || (isCuaKind ? a.prompt?.trim() : undefined) || resolvedInferred?.target || a.prompt?.trim() || r.summary.trim() || "Desktop";
+  const target = appName || (isCuaKind ? a.prompt?.trim() : undefined) || resolvedInferred?.target || a.prompt?.trim() || r.summary.trim() || webT("cua.target.desktop");
   const hasAppField =
     appName.length > 0 ||
     a.requestKind === "computer_use_app" ||
@@ -365,7 +371,7 @@ export function dockRequests(
               createdAt,
               detail: r.summary,
               ...(r.context ? { reason: r.context } : {}),
-              options: codeCellMeta ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS : DEFAULT_APPROVAL_OPTIONS,
+              options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
               responseCapability: "live",
               supportsFeedback: false,
             });
@@ -376,7 +382,7 @@ export function dockRequests(
           computerUseResumes.push({
             requestId,
             createdAt,
-            summary: r.summary.trim() || "Paused, you used the screen",
+            summary: r.summary.trim() || webT("cua.resumeDock.headline"),
             detail: r.context?.trim() || null,
           });
           continue;
@@ -422,7 +428,7 @@ export function dockRequests(
             createdAt,
             detail: r.summary,
             ...(r.context ? { reason: r.context } : {}),
-            options: codeCellMeta ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS : DEFAULT_APPROVAL_OPTIONS,
+            options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
             responseCapability: "live",
             supportsFeedback: false,
           });
@@ -436,7 +442,7 @@ export function dockRequests(
         computerUseResumes.push({
           requestId,
           createdAt,
-          summary: r.summary.trim() || a.prompt?.trim() || "Paused, you used the screen",
+          summary: r.summary.trim() || a.prompt?.trim() || webT("cua.resumeDock.headline"),
           detail: a.reason?.trim() || r.context?.trim() || null,
         });
         continue;
@@ -463,8 +469,8 @@ export function dockRequests(
         Array.isArray(a.options) && a.options.length > 0
           ? knownOptions(a.options, codeCellMeta ? SINGLE_CALL_APPROVAL_DECISIONS : KNOWN_APPROVAL_DECISIONS)
           : codeCellMeta
-            ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
-            : DEFAULT_APPROVAL_OPTIONS;
+            ? defaultSingleCallApprovalOptions()
+            : defaultApprovalOptions();
       approvals.push({
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
@@ -539,8 +545,8 @@ export function dockRequests(
             header: webT("dock.resend.header"),
             question: r.summary,
             options: [
-              { label: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
-              { label: DROP_LABEL, description: webT("dock.resend.dropDescription") },
+              { label: webT("dock.resend.resend"), value: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
+              { label: webT("dock.resend.drop"), value: DROP_LABEL, description: webT("dock.resend.dropDescription") },
             ],
             allowCustomAnswer: false,
           }),
@@ -559,8 +565,8 @@ export function dockRequests(
             header: webT("dock.signin.header"),
             question: r.context ? `${r.summary}\n\n${r.context}` : r.summary,
             options: [
-              { label: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
-              { label: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
+              { label: webT("dock.signin.continue"), value: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
+              { label: webT("dock.signin.cancel"), value: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
             ],
             allowCustomAnswer: false,
           }),

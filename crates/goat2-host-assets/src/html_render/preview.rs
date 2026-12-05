@@ -32,7 +32,7 @@ pub enum PreviewInputError {
     Source,
     #[error("Pass html instead of path: only full-access threads may pass a path.")]
     PathDenied,
-    #[error("Inline HTML must be between 1 and 512000 UTF-16 units.")]
+    #[error("Inline HTML must be between 1 and 262144 bytes (256 KiB).")]
     HtmlLength,
     #[error("The path is too long.")]
     PathLength,
@@ -43,8 +43,7 @@ impl PreviewArgs {
     pub fn source(&self, full_access: bool) -> Result<Source, PreviewInputError> {
         match (&self.html, &self.path) {
             (Some(html), None) => {
-                let length = html.encode_utf16().count();
-                if length == 0 || length > MAX_HTML_LENGTH {
+                if html.is_empty() || html.len() > MAX_HTML_LENGTH {
                     return Err(PreviewInputError::HtmlLength);
                 }
                 Ok(Source::Html(html.clone()))
@@ -79,13 +78,15 @@ pub fn prepare(
     allow_local_images: bool,
 ) -> Result<(String, Vec<String>), HtmlRenderError> {
     let html = match source {
-        Source::Html(html) => html,
+        Source::Html(html) => {
+            if html.len() > MAX_HTML_LENGTH {
+                return Err(HtmlRenderError::TooLarge { size: html.len() });
+            }
+            html
+        }
         Source::Path(path) => super::read_page_file(&path, internal)?,
     };
-    if let Some(found) = scan::find_viewport_height(&html) {
-        return Err(HtmlRenderError::ViewportHeight { found });
-    }
-    // v1 packages/shared/src/htmlRender.ts:158-161 uses metric-compatible fonts for measurement.
+    // Metric-compatible fallback font stack for headless screenshot capture.
     let bootstrap = format!(
         "{}<style>:root{{--font-sans:\"Liberation Sans\",Arimo,Arial,Helvetica,sans-serif;--font-mono:\"Liberation Mono\",Cousine,Menlo,Consolas,monospace}}</style>",
         super::BOOTSTRAP
@@ -142,11 +143,11 @@ mod tests {
     }
 
     #[test]
-    fn inline_html_size_uses_utf16_units() {
+    fn inline_html_size_uses_utf8_byte_budget() {
         let empty = args(r#"{"html":""}"#);
         assert_eq!(empty.source(true), Err(PreviewInputError::HtmlLength));
         let mut input = args(r#"{"html":"ok"}"#);
-        input.html = Some("😀".repeat(MAX_HTML_LENGTH / 2));
+        input.html = Some("a".repeat(MAX_HTML_LENGTH));
         assert!(input.source(false).is_ok());
         input.html.as_mut().unwrap().push('x');
         assert_eq!(input.source(false), Err(PreviewInputError::HtmlLength));
@@ -165,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn preparation_reports_missing_images_and_rejects_viewport_heights() {
+    fn preparation_reports_missing_images_and_accepts_viewport_heights() {
         let (_, missing) = prepare(
             Source::Html("<img src=\"/nonexistent-goat-preview-test.png\">".into()),
             None,
@@ -173,14 +174,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(missing, ["/nonexistent-goat-preview-test.png"]);
-        assert!(matches!(
-            prepare(
-                Source::Html("<style>div{height:10vh}</style>".into()),
-                None,
-                true
-            ),
-            Err(HtmlRenderError::ViewportHeight { .. })
-        ));
+        let (page, missing_vh) = prepare(
+            Source::Html("<style>div{height:10vh}</style><div>ok</div>".into()),
+            None,
+            true,
+        )
+        .expect("viewport height units are clamped at runtime, not rejected");
+        assert!(missing_vh.is_empty());
+        assert!(page.contains("tracksViewportHeight"));
     }
 
     #[test]

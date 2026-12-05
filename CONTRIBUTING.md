@@ -1,0 +1,73 @@
+# Contributing to GOAT 2
+
+Thanks for helping build GOAT 2.
+
+- Architecture & structure: [`docs/structure/README.md`](./docs/structure/README.md) and [`docs/DECISIONS.md`](./docs/DECISIONS.md)
+- Maintainer roles, review, carry-attribution, and merge policy: [`MAINTAINERS.md`](./MAINTAINERS.md)
+- Agent-facing repository, disk, and CI rules: [`AGENTS.md`](./AGENTS.md)
+- Release channels and verification gates: [`docs/RELEASE.md`](./docs/RELEASE.md)
+
+## Branches
+
+- **`goat2`** — the default branch and single active development and integration target for GOAT 2 pull requests. Nightly and stable GOAT 2 releases are cut from verified commits on `goat2`.
+- **`dev`** — GOAT 1 maintenance line only (not a GOAT 2 integration target).
+- **Stacked child PRs** targeting another open PR's head branch are welcome for review clarity; retarget them to `goat2` once the parent lands or closes.
+- **Rebase pull requests** bringing a stale branch onto current `origin/goat2` are welcome; name the source PR or commits in the description.
+
+## CI policy (compressed / batched — maintainer decision)
+
+- **Both owner and contributor PRs run fast-only by default** in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml): `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + workspace reverse dependents via `scripts/ci-select-rust-crates.py`; falls back to `--workspace` when root `Cargo.toml`/`Cargo.lock`/`rust-toolchain.toml`/`.cargo/` changes).
+- **Open WIP work as a Draft PR:** Draft PRs skip expensive TS/Rust compiles (running only `Repo Hygiene`, `Detect changed areas`, and `PR Fast Gate`) so iterative pushes stay fast and avoid wasting runner minutes. When you mark the PR **Ready for review**, scoped fast checks start automatically.
+- **Fork PR runners & warm cache:** contributor fork PRs run on GitHub-hosted `ubuntu-latest` (never on self-hosted `lidge` runners) and restore the warm `shared-key: fast-check` Rust dependency cache maintained from `goat2`, while scoping `cargo check` to only the affected crates instead of all 48 crates.
+- **Docs/Rust-free skipping & v1 packages:** docs/governance-only PRs skip both fast code checks; Rust-free web/mobile/desktop-src/v1 PRs skip `Fast Rust check`. [`.github/workflows/v1-packages.yml`](./.github/workflows/v1-packages.yml) runs on Ready PRs (and pushes) touching `packages/v1/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, or root pnpm/TS manifests.
+- **Selective PR slices & batched squash integration:** maintainers can opt any Draft or Ready PR into a targeted slice via labels (`ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`). Approved PRs are squash-merged into `goat2` in batches (preserving contributor authorship / `Co-authored-by:`), and the full matrix (`Rust` lint + 6 test shards, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`) runs via manual `workflow_dispatch` on the `goat2` batch tip (`scripts/ci-full.sh <sha>`).
+- **Never** add macOS/Windows `pull_request` jobs or full-suite `push` triggers to CI workflows. PRs that reverse this policy will be closed.
+
+## Pull request contract
+
+Opening a PR for a bug you hit does not require prior permission. Opening an issue first helps for larger or architecture-shaped changes, where aligning early avoids wasted work.
+
+- Fill every section of [`.github/PULL_REQUEST_TEMPLATE.md`](./.github/PULL_REQUEST_TEMPLATE.md) (`Summary`, `Verification`, `Checklist`).
+- **Evidence, not assertions:** list the exact commands you ran and their results. Claims like `"tested"` or `"CI passes"` without commands and outcomes are not evidence. Never report an unrun suite as passing.
+- **Focused regression coverage:** behavior changes in `crates/`, `apps/`, `packages/`, or `pen/` should include focused regression tests near the changed subsystem.
+- **Screenshots:** if a PR changes UI in `apps/web/`, `apps/desktop/`, or `apps/mobile/`, drag screenshots into the PR description — never commit screenshot images to the branch.
+- **Security-boundary surfaces:** changes touching authentication, credential/secret handling, sandboxing/permissions, Pen 2 crypto/mesh, GitHub Actions workflows, or release automation require explicit maintainer security review before merge.
+- **Linked issues:** include `Closes #<number>` when the PR resolves an issue.
+
+## Contributor credit & attribution commitment
+
+GOAT 2 preserves contributor authorship and commit credit:
+
+- Ordinary pull requests merge with your git authorship intact.
+- If a maintainer carries, rebases, supersedes, or fixes forward your pull request (for example when a fork cannot be edited by maintainers or needs rebase/review fixes to land cleanly), the landing commit **must** preserve your commits or carry a literal, GitHub-account-linked `Co-authored-by: <Name> <<id>+<login>@users.noreply.github.com>` trailer in the final commit/squash message so your work appears on GitHub's contributor graph and your profile.
+- Prose credit alone is not sufficient, and authorship credit in git history, tags, and release notes is never rewritten or stripped. If a landing ever drops attribution on a published/protected branch, open an issue so maintainers can record forward attribution in `CREDITS.md` and a forward attribution commit.
+- Note: GOAT 2's default runtime mode is `full-access` across all engines (`docs/DECISIONS.md`); PRs must not silently change default runtime-mode semantics without an explicit owner decision.
+
+## Local validation
+
+Tooling requirements are pinned in [`package.json`](./package.json) (Node `26.12.1`, pnpm `12.14.0`), [`rust-toolchain.toml`](./rust-toolchain.toml) (Rust `1.95`), and [`pen/go.mod`](./pen/go.mod) (Go `1.26.0`).
+
+Run the checks relevant to your change before marking a PR ready for review:
+
+```bash
+# Rust workspace checks and focused crate tests
+cargo fmt --check
+cargo check --workspace --all-targets --locked
+cargo test --locked -p <touched-crate>
+
+# Layer boundaries and static quality ratchets (enforce both Rust and TS rules)
+python3 scripts/check-layers.py --manifests
+pnpm check:ratchets
+
+# TypeScript workspace typecheck and tests
+pnpm -r typecheck
+pnpm --filter @goat2/web test
+```
+
+When touching `pen/`, also run `(cd pen && go vet ./... && go test -count=1 ./...)`.
+
+If running the full workspace suite (`cargo test --workspace --locked`) is impractical locally due to resource constraints, run at least the focused regression tests exercising your change plus `cargo check`, `pnpm -r typecheck`, `python3 scripts/check-layers.py --manifests`, and `pnpm check:ratchets`, and record the exact commands, results, and unrun coverage in the PR's `Verification` section.
+
+## Security reports
+
+Do not disclose undisclosed vulnerabilities, secrets, or exploit steps in a public issue, PR, or tracked file. Follow [`MAINTAINERS.md#security-reports`](./MAINTAINERS.md#security-reports) for private reporting and pre-disclosure handling.

@@ -851,6 +851,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::StopHeldTurn { .. }
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
@@ -1247,12 +1248,24 @@ mod tests {
         .unwrap();
         let pong: ClientFrame =
             serde_json::from_value(json!({"type": "pong", "at": "2026-12-03T00:00:00Z"})).unwrap();
+        let stop_held: ClientFrame = serde_json::from_value(json!({
+            "type": "stop_held_turn",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "threadId": "t-1",
+            "nativeTurnId": "turn-1"
+        }))
+        .unwrap();
 
         let read_only = ["orchestration:read"];
         assert!(phone_frame_allowed_for_scopes(&cards, &read_only));
         assert!(phone_frame_allowed_for_scopes(&pong, &read_only));
         assert!(!phone_frame_allowed_for_scopes(&browse, &read_only));
         assert!(!phone_frame_allowed_for_scopes(&rescan, &read_only));
+        assert!(!phone_frame_allowed_for_scopes(&stop_held, &read_only));
+
+        let with_operate = ["orchestration:read", "orchestration:operate"];
+        assert!(phone_frame_allowed_for_scopes(&stop_held, &with_operate));
 
         let with_fs = ["orchestration:read", "filesystem:read"];
         assert!(phone_frame_allowed_for_scopes(&browse, &with_fs));

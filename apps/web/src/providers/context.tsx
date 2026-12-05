@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import type { HostProviderPort, PortProviderState } from "./hostProviderPort.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import type { ProviderPortMethod } from "../v1/seam/goat2/surfaces.types.ts";
+import { webT } from "../i18n/index.ts";
 
 interface ProvidersValue { port: HostProviderPort | null; entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null }
 const Ctx = createContext<ProvidersValue>({ port: null, entries: null, refused: null, feed: null });
@@ -41,7 +42,7 @@ export const useProviderHandoff = () => useContext(Ctx).feed?.providerHandoff ==
 export function useProviderCall() {
   const { port } = useContext(Ctx);
   return useCallback(async <T = unknown>(method: ProviderPortMethod, payload: unknown): Promise<T> => {
-    if (!port) throw new Error("Not connected to the host.");
+    if (!port) throw new Error(webT("providers.notConnected"));
     return (await port.call(method, payload)) as T;
   }, [port]);
 }

@@ -1829,11 +1829,13 @@ fn resolve_outside_client_model_selection(
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
-    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+    if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
+        && !host.inner.opts.plan_mode_enabled
+    {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "not_allowed",
-            "interaction mode is not enabled",
+            "Plan mode is not enabled",
             false,
         );
     }
@@ -2088,7 +2090,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let cwd = match cwd {
         Some(path) => path,
         None => match caller_card.as_ref() {
-            Some(card) => match crate::worktree::wiring::resolve_existing_thread_cwd(card) {
+            Some(card) => match crate::worktree::wiring::resolve_thread_cwd(card).await {
                 Ok(path) => path,
                 Err(err) => {
                     return SurfaceResult::err(
@@ -2298,18 +2300,20 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     if let Some(pid) = project_id {
         out["projectId"] = json!(pid);
     }
-    launch_cwds(host, &card, &mut out);
+    launch_cwds(host, &card, &mut out).await;
     SurfaceResult::ok(out)
 }
 
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
-    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+    if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
+        && !host.inner.opts.plan_mode_enabled
+    {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "not_allowed",
-            "interaction mode is not enabled",
+            "Plan mode is not enabled",
             false,
         );
     }
@@ -6095,13 +6099,13 @@ async fn handle_remote_launch(
 
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
-fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
+async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
     let fresh = host
         .inner
         .store
         .card(&card.id)
         .unwrap_or_else(|| card.clone());
-    if let Ok(cwd) = crate::worktree::wiring::resolve_existing_thread_cwd(&fresh) {
+    if let Ok(cwd) = crate::worktree::wiring::resolve_thread_cwd(&fresh).await {
         out["cwd"] = json!(cwd);
     }
 }
@@ -6400,7 +6404,7 @@ async fn execute_remote_launch(
     if let Some(pid) = bound_project_id {
         out["projectId"] = json!(pid);
     }
-    launch_cwds(host, &card, &mut out);
+    launch_cwds(host, &card, &mut out).await;
     if work_kind == RemoteWorkKind::Task {
         out["taskId"] = json!(card.id);
     }

@@ -1,8 +1,8 @@
-// Barrel exports for GOAT 2 Computer Use UI components, hooks, and EN/KO i18n catalog.
+// Barrel exports for GOAT 2 Computer Use UI components, hooks, and copy (read from the GOAT 2 web catalog).
 export {
-  CUA_COPY,
   getCuaCopy,
   resolveCuaLocale,
+  useCuaCopy,
   type ComputerUseApprovalCategory,
   type ComputerUseReceiptDecision,
   type ComputerUseSessionStatus,

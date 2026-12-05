@@ -219,7 +219,8 @@ function Details({ card, threadId, agents, density, stamp }: {
        * that owns the thread (remoteThreadOps.ts OWNER), as v1 asked the thread's own environment. */}
       <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
       {/* Linked PRs read on their own, also without a usable folder (v1 ThreadDetailsPanel.tsx:96-104,226-231). */}
-      <V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />
+      {/* GOAT 1's PR rows (ThreadDetailsThreadPrRows.tsx), not the compact chip (lane goat2_pr_presentation_parity S6). */}
+      <V1ThreadPrChip layout="rows" threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />
       {writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
       ) : <>

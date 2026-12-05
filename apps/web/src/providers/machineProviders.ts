@@ -8,6 +8,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 import { sanitizeProviderEntries } from "./sanitize.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface MachineProviders {
   /** The machine's providers, or null while they load, when they could not be read, or without a machine. */
@@ -30,8 +31,8 @@ export function useMachineProviders(machine: MachineRef | null | undefined): Mac
     const done = (value: MachineProviders) => { if (active) setHeld({ client, nodeId: machine.nodeId, value }); };
     client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
       const providers = result.ok ? result.value?.machineNewThreadOptions?.providers : undefined;
-      done(providers ? { entries: sanitizeProviderEntries(providers), error: null } : { entries: null, error: result.error?.message ?? "Could not read that machine's models." });
-    }, (reason: unknown) => done({ entries: null, error: reason instanceof Error ? reason.message : "Could not read that machine's models." }));
+      done(providers ? { entries: sanitizeProviderEntries(providers), error: null } : { entries: null, error: result.error?.message ?? webT("providers.machineModelsFailed") });
+    }, (reason: unknown) => done({ entries: null, error: reason instanceof Error ? reason.message : webT("providers.machineModelsFailed") }));
     return () => { active = false; };
   }, [client, nodeId, connected]);
   return held && held.client === client && held.nodeId === nodeId ? held.value : NONE;

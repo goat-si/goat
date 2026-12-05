@@ -1552,3 +1552,125 @@ fn remote_thread_reads_require_a_valid_machine_when_present() {
         }
     }
 }
+
+#[test]
+fn thread_card_start_hold_and_run_stop_roundtrip_and_reject_null() {
+    let base: Value =
+        serde_json::from_str(include_str!("fixtures/thread_card/example.json")).unwrap();
+    let mut held = base.clone();
+    held["startHold"] = serde_json::json!({
+        "runId": "run-1",
+        "reason": "unowned_turn",
+        "nativeTurnId": "turn-9",
+    });
+    held["runStop"] = serde_json::json!({
+        "runId": "run-1",
+        "requestedAt": "2026-12-04T10:00:00Z",
+        "unresponsiveAt": "2026-12-04T10:00:05Z",
+        "background": false,
+    });
+    assert_eq!(decode("thread_card", held.clone()).unwrap(), held);
+    assert!(validator("thread_card").is_valid(&held));
+
+    let parsed: ThreadCard = serde_json::from_value(held.clone()).unwrap();
+    assert_eq!(
+        parsed.start_hold,
+        Some(goat2_contracts::RunStartHold {
+            run_id: goat2_contracts::RunId::new("run-1"),
+            reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+            native_turn_id: Some("turn-9".to_owned()),
+        })
+    );
+    assert_eq!(
+        parsed.run_stop,
+        Some(goat2_contracts::RunStopState {
+            run_id: goat2_contracts::RunId::new("run-1"),
+            requested_at: goat2_contracts::IsoDateTime("2026-12-04T10:00:00Z".to_owned()),
+            unresponsive_at: Some(goat2_contracts::IsoDateTime(
+                "2026-12-04T10:00:05Z".to_owned()
+            )),
+            background: false,
+        })
+    );
+
+    let mut survivor = held.clone();
+    survivor["startHold"] = serde_json::json!({
+        "runId": "run-2",
+        "reason": "restart_survivor",
+    });
+    assert_eq!(decode("thread_card", survivor.clone()).unwrap(), survivor);
+    assert!(validator("thread_card").is_valid(&survivor));
+
+    for key in ["startHold", "runStop"] {
+        let mut bad = base.clone();
+        bad[key] = Value::Null;
+        assert!(decode("thread_card", bad.clone()).is_err(), "{key}: null");
+        assert!(
+            !validator("thread_card").is_valid(&bad),
+            "schema accepted {key}: null"
+        );
+    }
+
+    let mut bad_hold = held.clone();
+    bad_hold["startHold"]["nativeTurnId"] = Value::Null;
+    assert!(decode("thread_card", bad_hold.clone()).is_err());
+    assert!(!validator("thread_card").is_valid(&bad_hold));
+
+    let mut bad_stop = held.clone();
+    bad_stop["runStop"]["unresponsiveAt"] = Value::Null;
+    assert!(decode("thread_card", bad_stop.clone()).is_err());
+    assert!(!validator("thread_card").is_valid(&bad_stop));
+
+    let decl = <ThreadCard as ts_rs::TS>::decl(&ts_rs::Config::default());
+    assert!(decl.contains("startHold?: RunStartHold"), "{decl}");
+    assert!(decl.contains("runStop?: RunStopState"), "{decl}");
+}
+
+#[test]
+fn stop_held_turn_frame_and_outcome_roundtrip_and_reject_unknown() {
+    let frame = serde_json::json!({
+        "type": "stop_held_turn",
+        "reqId": "req-hold-1",
+        "clientRequestId": "cid-hold-1",
+        "threadId": "thr-hold-1",
+        "nativeTurnId": "turn-foreign-1",
+    });
+    assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+    assert!(validator("client_frame").is_valid(&frame));
+
+    let mut null_turn = frame.clone();
+    null_turn["nativeTurnId"] = Value::Null;
+    assert!(decode("client_frame", null_turn.clone()).is_err());
+    assert!(!validator("client_frame").is_valid(&null_turn));
+
+    let mut extra_field = frame.clone();
+    extra_field["unexpected"] = Value::Bool(true);
+    assert!(decode("client_frame", extra_field.clone()).is_err());
+    assert!(!validator("client_frame").is_valid(&extra_field));
+
+    for outcome in ["stopped", "stopping", "none"] {
+        let result = serde_json::json!({
+            "type": "command_result",
+            "reqId": "req-hold-1",
+            "ok": true,
+            "value": {
+                "threadId": "thr-hold-1",
+                "stopHeldTurnOutcome": outcome,
+            },
+        });
+        assert_eq!(decode("host_frame", result.clone()).unwrap(), result);
+        assert!(validator("host_frame").is_valid(&result));
+    }
+
+    let bad_outcome = serde_json::json!({
+        "type": "command_result",
+        "reqId": "req-hold-1",
+        "ok": true,
+        "value": {
+            "threadId": "thr-hold-1",
+            "stopHeldTurnOutcome": "maybe",
+        },
+    });
+    assert!(decode("host_frame", bad_outcome.clone()).is_err());
+    assert!(!validator("host_frame").is_valid(&bad_outcome));
+}
