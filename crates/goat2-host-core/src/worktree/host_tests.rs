@@ -2301,6 +2301,76 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    /// Review r1 P1: a warm engine session from before the worktree was removed never takes the
+    /// next turn when the restore fails: the session stops, the new start cannot run in the missing
+    /// folder, and the person gets Retry or drop with the reason.
+    #[tokio::test]
+    async fn a_failed_restore_never_runs_the_next_turn_in_the_old_session() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("warm");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "r/warm",
+                outside.to_str().unwrap(),
+            ],
+        );
+        let tid = ThreadId::from("thr_warm_session");
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &outside,
+            "r/warm",
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "first").await;
+        eventually_true("the first turn runs", || {
+            host.inner.store.fold(&tid).unwrap().active_run_id.is_some()
+        })
+        .await;
+        // A follow-up waits behind the running turn; then the folder goes.
+        send_to(&host, &tid, "second").await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", outside.to_str().unwrap()],
+        );
+        fake.set_script(FakeScript {
+            fail_start: Some(SPAWN_FAILED.into()),
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        assert!(fake.finish_turn(&tid, "done"));
+
+        eventually_true("Retry or drop opens for the follow-up", || {
+            open_hold(&host, &tid).is_some()
+        })
+        .await;
+        let context = open_hold(&host, &tid).unwrap().context.unwrap_or_default();
+        assert!(
+            context.starts_with("GOAT could not restore the missing worktree:"),
+            "{context}"
+        );
+        assert_eq!(runs_started(&host, &tid), 2);
+        assert!(
+            host.inner.store.fold(&tid).unwrap().active_run_id.is_none(),
+            "the follow-up never ran in the old session"
+        );
+        host.shutdown().await;
+    }
+
     /// The restore a start asks for refuses, before touching anything: a path outside the managed
     /// worktrees folder, a symlinked final component, a folder that holds other files, and a
     /// project with neither the branch nor any commit to start it from.

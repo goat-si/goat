@@ -1088,30 +1088,53 @@ impl Host {
     }
 
     /// An archived thread asks nobody to resend any more: every open Retry or drop of thread `id`
-    /// is dropped (its held messages are discarded), recorded as dropped by `by`.
-    pub(crate) async fn drop_resends_on_archive(&self, id: &ThreadId, by: &str) {
+    /// is dropped (its held messages are discarded), recorded as dropped by `by`, each only
+    /// while the thread's runtime mode is within `ceiling` (checked in its actor, as the archive
+    /// was): a raise between the archive and the drop leaves the hold for the person.
+    pub(crate) async fn drop_resends_on_archive(
+        &self,
+        id: &ThreadId,
+        by: &str,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) {
         use goat2_contracts::{RequestKind, RequestOutcome};
-        let Some(fold) = self.inner.store.fold(id) else {
-            return;
-        };
-        for hold in fold
-            .open_requests
-            .into_iter()
-            .filter(|r| r.kind == RequestKind::Resend)
-        {
-            let resolution = super::actor::Resolution {
-                request_id: hold.request_id,
-                outcome: RequestOutcome::Dropped,
-                option_id: None,
-                text: Some(clamp_chars(
-                    &format!("dropped: the thread was archived by {by}"),
-                    goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
-                )),
-                answers: None,
-                answered_by: Some(by.to_owned()),
+        // The side chats the archive took along are archived too.
+        let mut threads = vec![id.clone()];
+        threads.extend(
+            self.inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|side| side.side_chat_of.as_ref() == Some(id) && side.archived_at.is_some())
+                .map(|side| side.id),
+        );
+        for thread in threads {
+            let Some(fold) = self.inner.store.fold(&thread) else {
+                continue;
             };
-            if let Err(refusal) = ask(self, id, |tx| Msg::Resolve(resolution, tx)).await {
-                tracing::warn!(thread = %id, reason = %refusal.message, "an archived thread's Retry or drop stayed open");
+            for hold in fold
+                .open_requests
+                .into_iter()
+                .filter(|r| r.kind == RequestKind::Resend)
+            {
+                let resolution = super::actor::Resolution {
+                    request_id: hold.request_id,
+                    outcome: RequestOutcome::Dropped,
+                    option_id: None,
+                    text: Some(clamp_chars(
+                        &format!("dropped: the thread was archived by {by}"),
+                        goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
+                    )),
+                    answers: None,
+                    answered_by: Some(by.to_owned()),
+                };
+                if let Err(refusal) = ask(self, &thread, |tx| {
+                    Msg::ResolveWithCeiling(resolution, ceiling.clone(), tx)
+                })
+                .await
+                {
+                    tracing::warn!(thread = %thread, reason = %refusal.message, "an archived thread's Retry or drop stayed open");
+                }
             }
         }
     }
@@ -7313,7 +7336,7 @@ impl McpHost for Host {
                     };
                     let result = self.apply_outside_client_organize(&id, other, &ceiling);
                     if archiving && matches!(result, SurfaceResult::Ok { .. }) {
-                        self.drop_resends_on_archive(&id, &self.caller_label(caller))
+                        self.drop_resends_on_archive(&id, &self.caller_label(caller), ceiling)
                             .await;
                     }
                     return result;
@@ -7346,8 +7369,15 @@ impl McpHost for Host {
                 };
                 return match super::commands::handle(self, frame).await {
                     Ok(_) => {
-                        if archiving {
-                            self.drop_resends_on_archive(&id, &self.caller_label(caller))
+                        // The caller's own runtime mode bounds what it may discard.
+                        if archiving
+                            && let Some(ceiling) = self
+                                .inner
+                                .store
+                                .card(&caller.thread_id)
+                                .map(|c| c.engine.runtime_mode)
+                        {
+                            self.drop_resends_on_archive(&id, &self.caller_label(caller), ceiling)
                                 .await;
                         }
                         match self.inner.store.card(&id) {

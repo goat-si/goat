@@ -7990,7 +7990,10 @@ async fn handle_remote_organize(
     };
     let result = match act {
         Act::Direct(action) => host.apply_outside_client_organize(&card.id, action, &ceiling),
-        Act::Op(op) => match host.organize_with_ceiling(&card.id, op, ceiling).await {
+        Act::Op(op) => match host
+            .organize_with_ceiling(&card.id, op, ceiling.clone())
+            .await
+        {
             Ok(organized) => SurfaceResult::ok(json!({ "sequence": organized.applied_seq })),
             Err(r) => {
                 let e = crate::api::command_error(r.code, r.message);
@@ -8000,8 +8003,12 @@ async fn handle_remote_organize(
     };
     // An archived thread asks nobody to resend any more (as a local archive).
     if archiving && matches!(result, SurfaceResult::Ok { .. }) {
-        host.drop_resends_on_archive(&card.id, &peer_caller_label(peer, &caller_thread_id))
-            .await;
+        host.drop_resends_on_archive(
+            &card.id,
+            &peer_caller_label(peer, &caller_thread_id),
+            ceiling.clone(),
+        )
+        .await;
     }
     finish_organize_receipt(host, reserved, &card.id, result)
 }

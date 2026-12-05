@@ -2088,6 +2088,10 @@ impl Actor {
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
     /// until explicitly resumed, superseded by a new send, or emptied.
     fn set_held(&mut self, held: bool) {
+        // A Stop ends the start a failed restore belonged to: the next start restores again.
+        if held {
+            self.restore_failure = None;
+        }
         if self.held == held {
             return;
         }
@@ -3020,6 +3024,12 @@ impl Actor {
             Msg::Tick => self.maybe_start(),
             Msg::WorkspaceRecreated(result) => {
                 self.workspace_restoring = false;
+                // A session left from before the folder went runs in a deleted folder: it never
+                // takes the next turn, whether the restore worked or not (a failed one must end
+                // in Retry or drop, never in that process).
+                if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                    self.stop_session("the worktree folder was removed").await;
+                }
                 match result {
                     // A restore that reports success while the folder is still missing (never
                     // expected) counts as failed, so the start never loops on it.
@@ -3033,10 +3043,6 @@ impl Actor {
                             Some("the restored worktree folder is still missing".to_owned());
                     }
                     Ok(notice) => {
-                        // A session left from before the folder went runs in a deleted folder.
-                        if matches!(self.phase, Phase::Idle) && self.session.is_some() {
-                            self.stop_session("the worktree was recreated").await;
-                        }
                         self.append(vec![LogEvent::UserNotified(
                             goat2_contracts::UserNotified {
                                 run_id: None,
@@ -3048,7 +3054,10 @@ impl Actor {
                     }
                     Err(why) => {
                         tracing::info!(thread = %self.id, why = %why, "the missing worktree could not be restored");
-                        self.restore_failure = Some(why);
+                        // Stopped meanwhile: that start is over, the next one restores again.
+                        if !self.held {
+                            self.restore_failure = Some(why);
+                        }
                     }
                 }
                 self.maybe_start();

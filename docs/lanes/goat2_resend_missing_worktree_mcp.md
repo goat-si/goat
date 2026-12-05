@@ -39,7 +39,9 @@ a restore succeeds).
 If the restore fails (not managed, symlink, occupied folder, branch and base both gone, git failure), the start goes
 ahead without it, the engine cannot start, and today's Retry or drop opens with the reason in its context ("GOAT
 could not restore the missing worktree: ...") and in the run's reason. It is not retried in a loop; each Resend tries
-the restore again.
+the restore again. A warm engine session from before the folder went is stopped once the restore ends,
+whether it worked or not, so a queued message never runs in a process left in the deleted folder (review r1 P1);
+a Stop forgets a failed restore, so the next start restores again (r1 P2).
 
 Decision (coordinator 2026-12-05): reuse the recorded branch at the recorded path, not a new <branch>-fresh-<stamp>.
 GOAT 1's automatic path restores in place on the recorded branch; start_fresh (a new branch and folder) is only the
@@ -77,7 +79,9 @@ Authorization:
 thread.organize:
 - archive (and every organize action) on this machine now reaches the threads the caller launched
   (own_child_or_launch), as thread.interrupt does; before it answered not_your_child.
-- archiving drops every open Retry or drop of the thread (locally, by an outside client, and with host).
+- archiving drops every open Retry or drop of the thread and of the side chats archived with it (locally, by an
+  outside client, and with host), each under the same runtime-mode ceiling as the archive, checked in the
+  thread's actor; a mode raised in between leaves the hold for the person (review r1 P1, P2).
 
 GOAT 1 had no agent answer to a failed start: its recovery resend was automatic and bounded
 (goat/SelectRecoveryResends.ts:24-37,62-90, at most 3) and its thread.organize was local only

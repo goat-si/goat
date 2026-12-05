@@ -1766,6 +1766,7 @@ fn registry_examples_decode() {
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
                 }
+                "thread.resend" => serde_json::from_value::<api::ThreadResendArgs>(a).map(|_| ()),
                 "queued_run.start" => {
                     serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
@@ -2325,6 +2326,10 @@ fn registry_schema_fields_match_structs() {
             "thread.interrupt" => {
                 fields_of::<api::ThreadInterruptArgs>(e, e["examples"][1]["args"].clone())
             }
+            // The second example names a host, so every field is set.
+            "thread.resend" => {
+                fields_of::<api::ThreadResendArgs>(e, e["examples"][1]["args"].clone())
+            }
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
             "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),
@@ -2697,6 +2702,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.wait"
                 | "thread.stop"
                 | "thread.interrupt"
+                | "thread.resend"
                 | "thread.report_result"
                 | "user.send"
                 | "request.ask"
