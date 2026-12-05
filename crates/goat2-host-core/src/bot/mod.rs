@@ -18,6 +18,10 @@ pub mod pool;
 pub mod pool_brain;
 pub mod registry;
 pub mod routing;
+pub mod watchdog;
+pub mod work_ledger;
+#[cfg(test)]
+mod work_ledger_tests;
 
 use std::sync::Mutex;
 
@@ -57,6 +61,8 @@ pub struct BotState {
     /// Per bot thread, what the last write fence decided ([pool_brain::output_allowed]).
     pub(crate) brain_permits:
         Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
+    /// What bots delegated ([work_ledger], [watchdog]).
+    pub(crate) work: Mutex<work_ledger::Book>,
 }
 
 impl Default for BotState {
@@ -77,6 +83,7 @@ impl Default for BotState {
             brain: Mutex::default(),
             brain_takeover: Mutex::default(),
             brain_permits: Mutex::default(),
+            work: Mutex::default(),
         }
     }
 }
@@ -88,6 +95,7 @@ pub(crate) fn shutdown(host: &Host) {
     if let Err(err) = attention::flush(host) {
         tracing::warn!(%err, "ui-state.json not written at shutdown");
     }
+    watchdog::shutdown(host);
 }
 
 /// Hook (host start): background work of the bot module.
@@ -99,6 +107,7 @@ pub(crate) fn start(host: &Host) {
     routing::reconcile(host);
     pool::start(host);
     guards::start(host);
+    watchdog::start(host);
 }
 
 /// Whether the bot thread's engine can steer a message into a running turn (v1 capability flag
