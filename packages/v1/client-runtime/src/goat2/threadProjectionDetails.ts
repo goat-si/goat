@@ -40,6 +40,7 @@ export interface ProjectGoat2ThreadOptions {
   readonly providerCapabilities?: ProviderCapabilities;
   readonly resolveProviderCapabilities?: (instanceId: string) => ProviderCapabilities | undefined;
   readonly childCards?: ReadonlyArray<ThreadCard>;
+  readonly liveCard?: ThreadCard | null;
   readonly resolveProviderDriver?: (instanceId: string) => string | undefined;
   readonly threadCard?: ThreadCard | null;
 }

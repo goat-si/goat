@@ -548,8 +548,9 @@ pub async fn open(
         .store()
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-    let resolved_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-        .map_err(|err| command_error(Reason::NotAvailable, err.to_string()))?;
+    let resolved_cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .map_err(crate::ws::remote_panel::validate::thread_cwd_error)?;
     let cwd = cwd.unwrap_or(resolved_cwd);
     let env = workspace_env_for_data_dir(card.workspace, service.data_dir());
     let (info, deduped) = service

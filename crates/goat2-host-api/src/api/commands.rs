@@ -97,6 +97,9 @@ pub enum Reason {
     /// A provider move whose context handoff has not settled yet (G16, C5-24): a second move
     /// waits for it.
     HandoffPending,
+    /// A thread's workspace folder did not answer a disk check in time (a stuck disk, network
+    /// share or macOS permission prompt); the request failed and the host keeps serving.
+    WorkspaceNotResponding,
     Internal,
 }
 
@@ -143,6 +146,7 @@ impl Reason {
             Self::InviteAlreadyCreated => "invite_already_created",
             Self::UnknownOutcome => "unknown_outcome",
             Self::HandoffPending => "handoff_pending",
+            Self::WorkspaceNotResponding => "workspace_not_responding",
             Self::Internal => "internal",
         }
     }
@@ -186,7 +190,9 @@ impl Reason {
                 AgentSurfaceErrorCode::InvalidRequest
             }
             Self::NotAvailable => AgentSurfaceErrorCode::Unavailable,
-            Self::PhonesNotRevokedAtNode => AgentSurfaceErrorCode::Unavailable,
+            Self::PhonesNotRevokedAtNode | Self::WorkspaceNotResponding => {
+                AgentSurfaceErrorCode::Unavailable
+            }
             Self::RestartRequired | Self::DriverUnavailable => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
@@ -203,6 +209,7 @@ impl Reason {
                 | Self::PhonesNotRevokedAtNode
                 | Self::SearchBusy
                 | Self::ScheduledTaskBusy
+                | Self::WorkspaceNotResponding
         )
     }
 }

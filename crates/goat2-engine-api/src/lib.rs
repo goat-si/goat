@@ -7,6 +7,7 @@
 //! Driver results follow `docs/structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
+pub mod fs_gate;
 pub mod node_inspector;
 pub mod process;
 pub mod spawn_guard;
@@ -811,6 +812,11 @@ pub enum EngineEvent {
         has_native_code_mode: bool,
         source: String,
     },
+    /// A queued run start is waiting behind an active native turn, or that wait ended (`hold: None`).
+    StartHoldChanged {
+        run_id: RunId,
+        hold: Option<goat2_contracts::RunStartHold>,
+    },
     /// The process ended. Nothing more follows.
     Exited { reason: String },
 }
@@ -1403,6 +1409,16 @@ pub trait EngineSession: Send + Sync {
         self.start_continuation(key, inputs, settings).await
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
+    /// Stop a specific unowned native turn that holds a pending start on this session, without
+    /// cancelling the pending start itself (so the held message starts once that foreign turn
+    /// ends). Default returns `None` for drivers without unowned native-turn start holds.
+    async fn stop_held_turn(
+        &self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        let _ = native_turn_id;
+        Ok(goat2_contracts::StopHeldTurnOutcome::None)
+    }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
     /// Change model or runtime mode inside the running session (Claude `set_model` /
     /// `set_permission_mode`, ACP `session/set_mode` / `set_model`). The host calls it only when
