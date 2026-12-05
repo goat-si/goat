@@ -12,6 +12,9 @@
 //! deadline passed, the call was dropped, the engine's output ended) is never written either,
 //! even once permitted. A write, once begun, always finishes in the task: a caller that goes away
 //! never leaves half a record on the child's stdin.
+//! A caller that took its permit itself (Pi holds it across its prompt's state change) hands it
+//! to the writer with the record ([Connection::send_with_permit]); the writer drops it after that
+//! record's write and flush.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -32,6 +35,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// JSON; engine-helper items.ts), so a record gets 16 MiB more for the rest of that item line.
 pub const MAX_RECORD_BYTES: usize =
     goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
+
+/// How long [Connection::close_input] waits for the writer to end. A write stuck on a child that
+/// stopped reading its stdin keeps the writer (and a send permit it holds) until the child exits,
+/// so a stop gives up here and goes on to the kill.
+pub const CLOSE_INPUT_BOUND: Duration = Duration::from_secs(2);
 
 /// How a record is recognised as the answer to a request.
 pub trait Dialect: Send + Sync + 'static {
@@ -92,10 +100,12 @@ const ABANDONED: u8 = 2;
 
 /// One record for the writer task.
 enum Out {
-    /// Written at once; `ack` gets the write's result.
+    /// Written at once; `ack` gets the write's result. `permit`, when the caller took one, is
+    /// held across the write and its flush and dropped right after.
     Plain {
         bytes: Vec<u8>,
         ack: oneshot::Sender<std::io::Result<()>>,
+        permit: Option<SendPermit>,
     },
     Gated(Gated),
 }
@@ -262,12 +272,33 @@ impl Connection {
 
     /// Write one record without waiting for an answer.
     pub async fn send(&self, record: &Value) -> Result<(), CallError> {
+        self.send_plain(record, None).await
+    }
+
+    /// P0-01.8: [Self::send] for a record that carries GOAT memory, under `permit` (taken by the
+    /// caller with [Self::permit]). The permit moves into the queued record: the writer holds it
+    /// across that record's write and flush and drops it right after, also when the caller goes
+    /// away while it waits for the write. A record that is never queued (the input is closed)
+    /// drops it at once.
+    pub async fn send_with_permit(
+        &self,
+        record: &Value,
+        permit: SendPermit,
+    ) -> Result<(), CallError> {
+        self.send_plain(record, Some(permit)).await
+    }
+
+    async fn send_plain(
+        &self,
+        record: &Value,
+        permit: Option<SendPermit>,
+    ) -> Result<(), CallError> {
         if let Some(reason) = self.down_reason() {
             return Err(CallError::Transport(reason));
         }
         let bytes = encode(record)?;
         let (ack, written) = oneshot::channel();
-        if !self.enqueue(Out::Plain { bytes, ack }) {
+        if !self.enqueue(Out::Plain { bytes, ack, permit }) {
             return Err(CallError::Transport("engine input closed".to_string()));
         }
         match written.await {
@@ -446,14 +477,16 @@ impl Connection {
     }
 
     /// Close the engine's stdin (it reads EOF): records already queued are written first, gated
-    /// records still waiting for their permit never are.
+    /// records still waiting for their permit never are. Waits for the writer at most
+    /// [CLOSE_INPUT_BOUND]: a write stuck on a child that stopped reading ends only when the
+    /// child does, so the caller goes on to stop it.
     pub async fn close_input(&self) {
         self.closing.send_replace(true);
         if let Ok(mut writer) = self.writer.lock() {
             writer.take();
         }
         let mut ended = self.writer_ended.clone();
-        let _ = ended.wait_for(|ended| *ended).await;
+        let _ = tokio::time::timeout(CLOSE_INPUT_BOUND, ended.wait_for(|ended| *ended)).await;
     }
 }
 
@@ -538,8 +571,10 @@ async fn write_records<W: AsyncWrite + Unpin>(
                 }
             }
             out = queue.recv() => match out {
-                Some(Out::Plain { bytes, ack }) => {
+                Some(Out::Plain { bytes, ack, permit }) => {
                     let written = write_record(&mut stdin, &bytes).await;
+                    // Across the write and its flush only.
+                    drop(permit);
                     let failed = written.is_err();
                     let _ = ack.send(written);
                     if failed {
