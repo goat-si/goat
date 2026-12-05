@@ -2217,6 +2217,14 @@ fn machine_enabled_persists_and_failed_write_does_not_publish() {
     let links = links(bindings, Arc::new(IdentityAlerts::default()));
     assert_eq!(links.machine_enabled("device"), Some(true));
     assert!(links.set_machine_enabled("unknown", false).is_err());
+    std::fs::create_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    assert!(links.set_machine_enabled("device", false).is_err());
+    assert_eq!(links.machine_enabled("device"), Some(true));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(true)
+    );
+    std::fs::remove_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
     links.set_machine_enabled("device", false).unwrap();
     assert_eq!(links.machine_enabled("device"), Some(false));
     assert_eq!(
