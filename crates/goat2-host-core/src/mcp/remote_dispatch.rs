@@ -4334,7 +4334,8 @@ pub async fn thread_resend_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
+    {
         Ok(client) => client,
         Err(err) => return err,
     };
@@ -4382,6 +4383,15 @@ pub async fn thread_resend_remote(
             ),
             false,
         );
+    }
+    // Under the last fence above: the Pool's main bot resends or drops only under its confirmed
+    // brain fence, and only on a peer that checks it again.
+    let stamp = match caller_brain_stamp(host, caller) {
+        Ok(stamp) => stamp,
+        Err(e) => return e,
+    };
+    if let Err(e) = client.stamp(stamp).await {
+        return e;
     }
     let body = PeerRpcBody::ResendThread {
         caller_thread_id: caller.thread_id.clone(),
