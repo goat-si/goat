@@ -231,7 +231,7 @@ export function V1PullRequestReviewersRow({
 }
 
 /** v1 PullRequestActionsMenu.tsx:401-420: Open on host, Copy link, Copy number, with v1's copy toasts. */
-export function V1PullRequestDetailMenu({ summary }: { readonly summary: PullRequestSummary }) {
+export function V1PullRequestDetailMenu({ summary, actions }: { readonly summary: PullRequestSummary; readonly actions?: ReactNode }) {
   const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
     target: "pull request reference",
     onCopy: (label) => toastManager.add({ type: "success", title: `${label} copied` }),
@@ -258,6 +258,7 @@ export function V1PullRequestDetailMenu({ summary }: { readonly summary: PullReq
           <CopyIcon className="size-3.5" />
           Copy PR number
         </MenuItem>
+        {actions}
       </MenuPopup>
     </Menu>
   );

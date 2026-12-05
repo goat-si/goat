@@ -92,6 +92,27 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("does not let an old PR detail read overwrite a live update", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const hostSub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (hostSub?.type !== "subscribe_host_status") throw new Error("missing host status");
+    h.emit({ type: "host_status", subId: hostSub.subId, forge: true } as HostFrame);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1", includeDetail: true };
+    const stopPr = port.subscribePullRequest(input, () => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_pull_request");
+    if (sub?.type !== "subscribe_pull_request") throw new Error("missing PR subscription");
+    const old = port.getPullRequest(input);
+    const frame = h.sent.find((entry) => entry.type === "pull_request_get");
+    if (frame?.type !== "pull_request_get") throw new Error("missing PR read");
+    const fresh = { ...SAMPLE_DETAIL, summary: { ...SAMPLE_PR, title: "Fresh title" } };
+    h.emit({ type: "pull_request_changed", subId: sub.subId, detail: fresh });
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDetail: SAMPLE_DETAIL } });
+    await expect(old).rejects.toThrow("changed while loading");
+    await expect(port.getPullRequest(input)).resolves.toMatchObject({ summary: { title: "Fresh title" } });
+    stopPr(); stop();
+  });
   it("bounds diff and file-content caches and keeps recently used entries", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

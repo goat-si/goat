@@ -1,0 +1,118 @@
+import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { HostClient } from "../../../../host/client.ts";
+import type { CommandBody, CommandError } from "../../../../host/wire.ts";
+
+export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update";
+export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
+export interface PrActionsPort {
+  supportsPrMethod?(method: PrActionMethod): boolean;
+  getPrCapabilities?(scope: PrActionScope): Promise<PullRequestPermissionsResult>;
+  runPrAction?(input: Omit<CommandBody<"pull_request_run_action">, "type">, clientRequestId: string): Promise<void>;
+  updatePr?(input: Omit<CommandBody<"pull_request_update">, "type">, clientRequestId: string): Promise<void>;
+  observePrProviders?(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, providers: ReadonlyArray<ForgeProviderStatus>): void;
+}
+export class PrActionError extends Error {
+  readonly code: string;
+  readonly reason: string;
+  readonly retryable: boolean;
+  readonly details: CommandError["details"];
+  constructor(error: CommandError | undefined, fallback: string) {
+    super(error?.message || fallback);
+    this.code = error?.code ?? "internal";
+    this.reason = error?.reason ?? "internal";
+    this.retryable = error?.retryable ?? false;
+    this.details = error?.details;
+  }
+}
+export function createPrActionsPort(client: HostClient, hooks: {
+  enabled: () => boolean;
+  supports: (method: PrActionMethod) => boolean;
+  epoch: () => number;
+  scopeKey: (input: PrActionScope) => string;
+  workspaceKey: (input: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }) => string;
+  machineKey: (input: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }) => string;
+  generation: (scope: PrActionScope) => number;
+  invalidate: (scope: PrActionScope) => void;
+}): PrActionsPort {
+  const capabilityAccounts = new Map<string, { fingerprint: string; generation: number; epoch: number; scope: PrActionScope }>();
+  const supports = (method: PrActionMethod) => hooks.enabled() && hooks.supports(method);
+  const unavailable = () => new PrActionError(undefined, "Pull request actions unavailable on this host.");
+  async function fingerprint(scope: PrActionScope): Promise<string> {
+    const result = await client.forgeProviders({ cwd: scope.cwd, ...(scope.threadId ? { threadId: scope.threadId } : {}), ...(scope.machine ? { machine: scope.machine } : {}) });
+    if (!result.ok) throw new PrActionError(result.error, "Could not check the forge account.");
+    if (!result.value?.forgeProviders) throw new Error("Invalid forge provider response from host.");
+    return providerFingerprint(result.value.forgeProviders);
+  }
+  function providerFingerprint(providers: ReadonlyArray<ForgeProviderStatus>): string {
+    return JSON.stringify(providers.map((provider) => [provider.kind, provider.status, provider.auth.status, provider.auth.host, provider.auth.account, provider.auth.accounts]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+  }
+  function invalidateChangedAccounts(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, observed: string): void {
+    const workspace = hooks.workspaceKey(scope);
+    for (const [key, previous] of capabilityAccounts) {
+      const sameTarget = hooks.machineKey(previous.scope) === hooks.machineKey(scope) && (!scope.cwd || hooks.workspaceKey(previous.scope) === workspace);
+      if (sameTarget && previous.fingerprint !== observed) {
+        capabilityAccounts.delete(key); hooks.invalidate(previous.scope);
+      }
+    }
+  }
+  async function checkAccount(scope: PrActionScope): Promise<void> {
+    const key = hooks.scopeKey(scope), previous = capabilityAccounts.get(key);
+    if (!previous || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: "Pull request permissions changed. Refresh and try again.", retryable: false }, "");
+    const actual = await fingerprint(scope);
+    if (actual !== previous.fingerprint || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) {
+      if (actual !== previous.fingerprint) invalidateChangedAccounts(scope, actual);
+      else { capabilityAccounts.delete(key); hooks.invalidate(scope); }
+      throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
+    }
+  }
+  async function mutation(scope: PrActionScope, method: PrActionMethod, run: () => ReturnType<HostClient["pullRequestUpdate"]>): Promise<void> {
+    if (!supports(method)) throw unavailable();
+    await checkAccount(scope);
+    if (!supports(method)) throw unavailable();
+    let result: Awaited<ReturnType<HostClient["pullRequestUpdate"]>>;
+    try { result = await run(); }
+    catch {
+      capabilityAccounts.delete(hooks.scopeKey(scope));
+      hooks.invalidate(scope);
+      throw new PrActionError({ code: "unknown_outcome", reason: "transport_error", message: "The action may have applied. Check the PR before trying again.", retryable: false }, "");
+    }
+    if (result.ok || result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome") {
+      capabilityAccounts.delete(hooks.scopeKey(scope));
+      hooks.invalidate(scope);
+    }
+    if (!result.ok) throw new PrActionError(result.error, "Pull request action failed.");
+  }
+  return {
+    supportsPrMethod: supports,
+    observePrProviders(scope, providers) {
+      invalidateChangedAccounts(scope, providerFingerprint(providers));
+    },
+    async getPrCapabilities(scope) {
+      if (!supports("pull_request_capabilities")) throw unavailable();
+      const generation = hooks.generation(scope), epoch = hooks.epoch();
+      const before = await fingerprint(scope);
+      const previous = capabilityAccounts.get(hooks.scopeKey(scope));
+      if (previous && previous.fingerprint !== before) {
+        invalidateChangedAccounts(scope, before);
+        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
+      }
+      const result = await client.pullRequestCapabilities(scope);
+      if (!result.ok) throw new PrActionError(result.error, "Could not load pull request permissions.");
+      if (!result.value?.pullRequestCapabilities) throw new Error("Invalid pull request permissions response from host.");
+      const after = await fingerprint(scope);
+      if (before !== after || generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports("pull_request_capabilities")) {
+        if (before !== after) invalidateChangedAccounts(scope, after);
+        capabilityAccounts.delete(hooks.scopeKey(scope));
+        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed while loading permissions.", retryable: false }, "");
+      }
+      for (const [key, entry] of capabilityAccounts) if (entry.epoch !== epoch) capabilityAccounts.delete(key);
+      const key = hooks.scopeKey(scope);
+      capabilityAccounts.delete(key);
+      if (capabilityAccounts.size >= 64) { const oldest = capabilityAccounts.keys().next().value; if (oldest !== undefined) capabilityAccounts.delete(oldest); }
+      capabilityAccounts.set(key, { fingerprint: after, generation, epoch, scope });
+      return result.value.pullRequestCapabilities;
+    },
+    runPrAction: (input, id) => mutation(input, "pull_request_run_action", () => client.pullRequestRunAction(input, id)),
+    updatePr: (input, id) => mutation(input, "pull_request_update", () => client.pullRequestUpdate(input, id)),
+  };
+}

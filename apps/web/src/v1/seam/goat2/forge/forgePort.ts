@@ -13,6 +13,8 @@
 // thread PR / checks 15s), with in-flight coalescing and invalidation on git push/PR actions
 // or `pull_request_changed` frames.
 import { useSyncExternalStore } from "react";
+import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
+import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
 import type {
   ForgeProviderStatus,
   GitActionResult,
@@ -317,7 +319,7 @@ export function toForgeReadError(
   return new ForgeReadError(error?.message || fallbackMessage, { code, reason, retryable });
 }
 
-export interface ForgePort {
+export interface ForgePort extends PrActionsPort {
   /** True only when the host has advertised `host_status.forge === true`. */
   isEnabled(): boolean;
   supportsGitPull?(): boolean;
@@ -445,42 +447,16 @@ function mergeSummaryIntoThreadStatus(
   };
 }
 
-interface CacheEntry<T> {
-  readonly value: T;
-  readonly expiresAt: number;
-}
-
 function unavailableError(): Error {
   return new Error("Forge integration is not enabled on this host.");
-}
-
-// Bound the potentially large patch and full-file caches; reads update recency and each write
-// drops expired entries before enforcing the limit.
-function readFreshLru<T>(cache: Map<string, CacheEntry<T>>, key: string): T | undefined {
-  const entry = cache.get(key);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= Date.now()) { cache.delete(key); return undefined; }
-  cache.delete(key);
-  cache.set(key, entry);
-  return entry.value;
-}
-
-function writeLru<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, limit: number): void {
-  const now = Date.now();
-  for (const [entryKey, entry] of cache) if (entry.expiresAt <= now) cache.delete(entryKey);
-  cache.delete(key);
-  cache.set(key, { value, expiresAt: now + PR_DETAIL_CACHE_TTL_MS });
-  while (cache.size > limit) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
 }
 
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
   let gitPullSupported = false;
+  let prWriteMethods = new Set<string>();
+  let prWriteEpoch = 0;
   let version = 0;
   const listeners = new Set<() => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
@@ -510,6 +486,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const startWatching = () => {
     if (stopCapability !== null) return;
     if (typeof client.watchHostStatus === "function") stopStatus = client.watchHostStatus((status) => {
+      const nextMethods = new Set(status?.pullRequestMethods ?? []);
+      const methodsChanged = nextMethods.size !== prWriteMethods.size || [...nextMethods].some((name) => !prWriteMethods.has(name));
+      prWriteMethods = nextMethods;
+      if (methodsChanged) { prWriteEpoch++; notify(); }
       const nextDiff = status?.pullRequestMethods?.includes("pull_request_diff") === true;
       const nextContents = status?.pullRequestMethods?.includes("pull_request_diff_file_contents") === true;
       if (diffSupported !== nextDiff || contentsSupported !== nextContents) {
@@ -529,6 +509,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const next = flag === true;
       if (next !== enabled) {
         enabled = next;
+        prWriteEpoch++;
         if (!next) {
           threadCache.clear();
           prCache.clear();
@@ -552,6 +533,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     stopCapability?.();
     stopCapability = null;
     enabled = false;
+    prWriteMethods.clear(); prWriteEpoch++;
     threadCache.clear();
     prCache.clear();
   };
@@ -613,7 +595,28 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     updateCachedThreadsForSummary(detail.summary, detail, explicitThreadCacheKey, machineNodeId);
   }
 
+  const actionPrKey = (scope: PrActionScope) => scopedPrCacheKey(pullRequestKey(scope.pullRequest), resolveScopeMachineNodeId(client, scope).machineNodeId);
+  const actionScopeKey = (scope: PrActionScope) => JSON.stringify([actionPrKey(scope), scope.cwd, scope.threadId ?? null]);
+  const actions = createPrActionsPort(client, {
+    enabled: () => enabled,
+    supports: (method: PrActionMethod) => prWriteMethods.has(method),
+    epoch: () => prWriteEpoch,
+    scopeKey: actionScopeKey,
+    workspaceKey: (scope) => JSON.stringify([resolveScopeMachineNodeId(client, scope).machineNodeId ?? "local", scope.cwd ?? null]),
+    machineKey: (scope) => resolveScopeMachineNodeId(client, scope).machineNodeId ?? "local",
+    generation: (scope) => timelineGeneration.get(actionPrKey(scope)) ?? 0,
+    invalidate: (scope) => {
+      const key = actionPrKey(scope), machine = resolveScopeMachineNodeId(client, scope).machineNodeId;
+      timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
+      prCache.delete(key); timelineCache.delete(key); diffCache.clear(); contentsCache.clear();
+      const prefix = `${machine ?? "local"}\u0000`;
+      const threadKeys = new Set([...threadCache.keys(), ...threadGeneration.keys(), ...(scope.threadId ? [scopedThreadCacheKey(scope.threadId, machine)] : [])]);
+      for (const threadKey of threadKeys) if (threadKey.startsWith(prefix)) { threadCache.delete(threadKey); threadGeneration.set(threadKey, (threadGeneration.get(threadKey) ?? 0) + 1); }
+      notify();
+    },
+  });
   return {
+    ...actions,
     isEnabled: () => enabled,
     getVersion: () => version,
     subscribe(listener) {
@@ -713,6 +716,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return cached.value;
       }
       const generation = threadGeneration.get(cacheKey) ?? 0;
+      if (!threadGeneration.has(cacheKey)) threadGeneration.set(cacheKey, generation);
       const flightKey = `thread_pull_request:${cacheKey}:g${generation}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
@@ -836,7 +840,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       ) {
         return cached.value;
       }
-      const flightKey = `pull_request_get:${key}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
+      const generation = timelineGeneration.get(key) ?? 0;
+      const flightKey = `pull_request_get:${key}:${generation}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.pullRequestGet(input);
         if (!result.ok) {
@@ -853,6 +858,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         };
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
+        if ((timelineGeneration.get(key) ?? 0) !== generation) throw new Error("Pull request changed while loading. Refresh and try again.");
         prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
         updateCachedThreadsForSummary(summary, detail, undefined, machineNodeId);
         return answer;
@@ -887,7 +893,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!result.ok) {
         throw new Error(result.error?.message ?? "Could not load forge providers.");
       }
-      return result.value?.forgeProviders ?? [];
+      const providers = result.value?.forgeProviders ?? [];
+      actions.observePrProviders?.({ ...(cwd ? { cwd } : {}), ...(scope?.threadId ? { threadId: scope.threadId } : {}), ...(scope?.machine ? { machine: scope.machine } : {}) }, providers);
+      return providers;
     },
   };
 }

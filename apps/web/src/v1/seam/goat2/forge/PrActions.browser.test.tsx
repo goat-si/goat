@@ -1,0 +1,240 @@
+import "../../../../app.css";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { HostProvider } from "../../../../host/HostProvider";
+import { HostClient } from "../../../../host/client";
+import { memoryStorage } from "../../../../host/outbox";
+import { FakeHost } from "../../../../host/fakeHost";
+import { demoWorld } from "../../../../host/demoWorld";
+import { ThreadMode } from "../../../../threads/ThreadMode";
+import { DEFAULT_UI } from "../../../../ui-state/uiState";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { installForgePort } from "./forgePort";
+import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures";
+
+const permissions = { capabilities: { diff: true, comment: true, actions: ["merge", "ready", "draft", "close", "reopen", "update-branch", "delete-branch", "revert"], mergeMethods: ["merge", "squash"], updateMethods: ["merge", "rebase"], deleteBranch: true, search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: true, comment: false } }, viewerPermissions: { actions: ["merge", "ready", "draft", "close", "reopen", "update-branch", "delete-branch", "revert"], updateMethods: ["merge", "rebase"], comment: true, resolve: false, verdicts: [], requestReviewers: false, editChangeRequest: true } };
+let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
+beforeEach(async () => { await page.viewport(1440, 900); });
+afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing")); });
+function show(options: { detail?: typeof PR_DETAIL; caps?: typeof permissions; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn> } = {}) {
+  const detail = options.detail ?? { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const }, checks: [{ name: "build", status: "success" as const, description: "ok", url: null }] };
+  const base = createTestForgePort({ enabled: true, detail });
+  const methods = options.methods ?? ["pull_request_capabilities", "pull_request_run_action", "pull_request_update"];
+  const action = options.action ?? vi.fn(async () => ({}));
+  const update = options.update ?? vi.fn(async () => ({}));
+  installForgePort({ ...base, supportsPrMethod: (name: string) => methods.includes(name), getPrCapabilities: async () => options.caps ?? permissions, runPrAction: action, updatePr: update } as typeof base);
+  client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  return { action, update };
+}
+it("merges with the selected supported method and expected head", async () => {
+  const { action } = show();
+  await expect.element(page.getByRole("button", { name: "Merge pull request" }), { timeout: 2500 }).toBeVisible();
+  await page.getByLabelText("Merge method").selectOptions("squash");
+  await page.getByRole("button", { name: "Merge pull request" }).click();
+  await page.getByRole("button", { name: "Confirm merge?" }).click();
+  expect(action).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ action: "merge", mergeMethod: "squash", headSha: "deadbeef1234" }) }), expect.any(String));
+});
+it("only offers actions supported by method, capability and permission", async () => {
+  show({ caps: { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: ["close"] } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Close pull request" }), { timeout: 2500 }).toBeVisible();
+  expect(document.body.textContent).not.toContain("Update branch");
+  expect(document.querySelector('[aria-label="Merge pull request"]')).toBeNull();
+});
+it("shows unavailable when the method is not advertised", async () => {
+  show({ methods: ["pull_request_capabilities"] });
+  await expect.element(page.getByText("Pull request actions unavailable on this host."), { timeout: 2500 }).toBeVisible();
+  expect(document.querySelector('[aria-label="Merge pull request"]')).toBeNull();
+});
+it("preserves title draft and error for failed precondition", async () => {
+  const update = vi.fn(async () => { throw Object.assign(new Error("Head changed"), { code: "failed_precondition", reason: "stale" }); });
+  show({ update });
+  await page.getByRole("button", { name: "Edit title" }).click({ timeout: 2500 });
+  await page.getByLabelText("Pull request title").fill("New title");
+  await page.getByRole("button", { name: "Save title" }).click();
+  await expect.element(page.getByText(/Head changed/), { timeout: 2500 }).toBeVisible();
+  await expect.element(page.getByLabelText("Pull request title")).toHaveValue("New title");
+});
+it("preserves description and warns on unknown outcome without retry", async () => {
+  const update = vi.fn(async () => { throw Object.assign(new Error("disconnected"), { code: "unknown_outcome" }); });
+  show({ update });
+  await page.getByRole("button", { name: "Edit description" }).click({ timeout: 2500 });
+  await page.getByLabelText("Pull request description").fill("New description");
+  await page.getByRole("button", { name: "Save description" }).click();
+  await expect.element(page.getByText(/may have applied.*check the PR/i), { timeout: 2500 }).toBeVisible();
+  await expect.element(page.getByLabelText("Pull request description")).toHaveValue("New description");
+  expect(update).toHaveBeenCalledTimes(1);
+});
+it("only submits one merge while the first attempt is pending", async () => {
+  let finish: (() => void) | undefined;
+  const action = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  show({ action });
+  await page.getByRole("button", { name: "Merge pull request" }).click();
+  const confirm = document.querySelector<HTMLButtonElement>('[aria-label="Confirm merge?"]');
+  expect(confirm).not.toBeNull();
+  confirm?.click(); confirm?.click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  finish?.();
+});
+it("uses distinct attempt ids when the person retries after a refusal", async () => {
+  const update = vi.fn().mockRejectedValueOnce(Object.assign(new Error("Head changed"), { code: "failed_precondition", reason: "stale" })).mockResolvedValue(undefined);
+  show({ update });
+  await page.getByRole("button", { name: "Edit title" }).click();
+  await page.getByLabelText("Pull request title").fill("Updated title");
+  await page.getByRole("button", { name: "Save title" }).click();
+  await expect.element(page.getByText(/Head changed/)).toBeVisible();
+  await page.getByRole("button", { name: "Save title" }).click();
+  await expect.poll(() => update.mock.calls.length).toBe(2);
+  expect(update.mock.calls[0]?.[1]).not.toBe(update.mock.calls[1]?.[1]);
+});
+it("gates and executes ready, draft, update, close, reopen, revert and delete", async () => {
+  const draftDetail = { ...PR_DETAIL, summary: { ...PR_OPEN, isDraft: true } };
+  const first = show({ detail: draftDetail });
+  await page.getByRole("button", { name: "Ready for review" }).click();
+  await expect.poll(() => first.action.mock.calls.length).toBe(1);
+  expect(first.action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "ready" } });
+  root?.unmount(); client?.close(); mount?.remove(); installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing"));
+  const second = show();
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Update branch (rebase)" }).click();
+  await expect.poll(() => second.action.mock.calls.length).toBe(1);
+  expect(second.action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "update-branch", updateMethod: "rebase" } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Convert to draft" }).click();
+  await expect.poll(() => second.action.mock.calls.length).toBe(2);
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Close pull request" }).click();
+  await page.getByRole("menuitem", { name: "Confirm close?" }).click();
+  await expect.poll(() => second.action.mock.calls.length).toBe(3);
+  root?.unmount(); client?.close(); mount?.remove(); installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing"));
+  const third = show({ detail: { ...PR_DETAIL, summary: { ...PR_OPEN, state: "closed" } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Reopen pull request" }).click();
+  await expect.poll(() => third.action.mock.calls.length).toBe(1);
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete branch" }).click();
+  await expect.element(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete branch" }).click();
+  await expect.poll(() => third.action.mock.calls.length).toBe(2);
+  expect(third.action.mock.calls[1]?.[0]).toMatchObject({ input: { action: "delete-branch" } });
+  root?.unmount(); client?.close(); mount?.remove(); installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing"));
+  const fourth = show({ detail: { ...PR_DETAIL, summary: { ...PR_OPEN, state: "merged" } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Revert changes" }).click();
+  await page.getByRole("menuitem", { name: "Confirm revert?" }).click();
+  await expect.poll(() => fourth.action.mock.calls.length).toBe(1);
+  expect(fourth.action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "revert" } });
+});
+it("does not enable merge when authoritative inputs are missing", async () => {
+  show({ detail: { ...PR_DETAIL, headSha: undefined, summary: { ...PR_OPEN, mergeability: undefined, checksState: undefined } } as typeof PR_DETAIL });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
+});
+it("keeps uncertainty and a draft while discarding a late detail response", async () => {
+  const world = demoWorld();
+  world.forgePullRequests = { host: PR_OPEN.host, repository: PR_OPEN.repository, items: [PR_OPEN] };
+  const fake = new FakeHost(world);
+  const sent: import("../../../../host/wire.ts").ClientFrame[] = [];
+  let deliver: ((frame: import("../../../../host/wire.ts").HostFrame) => void) | undefined;
+  let oldReq: string | undefined;
+  let holdNext = false, wrote = false, failRefresh = false;
+  const provider = { kind: "github", label: "GitHub", status: "available" as const, version: null, installHint: "", detail: null, auth: { status: "authenticated" as const, host: "github.com", account: "alice", detail: null } };
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const }, checks: [{ name: "build", status: "success" as const, description: "ok", url: null }] };
+  const transport: import("../../../../host/transport.ts").Transport = {
+    get state() { return fake.state; },
+    onState: (cb) => fake.onState(cb),
+    onFrame: (cb) => { deliver = cb; return fake.onFrame((frame) => cb(frame.type === "host_status" ? { ...frame, forge: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update"] } : frame)); },
+    close: () => fake.close(),
+    send(frame) {
+      sent.push(frame);
+      if (frame.type === "subscribe_pull_request") return;
+      if (frame.type === "forge_providers") { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { forgeProviders: [provider] } })); return; }
+      if (frame.type === "pull_request_capabilities") { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestCapabilities: permissions } })); return; }
+      if (frame.type === "pull_request_update") { wrote = true; queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "lost", retryable: false } })); return; }
+      if (frame.type === "pull_request_get") {
+        if (holdNext) { oldReq = frame.reqId; holdNext = false; return; }
+        if (failRefresh) { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unavailable", reason: "unavailable", message: "refresh unavailable", retryable: false } })); return; }
+        const answer = wrote ? { ...detail, body: "Fresh authoritative body" } : detail;
+        queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDetail: answer } })); return;
+      }
+      fake.send(frame);
+    },
+  };
+  client = new HostClient(transport, { outbox: memoryStorage(), cache: null });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  await page.getByRole("button", { name: "Edit title" }).click();
+  await page.getByLabelText("Pull request title").fill("Keep this title");
+  holdNext = true;
+  await page.getByRole("button", { name: "Refresh pull request" }).click();
+  await expect.poll(() => Boolean(oldReq)).toBe(true);
+  await page.getByRole("button", { name: "Save title" }).click();
+  await expect.element(page.getByText(/may have applied.*check the PR/i)).toBeVisible();
+  await expect.element(page.getByText("Fresh authoritative body")).toBeVisible();
+  if (!oldReq) throw new Error("missing held detail request");
+  deliver?.({ type: "command_result", reqId: oldReq, ok: true, value: { pullRequestDetail: detail } });
+  await expect.element(page.getByText("Fresh authoritative body")).toBeVisible();
+  await expect.element(page.getByLabelText("Pull request title")).toHaveValue("Keep this title");
+  failRefresh = true;
+  await page.getByRole("button", { name: "Refresh pull request" }).click();
+  await expect.element(page.getByText("refresh unavailable")).toBeVisible();
+  await expect.element(page.getByText(/may have applied.*check the PR/i)).toBeVisible();
+  expect(sent.filter((frame) => frame.type === "pull_request_update")).toHaveLength(1);
+});
+it.each([
+  { name: "ready", label: "Ready for review", state: "open", draft: true, role: "button" },
+  { name: "draft", label: "Convert to draft", state: "open", draft: false, role: "menuitem" },
+  { name: "close", label: "Close pull request", state: "open", draft: false, role: "menuitem" },
+  { name: "reopen", label: "Reopen pull request", state: "closed", draft: false, role: "menuitem" },
+  { name: "update branch", label: "Update branch (rebase)", state: "open", draft: false, role: "menuitem" },
+  { name: "delete branch", label: "Delete branch", state: "closed", draft: false, role: "menuitem" },
+  { name: "revert", label: "Revert changes", state: "merged", draft: false, role: "menuitem" },
+])("offers the permitted $name control", async ({ label, state, draft, role }) => {
+  show({ detail: { ...PR_DETAIL, summary: { ...PR_OPEN, state, isDraft: draft } } });
+  if (role === "menuitem") await page.getByRole("button", { name: "More pull request actions" }).click();
+  await expect.element(page.getByRole(role as "button" | "menuitem", { name: label }), { timeout: 1800 }).toBeVisible();
+});
+it("gates merge methods on both capability and detail support", async () => {
+  show({ detail: { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" }, checks: [{ name: "build", status: "success", description: "ok", url: null }], mergeCapabilities: { merge: true, squash: true, rebase: false } }, caps: { ...permissions, capabilities: { ...permissions.capabilities, mergeMethods: ["rebase"] } } });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="Merge method"]')?.options.length).toBe(0);
+});
+it("keeps a description draft when changing tabs after a refusal", async () => {
+  const update = vi.fn(async () => { throw Object.assign(new Error("Try later"), { code: "failed_precondition" }); });
+  show({ update });
+  await page.getByRole("button", { name: "Edit description" }).click();
+  await page.getByLabelText("Pull request description").fill("Unsent body");
+  await page.getByRole("button", { name: "Save description" }).click();
+  await expect.element(page.getByText(/Try later/)).toBeVisible();
+  await page.getByRole("tab", { name: "Timeline" }).click();
+  await page.getByRole("tab", { name: "Summary" }).click();
+  await expect.element(page.getByLabelText("Pull request description")).toHaveValue("Unsent body");
+});
+it("keeps the authoritative title while a save is pending", async () => {
+  let finish: (() => void) | undefined;
+  const update = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  show({ update });
+  await page.getByRole("button", { name: "Edit title" }).click();
+  await page.getByLabelText("Pull request title").fill("Not optimistic");
+  await page.getByRole("button", { name: "Save title" }).click();
+  await expect.element(page.getByLabelText("Pull request title")).toHaveValue("Not optimistic");
+  await expect.element(page.getByRole("button", { name: "Save title" })).toBeDisabled();
+  expect(document.querySelector("h3")?.textContent).not.toBe("Not optimistic");
+  finish?.();
+});
+it("does not offer update methods absent from either permission list", async () => {
+  show({ caps: { ...permissions, capabilities: { ...permissions.capabilities, updateMethods: ["merge"] }, viewerPermissions: { ...permissions.viewerPermissions, updateMethods: ["rebase"] } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  expect(document.body.textContent).not.toContain("Update branch");
+});
+it("hides auto-merge and workflow approval without their state", async () => {
+  const added = ["enable-auto-merge", "disable-auto-merge", "approve-workflows"];
+  show({ caps: { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, ...added] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, ...added] } } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  expect(document.body.textContent).not.toMatch(/auto-merge|approve workflows/i);
+});

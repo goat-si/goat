@@ -23,6 +23,9 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
+import { usePrActions } from "./usePrActions.ts";
+import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
@@ -83,7 +86,12 @@ export function V1PullRequestDetailSurface({
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
+  const [deleteScope, setDeleteScope] = useState<string | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
+  const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference });
   const refKey = pullRequestKey(reference);
+  const actionScopeKey = JSON.stringify([threadId, cwd, refKey]);
+  const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
 
@@ -210,6 +218,7 @@ export function V1PullRequestDetailSurface({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} /> : null}
             {summary ? (
               <a
                 href={summary.url}
@@ -221,7 +230,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
-            {summary ? <V1PullRequestDetailMenu summary={summary} /> : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -248,7 +257,7 @@ export function V1PullRequestDetailSurface({
                 aria-hidden
                 className={cn("mt-0.5 size-4 shrink-0", statePresentation.toneClassName)}
               />
-              <h3 className="min-w-0 flex-1 font-medium text-sm leading-snug">{summary.title}</h3>
+              {activeDetail ? <PullRequestTitleEditor key={actionScopeKey} title={summary.title} canEdit={actionPolicy(activeDetail, prActions, port).edit} pending={prActions.pending} onSave={(title) => prActions.perform("update", { title })} /> : <h3 className="min-w-0 flex-1 font-medium text-sm leading-snug">{summary.title}</h3>}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
@@ -283,6 +292,13 @@ export function V1PullRequestDetailSurface({
           </>
         ) : null}
 
+        {prActions.uncertain ? <p role="alert" className="text-xs text-warning-foreground">{prActions.uncertain}</p> : null}
+        {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
+        {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>Retry permissions</Button></div> : null}
+        {activeDetail && !port.supportsPrMethod?.("pull_request_capabilities") ? <p className="text-xs text-muted-foreground">Pull request permissions unavailable on this host.</p> : null}
+        {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">Pull request actions unavailable on this host.</p> : null}
+        {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">Pull request editing unavailable on this host.</p> : null}
+        {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
         <div className="flex items-center gap-1 pt-1" role="tablist" aria-label="Pull request sections">
           {DETAIL_TABS.map((tab) => {
@@ -384,6 +400,7 @@ export function V1PullRequestDetailSurface({
                 ) : (
                   <p className="text-muted-foreground text-xs">No description provided.</p>
                 )}
+                <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
                 {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
               </section>
             </>
