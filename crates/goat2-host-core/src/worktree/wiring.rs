@@ -16,7 +16,10 @@ use super::prepare::{
 use crate::core::HostOptions;
 
 // Moved to goat2-host-worktree (PART_HOT Wave 2 W2-ports): ws, mcp and core read it without the host.
-pub use goat2_host_worktree::thread_cwd::{WorktreeCwdError, resolve_existing_thread_cwd};
+pub use goat2_host_worktree::thread_cwd::{
+    WorktreeCwdError, resolve_existing_thread_cwd, resolve_thread_cwd, thread_cwd_candidate,
+    thread_cwd_on_card,
+};
 
 /// The engine config a session starts with: its folder is the worktree when the thread has one
 /// (`engine.cwd = worktreePath ?? root`, PRD part5/worktree §2).
@@ -543,7 +546,34 @@ async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    // Background work must not pile up stuck probes: after a few folders that did not answer, the
+    // rest of this pass is skipped (every worktree on one stuck volume would otherwise each hold a
+    // blocking thread; macmini 2026-12-05).
+    const STOP_AFTER_NOT_RESPONDING: usize = 3;
+    let mut not_responding = 0;
     for root in roots {
+        if not_responding >= STOP_AFTER_NOT_RESPONDING {
+            skipped += 1;
+            continue;
+        }
+        // A folder that does not answer (stuck disk, share or macOS permission prompt) is skipped
+        // after one bounded probe, and at once while it is known not to answer: no git is started
+        // there to hang until its deadline and leave a stuck process behind (macmini 2026-12-05
+        // logged one TimedOut scan every 30 s, one per root on the stuck volume).
+        let probe_root = root.clone();
+        if let Err(e) =
+            goat2_host_worktree::fs_gate::probe(root.clone(), move || probe_root.is_dir()).await
+        {
+            if matches!(
+                e,
+                goat2_host_worktree::fs_gate::FsGateError::NotResponding { .. }
+            ) {
+                not_responding += 1;
+            }
+            tracing::warn!(error = %e, "skipping fork snapshot scan");
+            skipped += 1;
+            continue;
+        }
         let scan_args = repository_git_args(
             &root,
             &[

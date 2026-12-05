@@ -36,6 +36,9 @@ const PEER_RPC_ENVELOPE_HEADROOM: usize = 256;
 /// Caps concurrent peer `vcs_diff` / `vcs_patch` reads on the owning host, matching local `VCS_READS_IN_FLIGHT`.
 static PEER_VCS_READS: Semaphore = Semaphore::const_new(4);
 
+#[cfg(test)]
+mod stuck_folder_tests;
+
 // The closed peer panel-frame deserializer and its allowlist live in goat2-host-peer (PART_HOT Wave 0b).
 pub(crate) use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
 

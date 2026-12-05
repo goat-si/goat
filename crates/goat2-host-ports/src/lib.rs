@@ -41,7 +41,9 @@ pub(crate) mod worktree {
     pub(crate) use goat2_host_worktree::*;
 
     pub(crate) mod wiring {
-        pub(crate) use goat2_host_worktree::thread_cwd::resolve_existing_thread_cwd;
+        pub(crate) use goat2_host_worktree::thread_cwd::{
+            WorktreeCwdError, resolve_thread_cwd, thread_cwd_candidate,
+        };
     }
 }
 

@@ -13,13 +13,18 @@ goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 async-trait = "0.1"
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["sync", "process"] }
+# rt and time: fs_gate's bounded probes (spawn_blocking, deadlines).
+tokio = { version = "1", features = ["sync", "process", "rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+
+[features]
+# fs_gate::test_hooks (a folder whose probes hang until released) for the host crates' tests.
+test-support = []
 
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]

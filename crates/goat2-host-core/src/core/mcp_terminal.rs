@@ -126,14 +126,15 @@ fn paths_match(a: &str, b: &str) -> bool {
 }
 
 #[allow(clippy::result_large_err)]
-fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, SurfaceResult> {
+async fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, SurfaceResult> {
     let Some(card) = host.inner.store.card(&caller.thread_id) else {
         return Err(denied("The calling thread is missing."));
     };
     if card.archived_at.is_some() {
         return Err(denied("The calling thread is archived."));
     }
-    let root = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+    let root = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
         .map_err(|err| {
             SurfaceResult::err(
                 ErrorCode::Unavailable,
@@ -336,7 +337,7 @@ pub(crate) async fn authorize_operate(
         return Err(crate::core::plan_mode_read_only_error(path));
     }
     require_grant(host, caller, Grant::TerminalOperate, path).await?;
-    let permit = permit_for(host, caller)?;
+    let permit = permit_for(host, caller).await?;
     if let Some(raw) = handle {
         let token = read_token(&host.inner.terminal_token_secret, raw)?;
         check_token_binding(caller, &permit, &token)?;
@@ -353,7 +354,7 @@ pub(crate) async fn list(host: &Host, caller: &Caller, _args: TerminalListArgs) 
     if let Err(refusal) = require_grant(host, caller, Grant::TerminalRead, "terminal.list").await {
         return refusal;
     }
-    let permit = match permit_for(host, caller) {
+    let permit = match permit_for(host, caller).await {
         Ok(permit) => permit,
         Err(refusal) => return refusal,
     };
@@ -386,7 +387,7 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
     if let Err(refusal) = require_grant(host, caller, Grant::TerminalRead, "terminal.read").await {
         return refusal;
     }
-    let permit = match permit_for(host, caller) {
+    let permit = match permit_for(host, caller).await {
         Ok(permit) => permit,
         Err(refusal) => return refusal,
     };
@@ -497,7 +498,7 @@ pub(crate) async fn open(host: &Host, caller: &Caller, _args: TerminalOpenArgs) 
     {
         return refusal;
     }
-    let permit = match permit_for(host, caller) {
+    let permit = match permit_for(host, caller).await {
         Ok(permit) => permit,
         Err(refusal) => return refusal,
     };
@@ -528,7 +529,7 @@ async fn load_owned_for_mutation(
     raw_handle: &str,
 ) -> Result<(TerminalPermit, TerminalInfo), SurfaceResult> {
     require_grant(host, caller, Grant::TerminalOperate, path).await?;
-    let permit = permit_for(host, caller)?;
+    let permit = permit_for(host, caller).await?;
     let token = read_token(&host.inner.terminal_token_secret, raw_handle)?;
     check_token_binding(caller, &permit, &token)?;
     if !token.mutable {

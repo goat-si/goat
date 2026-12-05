@@ -2871,7 +2871,8 @@ impl Actor {
                 .filter(|s| !s.is_empty())
                 .map(std::path::PathBuf::from)
         });
-        let tui_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        let tui_cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+            .await
             .map_err(|err| Refusal::new(Reason::NotAvailable, err.to_string()))?;
         if let Some(scratch_dir) = resolve_thread_scratch_dir(
             card.workspace.as_ref(),
@@ -5906,7 +5907,7 @@ impl Actor {
         }
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
-        let checkpoint_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card);
+        let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
         if let Ok(cwd) = &checkpoint_cwd {
             self.host.inner.checkpoints.wait_while_restoring(cwd).await;
         }
@@ -8194,7 +8195,7 @@ impl Actor {
         // run.finished is written so a list read never sees the run ended with no capture pending. The
         // capture is queued on its own task; the next run's baseline waits for it within its budget.
         if let Some(card) = self.host.inner.store.card(&self.id) {
-            match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+            match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                 Ok(cwd) => {
                     self.host
                         .inner

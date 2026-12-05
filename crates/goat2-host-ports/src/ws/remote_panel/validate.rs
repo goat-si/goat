@@ -4,10 +4,27 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use goat2_contracts::{CommandError, ProjectText, ThreadId, ThreadKind, WorktreePreparation};
+use goat2_host_worktree::fs_gate::{self, FsGateError};
+use goat2_host_worktree::thread_cwd::WorktreeCwdError;
 
 use crate::api::{Reason, command_error};
 use crate::terminal::{TerminalInfo, TerminalService};
 use crate::ws::WsHost;
+
+/// The wire error for a folder probe that gave up (fs_gate): typed `workspace_not_responding`,
+/// retryable. The request fails; the host keeps serving.
+pub fn fs_gate_error(err: FsGateError) -> CommandError {
+    command_error(Reason::WorkspaceNotResponding, err.to_string())
+}
+
+/// The wire error for a thread folder that did not resolve: `workspace_not_responding` when its
+/// disk did not answer, `not_available` otherwise (missing, unreadable, preparing).
+pub fn thread_cwd_error(err: WorktreeCwdError) -> CommandError {
+    match err {
+        WorktreeCwdError::NotResponding(err) => fs_gate_error(err),
+        other => command_error(Reason::NotAvailable, other.to_string()),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceAccess {
@@ -69,8 +86,9 @@ pub async fn validate_peer_thread_cwd(
     if !needs_workspace {
         return Ok(None);
     }
-    let resolved = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-        .map_err(|err| command_error(Reason::NotAvailable, err.to_string()))?;
+    let resolved = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .map_err(thread_cwd_error)?;
     if resolved.trim().is_empty() {
         return Err(command_error(
             Reason::NotAvailable,
@@ -79,8 +97,10 @@ pub async fn validate_peer_thread_cwd(
     }
     let requested = cwd.map(str::to_owned);
     let root = PathBuf::from(resolved);
-    let validated =
-        tokio::task::spawn_blocking(move || -> Result<ValidatedWorkspace, CommandError> {
+    // Canonicalizing touches the folder's disk: bounded, off the runtime workers (fs_gate).
+    let validated = fs_gate::probe(
+        root.clone(),
+        move || -> Result<ValidatedWorkspace, CommandError> {
             let canonical_root = std::fs::canonicalize(&root).map_err(|_| {
                 command_error(
                     Reason::NotAvailable,
@@ -122,9 +142,10 @@ pub async fn validate_peer_thread_cwd(
                 canonical_root,
                 canonical_cwd,
             })
-        })
-        .await
-        .map_err(|_| command_error(Reason::Internal, "workspace check did not finish"))??;
+        },
+    )
+    .await
+    .map_err(fs_gate_error)??;
     Ok(Some(validated))
 }
 
@@ -147,7 +168,7 @@ pub async fn validate_peer_git_repo_boundary(ws: &ValidatedWorkspace) -> Result<
         return Ok(());
     }
     let canonical_root = ws.canonical_root.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
+    fs_gate::probe(toplevel.clone(), move || -> Result<(), CommandError> {
         let canonical_top = std::fs::canonicalize(&toplevel).map_err(|_| {
             command_error(
                 Reason::NotAllowed,
@@ -163,7 +184,7 @@ pub async fn validate_peer_git_repo_boundary(ws: &ValidatedWorkspace) -> Result<
         Ok(())
     })
     .await
-    .map_err(|_| command_error(Reason::Internal, "git repository check did not finish"))?
+    .map_err(fs_gate_error)?
 }
 
 /// Verifies `terminal_id` belongs to `thread_id` on this host and returns the service and record.

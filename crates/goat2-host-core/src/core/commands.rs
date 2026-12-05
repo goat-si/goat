@@ -668,8 +668,8 @@ async fn matching_thread_checkout(
     let warn = |stage: &'static str| {
         tracing::warn!(thread_id = %id, stage, "could not determine thread checkout");
     };
-    let cwd = std::path::Path::new(&raw_cwd)
-        .canonicalize()
+    let cwd = canonical_bounded(std::path::Path::new(&raw_cwd))
+        .await
         .map_err(|_| warn("thread_cwd"))
         .ok()?;
     let root = host
@@ -679,12 +679,12 @@ async fn matching_thread_checkout(
         .await
         .map_err(|_| warn("thread_git_root"))
         .ok()?;
-    let root = root
-        .canonicalize()
+    let root = canonical_bounded(&root)
+        .await
         .map_err(|_| warn("thread_git_root_path"))
         .ok()?;
-    let command_root = repo_root?
-        .canonicalize()
+    let command_root = canonical_bounded(repo_root?)
+        .await
         .map_err(|_| warn("command_git_root_path"))
         .ok()?;
     (root == command_root).then_some(ThreadCheckout {
@@ -694,7 +694,46 @@ async fn matching_thread_checkout(
     })
 }
 
-fn record_git_branch(
+/// `std::fs::canonicalize` off the runtime workers and bounded (fs_gate); a folder that does not
+/// answer in time is an `io::ErrorKind::TimedOut` error.
+async fn canonical_bounded(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let probe_path = path.to_path_buf();
+    goat2_host_worktree::fs_gate::probe(path, move || std::fs::canonicalize(&probe_path))
+        .await
+        .unwrap_or_else(|err| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                err.to_string(),
+            ))
+        })
+}
+
+/// [canonical_bounded] for code that cannot await (a store write's decision): blocks the caller at
+/// most the probe bound, and answers at once for a folder known not to answer.
+fn canonical_blocking(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let probe_path = path.to_path_buf();
+    goat2_host_worktree::fs_gate::probe_blocking(path, move || std::fs::canonicalize(&probe_path))
+        .unwrap_or_else(|err| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                err.to_string(),
+            ))
+        })
+}
+
+/// A folder from a request made canonical, bounded: `workspace_not_responding` when it does not
+/// answer, else `unavailable` as before.
+async fn canonical_request_folder(path: &std::path::Path) -> Result<std::path::PathBuf, Refused> {
+    canonical_bounded(path).await.map_err(|err| {
+        Refused::passing_error(if err.kind() == std::io::ErrorKind::TimedOut {
+            command_error(Reason::WorkspaceNotResponding, err.to_string())
+        } else {
+            command_error(Reason::NotAvailable, "Workspace folder is unavailable.")
+        })
+    })
+}
+
+async fn record_git_branch(
     host: &Host,
     thread_id: Option<&ThreadId>,
     checkout: Option<&ThreadCheckout>,
@@ -706,6 +745,14 @@ fn record_git_branch(
     let Some(checkout) = checkout else {
         return Ok(());
     };
+    // A folder that does not answer records nothing; this bounded probe off the workers also marks
+    // it, so the check under the store's write below answers at once instead of waiting.
+    if let Some(card) = host.inner.store.card(id)
+        && let Err(err) = canonical_bounded(std::path::Path::new(card.resolved_cwd())).await
+        && err.kind() == std::io::ErrorKind::TimedOut
+    {
+        return Ok(());
+    }
     host.append_decided(id, |card| {
         let Some(mut workspace) = card.workspace.clone() else {
             return Vec::new();
@@ -716,7 +763,10 @@ fn record_git_branch(
             && workspace.mode == checkout.workspace.mode
             && workspace.managed == checkout.workspace.managed
             && workspace.repository == checkout.workspace.repository;
-        let same_checkout = match std::path::Path::new(card.resolved_cwd()).canonicalize() {
+        // Resolved where the record is decided, as before the bounded probes: a link retargeted
+        // since the checkout (or since the probe above) is caught. Bounded (fs_gate): a folder that
+        // stopped answering refuses within the probe bound, at once when it is known not to answer.
+        let same_checkout = match canonical_blocking(std::path::Path::new(card.resolved_cwd())) {
             Ok(current) => current == checkout.canonical_cwd,
             Err(err) => err.kind() == std::io::ErrorKind::NotFound,
         };
@@ -2858,6 +2908,39 @@ async fn warm_plan_probe(host: &Host, frame: &Command) {
     }
 }
 
+/// Probe every live thread's folder once, a few at a time, bounded and off the workers (fs_gate),
+/// before checks that resolve them again where they must not wait: a folder that does not answer
+/// is then known to the gate and answers at once there. Gives up after twice the probe bound.
+async fn warm_thread_folders(host: &Host) {
+    const AT_ONCE: usize = 8;
+    let mut folders: Vec<String> = host
+        .inner
+        .store
+        .cards()
+        .iter()
+        .map(|card| card.resolved_cwd().to_owned())
+        .filter(|folder| !folder.trim().is_empty())
+        .collect();
+    folders.sort();
+    folders.dedup();
+    let mut pending = folders.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    let deadline = tokio::time::Instant::now() + 2 * goat2_host_worktree::fs_gate::PROBE_TIMEOUT;
+    loop {
+        while running.len() < AT_ONCE
+            && let Some(folder) = pending.next()
+        {
+            running.spawn(async move {
+                let _ = canonical_bounded(std::path::Path::new(&folder)).await;
+            });
+        }
+        match tokio::time::timeout_at(deadline, running.join_next()).await {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
@@ -3169,10 +3252,15 @@ async fn send_with_attachments(
                 None | Some(goat2_contracts::WorktreePreparation::Ready)
             )
         })
-        && let Err(err) = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        && let Err(err) = crate::worktree::wiring::resolve_thread_cwd(&card).await
     {
         match err {
             crate::worktree::wiring::WorktreeCwdError::WorktreePreparing => {}
+            crate::worktree::wiring::WorktreeCwdError::NotResponding(err) => {
+                return Err(Refused::passing_error(
+                    goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err),
+                ));
+            }
             crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }
             | crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. } => {
                 return Err(Refused::passing_error(CommandError {
@@ -4497,8 +4585,9 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     "The thread workspace is not ready.",
                 ));
             }
-            let cwd =
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card).map_err(|_| {
+            let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+                .await
+                .map_err(|_| {
                     Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
                 })?;
             if cwd.trim().is_empty() {
@@ -5153,7 +5242,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             };
 
             let cwd = if restore_files {
-                match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                     Ok(path) => path,
                     Err(err) => {
                         return Err(Refused::passing(
@@ -5167,8 +5256,31 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             } else {
                 card.resolved_cwd().to_owned()
             };
-            let canonical_cwd =
-                std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+            // The idle check below runs again under the restore's locks, so it must not touch the disk:
+            // the folders it compares are made canonical here, bounded and off the workers (a folder
+            // that never answers would otherwise park this worker; P0 2026-12-05).
+            let canonical_cwd = if restore_files {
+                let probe_cwd = cwd.clone();
+                goat2_host_worktree::fs_gate::probe(cwd.clone(), move || {
+                    std::fs::canonicalize(&probe_cwd)
+                        .unwrap_or_else(|_| std::path::PathBuf::from(&probe_cwd))
+                })
+                .await
+                .map_err(|err| {
+                    Refused::passing_error(
+                        goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err),
+                    )
+                })?
+            } else {
+                std::path::PathBuf::from(&cwd)
+            };
+            // Every live folder is probed once here, bounded and off the workers: one that does not
+            // answer is then known to the gate, so the idle check below (which resolves folders
+            // again where it decides, under the restore's locks) answers at once for it instead of
+            // waiting the probe bound.
+            if restore_files {
+                warm_thread_folders(host).await;
+            }
             let check_idle = || -> Result<(), RestoreCheckpointError> {
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
                     return Err(RestoreCheckpointError::Busy(
@@ -5176,6 +5288,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     ));
                 };
                 if restore_files {
+                    // Resolved again where it decides (bounded): a link retargeted since is caught.
                     let fresh_cwd =
                         crate::worktree::wiring::resolve_existing_thread_cwd(&fresh).map_err(
                             |err| {
@@ -5184,8 +5297,15 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                                 ))
                             },
                         )?;
-                    let fresh_canon = std::fs::canonicalize(&fresh_cwd)
-                        .unwrap_or_else(|_| std::path::PathBuf::from(&fresh_cwd));
+                    let fresh_canon = match canonical_blocking(std::path::Path::new(&fresh_cwd)) {
+                        Ok(canonical) => canonical,
+                        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                            return Err(RestoreCheckpointError::Unsupported(format!(
+                                "{err} Rewinding the conversation still works; only files are not restored."
+                            )));
+                        }
+                        Err(_) => std::path::PathBuf::from(&fresh_cwd),
+                    };
                     if fresh_canon != canonical_cwd {
                         return Err(RestoreCheckpointError::Unsupported(
                             "Cannot restore files because this thread's workspace directory changed. Rewinding the conversation still works; only files are not restored."
@@ -5198,20 +5318,33 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         "Interrupt the current turn before reverting checkpoints.".into(),
                     ));
                 }
-                if restore_files
-                    && !cwd.trim().is_empty()
-                    && host.inner.store.cards().into_iter().any(|other| {
-                        other.id != thread_id
-                            && crate::worktree::restore::card_is_busy(host, &other)
-                            && !other.resolved_cwd().trim().is_empty()
-                            && std::fs::canonicalize(other.resolved_cwd())
-                                .unwrap_or_else(|_| std::path::PathBuf::from(other.resolved_cwd()))
-                                == canonical_cwd
-                    })
-                {
-                    return Err(RestoreCheckpointError::Busy(
-                        "Another active thread is using this workspace folder.".into(),
-                    ));
+                if restore_files && !cwd.trim().is_empty() {
+                    for other in host.inner.store.cards() {
+                        let folder = other.resolved_cwd();
+                        if other.id == thread_id
+                            || folder.trim().is_empty()
+                            || !crate::worktree::restore::card_is_busy(host, &other)
+                        {
+                            continue;
+                        }
+                        // Resolved where it decides (bounded), as before the probes were bounded:
+                        // a link retargeted onto this folder since is caught. One that does not
+                        // answer may be this folder: fail closed.
+                        let same = match canonical_blocking(std::path::Path::new(folder)) {
+                            Ok(canonical) => canonical == canonical_cwd,
+                            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                                return Err(RestoreCheckpointError::Busy(format!(
+                                    "Another active thread's workspace folder ({folder}) is not responding, so this restore cannot tell whether it uses the same folder. Try again later."
+                                )));
+                            }
+                            Err(_) => std::path::Path::new(folder) == canonical_cwd,
+                        };
+                        if same {
+                            return Err(RestoreCheckpointError::Busy(
+                                "Another active thread is using this workspace folder.".into(),
+                            ));
+                        }
+                    }
                 }
                 Ok(())
             };
@@ -6931,6 +7064,7 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                         && let Some(branch) = result.branch.name.as_deref()
                     {
                         record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), branch)
+                            .await
                             .map_err(store_error)?;
                     }
                     Ok(CommandValue {
@@ -6952,6 +7086,7 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                         && let Some(name) = branch.name.as_deref()
                         && let Err(store_err) =
                             record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), name)
+                                .await
                     {
                         tracing::error!(error = %store_err, "failed to record branch after partial git action");
                     }
@@ -7103,6 +7238,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             record_cwd.as_ref(),
                             &result.branch,
                         )
+                        .await
                         .map_err(store_error)?;
                     }
                     Ok(CommandValue {
@@ -7192,6 +7328,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                         record_cwd.as_ref(),
                         &result.branch,
                     )
+                    .await
                     .map_err(store_error)?;
                     Ok(CommandValue {
                         git_checkout_branch: Some(result),
@@ -7243,12 +7380,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                         "cwd must be an absolute path.",
                     )));
                 }
-                let cwd_path = tokio::fs::canonicalize(requested).await.map_err(|_| {
-                    Refused::passing_error(command_error(
-                        Reason::NotAvailable,
-                        "Workspace folder is unavailable.",
-                    ))
-                })?;
+                let cwd_path = canonical_request_folder(&requested).await?;
                 if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                     host,
                     cwd_path.clone(),
@@ -7312,9 +7444,16 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "cwd must be an absolute path.",
                 )));
             }
-            let cwd_path = tokio::fs::canonicalize(cwd.as_str())
-                .await
-                .unwrap_or_else(|_| std::path::PathBuf::from(cwd.as_str()));
+            let cwd_path = match canonical_bounded(std::path::Path::new(cwd.as_str())).await {
+                Ok(path) => path,
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::WorkspaceNotResponding,
+                        err.to_string(),
+                    )));
+                }
+                Err(_) => std::path::PathBuf::from(cwd.as_str()),
+            };
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,
                 cwd_path.clone(),
@@ -7423,7 +7562,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+                .await
+                .map_err(Refused::passing_error)?;
             let enriched = if forge.serves_forge()
                 && let Some(cwd) = thread_cwd.clone()
             {
@@ -7500,7 +7641,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+                .await
+                .map_err(Refused::passing_error)?;
             forge.unlink_thread_pr(&thread_id, &pull_request);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)

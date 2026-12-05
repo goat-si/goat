@@ -1063,6 +1063,14 @@ impl Host {
         stall: StallRecorder,
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
+        // Bounded folder probes (fs_gate, layer 0) report a folder that stopped answering here.
+        goat2_host_worktree::fs_gate::on_not_responding(|path| {
+            tracing::warn!(
+                path = %path.display(),
+                timeout_secs = goat2_host_worktree::fs_gate::PROBE_TIMEOUT.as_secs(),
+                "workspace folder is not responding; its requests fail fast until it answers"
+            );
+        });
         let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),

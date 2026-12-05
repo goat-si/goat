@@ -233,7 +233,9 @@ pub struct CheckpointService {
     /// Folders whose run start (`before_run_with`: undo refs, baseline) is under way, each with a
     /// flag set when it ends. A restore waits for every one that overlaps its folder (GOAT 1 #3703,
     /// v1 `reserveTurnStart`). Locked only while `restoring` is held, never across an await.
-    starting: Mutex<Vec<(u64, PathBuf, tokio::sync::watch::Receiver<bool>)>>,
+    /// Run starts under way by folder key; `None`: a folder that did not answer, which overlaps
+    /// every folder (fail closed).
+    starting: Mutex<Vec<StartMark>>,
     next_start: std::sync::atomic::AtomicU64,
     /// Threads whose unreadable revert markers were already reported (one warning each).
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
@@ -275,8 +277,28 @@ impl Drop for LiveInflightGuard<'_> {
     }
 }
 
-fn canonical_folder_key(cwd: &Path) -> PathBuf {
-    std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+/// The folder's canonical path as a lock and overlap key (else its path as written), probed off
+/// the runtime workers and bounded (fs_gate, P0 2026-12-05: a folder that never answers must not
+/// park a worker at run start). `None` when the folder does not answer in time.
+async fn folder_key(cwd: &Path) -> Option<PathBuf> {
+    let probe = cwd.to_path_buf();
+    goat2_engine_api::fs_gate::probe(cwd, move || {
+        std::fs::canonicalize(&probe).unwrap_or_else(|_| probe.clone())
+    })
+    .await
+    .ok()
+}
+
+/// A run start under way: its id, its folder key (`None`: did not answer) and its end.
+type StartMark = (u64, Option<PathBuf>, tokio::sync::watch::Receiver<bool>);
+
+/// A key overlaps another unless both are known and neither holds the other (an unknown folder
+/// may be any folder).
+fn overlaps_key(a: Option<&Path>, b: Option<&Path>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => overlaps(a, b),
+        _ => true,
+    }
 }
 
 /// `a` and `b` are the same folder or one holds the other, by whole components.
@@ -434,9 +456,9 @@ impl CheckpointService {
         if cwd.trim().is_empty() {
             return;
         }
-        let key = canonical_folder_key(Path::new(cwd));
+        let key = folder_key(Path::new(cwd)).await;
         loop {
-            let rx = self.overlapping_restore(&key);
+            let rx = self.overlapping_restore(key.as_deref());
             let Some(mut rx) = rx else {
                 return;
             };
@@ -446,12 +468,15 @@ impl CheckpointService {
 
     /// A restore in progress over `key`, a folder inside it or one around it (GOAT 1 #3703: a run
     /// starting in any of them waits, as v1 `reserveTurnStart`).
-    fn overlapping_restore(&self, key: &Path) -> Option<tokio::sync::watch::Receiver<bool>> {
+    fn overlapping_restore(
+        &self,
+        key: Option<&Path>,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
         self.restoring
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|(held, _)| overlaps(held, key))
+            .find(|(held, _)| overlaps_key(Some(held), key))
             .map(|(_, rx)| rx.clone())
     }
 
@@ -462,11 +487,14 @@ impl CheckpointService {
         if cwd.trim().is_empty() {
             return None;
         }
-        let key = canonical_folder_key(Path::new(cwd));
+        let key = folder_key(Path::new(cwd)).await;
         loop {
             let waiting = {
                 let restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
-                match restoring.iter().find(|(held, _)| overlaps(held, &key)) {
+                match restoring
+                    .iter()
+                    .find(|(held, _)| overlaps_key(Some(held), key.as_deref()))
+                {
                     Some((_, rx)) => rx.clone(),
                     None => {
                         let id = self
@@ -476,7 +504,7 @@ impl CheckpointService {
                         self.starting
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push((id, key, rx));
+                            .push((id, key.clone(), rx));
                         return Some(StartingGuard {
                             svc: self,
                             id,
@@ -527,9 +555,12 @@ impl CheckpointService {
     }
 
     /// One capture at a time per working folder (v1 `withWorkspaceLock`).
-    fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    /// The key is worked out (bounded, off the workers) before the map's lock is taken; a folder
+    /// that does not answer is keyed by its path as written (its git work then times out).
+    async fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let key = folder_key(cwd).await.unwrap_or_else(|| cwd.to_path_buf());
         let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(canonical_folder_key(cwd)).or_default().clone()
+        locks.entry(key).or_default().clone()
     }
 
     fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
@@ -927,7 +958,7 @@ impl CheckpointService {
         }
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
-        let lock = self.lock_for(cwd);
+        let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
         // Starting a new run invalidates any prior rollback undo snapshot so clicking Undo later
         // cannot silently overwrite the new turn's edits, while keeping the commit in a rescue ref.
@@ -1078,7 +1109,7 @@ impl CheckpointService {
                 let _ = registered.await;
                 let thread_lock = this.thread_lock(&thread);
                 let _thread_guard = thread_lock.lock().await;
-                let lock = this.lock_for(&cwd);
+                let lock = this.lock_for(&cwd).await;
                 let _guard = lock.lock().await;
                 this.seal_turn_end(&thread, &cwd, &run_id, turn, start)
                     .await
@@ -1848,7 +1879,7 @@ impl CheckpointService {
                 let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
                 let prev = checkpoint_ref(thread.as_str(), start);
                 let work = async {
-                    let lock = self.lock_for(cwd);
+                    let lock = self.lock_for(cwd).await;
                     let _guard = lock.lock().await;
                     #[cfg(test)]
                     self.live_capture_count
@@ -2096,7 +2127,7 @@ impl CheckpointService {
                 "Checkpoint capture is still in progress.".into(),
             ));
         }
-        let lock = self.lock_for(cwd);
+        let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
         let last_restored = self
             .last_restored
@@ -2243,7 +2274,7 @@ impl CheckpointService {
         // Fail closed before acquiring locks or writing refs if `cwd` is outside `expected_root`
         // or the thread's workspace directory is missing. `restore_worktree_to_commit` enforces
         // the exact same check again right before `git restore` and `git clean -fd`.
-        restore::validate_restore_directory(&cwd, &expected_root)?;
+        restore::validate_restore_directory_bounded(&cwd, &expected_root).await?;
         // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
         self.wait_for_pending_seal(thread).await;
         let thread_lock = self.thread_lock(thread);
@@ -2255,7 +2286,13 @@ impl CheckpointService {
         // the restore waits for them (GOAT 1 #3703, v1 `checkpointRestoreReservation.ts:34-41`)
         // before it takes this folder's lock, which such a start may be holding.
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-        let restore_key = canonical_folder_key(&cwd);
+        // A folder that stopped answering since the check above refuses (fail closed).
+        let restore_key = folder_key(&cwd).await.ok_or_else(|| {
+            RestoreCheckpointError::Unsupported(
+                "Cannot restore files because this thread's workspace folder is not responding. Rewinding the conversation still works; only files are not restored."
+                    .into(),
+            )
+        })?;
         let starts: Vec<tokio::sync::watch::Receiver<bool>> = {
             let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
             restoring.insert(restore_key.clone(), done_rx);
@@ -2263,7 +2300,7 @@ impl CheckpointService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
-                .filter(|(_, folder, _)| overlaps(folder, &restore_key))
+                .filter(|(_, folder, _)| overlaps_key(folder.as_deref(), Some(&restore_key)))
                 .map(|(_, _, rx)| rx.clone())
                 .collect()
         };
@@ -2275,7 +2312,7 @@ impl CheckpointService {
         for mut start in starts {
             let _ = start.wait_for(|done| *done).await;
         }
-        let lock = self.lock_for(&cwd);
+        let lock = self.lock_for(&cwd).await;
         let _guard = lock.lock().await;
 
         // GOAT 1 #3703: the folder claim keeps runs inside this folder, removals and other
