@@ -125,7 +125,7 @@ Before Slice 2, we audited the local reference corpus (`/Users/jun/Developer/cod
 | `checkpointSummariesAtomUpdates` | 46 | **5** | **-89.1%** |
 | `feedDerivationMs` | 491.4 ms | **144.6 ms** | **-70.6% (3.4×)** |
 
-### Slice 2 — Leaf-Subscriber Streaming Isolation, Zero-Allocation `sameData`, Quiet Subscribers & `listAppearanceData` Stability
+### Slice 2 — Leaf-Subscriber Streaming Isolation, Zero-Allocation `sameData`, Quiet Subscribers & `listAppearanceData` Stability (**LANDED `1ec2f0cbe15`**)
 
 - **Changes**:
   - `packages/v1/client-runtime/src/state/sameData.ts`, `threadDetail.ts`, `threadShell.ts`, `itemSupport.ts`: replaced `Schema.toEquivalence(...)` on hot thread/shell atoms with plain-JS `sameData` / zero-allocation `sameObjectIgnoringKeys` (lifted from MIT `pingdotgg/t3code` `#46799` `223dd1694c`, recorded in `docs/PROVENANCE.md`); widened `resolveV2ItemSupport` to accept `ThreadStructure`.
@@ -159,7 +159,7 @@ Before Slice 2, we audited the local reference corpus (`/Users/jun/Developer/cod
 
 - Leaf-subscriber isolation in `ThreadRouteScreen` / `ThreadFeed`: `quietThreadAtomUpdates` (`59`) vs `loudThreadAtomUpdates` (`253`, **-76.7%** fewer root updates), `timelineVisibleItemsAtomUpdates` (`53`) vs `visibleItemsAtomUpdates` (`150`, **-64.7%** fewer feed rebuilds), `pendingHandoffsAtomUpdates = 0`, `runStopAtomUpdates = 0`, `checkpointSummariesAtomUpdates = 5`, `markdown100ChunksMs = 189.8 ms` (next target: Slice 3).
 
-### Slice 3 — Streaming Markdown AST Sharing, Incremental Settled-Prefix Preprocessing, Single-Pass `wideMarkdownBlocks` & Memoized `skillRegex`
+### Slice 3 — Streaming Markdown AST Sharing, Incremental Settled-Prefix Preprocessing, Single-Pass `wideMarkdownBlocks` & Memoized `skillRegex` (**LANDED `11ffa5f4df6`**)
 
 - **Changes**:
   - `apps/mobile/src/lib/markdownDocument.ts`:
@@ -189,6 +189,59 @@ Before Slice 2, we audited the local reference corpus (`/Users/jun/Developer/cod
 | **Background avg / peak CPU % / RSS** | 3.6% / 33.8% / 1,846.6 MB | **2.8% / 24.6% / 1,844.7 MB** | **-0.8 pp / -9.2 pp / -1.9 MB** |
 
 *(Simulator `commits=112`, `renders=16,196`, `PresentationSource`/`GlassView` `142` renders remain dominated by non-markdown `ThreadDetailBody` / `ThreadFeed` re-renders during tool cycles — next target in Slice 4.)*
+
+### Slice 4 — Scroll Viewability Narrowing, Idle/Background Timer Gating, Offscreen Shimmers, Background Worklet GC & `McpAppWebView` LRU
+
+- **Changes**:
+  - **Scroll & streaming viewability narrowing** (`apps/mobile/src/features/threads/ThreadFeed.tsx`): added `rowTracksWidgetSizeVisible(entry)` (`html-render`, `mcp-app`, or finalized assistant messages containing `live-html`) so `ThreadMediaVisibility` tracks boolean `visible` only for plain prose/work/user rows instead of firing continuous pixel `sizeVisible` `setState` on every scroll frame or streaming line growth; syncs latest `sizeVisible` ref cleanly if a streaming message finishes with `live-html`. Also checked `expandedWorkRows[entry.id]` explicitly in `deriveIsolatedFeedRowProps` (Slice 2 P2 #1).
+  - **Stable `TurnThreadTargetsContext` & lazy `useKnownMachines`** (`apps/mobile/src/features/threads/turnThreadCards.logic.ts`, `TurnThreadCards.tsx`, `ThreadFeed.tsx`): added `sameTurnThreadTargetsMap` + `createTurnThreadTargetsCache()` so `TurnThreadTargetsContext` retains its Map identity when streaming deltas do not change turn thread targets (`turnThreadTargetsMapChanges`: `253 -> 0`); split `TurnThreadCardsList` so `useKnownMachines` mounts only when a turn actually has launched/messaged thread cards.
+  - **Zero-allocation `sameTurnItemStructure` & remaining quiet subscribers** (`packages/v1/client-runtime/src/state/threadDetail.ts`, `apps/mobile/src/features/threads/{thread-subagent-group.tsx,thread-handoff-row.tsx,SubagentRow.tsx,McpAppWebView.tsx,use-composer-command-menu.ts}`): avoided allocating a stripped object in `sameTurnItemStructure` for non-text turn items (Slice 2 P2 #2); switched remaining loud `threadAtom` / `useThreadShell` subscribers to `quietThreadAtom` / `useQuietThreadShell`; added `thread?.source` fast-path in `useComposerCommandMenu` (Slice 2 P3 #3).
+  - **Idle & background 60 s timer gating** (`apps/mobile/src/lib/{appState.ts,clock.ts}`, `apps/mobile/src/state/use-thread-composer-state.ts`, `apps/mobile/src/features/threads/{ThreadDetailScreen.tsx,ThreadNavigationSidebar.tsx}`, `apps/mobile/src/features/workspace/BotsTabScreen.tsx`): `useNowMinuteMs(enabled = true)` unsubscribes from `minuteTick` when disabled or backgrounded (`!useAppActive()`); `use-thread-composer-state.ts` enables `useNowMinuteMs` only when connected and thread is idle; `BotsTabScreen` gates `useNowMinuteMs` on `useIsFocused()`; `ThreadDetailScreen` gates `lifecycleNow` 60 s interval on `snoozedUntil !== null && appActive` and stops once past `wakeAtMs`; `ThreadNavigationSidebar` gates its 60 s interval on `useAppActive()`. Made `appState.ts` read `AppState`/`AccessibilityInfo` defensively via `import * as ReactNative` for minimal test mocks.
+  - **Offscreen shimmer gating, native driver & background worklet GC** (`apps/mobile/src/features/threads/thread-work-log.tsx`, `apps/mobile/src/components/ui/ShimmerSkeleton.tsx`, `apps/mobile/src/lib/useUiRuntimeMemoryWarningGc.ts`): gated `ShimmeringWorkContent` on `ThreadWidgetVisibilityContext` (`visible` when inside `ThreadFeed`, preserving outside-feed shimmers); switched `ShimmerSkeleton` from `useNativeDriver: false` to `useNativeDriver: true` + shared `useReduceMotionEnabled()` + `useAppActive()`; scheduled Reanimated UI-runtime GC (`scheduleOnUI(collectUiRuntimeGarbage)`) on `AppState` `"background"` transitions (adapted from MIT `pingdotgg/t3code` `#49247`, recorded in `docs/PROVENANCE.md`).
+  - **`McpAppWebView` LRU enrollment & effect hygiene** (`apps/mobile/src/features/threads/{McpAppWebView.tsx,widgetWebViewLru.ts}`): added `enabled?: boolean` to `useWidgetWebViewSlot` so fullscreen/closed/navigated-away states never register or clobber an active inline slot; enrolled inline `ThreadMcpApp` in `mobileWidgetWebViewLru` with cached-height restoration, tap-to-restore placeholder, and `loaded` reset on WebView teardown; replaced the missing-dependency `useEffect` in `McpAppWebView` with explicit-dep `useLayoutEffect` + `useEffect` for `host.updateHostContext()`.
+- **Verified `recycleItems={false}` audit (`ThreadFeed` / `KeyboardAwareLegendList`)**:
+  - Audited every row subtree rendered inside `ThreadFeed` for unkeyed local React state before considering `recycleItems={true}`. Found **6 stateful row components** with unkeyed `useState`: `RunFoldButton` (`failed`), `TurnThreadCardsList` (`showAll`), `MarkdownDetailsFold` (`expanded`), `ShimmeringWorkContent` (`availableWidth`, `textWidth`), `WorkflowScript` (`expanded`), and `McpAppWebView` (`host`, `height`, `uri`, `loaded`, `closed`, `presentedFullscreen`). Enabling `recycleItems={true}` would leak local disclosure/WebView state across recycled rows of the same item type; kept `recycleItems={false}` deliberately.
+- **Red-first regression tests**:
+  - `apps/mobile/src/lib/clock.test.ts` (3/3): proves `useNowMinuteMs` triggers zero 60 s re-renders when disabled or backgrounded and snaps to fresh wall-clock time on re-enable / foreground resume.
+  - `apps/mobile/src/lib/useUiRuntimeMemoryWarningGc.test.ts`: proves `AppState` `"background"` schedules UI-runtime GC while `"active"`/`"inactive"` do not.
+  - `apps/mobile/src/features/threads/TurnThreadCards.test.tsx` (5/5): proves `createTurnThreadTargetsCache` preserves Map identity across unchanged feeds and `TurnThreadCards` skips `useKnownMachines` when a turn has no cards.
+  - `apps/mobile/src/components/ui/ShimmerSkeleton.test.tsx` (3/3): verifies `useNativeDriver: true`, shared reduce-motion, and background pause.
+  - `apps/mobile/src/features/threads/ThreadFeed.streaming-memo.test.tsx` (3/3): verifies `expandedWorkRows[entry.id]` invalidates `rowExpandedKey` even when an `activity-group` id differs from its child activity ids.
+  - `apps/mobile/src/features/threads/__tests__/LiveVisualWebView.test.tsx` (15/15): verifies `useWidgetWebViewSlot` with `enabled: false` neither registers nor clobbers a shared active slot id and releases on `enabled: true -> false`.
+  - React Compiler coverage verified with **0 bailouts** on all 20 Slice 4 touched mobile files + `caches the thread feed derivation`.
+- **Before vs After (3-run medians)**:
+
+#### Real iOS Simulator (`GOAT Dev iPhone`, Hermes, 3-run medians)
+
+| Metric (3-run median) | Baseline (`fa370539a8d`) | After Slice 3 (`11ffa5f4df6`) | After Slice 4 | Delta vs Baseline |
+|---|---:|---:|---:|---:|
+| **Idle Hermes Alloc / Heap (MB)** | 147.6 / 156 MB | — / 148 MB | **114.81 / 120 MB** | **-32.8 / -36 MB (-23.1% heap)** |
+| **Idle Commits / Renders** | 0 (4 on 60 s tick) / 0 (14 on tick) | 0 / 0 | **0 / 0** (60 s timers gated) | **0 idle wakeups** |
+| **Streaming Hermes Alloc / Heap (MB)** | 191.7 / 308 MB | 167.7 / 208 MB | **140.91 / 212 MB** (run 1: `188 MB`) | **-50.8 MB alloc (-26.5%) / -96 MB heap** |
+| **Streaming Avg / Peak CPU %** | 88.3% / 117.3% | 87.0% / 111.8% | **88.1% / 110.6%** | **-6.7 pp peak CPU** |
+| **Streaming Commits / Renders** | 329 / 78,913 | 112 / 16,196 | **111 / 16,150** (run 3: **97 / 13,711**) | **-66.3% commits / -79.5% renders** |
+| **Streaming JS Backlog Drain (`jsBacklogDrainMs`)** | 22,438 ms | 1,370 ms (S2) | **2,156 ms** (run 3: **1,831 ms**) | **-90.4% (10.4× faster)** |
+| **`ThreadMediaVisibility` / `IsolatedFeedEntry` renders** | 1,811 / 1,942 | — / ~0 | **~0 / ~0** (dropped from top 12) | **-100%** |
+| **Background Commits / Renders** | 1 (max 2) / 1 (max 21) | — | **0 / 0** | **-100% (0 bg renders)** |
+| **Background Avg / Peak CPU %** | 1.5% / 14.4% | 2.8% / 24.6% | **2.7% / 22.6%** | **-2.0 pp peak vs S3** |
+| **Background RSS (MB)** | 2,048.5 MB | 1,844.7 MB | **1,855.9 MB** | **-192.6 MB** |
+
+#### JS / Atom Pipeline (`long-thread-perf.test.tsx`, V8, 3-run medians)
+
+| Metric (3-run median) | Baseline (`fa370539a8d`) | After Slice 3 (`11ffa5f4df6`) | After Slice 4 | Delta vs Baseline |
+|---|---:|---:|---:|---:|
+| **`turnThreadTargetsMapChanges`** | 291 | 253 | **0** | **-100%** |
+| **`snapshotsDuringLive`** | 46 | 5 | **5** | **-89.1%** |
+| **`saveBaselineCalls`** | 20 | 1 | **1** | **-95.0%** |
+| **`quietThreadAtomUpdates` vs `loudThreadAtomUpdates`** | 97 / 291 | 59 / 253 | **59 / 253** | **-76.7% quiet vs loud** |
+| **`markdown100ChunksMs`** | 449.77 ms | 32.15 ms | **35.24 ms** (quiet run; 52.95 ms under sim load) | **-92.2%** |
+
+### Slice 5 (Host Rust) Evaluation — Not Needed (Verified)
+
+Audited `crates/goat2-host-ws/src/ws/mod.rs` and mobile subscription wiring after Slice 4:
+- Mobile already sets `acceptBoundedSnapshot: true` (`packages/v1/client-runtime/src/state/threads.ts:991-993` -> `threadMethod.ts:1427-1428`), which sends `compactWindow: true` and `acceptBatches: true` on `subscribe_thread`.
+- `crates/goat2-host-ws/src/ws/mod.rs` (`TailBudget::from_subscribe` `:5025-5050`, `scan_fresh_tail` `:5063-5142`, tests `:8876-9040`) already enforces the 3-turn / strict `128 KiB` `COMPACT_REPLAY_MAX_BYTES` cap (even on single 400 KiB 200-item turns, attaching `card` + `fold` on `thread_caught_up`) and `COMMAND_OUTPUT_TAIL_UTF16` tail truncation (`:10975-11080`).
+- Measured cold-open on the 28,281-line / 2,800-turn coordinator fixture is already **3.9–6.0 ms**, and Slice 1 already neutralized uncoalesced `card_changed` snapshot churn client-side (`46 -> 5`) without risking desktop/sidebar freshness. No host Rust change is needed.
 
 
 

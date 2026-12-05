@@ -210,6 +210,7 @@ import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import { TurnThreadCards } from "./TurnThreadCards";
 import {
   collectFeedTurnThreadTargets,
+  createTurnThreadTargetsCache,
   knownMachinesOf,
   placeFeedTurnThread,
   TurnThreadTargetsContext,
@@ -637,18 +638,59 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
 }
 
 const INITIAL_WIDGET_VISIBILITY: MobileWidgetVisibility = { visible: false, sizeVisible: 0 };
+const PLAIN_VISIBLE_VISIBILITY: MobileWidgetVisibility = { visible: true, sizeVisible: 1 };
 
-function ThreadMediaVisibility(props: { readonly children: ReactNode }) {
+function rowTracksWidgetSizeVisible(entry: ThreadFeedRow): boolean {
+  if (entry.type === "html-render" || entry.type === "mcp-app") return true;
+  if (entry.type === "message" && entry.message.role === "assistant") {
+    // Streaming live-html widgets already win LRU priority via `streaming: true`, so plain
+    // streaming prose avoids per-line `sizeVisible` re-renders; once complete, `quietThreadAtom`
+    // delivers the final text and enables `sizeVisible` if the message contains `live-html`.
+    return /live-html/i.test(entry.message.text);
+  }
+  return false;
+}
+
+function ThreadMediaVisibility(props: {
+  readonly trackSizeVisible: boolean;
+  readonly children: ReactNode;
+}) {
+  const { trackSizeVisible } = props;
   const [visibility, setVisibility] = useState<MobileWidgetVisibility>(INITIAL_WIDGET_VISIBILITY);
+  const lastSizeVisibleRef = useRef(0);
+  useEffect(() => {
+    if (!trackSizeVisible) return;
+    const sizeVisible = lastSizeVisibleRef.current;
+    const nextVisible = sizeVisible > 0;
+    setVisibility((prev) =>
+      prev.visible === nextVisible && prev.sizeVisible === sizeVisible
+        ? prev
+        : { visible: nextVisible, sizeVisible },
+    );
+  }, [trackSizeVisible]);
   useViewabilityAmount<ThreadFeedEntry>(
-    useCallback((token) => {
-      const nextVisible = token.sizeVisible > 0;
-      setVisibility((prev) =>
-        prev.visible === nextVisible && prev.sizeVisible === token.sizeVisible
-          ? prev
-          : { visible: nextVisible, sizeVisible: token.sizeVisible },
-      );
-    }, []),
+    useCallback(
+      (token) => {
+        lastSizeVisibleRef.current = token.sizeVisible;
+        const nextVisible = token.sizeVisible > 0;
+        if (!trackSizeVisible) {
+          setVisibility((prev) =>
+            prev.visible === nextVisible
+              ? prev
+              : nextVisible
+                ? PLAIN_VISIBLE_VISIBILITY
+                : INITIAL_WIDGET_VISIBILITY,
+          );
+          return;
+        }
+        setVisibility((prev) =>
+          prev.visible === nextVisible && prev.sizeVisible === token.sizeVisible
+            ? prev
+            : { visible: nextVisible, sizeVisible: token.sizeVisible },
+        );
+      },
+      [trackSizeVisible],
+    ),
   );
   return (
     <ThreadMediaVisibleContext value={visibility.visible}>
@@ -2056,6 +2098,9 @@ export function deriveIsolatedFeedRowProps(
       const c = expandedWorkRows[`message:${id}`] ? "3" : "";
       if (a || b || c) rowExpandedKey = `${a}${b}${c}`;
     } else if (entry.type === "activity-group") {
+      if (expandedWorkRows[entry.id]) {
+        rowExpandedKey = `group:${entry.id}`;
+      }
       for (const activity of entry.activities) {
         if (expandedWorkRows[activity.id]) {
           rowExpandedKey = rowExpandedKey ? `${rowExpandedKey}\n${activity.id}` : activity.id;
@@ -3139,7 +3184,9 @@ export const ThreadFeed = memo(function ThreadFeed({
     return new Set(terminalIdsByTurn.values());
   }, [props.feed]);
   // The threads each run started or messaged, for the cards after its answer (folded work included).
-  const turnThreadTargets = useMemo(() => collectFeedTurnThreadTargets(props.feed), [props.feed]);
+  // Retain the previous Map identity when feed updates add unrelated rows so TurnThreadTargetsContext stays quiet.
+  const [selectTurnThreadTargets] = useState(createTurnThreadTargetsCache);
+  const turnThreadTargets = selectTurnThreadTargets(props.feed);
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   // A settling run folds its work above its reply; anchor the reply, not the user message above.
@@ -3462,7 +3509,7 @@ export const ThreadFeed = memo(function ThreadFeed({
           threadId={props.threadId}
           workspaceRoot={props.workspaceRoot}
         >
-          <ThreadMediaVisibility>
+          <ThreadMediaVisibility trackSizeVisible={rowTracksWidgetSizeVisible(info.item)}>
             <ThreadFeedMessageFrame
               entry={info.item}
               environmentId={props.environmentId}

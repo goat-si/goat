@@ -4566,3 +4566,9 @@ Written new: GOAT 1 has no MCP resources and no server-pushed reply notification
 |---|---|---|
 | `apps/mobile/src/lib/markdownDocument.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: shares parsed read-only `mdast` `Root` AST and normalized markdown across unchanged transform passes via a bounded 4-entry LRU cache (`parse`, `normalizedMarkdown`). |
 | `apps/mobile/src/lib/markdownDocument.ts` | `stablyai/orca` `main` (`mobile/src/components/markdown/parsing/mobile-markdown-growing-tree.ts`, MIT) | adapted: incremental settled-prefix streaming cache (`findSafeSettledPrefixEnd` + 4-entry ring cache) for `markdownForNativeRendering`, `markdownForNativeRenderingWithFileEmbeds`, and `markdownDocumentImageSources`, falling back cleanly on `\r`, reference definitions (`]:`), multiline HTML blocks / `<details>`, unclosed top-level fences, and continuation lines. |
+
+## Lane `goat2_mobile_perf_long_threads` S4 — Scroll Viewability Narrowing, Idle/Background Timer Gating, Background Worklet GC & MCP App WebView LRU (2026-12-06)
+
+| GOAT 2 path | Source (MIT) | Treatment |
+|---|---|---|
+| `apps/mobile/src/lib/useUiRuntimeMemoryWarningGc.ts` | `pingdotgg/t3code` `main` @ `de88e313c2` (#49247, MIT) | adapted: schedules Reanimated UI-runtime worklet garbage collection (`scheduleOnUI(collectUiRuntimeGarbage)`) on `AppState` `"background"` transitions in addition to iOS `memoryWarning`, releasing retained worklet shadow nodes when backgrounded on both iOS and Android. |

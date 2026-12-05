@@ -42,6 +42,53 @@ export function collectFeedTurnThreadTargets(
   return entries.length === 0 ? NO_TARGETS : collectTurnThreadTargets(entries);
 }
 
+function sameTurnThreadTarget(a: MobileTurnThreadTarget, b: MobileTurnThreadTarget): boolean {
+  return (
+    a.threadId === b.threadId &&
+    a.title === b.title &&
+    a.via === b.via &&
+    a.host === b.host &&
+    a.nodeId === b.nodeId &&
+    a.result === b.result
+  );
+}
+
+export function sameTurnThreadTargetsMap(
+  previous: ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>>,
+  next: ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>>,
+): boolean {
+  if (previous === next) return true;
+  if (previous.size !== next.size) return false;
+  for (const [runId, prevTargets] of previous) {
+    const nextTargets = next.get(runId);
+    if (nextTargets === undefined || nextTargets.length !== prevTargets.length) return false;
+    for (let i = 0; i < prevTargets.length; i += 1) {
+      if (!sameTurnThreadTarget(prevTargets[i]!, nextTargets[i]!)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Retains the previous `Map` reference when the feed grows without changing any turn's
+ * launched/messaged thread targets, keeping `TurnThreadTargetsContext` stable during streaming.
+ */
+export function createTurnThreadTargetsCache(): (
+  feed: ReadonlyArray<ThreadFeedEntry>,
+) => ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>> {
+  let lastFeed: ReadonlyArray<ThreadFeedEntry> | null = null;
+  let lastMap: ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>> = NO_TARGETS;
+  return (feed) => {
+    if (feed === lastFeed) return lastMap;
+    lastFeed = feed;
+    const next = collectFeedTurnThreadTargets(feed);
+    if (!sameTurnThreadTargetsMap(lastMap, next)) {
+      lastMap = next;
+    }
+    return lastMap;
+  };
+}
+
 /** The machines the phone knows through one environment (its fleet), to resolve a host label as the host does. */
 export interface KnownMachines {
   readonly localNodeId: string | null;

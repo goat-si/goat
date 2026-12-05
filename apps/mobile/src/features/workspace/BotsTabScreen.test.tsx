@@ -182,6 +182,7 @@ vi.mock("@legendapp/list/react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
   useNavigation: () => ({
     navigate: mocks.navigate,
     getParent: () => undefined,

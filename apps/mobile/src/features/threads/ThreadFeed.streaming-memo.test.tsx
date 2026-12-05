@@ -489,4 +489,45 @@ describe("ThreadFeed streaming row memoization", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("includes expandedWorkRows[entry.id] in rowExpandedKey even when an activity-group id differs from its activities", () => {
+    const syntheticActivityGroup = {
+      type: "activity-group",
+      id: "group-anchor-id",
+      runId: RunId.make("run-group-1"),
+      activities: [
+        {
+          id: "activity-child-1",
+          kind: "command",
+          summary: "Ran command",
+          createdAt: "2026-06-20T00:00:05.000Z",
+          tone: "tool",
+        },
+      ],
+    } as unknown as ThreadFeedEntry;
+
+    const baseLookups = {
+      failedRunIds: new Set<RunId>(),
+      terminalAssistantMessageIds: new Set<string>(),
+      compactionLabelsByEntryId: new Map(),
+    };
+
+    const collapsed = deriveIsolatedFeedRowProps(syntheticActivityGroup, {
+      ...baseLookups,
+      expandedWorkRows: {},
+    });
+    const groupExpanded = deriveIsolatedFeedRowProps(syntheticActivityGroup, {
+      ...baseLookups,
+      expandedWorkRows: { "group-anchor-id": true },
+    });
+    const childExpanded = deriveIsolatedFeedRowProps(syntheticActivityGroup, {
+      ...baseLookups,
+      expandedWorkRows: { "activity-child-1": true },
+    });
+
+    expect(collapsed.rowExpandedKey).toBe("");
+    expect(groupExpanded.rowExpandedKey).not.toBe(collapsed.rowExpandedKey);
+    expect(childExpanded.rowExpandedKey).not.toBe(collapsed.rowExpandedKey);
+    expect(groupExpanded.rowExpandedKey).not.toBe(childExpanded.rowExpandedKey);
+  });
 });

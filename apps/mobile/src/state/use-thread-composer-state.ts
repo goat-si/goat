@@ -435,6 +435,16 @@ export function useThreadComposerState() {
     ? deriveProviderSubagentStatus(selectedThreadProjection.projection)
     : null;
   const activeThreadBusy = threadRuntimeIsActive(selectedThreadRuntime);
+  const threadIdleForResumeCompaction =
+    !activeThreadBusy &&
+    !runlessWorkActive &&
+    !isCompacting &&
+    selectedThreadQueuedMessages.length === 0;
+  const resumeCompactionEligible =
+    selectedEnvironmentRuntime?.connectionState === "connected" &&
+    selectedThreadProjection !== null &&
+    serverConfig != null &&
+    modelSelection !== null;
   const resumeCompactionTokens = (selection: ModelSelection | null, text: string, now: string) =>
     selectedEnvironmentRuntime?.connectionState === "connected" &&
     selectedThreadProjection !== null &&
@@ -447,15 +457,11 @@ export function useThreadComposerState() {
           providers: serverConfig.providers,
           settings: serverConfig.settings,
           text,
-          threadIdle:
-            !activeThreadBusy &&
-            !runlessWorkActive &&
-            !isCompacting &&
-            selectedThreadQueuedMessages.length === 0,
+          threadIdle: threadIdleForResumeCompaction,
           now,
         })
       : null;
-  const nowMinuteMs = useNowMinuteMs();
+  const nowMinuteMs = useNowMinuteMs(resumeCompactionEligible && threadIdleForResumeCompaction);
   const compactTokens = resumeCompactionTokens(
     modelSelection,
     "",

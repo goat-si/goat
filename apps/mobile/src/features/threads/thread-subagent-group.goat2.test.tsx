@@ -61,6 +61,7 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/threads", () => ({
   environmentThreadDetails: {
     threadAtom: () => threadDetailAtom,
+    quietThreadAtom: () => threadDetailAtom,
   },
   threadEnvironment: {
     interruptTurn: interruptTurnMarker,

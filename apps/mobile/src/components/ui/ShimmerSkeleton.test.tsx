@@ -5,7 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
   let reduceMotionEnabled = false;
+  let appState = "active";
   let listener: ((enabled: boolean) => void) | null = null;
+  const appStateListeners = new Set<(next: string) => void>();
   const loopStart = vi.fn();
   const loopStop = vi.fn();
   const animatedLoop = vi.fn(() => ({ start: loopStart, stop: loopStop }));
@@ -21,6 +23,17 @@ const mocks = vi.hoisted(() => {
     },
     set reduceMotionEnabled(value: boolean) {
       reduceMotionEnabled = value;
+    },
+    get appState() {
+      return appState;
+    },
+    emitAppState(next: string) {
+      appState = next;
+      for (const fn of appStateListeners) fn(next);
+    },
+    addAppStateListener(fn: (next: string) => void) {
+      appStateListeners.add(fn);
+      return { remove: () => appStateListeners.delete(fn) };
     },
     emitReduceMotionChanged(enabled: boolean) {
       reduceMotionEnabled = enabled;
@@ -49,6 +62,13 @@ vi.mock("react-native", () => {
     }
   }
   return {
+    AppState: {
+      get currentState() {
+        return mocks.appState;
+      },
+      addEventListener: (_event: string, handler: (next: string) => void) =>
+        mocks.addAppStateListener(handler),
+    },
     AccessibilityInfo: {
       isReduceMotionEnabled: () => Promise.resolve(mocks.reduceMotionEnabled),
       addEventListener: (event: string, handler: (enabled: boolean) => void) => {
@@ -100,10 +120,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 describe("ShimmerSkeleton reduced motion and localization", () => {
   beforeEach(() => {
     mocks.reduceMotionEnabled = false;
+    mocks.emitAppState("active");
     mocks.setListener(null);
     mocks.loopStart.mockClear();
     mocks.loopStop.mockClear();
     mocks.animatedLoop.mockClear();
+    mocks.animatedTiming.mockClear();
     mocks.removeListener.mockClear();
   });
 
@@ -116,16 +138,16 @@ describe("ShimmerSkeleton reduced motion and localization", () => {
       root.render(<ShimmerBlock />);
     });
 
-    // After reduceMotion resolves to true, the loop stops and a static View renders
+    // Shared reduceMotion store starts safe-reduced and stays static when reduce motion is true.
     expect(host.querySelector('[data-testid="static-shimmer"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="animated-shimmer"]')).toBeNull();
-    expect(mocks.loopStop).toHaveBeenCalled();
+    expect(mocks.animatedLoop).not.toHaveBeenCalled();
 
     act(() => root.unmount());
     expect(mocks.removeListener).toHaveBeenCalled();
   });
 
-  it("stops pulsing immediately when reduceMotionChanged flips to true and skips loop when animated=false", async () => {
+  it("uses native driver, pauses on backgrounding, and stops when reduceMotionChanged flips to true", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
 
@@ -139,6 +161,21 @@ describe("ShimmerSkeleton reduced motion and localization", () => {
       root.render(<ShimmerBlock animated />);
     });
     expect(mocks.animatedLoop).toHaveBeenCalledOnce();
+    expect(mocks.animatedTiming).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ useNativeDriver: true }),
+    );
+    expect(host.querySelector('[data-testid="animated-shimmer"]')).not.toBeNull();
+
+    await act(async () => {
+      mocks.emitAppState("background");
+    });
+    expect(mocks.loopStop).toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="static-shimmer"]')).not.toBeNull();
+
+    await act(async () => {
+      mocks.emitAppState("active");
+    });
     expect(host.querySelector('[data-testid="animated-shimmer"]')).not.toBeNull();
 
     await act(async () => {
