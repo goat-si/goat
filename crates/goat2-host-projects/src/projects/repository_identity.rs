@@ -38,6 +38,93 @@ pub const POSITIVE_TTL: Duration = Duration::from_secs(15 * 60);
 pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
 /// v1 ProjectEnrichmentService `DEFAULT_CONCURRENCY` (:20).
 pub const CONCURRENCY: usize = 4;
+/// How long the folder existence check of a read may take before the read fails.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// At most this many existence checks may be outstanding in the process: a check that never returns
+/// keeps its slot until it does. Above the two readers' CONCURRENCY together, so healthy reads never wait.
+pub const MAX_OUTSTANDING_PROBES: usize = 8;
+
+/// The existence checks still running, one per folder ([probe_dir]).
+pub(crate) struct ProbeSlots {
+    max: usize,
+    outstanding: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>>,
+}
+
+impl ProbeSlots {
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            max,
+            outstanding: Default::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outstanding(&self) -> usize {
+        self.outstanding.lock().unwrap().len()
+    }
+}
+
+static PROBES: LazyLock<ProbeSlots> = LazyLock::new(|| ProbeSlots::new(MAX_OUTSTANDING_PROBES));
+
+/// Whether `path` is a folder, checked on a thread of its own and bounded by [PROBE_TIMEOUT]. A
+/// filesystem call cannot be interrupted, so a check that never returns (a volume waiting for a
+/// macOS permission prompt, P0 2026-12-05) keeps its thread and its slot until it does: a folder
+/// with a check still running is not checked again, and with every slot taken a read fails at once.
+/// The thread is a plain detached one, so stuck checks never take Tokio's blocking pool from other
+/// work nor hold a runtime's shutdown.
+pub(crate) async fn probe_dir(slots: &ProbeSlots, path: &Path) -> Result<bool, ResolveFailed> {
+    {
+        let mut outstanding = slots.outstanding.lock().unwrap_or_else(|e| e.into_inner());
+        if outstanding.len() >= slots.max || !outstanding.insert(path.to_path_buf()) {
+            return Err(ResolveFailed);
+        }
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let probe = path.to_path_buf();
+    let outstanding = slots.outstanding.clone();
+    let spawned = std::thread::Builder::new()
+        .name("goat2-dir-probe".into())
+        .spawn(move || {
+            #[cfg(test)]
+            stuck_probe::wait(&probe);
+            let is_dir = probe.is_dir();
+            outstanding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&probe);
+            let _ = tx.send(is_dir);
+        });
+    if spawned.is_err() {
+        slots
+            .outstanding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(path);
+        return Err(ResolveFailed);
+    }
+    match tokio::time::timeout(PROBE_TIMEOUT, rx).await {
+        Ok(Ok(is_dir)) => Ok(is_dir),
+        _ => Err(ResolveFailed),
+    }
+}
+
+/// Test-only: a folder whose existence check blocks, as on a volume that waits for a permission
+/// prompt, until the test lets it go.
+#[cfg(test)]
+pub(crate) mod stuck_probe {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    pub(crate) static STUCK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub(crate) fn wait(path: &Path) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while STUCK.lock().unwrap().iter().any(|p| p == path) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid pattern")
@@ -613,7 +700,9 @@ pub async fn resolve_repository_identity(
     git: &Git,
     cwd: &Path,
 ) -> Result<Option<RepositoryIdentity>, ResolveFailed> {
-    if !cwd.is_dir() {
+    // The existence check is a filesystem call: never on an async worker, bounded, and a folder
+    // that does not answer fails this read instead of holding the host ([probe_dir]).
+    if !probe_dir(&PROBES, cwd).await? {
         return Ok(None);
     }
     let run = |operation: &'static str, dir: &Path, args: &'static [&'static str]| {

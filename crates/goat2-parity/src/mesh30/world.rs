@@ -242,6 +242,7 @@ impl World {
                     provider_wait: None,
                     start_hold: None,
                     run_stop: None,
+                    repository_key: None,
                     title_regeneration: None,
                     last_title_regeneration: None,
                     needs_you_at: needs_you.then(|| now.to_owned()),

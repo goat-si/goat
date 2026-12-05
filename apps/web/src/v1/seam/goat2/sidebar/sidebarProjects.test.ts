@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
-import { environmentProjectsOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
 const at = "2026-11-29T00:00:00Z";
@@ -78,3 +78,32 @@ describe("threads on other machines in the project scope (lane goat2_remote_work
   });
 });
 
+
+describe("threads on other machines grouped by their repository key (lane goat2_remote_workspace_identity)", () => {
+  const identity = (key: string) => ({ canonicalKey: key, locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://" + key + ".git" } });
+  const remote = (root: string, repositoryKey?: string) => ({
+    id: "r-" + root, kind: "user", title: "remote", projectId: null, parent: null, machine: { nodeId: "node-cc13", name: "cc-13" },
+    engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: root },
+    workspace: { mode: "worktree", root, worktreePath: root + "-wt", branch: "b", baseRef: "goat2", managed: true, preparation: "ready" },
+    ...(repositoryKey ? { repositoryKey } : {}),
+    status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: at,
+  }) as unknown as Goat2SidebarCard;
+  const groups = sidebarProjectGroupsOf(environmentProjectsOf([
+    project("goat2", { repositoryIdentity: identity("github.com/goat-si/goat") }),
+    project("fork", { workspaceRoot: "/Users/you/elsewhere", repositoryIdentity: identity("github.com/someone/fork") }),
+    project("notes"),
+  ]));
+  const nameOf = (card: Goat2SidebarCard) => remoteCardGroupOf(card, groups)?.displayName ?? null;
+
+  it("joins the project with its key, whatever the folder is called", () => {
+    expect(nameOf(remote("/home/ubuntu/src/fork-checkout", "github.com/someone/fork"))).toBe("fork");
+    expect(nameOf(remote("/home/ubuntu/Developer/goat2", "github.com/goat-si/goat"))).toBe("goat2");
+  });
+  it("never joins a project of another repository by folder name; a project without an identity still matches by folder", () => {
+    expect(nameOf(remote("/home/ubuntu/Developer/goat2", "github.com/other/goat2"))).toBeNull();
+    expect(nameOf(remote("/home/ubuntu/notes", "github.com/me/notes"))).toBe("notes");
+  });
+  it("matches by folder name when the owning host sends no key (an older host, a folder without a remote)", () => {
+    expect(nameOf(remote("/home/ubuntu/Developer/goat2"))).toBe("goat2");
+  });
+});

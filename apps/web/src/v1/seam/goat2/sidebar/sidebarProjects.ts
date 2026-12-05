@@ -11,7 +11,7 @@ import {
   type SidebarProjectSortOrder,
   type SidebarThreadSortOrder,
 } from "@goat/contracts/settings";
-import { OrchestrationProjectShell, type ProjectId } from "@goat/contracts";
+import { OrchestrationProjectShell, repositoryGroupingKeyOf, type ProjectId, type RepositoryIdentity } from "@goat/contracts";
 import { getThreadSortTimestamp, toSortableTimestamp, type ThreadSortInput } from "@goat/client-runtime/state/thread-sort";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -21,7 +21,7 @@ import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../..
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";
 import { normalizeWireProject } from "../wireProject";
-import { remoteCardMatch } from "../remoteProject.ts";
+import { remoteCardMatch, type RemoteMatchMember } from "../remoteProject.ts";
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
@@ -69,9 +69,9 @@ const groupCache = new WeakMap<ReadonlyArray<EnvironmentProject>, GroupCacheEntr
 const remoteGroupCache = new WeakMap<ReadonlyArray<SidebarProjectSnapshot>, WeakMap<object, SidebarProjectSnapshot | null>>();
 
 /**
- * The project group a thread on another machine belongs to here: the one group (No project left out) with a project
- * folder named like the thread's repository folder (remoteProject.ts; GOAT 1 merges a machine's project into the group by
- * repository identity, projectGrouping.ts:120-167). Null for a thread on this machine.
+ * The project group a thread on another machine belongs to here (No project left out): the group of the card's
+ * repository key, else the one whose folder its repository folder names (remoteProject.ts; GOAT 1 merges a machine's
+ * project into the group by repository identity, projectGrouping.ts:120-167). Null for a thread on this machine.
  */
 export function remoteCardGroupOf(
   card: Goat2SidebarCard,
@@ -88,10 +88,20 @@ export function remoteCardGroupOf(
   const group = remoteCardMatch(
     card,
     groups.filter((candidate) => !candidate.isScratch),
-    (candidate) => [candidate.workspaceRoot, ...candidate.memberProjects.map((member) => member.workspaceRoot)],
+    groupMembers,
   );
   byCard.set(card, group);
   return group;
+}
+
+const keyOfIdentity = (identity: RepositoryIdentity | null | undefined): string | null =>
+  identity ? repositoryGroupingKeyOf(identity) : null;
+
+function groupMembers(group: SidebarProjectSnapshot): RemoteMatchMember[] {
+  return [
+    { root: group.workspaceRoot, repositoryKey: keyOfIdentity(group.repositoryIdentity) },
+    ...group.memberProjects.map((member) => ({ root: member.workspaceRoot, repositoryKey: keyOfIdentity(member.repositoryIdentity) })),
+  ];
 }
 
 function isProjectGroupingSettings(
