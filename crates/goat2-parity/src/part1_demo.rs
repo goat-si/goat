@@ -1464,7 +1464,16 @@ fn child_wake_fixture(ctx: &Ctx, second_parent_turn: bool) -> Result<ChildWake, 
     let prompt = turn_text(&base).remove(0);
     let parent = remap(&base, 10, &HashSet::new());
     let parent_native = native_thread(&parent).ok_or("no native thread")?;
-    let (pre, turn) = split_first_turn(&parent);
+    let (pre, mut turn) = split_first_turn(&parent);
+    host_text(
+        &mut turn,
+        &[
+            "## Standing instructions",
+            "You are GOAT Bot's working session",
+            "## Current message",
+            &prompt,
+        ],
+    );
     let call = json!({"path": "thread.start", "args": {"task": prompt, "mode": "async", "clientRequestId": "part1-demo-worker"}});
     let mut parent_session = pre;
     parent_session.extend(with_mcp_call(&turn, "goat_call", call));
@@ -1476,6 +1485,15 @@ fn child_wake_fixture(ctx: &Ctx, second_parent_turn: bool) -> Result<ChildWake, 
     }
     let mut worker = remap(&base, 20, &HashSet::new());
     set_answer(&mut worker, RECORDED_ANSWER, WORKER_RESULT);
+    host_text(
+        &mut worker,
+        &[
+            &prompt,
+            "This work came in through GOAT",
+            "Leave the bot's notes unchanged",
+            "thread.report_result",
+        ],
+    );
     Ok(ChildWake {
         parent_session,
         worker,
@@ -1492,6 +1510,44 @@ fn host_texts(reports: &[Value]) -> Vec<String> {
         .flat_map(|r| r["hostTexts"].as_array().cloned().unwrap_or_default())
         .filter_map(|t| t.as_str().map(str::to_owned))
         .collect()
+}
+
+fn report_texts(reports: &[Value], file: &str) -> Vec<String> {
+    reports
+        .iter()
+        .filter(|r| r["file"] == file)
+        .flat_map(|r| host_texts(std::slice::from_ref(r)))
+        .collect()
+}
+
+fn initial_prompts_ok(
+    parent: &[String],
+    worker: &[String],
+    prompt: &str,
+    parent_id: &str,
+    child_id: &str,
+) -> bool {
+    let Some(p) = parent.first() else {
+        return false;
+    };
+    let Some(w) = worker.first() else {
+        return false;
+    };
+    let headings = [
+        "## Standing instructions",
+        "## Standing notes",
+        "## Journal",
+        "## Recent conversation",
+        "## Open work",
+        "## Current message",
+    ];
+    let ordered_sections = p.lines().filter(|line| headings.contains(line));
+    ordered_sections.eq(headings) && p.contains("You are GOAT Bot's working session")
+        && p.ends_with(&format!("## Current message\n{prompt}"))
+        && w.contains(&format!("[GOAT: the agent in GOAT thread \"{parent_id}\" sent this message, not the user.]\n\n{prompt}\n\n---\nThis work came in through GOAT from GOAT as worker thread {child_id}."))
+        && w.contains("Leave the bot's notes unchanged")
+        && w.contains("thread.report_result")
+        && w.contains("Personal data rule: read browser memory or history")
 }
 
 /// A wake carries the result when the stored wake input has it and the one host-written engine
@@ -1514,6 +1570,44 @@ fn main_bot(host: &mut Host) -> Result<String, String> {
         .and_then(|b| b["botId"].as_str())
         .unwrap_or("")
         .to_owned())
+}
+
+fn start_main_bot(
+    host: &mut Host,
+    header: &Value,
+    prompt: &str,
+) -> Result<(String, String), String> {
+    let bot = main_bot(host)?;
+    let profile = host
+        .bots
+        .iter()
+        .find(|b| b["botId"] == bot)
+        .ok_or("missing main bot")?;
+    let parent = profile["sessionThreadId"]
+        .as_str()
+        .ok_or("main bot has no sessionThreadId")?
+        .to_owned();
+    host.command(
+        "configure-main",
+        &ClientFrame::UpdateBot {
+            req_id: "configure-main".into(),
+            client_request_id: "configure-main".into(),
+            bot_id: bot.clone().into(),
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: model_of(header),
+                options: None,
+            }),
+            instructions: None,
+            exclude_shared_memory: None,
+        },
+    )?;
+    host.subscribe(&parent)?;
+    send_input(host, "main-input", &parent, prompt, InputMode::Followup)?;
+    Ok((bot, parent))
 }
 
 fn child_of(host: &Host, parent: &str) -> String {
@@ -1545,17 +1639,7 @@ fn c4(ctx: &Ctx) -> Result<(Criterion, PathBuf, PathBuf, PathBuf), String> {
         hold: false,
     };
     let mut host = Host::start(&env)?;
-    let bot = main_bot(&mut host)?;
-    let parent = start_thread(
-        &mut host,
-        "c4-parent",
-        ThreadKind::Bot,
-        Some(&bot),
-        &model_of(&fx.header),
-        &ws,
-        Some(&fx.prompt),
-    )?;
-    host.subscribe(&parent)?;
+    let (bot, parent) = start_main_bot(&mut host, &fx.header, &fx.prompt)?;
     host.wait_for("child.started", &parent, |l| l["type"] == "child.started")?;
     let child = child_of(&host, &parent);
     host.subscribe(&child)?;
@@ -1601,11 +1685,15 @@ fn c4(ctx: &Ctx) -> Result<(Criterion, PathBuf, PathBuf, PathBuf), String> {
         .flat_map(|r| r["mcpCalls"].as_array().cloned().unwrap_or_default())
         .collect();
     let wake_text = wake["text"].as_str().unwrap_or("").to_owned();
-    let sent = host_texts(&reports);
+    let parent_texts = report_texts(&reports, "report-0.json");
+    let worker_texts = report_texts(&reports, "report-1.json");
+    let prompts_ok = initial_prompts_ok(&parent_texts, &worker_texts, &fx.prompt, &parent, &child);
+    let sent = parent_texts.iter().skip(1).cloned().collect::<Vec<_>>();
     let must = [WORKER_RESULT, "finished: completed"];
     let result_delivered =
         reported["summary"] == WORKER_RESULT && wake_reaches_engine(&wake_text, &sent, &must);
     let pass = !child.is_empty()
+        && prompts_ok
         && child_done
         && reported["status"] == "completed"
         && result_delivered
@@ -1623,7 +1711,7 @@ fn c4(ctx: &Ctx) -> Result<(Criterion, PathBuf, PathBuf, PathBuf), String> {
                 mcp.len(),
                 reported["status"].as_str().unwrap_or("?")
             ),
-            evidence: json!({"parentThread": parent, "workerThread": child, "parentNative": fx.parent_native, "note": TASK_NOTE, "workerResult": WORKER_RESULT, "mcpCalls": mcp, "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "resultDelivered": result_delivered, "wakeInput": brief(&wake), "logs": logs, "fakeMismatches": mm}),
+            evidence: json!({"parentThread": parent, "botId": bot, "workerThread": child, "expectedAuthoredText": fx.prompt, "parentInitialPrompt": parent_texts.first(), "workerInitialPrompt": worker_texts.first(), "promptsOk": prompts_ok, "parentNative": fx.parent_native, "note": TASK_NOTE, "workerResult": WORKER_RESULT, "mcpCalls": mcp, "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "resultDelivered": result_delivered, "wakeInput": brief(&wake), "logs": logs, "fakeMismatches": mm}),
         },
         data,
         fake,
@@ -1661,17 +1749,7 @@ fn c5(ctx: &Ctx) -> Result<Criterion, String> {
     };
     release(&fake, 1);
     let mut host = Host::start(&env)?;
-    let bot = main_bot(&mut host)?;
-    let parent = start_thread(
-        &mut host,
-        "c5-parent",
-        ThreadKind::Bot,
-        Some(&bot),
-        &model_of(&fx.header),
-        &ws,
-        Some(&fx.prompt),
-    )?;
-    host.subscribe(&parent)?;
+    let (bot, parent) = start_main_bot(&mut host, &fx.header, &fx.prompt)?;
     host.wait_for("child.started", &parent, |l| l["type"] == "child.started")?;
     let child = child_of(&host, &parent);
     host.subscribe(&child)?;
@@ -1724,11 +1802,15 @@ fn c5(ctx: &Ctx) -> Result<Criterion, String> {
     let extra_session = fake.join(format!("report-{claims}.json")).exists();
     let reports = fake_reports(&fake);
     let mm = mismatches(&reports);
-    let sent = host_texts(&reports);
+    let parent_texts = report_texts(&reports, "report-0.json");
+    let worker_texts = report_texts(&reports, "report-1.json");
+    let prompts_ok = initial_prompts_ok(&parent_texts, &worker_texts, &fx.prompt, &parent, &child);
+    let sent = report_texts(&reports, "report-2.json");
     let wake_delivered =
         wake_reaches_engine(&wake_text, &sent, &["finished: interrupted_by_restart"]);
     let not_resent = child_runs == 1 && after == before && !extra_session;
-    let pass = interrupted
+    let pass = prompts_ok
+        && interrupted
         && not_resent
         && reported["status"] == "interrupted_by_restart"
         && wake_delivered
@@ -1742,7 +1824,7 @@ fn c5(ctx: &Ctx) -> Result<Criterion, String> {
             "after SIGKILL and restart the worker's run ended interrupted: {interrupted}; worker runs {child_runs}, worker engine requests {before} before and {after} after (no re-send, watched 1.5 s after the wake); bot got child.reported {} and woke into a new run: {woke}; its resumed engine session received that wake word for word: {wake_delivered}",
             reported["status"].as_str().unwrap_or("?")
         ),
-        evidence: json!({"parentThread": parent, "workerThread": child, "storeOpenAfterRestart": opens.last(), "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "wakeDelivered": wake_delivered, "noResendWatchMs": 1500, "workerRunsStarted": child_runs, "workerEngineRequestsBeforeKill": before, "workerEngineRequestsAfter": after, "extraEngineSession": extra_session, "logs": {"parent": plog.iter().map(brief).collect::<Vec<_>>(), "worker": clog.iter().map(brief).collect::<Vec<_>>()}, "fakeMismatches": mm}),
+        evidence: json!({"parentThread": parent, "botId": bot, "workerThread": child, "expectedAuthoredText": fx.prompt, "parentInitialPrompt": parent_texts.first(), "workerInitialPrompt": worker_texts.first(), "promptsOk": prompts_ok, "storeOpenAfterRestart": opens.last(), "childReported": reported, "wakeInputText": wake_text, "engineReceivedWake": sent, "wakeDelivered": wake_delivered, "noResendWatchMs": 1500, "workerRunsStarted": child_runs, "workerEngineRequestsBeforeKill": before, "workerEngineRequestsAfter": after, "extraEngineSession": extra_session, "logs": {"parent": plog.iter().map(brief).collect::<Vec<_>>(), "worker": clog.iter().map(brief).collect::<Vec<_>>()}, "fakeMismatches": mm}),
     })
 }
 
@@ -2364,6 +2446,55 @@ mod tests {
         assert!(!other.exists());
         assert!(remove_owned(&live));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn initial_briefs_reject_surrogates_and_changed_authored_text() {
+        let prompt = "synthetic task";
+        let p = "## Standing instructions\nYou are GOAT Bot's working session\n## Standing notes\n(none)\n## Journal\n(none)\n## Recent conversation\n(none)\n## Open work\n(none)\n## Current message\nsynthetic task".to_owned();
+        let w = "[GOAT: the agent in GOAT thread \"parent\" sent this message, not the user.]\n\nsynthetic task\n\n---\nThis work came in through GOAT from GOAT as worker thread child.\nLeave the bot's notes unchanged\nthread.report_result\nPersonal data rule: read browser memory or history".to_owned();
+        assert!(initial_prompts_ok(
+            std::slice::from_ref(&p),
+            std::slice::from_ref(&w),
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            &[prompt.into()],
+            std::slice::from_ref(&w),
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            std::slice::from_ref(&p),
+            std::slice::from_ref(&w),
+            "different",
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            &[p.clone()],
+            &[w.replace("thread.report_result", "missing")],
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            &[p.clone()],
+            &[w.replace("Personal data rule:", "missing:")],
+            prompt,
+            "parent",
+            "child"
+        ));
+        assert!(!initial_prompts_ok(
+            &[p],
+            &[w],
+            prompt,
+            "other-parent",
+            "child"
+        ));
     }
 
     /// Review r1: a wrong worker result (or wake text) must fail criteria 4 and 5.
