@@ -80,6 +80,7 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         }
     };
     store

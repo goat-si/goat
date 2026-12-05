@@ -566,6 +566,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -601,6 +602,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
                 request_hash: None,
                 engine: root_card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

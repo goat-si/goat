@@ -1794,8 +1794,12 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
     let (cards_res, _) = until(&mut ws, |f| f["subId"] == "sub-ro").await;
     assert_ne!(cards_res["type"], "error", "{cards_res}");
 
-    // Denied: missing filesystem:read, orchestration:operate, settings:write
+    // Denied: missing filesystem:read, orchestration:operate, settings:write and source-control:write.
     for (req_id, frame) in [
+        (
+            "req-ro-pull",
+            json!({"type": "git_pull", "reqId": "req-ro-pull", "clientRequestId": "cid-ro-pull", "cwd": "/repo", "cwdOnlyIntent": "project"}),
+        ),
         (
             "req-ro-browse",
             json!({

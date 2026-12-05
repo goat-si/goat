@@ -51,6 +51,7 @@ export type HostCapabilityField =
   | "forge"
   | "vcsLiveStatus"
   | "remotePanels"
+  | "remoteSettings"
   | "remoteThreadContext"
   | "hostStatus";
 
@@ -67,6 +68,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   forge: null,
   vcsLiveStatus: null,
   remotePanels: null,
+  remoteSettings: null,
   remoteThreadContext: null,
   hostStatus: null,
 };
@@ -168,6 +170,7 @@ export class HostCapabilityFeed {
       forge: value === null ? null : value.forge === true,
       vcsLiveStatus: value === null ? null : value.vcsLiveStatus === true,
       remotePanels: value === null ? null : value.remotePanels === true,
+      remoteSettings: value === null ? (errored ? false : null) : value.remoteSettings === true,
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       hostStatus: value === null ? null : true,
     };

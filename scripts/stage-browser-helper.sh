@@ -43,7 +43,7 @@ BEFORE="$(kb "$OUT")"
 
 if [[ "$NODE_LINKER" == "hoisted" ]]; then
   rm -rf "$NM/.pnpm"
-  if [[ -n "$(find "$NM" -path '*/.bin/*' -prune -o -type l -print | head -1)" ]]; then
+  if [[ -n "$(find "$NM" -path '*/.bin/*' -prune -o -type l -print -quit)" ]]; then
     echo "browser helper (hoisted): unexpected package symlink in node_modules:" >&2
     find "$NM" -path '*/.bin/*' -prune -o -type l -print >&2
     exit 1
@@ -60,7 +60,7 @@ for d in "$NM"/.pnpm/@*; do
   name="${d##*/}"
   [[ "$name" =~ ^@[^@+]*$ ]] && rm -rf "$d"
 done
-if [[ -n "$(find -L "$NM" -type l 2>/dev/null | head -1)" ]]; then
+if [[ -n "$(find -L "$NM" -type l -print -quit 2>/dev/null)" ]]; then
   echo "browser helper: a symlink is broken after dropping the .pnpm hash layout:" >&2
   find -L "$NM" -type l >&2
   exit 1

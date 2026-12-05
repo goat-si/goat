@@ -116,7 +116,7 @@ describe("V1GitActionsControl live hook progress and inline success", () => {
     for (const sub of sent.filter((f) => f.type === "subscribe_host_status")) {
       if (sub.type === "subscribe_host_status") {
         await act(async () => {
-          frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+          frameCb?.({ type: "host_status", subId: sub.subId, forge: true, gitTextGeneration: true } as HostFrame);
         });
       }
     }

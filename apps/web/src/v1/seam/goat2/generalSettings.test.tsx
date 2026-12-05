@@ -873,6 +873,12 @@ describe("GeneralSettingsScreen component integration", () => {
     );
     expect(modelTrigger).not.toBeNull();
 
+    const templates = container.querySelector<HTMLElement>('[role="switch"][aria-label="Follow pull request templates"]');
+    expect(templates).not.toBeNull();
+    await act(async () => { templates!.click(); });
+    await flushMacrotasks();
+    expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", followChangeRequestTemplates: false }));
+
     client.close();
   }, 15_000);
 

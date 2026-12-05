@@ -77,6 +77,7 @@ async fn cwd_only_git_writes_require_explicit_intent() {
     let _thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy();
     for (kind, extra) in [
+        ("git_pull", json!({})),
         ("git_run_action", json!({"action": "commit"})),
         ("git_create_branch", json!({"branch": "should-not-exist"})),
         ("git_checkout_branch", json!({"branch": "main"})),
@@ -425,6 +426,35 @@ fn init_repo_with_origin() -> (TempDir, PathBuf, PathBuf) {
     (root, bare, work)
 }
 
+#[tokio::test]
+async fn git_pull_over_ws_moves_head_to_upstream() {
+    let (root, bare, work) = init_repo_with_origin();
+    let other = root.path().join("other");
+    run_git(
+        root.path(),
+        &["clone", bare.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    std::fs::write(other.join("new.txt"), "upstream\n").unwrap();
+    run_git(&other, &["add", "new.txt"]);
+    run_git(&other, &["commit", "-m", "upstream"]);
+    run_git(&other, &["push", "origin", "main"]);
+    let expected = run_git(&other, &["rev-parse", "HEAD"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_pull", "reqId":"pull", "clientRequestId":"pull", "cwd":work.to_string_lossy(), "threadId":thread_id})).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "pull").await;
+    assert_eq!(
+        response["value"]["gitPull"]["status"], "pulled",
+        "{response}"
+    );
+    assert_eq!(run_git(&work, &["rev-parse", "HEAD"]), expected);
+    host.shutdown().await;
+    server.abort();
+}
+
 async fn start_ws_host_with_config(
     data_dir: &Path,
     forge_cfg: Option<ForgeHostConfig>,
@@ -470,6 +500,7 @@ async fn start_ws_host(
             helper: None,
             pr_driver: Some(pr_driver),
             credential_source: None,
+            text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),
@@ -707,6 +738,44 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
             .as_deref(),
         Some("commit-feature")
     );
+}
+
+#[tokio::test]
+async fn checkout_records_branch_when_thread_directory_is_removed() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "without-sub"]);
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("tracked.txt"), "tracked\n").unwrap();
+    run_git(&work, &["add", "sub/tracked.txt"]);
+    run_git(&work, &["commit", "-m", "add subdirectory"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &sub).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":sub, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":"remove-sub", "clientRequestId":"remove-sub", "cwd":sub, "threadId":thread, "branch":"without-sub"})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "remove-sub").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(!sub.exists());
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("without-sub")
+    );
+    server.abort();
 }
 
 #[tokio::test]
@@ -1900,6 +1969,10 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
             "clientRequestId": "setup-key",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "feat: initial",
             "threadId": thread_id,
         }),
@@ -2176,6 +2249,10 @@ async fn local_git_action_edge_cases_match_v1() {
             "clientRequestId": "sel",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "feat: only one",
             "featureBranch": true,
             "branchName": "feat/selective",
@@ -2223,6 +2300,10 @@ async fn local_git_action_edge_cases_match_v1() {
             "clientRequestId": "existing-pr",
             "cwd": cwd,
             "action": "create_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
         }),
     )
     .await;
@@ -2419,6 +2500,10 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
             "clientRequestId": "cross-act",
             "cwd": a_cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "cross",
             "threadId": thread_b,
         }),
@@ -2777,6 +2862,7 @@ async fn repository_list_uses_origin_without_project_identity() {
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
+            text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
         }),
@@ -2824,6 +2910,7 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
+            text_generator: None,
             poll: ForgePollCadence::default(),
             git: goat2_host::worktree::git::Git::new("/nonexistent/pr-wp1-git"),
         }),
@@ -2961,6 +3048,7 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
             helper: None,
             pr_driver: Some(pr_driver.clone()),
             credential_source: None,
+            text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),
@@ -3100,6 +3188,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     })
     .await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
+    assert_eq!(hs_on["gitPull"], true, "{hs_on}");
 
     std::fs::write(work.join("dirty.txt"), "change\n").unwrap();
     let head_before = run_git(&work, &["rev-parse", "HEAD"]);
@@ -3109,6 +3198,10 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "clientRequestId": "retryable-pr-key",
         "cwd": cwd,
         "action": "commit_push_pr",
+        // An explicit PR title and body keep this test independent of whether the host
+        // text generator is ready yet (provider probe timing).
+        "prTitle": "Forge wiring test PR",
+        "prBody": "Forge wiring test body.",
         "commitMessage": "feat: gated on auth",
         "featureBranch": true,
         "branchName": "feat/unauth",
@@ -3167,6 +3260,10 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
             "clientRequestId": "base-eq-head",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "should not commit on main",
             "prBaseBranch": "main",
             "threadId": thread_id,
@@ -3190,6 +3287,10 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
             "clientRequestId": "init-pr",
             "cwd": cwd,
             "action": "commit_push_pr",
+            // An explicit PR title and body keep this test independent of whether the host
+            // text generator is ready yet (provider probe timing).
+            "prTitle": "Forge wiring test PR",
+            "prBody": "Forge wiring test body.",
             "commitMessage": "feat: initial",
             "threadId": thread_id,
         }),
@@ -3231,6 +3332,10 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "clientRequestId": "partial-key",
         "cwd": cwd,
         "action": "commit_push_pr",
+        // An explicit PR title and body keep this test independent of whether the host
+        // text generator is ready yet (provider probe timing).
+        "prTitle": "Forge wiring test PR",
+        "prBody": "Forge wiring test body.",
         "commitMessage": "feat: step 2",
         "threadId": thread_id,
     });
@@ -3351,6 +3456,7 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
             helper: None,
             pr_driver: Some(pr_driver),
             credential_source: None,
+            text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
         }),

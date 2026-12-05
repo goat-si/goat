@@ -36,6 +36,7 @@ pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
         timeout_ms: None,
         client_request_id: Some(key.into()),
         machine: None,
+        bot_work_kind: None,
     }
 }
 
@@ -178,6 +179,7 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
                 notify_on_completion: Some(true),
                 report_delivery: None,
                 client_request_id: Some("launch-before-restart".into()),
+                bot_work_kind: None,
             },
         )
         .await,

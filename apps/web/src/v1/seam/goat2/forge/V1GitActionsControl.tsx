@@ -1,4 +1,6 @@
+import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
+import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
 import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
@@ -14,7 +16,7 @@ import type {
   GitStatusResult,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
-import { ArrowDownIcon, ChevronDownIcon } from "../../../components/solar";
+import { ChevronDownIcon } from "../../../components/solar";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -100,7 +102,6 @@ export interface V1GitActionsControlProps {
   readonly activeThreadRef?: { readonly environmentId?: string; readonly threadId: string } | null | undefined;
   readonly gitCwd: string | null;
   readonly displayMode?: "toolbar" | "panel" | undefined;
-  readonly presentation?: "toolbar" | "menu" | undefined;
   readonly branchToolbarVisible?: boolean | undefined;
   readonly compact?: boolean | undefined;
   readonly draftId?: string | undefined;
@@ -137,7 +138,6 @@ function LocalGitActionsControl({
   activeThreadRef,
   gitCwd,
   displayMode = "toolbar",
-  presentation = "toolbar",
   branchToolbarVisible = true,
   compact = false,
   draftId,
@@ -148,6 +148,7 @@ function LocalGitActionsControl({
   onOpenProjectSettings,
 }: V1GitActionsControlProps) {
   const client = useOptionalHostClient();
+  const gitTextGeneration = useGitTextGeneration(client);
   const { port, enabled, version } = useForgePort(client);
   const draftWorkspace = useNewThreadDraft().workspace;
   const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
@@ -176,6 +177,7 @@ function LocalGitActionsControl({
   const { visibleInlineSuccess, setInlineSuccess } = useInlineGitActionSuccess(currentScope);
   const progressLabelId = useId();
   const [activeDialog, setActiveDialog] = useState<GitDialogAction | null>(null);
+  const [dialogCommitAction, setDialogCommitAction] = useState<GitStackedAction>("commit");
   const [commitMessage, setCommitMessage] = useState("");
   const [prTitle, setPrTitle] = useState("");
   const [prBody, setPrBody] = useState("");
@@ -202,6 +204,7 @@ function LocalGitActionsControl({
       setStatusEntry({ scope: currentScope, status: null, error: null });
       setPrLoadingState({ scope: currentScope, loading: false });
       setActiveDialog(null);
+      setDialogCommitAction("commit");
       setPublishOpen(false);
       setCommitMessage("");
       setPrTitle("");
@@ -374,7 +377,7 @@ function LocalGitActionsControl({
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const shortLabel = changeRequestShortLabel(resolveChangeRequestHost(gitStatus));
   const menuItems = buildGitActionMenuItems(gitStatus, isBusy, hasPrimaryRemote);
-  const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote);
+  const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote, port.supportsGitPull?.() === true);
   const quickDisabledReason = draftWriteBlocked ? draftWriteReason : quickAction.disabled
     ? (quickAction.hint ?? "This action is currently unavailable.")
     : null;
@@ -384,6 +387,7 @@ function LocalGitActionsControl({
   const noneSelected = selectedFiles.length === 0;
   const resetDialogState = () => {
     setActiveDialog(null);
+    setDialogCommitAction("commit");
     setCommitMessage("");
     setPrTitle("");
     setPrBody("");
@@ -475,24 +479,42 @@ function LocalGitActionsControl({
       setIsBusy(false);
     }
   }
+  function handlePull() {
+    if (!gitCwd || actionBusy.current || draftWriteBlocked || !port.pullGit || !port.supportsGitPull?.()) return;
+    const setPullBusy = (busy: boolean) => { actionBusy.current = busy; setIsBusy(busy); };
+    void runGitPull(port.pullGit, { cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: draftId ? "local_draft" : "project" }) }, setPullBusy, () => setReloadTick((tick) => tick + 1));
+  }
   function handleQuickActionClick() {
-    if (quickAction.disabled || draftWriteBlocked) return;
+    if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
+    if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
+      if (!gitTextGeneration && quickAction.action === "create_pr") { setActiveDialog("create_pr"); return; }
+      if (!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) {
+        setDialogCommitAction(quickAction.action);
+        setActiveDialog("commit");
+        return;
+      }
       void executeGitAction({ action: quickAction.action });
     }
   }
   function handleMenuSelect(item: GitActionMenuItem) {
     if (item.disabled || draftWriteBlocked) return;
+    setDialogCommitAction("commit");
     setActiveDialog(item.dialogAction);
   }
   function handleDialogSubmit(featureBranch: boolean) {
     if (activeDialog === "commit") {
+      if (!gitTextGeneration && !commitMessage.trim()) return;
+      if (!gitTextGeneration && dialogCommitAction === "commit_push_pr" && !prTitle.trim()) return;
       const filePaths = !allSelected ? selectedFiles.map((file) => file.path) : undefined;
       const message = commitMessage;
+      const title = prTitle;
+      const action = dialogCommitAction;
       resetDialogState();
       void executeGitAction({
-        action: "commit",
+        action,
         ...(message.trim() ? { commitMessage: message } : {}),
+        ...(action === "commit_push_pr" && title.trim() ? { prTitle: title } : {}),
         ...(featureBranch ? { featureBranch: true } : {}),
         ...(filePaths ? { filePaths } : {}),
       });
@@ -504,6 +526,7 @@ function LocalGitActionsControl({
       return;
     }
     if (activeDialog === "create_pr") {
+      if (!gitTextGeneration && !prTitle.trim()) return;
       const prDraft = isDraftPr;
       const title = prTitle;
       const body = prBody;
@@ -532,31 +555,8 @@ function LocalGitActionsControl({
       })
     : null;
   const ActionGroup = isPanel ? "div" : Group;
-  const pullReason = draftWriteBlocked ? draftWriteReason : isBusy ? "Git action in progress." : quickAction.label === "Pull" && !quickAction.disabled ? null : quickAction.label === "Pull" && quickAction.hint ? quickAction.hint : gitStatus?.behindCount ? "Branch is behind upstream. Pull or rebase in a terminal first." : "Pull is unavailable on this host. Use a terminal.";
   const controls = (
     <>
-      {presentation === "menu" && gitStatus?.isRepo ? <>
-        <div className="mx-2 my-1 space-y-0.5 text-xs text-muted-foreground" data-git-status-lines="">
-          <div>Branch: {gitStatus.refName ?? "(detached HEAD)"}</div>
-          <div>{gitStatus.aheadCount} ahead · {gitStatus.behindCount} behind</div>
-        </div>
-        <div role="group" aria-label="Git actions" data-git-actions-control=""><div>
-          <ThreadDetailsControl type="button" variant="ghost" size="sm" part="row" panel disabled={pullReason !== null} onClick={handleQuickActionClick} aria-label={pullReason ? `Pull: ${pullReason}` : "Pull"}><ArrowDownIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden /><span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Pull</span></ThreadDetailsControl>
-          {pullReason && <p className="mx-2 mb-1 text-xs text-muted-foreground">{pullReason}</p>}
-        </div>
-        {menuItems.map((item) => {
-          const reason = draftWriteBlocked ? draftWriteReason : getGitMenuActionDisabledReason({ item, gitStatus, isBusy, hasPrimaryRemote });
-          return <div key={item.id}>
-            <ThreadDetailsControl type="button" variant="ghost" size="sm" part="row" panel disabled={item.disabled || draftWriteBlocked}
-              aria-label={reason ? `${item.label}: ${reason}` : item.label} onClick={() => handleMenuSelect(item)}>
-              <ActionIcon icon={item.icon} className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-              <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>{item.label}</span>
-            </ThreadDetailsControl>
-            {reason && <p className="mx-2 mb-1 text-xs text-muted-foreground">{reason}</p>}
-          </div>;
-        })}</div>
-      </> : null}
-      {presentation !== "menu" && <>
       <ActionGroup
         role="group"
         aria-label="Git actions"
@@ -739,7 +739,6 @@ function LocalGitActionsControl({
           </>
         )}
       </ActionGroup>
-      </>}
       {gitStatus !== null &&
       gitStatus.isRepo &&
       (isPanel || gitStatus.hasWorkingTreeChanges || onOpenChanges !== undefined) ? (
@@ -888,39 +887,17 @@ function LocalGitActionsControl({
               ) : null}
             </div>
             {activeDialog === "commit" ? (
-              <div className="mt-3 space-y-1">
-                <p className="text-sm font-medium">Commit message (optional)</p>
-                <Textarea
-                  aria-label="Commit message"
-                  value={commitMessage}
-                  onChange={(event) => setCommitMessage(event.target.value)}
-                  placeholder="Leave empty to auto-generate"
-                  size="sm"
-                />
-              </div>
+              <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">Title (optional)</p>
-                  <Textarea
-                    aria-label="Pull request title"
-                    value={prTitle}
-                    onChange={(event) => setPrTitle(event.target.value)}
-                    placeholder="Leave empty to auto-generate from commits"
-                    rows={1}
-                    size="sm"
-                  />
+                  <p className="text-sm font-medium">{gitTextGeneration ? "Title (optional)" : "Title"}</p>
+                  <Textarea aria-label="Pull request title" value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? "Leave empty to auto-generate from commits" : "Describe your changes"} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-medium">Description (optional)</p>
-                  <Textarea
-                    aria-label="Pull request description"
-                    value={prBody}
-                    onChange={(event) => setPrBody(event.target.value)}
-                    placeholder="Summarize your changes"
-                    size="sm"
-                  />
+                  <Textarea aria-label="Pull request description" value={prBody} onChange={(event) => setPrBody(event.target.value)} placeholder="Summarize your changes" size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox
@@ -942,14 +919,14 @@ function LocalGitActionsControl({
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={noneSelected || isBusy}
+                  disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(true)}
                 >
                   Commit on new branch
                 </Button>
                 <Button
                   size="sm"
-                  disabled={noneSelected || isBusy}
+                  disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
                   Commit
@@ -960,7 +937,7 @@ function LocalGitActionsControl({
                 Push
               </Button>
             ) : (
-              <Button size="sm" disabled={isBusy} onClick={() => handleDialogSubmit(false)}>
+              <Button size="sm" disabled={isBusy || (!gitTextGeneration && !prTitle.trim())} onClick={() => handleDialogSubmit(false)}>
                 {isDraftPr ? `Create draft ${shortLabel}` : `Create ${shortLabel}`}
               </Button>
             )}

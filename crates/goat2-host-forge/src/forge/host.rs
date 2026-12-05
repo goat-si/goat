@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
     ForgeProviderStatus, GitActionResult, GitCheckoutBranchResult, GitCreateBranchResult,
-    GitDeleteBranchResult, GitInitResult, GitPushStepStatus, GitStatusResult, PullRequestDetail,
-    PullRequestState, PullRequestSummary, ThreadId, ThreadPullRequestStatus,
+    GitDeleteBranchResult, GitInitResult, GitPullResult, GitPushStepStatus, GitStatusResult,
+    PullRequestDetail, PullRequestState, PullRequestSummary, ThreadId, ThreadPullRequestStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,11 +31,13 @@ use tokio::sync::{broadcast, watch};
 
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
+use super::git_actions::text_generation::GitTextGenerator;
 use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
-    GitActionError, GitStatusOptions, PublishRepositoryLookup, StackedActionInput, checkout_branch,
-    create_branch, delete_branch, ensure_repo_root, init_repository, read_git_status,
-    read_git_status_with_options, resolve_common_dir, run_stacked_action,
+    GitActionError, GitStatusOptions, GitTextOptions, PublishRepositoryLookup, StackedActionInput,
+    checkout_branch, create_branch, delete_branch, ensure_repo_root, init_repository,
+    read_git_status, read_git_status_with_options, resolve_common_dir,
+    run_stacked_action_with_text_options,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::vcs_broadcaster::{VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription};
@@ -388,6 +390,7 @@ pub struct ForgeHostConfig {
     pub helper: Option<Arc<HelperBackend>>,
     pub pr_driver: Option<Arc<dyn ForgePrDriver>>,
     pub credential_source: Option<Arc<dyn CredentialSource>>,
+    pub text_generator: Option<Arc<dyn GitTextGenerator>>,
     pub poll: ForgePollCadence,
     pub git: Git,
 }
@@ -399,6 +402,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("helper", &self.helper.is_some())
             .field("pr_driver", &self.pr_driver.is_some())
             .field("credential_source", &self.credential_source.is_some())
+            .field("text_generator", &self.text_generator.is_some())
             .field("poll", &self.poll)
             .finish()
     }
@@ -589,6 +593,7 @@ pub struct ForgeHost {
     credential_source: Option<Arc<dyn CredentialSource>>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
+    text_generator: Option<Arc<dyn GitTextGenerator>>,
     git: Git,
     poll: ForgePollCadence,
     repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
@@ -613,6 +618,16 @@ impl ForgeHost {
         data_dir: PathBuf,
         config: Option<ForgeHostConfig>,
         secret_reader: Option<Arc<dyn ReferenceReader>>,
+    ) -> Arc<Self> {
+        Self::open_with_text_generator(data_dir, config, secret_reader, None)
+    }
+
+    /// Configure host text generation without changing the default helper discovery behavior.
+    pub fn open_with_text_generator(
+        data_dir: PathBuf,
+        config: Option<ForgeHostConfig>,
+        secret_reader: Option<Arc<dyn ReferenceReader>>,
+        text_generator: Option<Arc<dyn GitTextGenerator>>,
     ) -> Arc<Self> {
         let allow_env_helper = config.is_none();
         let cfg = config.unwrap_or_default();
@@ -654,6 +669,7 @@ impl ForgeHost {
             credential_source: cfg.credential_source,
             secret_reader,
             pr_driver,
+            text_generator: cfg.text_generator.or(text_generator),
             git: cfg.git,
             poll: cfg.poll,
             repo_locks: Mutex::new(HashMap::new()),
@@ -1854,15 +1870,18 @@ impl ForgeHost {
             Some(l) => Some(l.lock_owned().await),
             None => None,
         };
-        self.git_run_action_guarded(input, thread_id, guard.as_ref())
+        self.git_run_action_guarded(input, thread_id, &GitTextOptions::default(), guard.as_ref())
             .await
     }
 
-    /// Run while the caller retains the repository mutation guard.
+    /// Run while the caller retains the repository mutation guard. A blank commit message, branch
+    /// name or PR text is generated with the given options only while the host text generator is
+    /// ready (HostStatus.gitTextGeneration); otherwise the action runs as without a generator.
     pub async fn git_run_action_guarded(
         &self,
         input: StackedActionInput,
         thread_id: Option<ThreadId>,
+        options: &GitTextOptions,
         _guard: Option<&tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<GitActionResult, GitRunActionError> {
         if !super::git_actions::progress::admission_allowed() {
@@ -1875,7 +1894,17 @@ impl ForgeHost {
             });
         }
         let cwd = input.cwd.clone();
-        match run_stacked_action(&self.git, self.pr_driver.as_ref(), input).await {
+        match run_stacked_action_with_text_options(
+            &self.git,
+            self.pr_driver.as_ref(),
+            self.text_generator
+                .as_deref()
+                .filter(|generator| generator.available()),
+            input,
+            options,
+        )
+        .await
+        {
             Ok(result) => {
                 if let Some(summary) = result.pr.summary.clone() {
                     self.invalidate_discovery_cache(&cwd, Some(&summary.head_branch));
@@ -1923,6 +1952,26 @@ impl ForgeHost {
                 })
             }
         }
+    }
+
+    /// Pull under the same repository lock used by other Git mutations.
+    pub async fn git_pull(
+        &self,
+        cwd: PathBuf,
+        thread_id: Option<ThreadId>,
+    ) -> Result<GitPullResult, GitActionError> {
+        let lock = resolve_common_dir(&self.git, &cwd)
+            .await?
+            .map(|common| self.repo_lock(common));
+        let _guard = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        let result = super::git_actions::pull_current_branch(&self.git, &cwd).await?;
+        self.invalidate_discovery_cache(&cwd, None);
+        self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
+        self.vcs_broadcaster.notify_mutation(&cwd);
+        Ok(result)
     }
 
     /// Probe forge providers through `ForgeService` (scoped or fake).

@@ -608,6 +608,20 @@
       ],
       "type": "string"
     },
+    "BotWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "coding",
+            "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "BrowserEngine": {
       "anyOf": [
         {
@@ -648,6 +662,26 @@
       "required": [
         "epoch",
         "cardSeq"
+      ],
+      "type": "object"
+    },
+    "CardKey": {
+      "additionalProperties": false,
+      "description": "One card on a cards subscription: a thread and the machine it lives on.",
+      "properties": {
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
       ],
       "type": "object"
     },
@@ -1625,6 +1659,10 @@
         "gitInit": {
           "$ref": "#/$defs/GitInitResult",
           "description": "Result of `git_init`. Absent-only; null is invalid."
+        },
+        "gitPull": {
+          "$ref": "#/$defs/GitPullResult",
+          "description": "Result of `git_pull`."
         },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
@@ -5434,6 +5472,38 @@
         }
       ]
     },
+    "GitPullResult": {
+      "additionalProperties": false,
+      "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "properties": {
+        "refName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GitPullStatus"
+        },
+        "upstreamRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "refName",
+        "upstreamRef"
+      ],
+      "type": "object"
+    },
+    "GitPullStatus": {
+      "description": "GOAT v1 `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "enum": [
+        "pulled",
+        "skipped_up_to_date"
+      ],
+      "type": "string"
+    },
     "GitPushStep": {
       "description": "Push step outcome of `git_run_action` (v1 `git.ts:325-330`).",
       "properties": {
@@ -6229,6 +6299,10 @@
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
           "type": "boolean"
         },
+        "followChangeRequestTemplates": {
+          "default": true,
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
@@ -6324,6 +6398,14 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "sourceControlCustomInstructions": {
+          "default": "",
+          "type": "string"
+        },
+        "sourceControlWritingStyle": {
+          "$ref": "#/$defs/SourceControlWritingStyle",
+          "default": "repo_conventions"
         },
         "storageCleanup": {
           "$ref": "#/$defs/StorageCleanupSettings",
@@ -6991,6 +7073,89 @@
           "type": "string"
         }
       ]
+    },
+    "LaunchDot": {
+      "description": "One folded launched thread in a launch group's dot row.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/CardKey"
+        },
+        "state": {
+          "$ref": "#/$defs/LaunchDotState"
+        }
+      },
+      "required": [
+        "card",
+        "state"
+      ],
+      "type": "object"
+    },
+    "LaunchDotState": {
+      "anyOf": [
+        {
+          "enum": [
+            "attention",
+            "working",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "LaunchFoldSummary": {
+      "description": "How the threads folded under one launcher stand (`launch_fold`). Counts cover every folded\nthread; `dots` the first [LAUNCH_FOLD_DOTS_MAX] in GOAT 1's order (attention, working,\nfinished; then newest `createdAt` first).",
+      "properties": {
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dots": {
+          "items": {
+            "$ref": "#/$defs/LaunchDot"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "finished": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "description": "Folded threads with `unread` set.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "attention",
+        "working",
+        "finished",
+        "unread",
+        "dots"
+      ],
+      "type": "object"
     },
     "LaunchLineage": {
       "properties": {
@@ -16488,6 +16653,15 @@
       ],
       "type": "object"
     },
+    "SourceControlWritingStyle": {
+      "description": "Source-control writing style (v1 settings.ts:887-902).",
+      "enum": [
+        "repo_conventions",
+        "conventional_commits",
+        "custom"
+      ],
+      "type": "string"
+    },
     "SshHostPrepareResult": {
       "description": "Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.",
       "properties": {
@@ -17303,6 +17477,10 @@
             }
           ]
         },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
+        },
         "cardSeq": {
           "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that\nmachine's projection: it never moves the local cursor.",
           "format": "uint64",
@@ -17839,6 +18017,10 @@
               "type": "null"
             }
           ]
+        },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the starting bot dispatched this thread for; the fold copies it to\n`ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid."
         },
         "clientRequestId": {
           "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",
@@ -22000,6 +22182,14 @@
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
           "type": "boolean"
         },
+        "gitPull": {
+          "description": "This host supports fast-forward Git pulls.",
+          "type": "boolean"
+        },
+        "gitTextGeneration": {
+          "description": "True when the selected source-control text generator is ready.",
+          "type": "boolean"
+        },
         "keepAwakeWhileAgentsWork": {
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"
@@ -22010,6 +22200,10 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "push": {
+          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`set_cards_open`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
         },
         "remoteAssets": {
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
@@ -22388,6 +22582,63 @@
       "type": "object"
     },
     {
+      "description": "Several changed cards at once, each as one `card_changed` would carry it, in the order they\nwould have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned\ncoalescing on (`set_push`).",
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "cards_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cards"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent\nafter the launcher's own card for every launcher with folded threads (again after each answer\nfor the client's cursor), then whenever the summary changes; `summary` absent when none is\nfolded under it any more.",
+      "properties": {
+        "launcher": {
+          "$ref": "#/$defs/CardKey"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchFoldSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "launch_fold",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "launcher"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A deleted thread.",
       "properties": {
         "cardSeq": {
@@ -22425,6 +22676,10 @@
       "properties": {
         "cursor": {
           "$ref": "#/$defs/CardCursor"
+        },
+        "delta": {
+          "description": "`true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's\nprevious `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it\nholds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),\nwhere every flush of held cards ends with one `cards_caught_up`; never on the first one of a\nsubscription, nor on the first one after a machine left it, after any `cards_reset` (this\nhost's or a machine's) or after an answer for the client's cursor (those carry the whole\ncursor). Omitted when false.",
+          "type": "boolean"
         },
         "remotesTruncated": {
           "description": "Remote machines whose cards the client gets only in part (R-D; the host caps each machine's\nprojection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).",

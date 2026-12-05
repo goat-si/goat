@@ -4,6 +4,7 @@ import type { AttentionGap } from "./AttentionGap.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { CardCursor } from "./CardCursor.ts";
+import type { CardKey } from "./CardKey.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CommandError } from "./CommandError.ts";
@@ -29,6 +30,7 @@ import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { LaunchFoldSummary } from "./LaunchFoldSummary.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
@@ -68,7 +70,11 @@ import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+/**
+ * True when the selected source-control text generator is ready.
+ */
+gitTextGeneration?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */
@@ -119,6 +125,11 @@ remoteSettings?: boolean,
  * when false.
  */
 remoteSecretAnswers?: boolean,
+/**
+ * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
+ * `set_cards_open`, `subscribe_cards.options`). Omitted when false.
+ */
+push?: boolean,
 /**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
@@ -190,6 +201,10 @@ forge?: boolean,
  */
 vcsLiveStatus?: boolean,
 /**
+ * This host supports fast-forward Git pulls.
+ */
+gitPull?: boolean,
+/**
  * True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
  * `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
  */
@@ -239,7 +254,7 @@ machine?: MachineRef, settings: HostSettings,
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
  */
-externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
+externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "launch_fold", subId: string, launcher: CardKey, summary?: LaunchFoldSummary, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -252,7 +267,17 @@ cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCur
  * Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
  * projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
  */
-remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
+remotesTruncated?: Array<RemoteCardsTruncated>,
+/**
+ * `true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's
+ * previous `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it
+ * holds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),
+ * where every flush of held cards ends with one `cards_caught_up`; never on the first one of a
+ * subscription, nor on the first one after a machine left it, after any `cards_reset` (this
+ * host's or a machine's) or after an answer for the client's cursor (those carry the whole
+ * cursor). Omitted when false.
+ */
+delta?: boolean, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
 /**
  * Pairing trust level assigned by this host. Absent on older hosts (absent-only).
  */

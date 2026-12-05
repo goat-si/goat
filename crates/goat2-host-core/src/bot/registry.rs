@@ -266,6 +266,7 @@ pub(crate) fn create_bot(
                 start_runtime_mode(None, None),
                 host.options().default_cwd.clone(),
             ),
+            bot_work_kind: None,
         },
     )?;
     let face = face_for(&role, face);

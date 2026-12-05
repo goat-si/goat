@@ -4167,6 +4167,7 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         notify_on_completion: None,
         report_delivery: None,
         client_request_id: args.client_request_id,
+        bot_work_kind: args.bot_work_kind,
     };
     if let Err(err) = super::remote_dispatch::precheck_thread_launch(caller, &launch_args) {
         return err;
@@ -7321,6 +7322,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: make_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -7347,6 +7349,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: make_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();

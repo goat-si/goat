@@ -3,6 +3,8 @@
 //! `provider.diagnose`, `provider.addable_list`, `provider.set_enabled`, `provider.update`,
 //! `provider.set_default`, `provider.check` with `host`).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -504,6 +506,9 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             cursor_window_border: None,
             new_worktrees_start_from_origin: Some(false),
             text_generation_model_selection: None,
+            source_control_writing_style: None,
+            source_control_custom_instructions: None,
+            follow_change_request_templates: None,
             thread_title_instructions: Some("Mac B title rules".into()),
             disabled_global_skills: None,
             agent_tool_listing: None,
@@ -1236,6 +1241,9 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             cursor_window_border: None,
             new_worktrees_start_from_origin: None,
             text_generation_model_selection: None,
+            source_control_writing_style: None,
+            source_control_custom_instructions: None,
+            follow_change_request_templates: None,
             thread_title_instructions: Some(format!("Prefix with {REMOTE_ONLY_SECRET}")),
             disabled_global_skills: None,
             agent_tool_listing: None,

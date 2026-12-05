@@ -36,7 +36,6 @@ import type {
   GitStatusResult,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
-import { decodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -58,15 +57,9 @@ const gitStatusListeners = new WeakMap<Wire, Map<string, Set<GitStatusListener>>
 
 function addGitStatusListener(wire: Wire, cwd: string, listener: GitStatusListener): () => void {
   let byCwd = gitStatusListeners.get(wire);
-  if (!byCwd) {
-    byCwd = new Map();
-    gitStatusListeners.set(wire, byCwd);
-  }
+  if (!byCwd) { byCwd = new Map(); gitStatusListeners.set(wire, byCwd); }
   let listeners = byCwd.get(cwd);
-  if (!listeners) {
-    listeners = new Set();
-    byCwd.set(cwd, listeners);
-  }
+  if (!listeners) { listeners = new Set(); byCwd.set(cwd, listeners); }
   listeners.add(listener);
   return () => {
     const currentByCwd = gitStatusListeners.get(wire);
@@ -80,40 +73,24 @@ function addGitStatusListener(wire: Wire, cwd: string, listener: GitStatusListen
 function publishGitStatus(wire: Wire, cwd: string, status: GitStatusResult): void {
   const listeners = gitStatusListeners.get(wire)?.get(cwd);
   if (!listeners || listeners.size === 0) return;
-  for (const listener of [...listeners]) {
-    listener(status);
-  }
+  for (const listener of [...listeners]) listener(status);
 }
 
 function toStatusSnapshot(status: GitStatusResult, includeRemote: boolean): VcsStatusStreamEvent {
   const { local, remote } = splitGitStatus(status);
-  return {
-    _tag: "snapshot",
-    local,
-    remote: includeRemote ? remote : null,
-  };
+  return { _tag: "snapshot", local, remote: includeRemote ? remote : null };
 }
 
 function wireDetail(error: unknown, fallback: string): string {
   if (error instanceof Goat2CommandError) {
-    if (
-      error.code === "not_allowed" ||
-      error.code === "unsupported" ||
-      error.reason === "not_allowed" ||
-      error.reason === "not_available"
-    ) {
+    if (error.code === "not_allowed" || error.code === "unsupported" || error.reason === "not_allowed" || error.reason === "not_available") {
       return error.message || "This operation is not supported on this connection";
     }
     return error.message || fallback;
   }
-  if (error instanceof Goat2ReadError || error instanceof Goat2WireError) {
-    return error.message || fallback;
-  }
-  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) {
-    return error.reason || fallback;
-  }
-  if (error instanceof Error && error.message.trim().length > 0) return error.message;
-  return fallback;
+  if (error instanceof Goat2ReadError || error instanceof Goat2WireError) return error.message || fallback;
+  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) return error.reason || fallback;
+  return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
 }
 
 function mapPullRequestState(state: PullRequestSummary["state"]): "open" | "closed" | "merged" {
@@ -937,17 +914,12 @@ export function removeGoat2VcsWorktree(
     );
 }
 
-/** GOAT 1 `VcsPullResult`, packages/contracts/src/git.ts:358-363 @ 064e2b2814d. */
-type PendingGitPullResult = VcsPullResult;
-
 /** A host must explicitly opt in; missing or malformed capability fails closed. */
-export function hostSupportsGitPull(frame: unknown): boolean {
-  return (
-    typeof frame === "object" && frame !== null && "gitPull" in frame && frame.gitPull === true
-  );
+export function hostSupportsGitPull(frame: Extract<import("./frames.ts").HostFrame, { type: "host_status" }>): boolean {
+  return frame.gitPull === true;
 }
 
-function parseGitPullResult(value: unknown): PendingGitPullResult | null {
+function parseGitPullResult(value: unknown): VcsPullResult | null {
   if (typeof value !== "object" || value === null || !("gitPull" in value)) return null;
   const result = value.gitPull;
   if (
@@ -956,9 +928,9 @@ function parseGitPullResult(value: unknown): PendingGitPullResult | null {
   ) return null;
   if (
     (result.status !== "pulled" && result.status !== "skipped_up_to_date") ||
-    typeof result.refName !== "string" || result.refName.trim().length === 0 ||
+    typeof result.refName !== "string" || /^[\t\n\v\f\r ]*$/.test(result.refName) ||
     (result.upstreamRef !== null &&
-      (typeof result.upstreamRef !== "string" || result.upstreamRef.trim().length === 0))
+      (typeof result.upstreamRef !== "string" || /^[\t\n\v\f\r ]*$/.test(result.upstreamRef)))
   ) return null;
   return { status: result.status, refName: result.refName, upstreamRef: result.upstreamRef };
 }
@@ -968,16 +940,14 @@ export function pullGoat2VcsBranch(
   input: VcsPullInput & { readonly threadId?: string },
 ): Effect.Effect<VcsPullResult, GitCommandError> {
   return Effect.gen(function* () {
-    if (input.threadId && decodeRemoteMachineThreadId(input.threadId)) return yield* Effect.fail(new Error("Pull on a remote machine is not available from here yet. Use its terminal."));
     const status = yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runHead);
-    if (Option.isNone(status) || !hostSupportsGitPull(status.value)) {
+    if (Option.isNone(status) || status.value.type !== "host_status" || !hostSupportsGitPull(status.value)) {
       return yield* Effect.fail(
         new Error("Branch is behind upstream. Pull or rebase in a terminal first."),
       );
     }
-    // The wire variant lands with W2; the capability check prevents sending it to older hosts.
-    const body = { type: "git_pull", cwd: input.cwd } as unknown as Parameters<Wire["command"]>[0];
-    const value = yield* wire.command(body);
+    // A remote thread's pull leaves with its own id and machine (wire scopeRemoteThreadCommand, git_pull OWNER).
+    const value = yield* wire.command({ type: "git_pull", cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : { cwdOnlyIntent: "project" as const }) });
     const result = parseGitPullResult(value);
     if (!result) return yield* Effect.fail(new Error("Invalid git pull response from host."));
     return result;

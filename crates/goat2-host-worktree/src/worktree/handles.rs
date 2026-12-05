@@ -70,10 +70,11 @@ pub async fn find_open_handles() -> OpenHandles {
     {
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
-        let run = tokio::process::Command::new("lsof")
-            .args(["-w", "-n", "-u", &uid.to_string(), "-F", "pn"])
-            .kill_on_drop(true)
-            .output();
+        let mut lsof = tokio::process::Command::new("lsof");
+        lsof.args(["-w", "-n", "-u", &uid.to_string(), "-F", "pn"])
+            .kill_on_drop(true);
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let run = goat2_engine_api::spawn_guard::tokio_output(&mut lsof);
         match tokio::time::timeout(Duration::from_secs(30), run).await {
             Ok(Ok(out)) => parse_lsof(
                 &String::from_utf8_lossy(&out.stdout),

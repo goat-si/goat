@@ -62,6 +62,7 @@ fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Opti
                 request_hash: None,
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

@@ -38,6 +38,81 @@ fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[tokio::test]
+async fn provider_templates_are_selected_from_committed_blobs() {
+    use super::GitTemplateProvider;
+    let (_dir, cwd) = repo();
+    for (path, content) in [
+        (".gitlab/merge_request_templates/Default.md", "gitlab"),
+        (".AzureDevOps/Pull_Request_Template.TXT", "azure"),
+        (".forgejo/PULL_REQUEST_TEMPLATE.md", "forgejo"),
+    ] {
+        let path = cwd.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    git(&cwd, &["add", "."]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    for (provider, expected) in [
+        (GitTemplateProvider::Gitlab, Some("gitlab")),
+        (GitTemplateProvider::AzureDevops, Some("azure")),
+        (GitTemplateProvider::Forgejo, Some("forgejo")),
+        (GitTemplateProvider::None, None),
+    ] {
+        assert_eq!(
+            read_provider_template(&Git::default(), &cwd, "HEAD", provider)
+                .await
+                .as_deref(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn claude_instructions_only_apply_to_claude_and_are_deduplicated() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("AGENTS.md"), "common").unwrap();
+    std::fs::write(cwd.join("CLAUDE.md"), "claude only").unwrap();
+    assert!(
+        !read_style_examples_for_writer(&Git::default(), &cwd, false)
+            .await
+            .contains("claude only")
+    );
+    assert!(
+        read_style_examples_for_writer(&Git::default(), &cwd, true)
+            .await
+            .contains("claude only")
+    );
+    std::fs::write(cwd.join("CLAUDE.md"), "common").unwrap();
+    assert!(
+        !read_style_examples_for_writer(&Git::default(), &cwd, true)
+            .await
+            .contains("Local CLAUDE.md")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_symlink_must_resolve_inside_repository() {
+    let (dir, cwd) = repo();
+    std::fs::write(cwd.join("guidance.md"), "inside claude").unwrap();
+    std::os::unix::fs::symlink("guidance.md", cwd.join("CLAUDE.md")).unwrap();
+    assert!(
+        read_style_examples_for_writer(&Git::default(), &cwd, true)
+            .await
+            .contains("inside claude")
+    );
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, "outside claude").unwrap();
+    std::fs::remove_file(cwd.join("CLAUDE.md")).unwrap();
+    std::os::unix::fs::symlink(outside, cwd.join("CLAUDE.md")).unwrap();
+    assert!(
+        !read_style_examples_for_writer(&Git::default(), &cwd, true)
+            .await
+            .contains("outside claude")
+    );
+}
+
+#[tokio::test]
 async fn failed_clean_filter_does_not_leak_stderr_or_cwd() {
     let (_dir, cwd) = repo();
     git(
@@ -76,12 +151,12 @@ async fn outside_agents_symlink_is_not_read() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn agents_final_symlink_is_not_followed_even_inside_repo() {
+async fn agents_internal_symlink_is_followed() {
     let (_dir, cwd) = repo();
     std::fs::write(cwd.join("other.md"), "inside-sentinel").unwrap();
     std::os::unix::fs::symlink("other.md", cwd.join("AGENTS.md")).unwrap();
     assert!(
-        !read_style_examples(&Git::default(), &cwd)
+        read_style_examples(&Git::default(), &cwd)
             .await
             .contains("inside-sentinel")
     );

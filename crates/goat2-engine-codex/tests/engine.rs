@@ -25,6 +25,108 @@ use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::{Value, json};
 use support::fake::{load, write_temp};
 
+struct HeldGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    allow: bool,
+}
+
+#[async_trait::async_trait]
+impl goat2_engine_api::SendGate for HeldGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        if self.allow {
+            Ok(goat2_engine_api::SendPermit::new(()))
+        } else {
+            Err(goat2_engine_api::SendRefused)
+        }
+    }
+}
+
+#[tokio::test]
+async fn gated_turn_waits_for_permission_and_refuses_without_a_write() {
+    let recording = load("codex-0.167.0/basic.json");
+    let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&frames);
+    let h = start(&recording, RuntimeMode::ApprovalRequired, None, |o| {
+        o.tap = Some(Arc::new(move |direction, frame| {
+            if direction == goat2_engine_codex::transport::Direction::Outbound {
+                observed.lock().unwrap().push(frame.clone());
+            }
+        }));
+    })
+    .await;
+    let gate = Arc::new(HeldGate {
+        entered: Default::default(),
+        release: Default::default(),
+        allow: false,
+    });
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    {
+        let turn = h.session.start_turn_gated(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings,
+            Some(gate.clone()),
+        );
+        tokio::pin!(turn);
+        tokio::select! {
+            result = &mut turn => panic!("turn completed without acquiring gate: {result:?}"),
+            _ = gate.entered.notified() => {}
+        }
+        assert!(
+            !frames
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|f| f["method"] == "turn/start")
+        );
+        gate.release.notify_one();
+        assert_eq!(
+            turn.await,
+            TurnStartResult::Declined {
+                reason: goat2_engine_api::SEND_REFUSED_MEMORY_WITHDRAWN.into()
+            }
+        );
+    }
+    assert!(
+        !frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["method"] == "turn/start")
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn gated_turn_writes_after_permission() {
+    let recording = load("codex-0.167.0/basic.json");
+    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let gate = Arc::new(HeldGate {
+        entered: Default::default(),
+        release: Default::default(),
+        allow: true,
+    });
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    {
+        let turn = h.session.start_turn_gated(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings,
+            Some(gate.clone()),
+        );
+        tokio::pin!(turn);
+        tokio::select! {
+            result = &mut turn => panic!("turn completed without acquiring gate: {result:?}"),
+            _ = gate.entered.notified() => {}
+        }
+        gate.release.notify_one();
+        accepted(turn.await);
+    }
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
 const MODEL: &str = "gpt-6-luna";
 
 fn selection() -> ModelSelection {
@@ -6745,5 +6847,506 @@ async fn a_stop_while_the_adopting_steer_is_out_interrupts_the_turn_codex_names(
         "{result:?}"
     );
     until_marker(&mut h).await;
+    finish(h).await;
+}
+
+// ---- P0-01.8: the memory send gate at the real turn/start (and adopting turn/steer) write ----
+
+/// A scratch folder under ~/.cache/goat2/scratch (AGENTS.md), removed when dropped.
+struct GateScratch(std::path::PathBuf);
+
+impl GateScratch {
+    fn new(name: &str) -> Self {
+        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/engine-codex-send-gate");
+        let dir = root.join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for GateScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What happened around a gate, in order: "acquired", "refused", "dropped" (the permit), "wrote
+/// <method>" (the transport handed a turn/start or turn/steer to the tap), and the test's own
+/// marks.
+type GateLog = Arc<std::sync::Mutex<Vec<String>>>;
+
+fn gate_log() -> GateLog {
+    Arc::new(std::sync::Mutex::new(Vec::new()))
+}
+
+fn logged(log: &GateLog) -> Vec<String> {
+    log.lock().unwrap().clone()
+}
+
+fn mark(log: &GateLog, what: &str) {
+    log.lock().unwrap().push(what.to_string());
+}
+
+struct DropMark(GateLog);
+
+impl Drop for DropMark {
+    fn drop(&mut self) {
+        mark(&self.0, "dropped");
+    }
+}
+
+/// A gate with a fixed answer whose permit records its drop.
+struct RecordingGate {
+    allow: bool,
+    log: GateLog,
+}
+
+#[async_trait::async_trait]
+impl goat2_engine_api::SendGate for RecordingGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        mark(&self.log, "acquired");
+        if self.allow {
+            Ok(goat2_engine_api::SendPermit::new(DropMark(
+                self.log.clone(),
+            )))
+        } else {
+            mark(&self.log, "refused");
+            Err(goat2_engine_api::SendRefused)
+        }
+    }
+}
+
+fn recording_gate(allow: bool, log: &GateLog) -> Option<Arc<dyn goat2_engine_api::SendGate>> {
+    Some(Arc::new(RecordingGate {
+        allow,
+        log: log.clone(),
+    }))
+}
+
+/// The host's fence in small (goat2-host-memory send_fence): a gated write holds it shared and
+/// is refused once memory is off; a memory pause holds it exclusively, bounded.
+struct FenceGate {
+    memory_on: Arc<tokio::sync::RwLock<bool>>,
+    log: GateLog,
+}
+
+struct FencePermit {
+    _guard: tokio::sync::OwnedRwLockReadGuard<bool>,
+    _mark: DropMark,
+}
+
+#[async_trait::async_trait]
+impl goat2_engine_api::SendGate for FenceGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        let guard = Arc::clone(&self.memory_on).read_owned().await;
+        if !*guard {
+            mark(&self.log, "refused");
+            return Err(goat2_engine_api::SendRefused);
+        }
+        mark(&self.log, "acquired");
+        Ok(goat2_engine_api::SendPermit::new(FencePermit {
+            _guard: guard,
+            _mark: DropMark(self.log.clone()),
+        }))
+    }
+}
+
+/// Records turn/start and turn/steer as the transport hands them to its tap.
+fn tap_turn_writes(o: &mut CodexEngineOptions, log: &GateLog) {
+    let log = log.clone();
+    o.tap = Some(Arc::new(move |direction, frame| {
+        let method = frame.get("method").and_then(Value::as_str);
+        if direction == goat2_engine_codex::transport::Direction::Outbound
+            && let Some(method @ ("turn/start" | "turn/steer")) = method
+        {
+            mark(&log, &format!("wrote {method}"));
+        }
+    }));
+}
+
+/// The fake child appends every line it reads from its stdin to the log file.
+fn log_child_stdin(o: &mut CodexEngineOptions, log: &std::path::Path) {
+    o.env_set.push((
+        "GOAT2_FAKE_CODEX_STDIN_LOG".into(),
+        log.as_os_str().to_owned(),
+    ));
+}
+
+/// The lines the fake child read from its stdin, in order, with their methods.
+fn child_read(log: &std::path::Path) -> Vec<(String, Value)> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let frame: Value = serde_json::from_str(l).unwrap();
+            let method = frame["method"].as_str().unwrap_or("").to_string();
+            (method, frame)
+        })
+        .collect()
+}
+
+fn child_read_methods(log: &std::path::Path, wanted: &str) -> Vec<Value> {
+    child_read(log)
+        .into_iter()
+        .filter(|(method, _)| method == wanted)
+        .map(|(_, frame)| frame)
+        .collect()
+}
+
+/// Bounded poll (10 s) until ready() holds; fails naming what it waited for.
+async fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    let limit = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(
+            tokio::time::Instant::now() < limit,
+            "timed out waiting: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn refused() -> TurnStartResult {
+    TurnStartResult::Declined {
+        reason: goat2_engine_api::SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+    }
+}
+
+/// The recorded config/read and its answer, renumbered to rpc id.
+fn extra_config_read(recording: &Transcript, rpc: u64) -> (usize, Vec<Entry>) {
+    let read = recording
+        .entries
+        .iter()
+        .position(|e| method_of(e) == Some("config/read"))
+        .unwrap();
+    let mut extra = recording.entries[read..read + 2].to_vec();
+    for entry in &mut extra {
+        if let Entry::ExpectOutbound { frame, .. } | Entry::EmitInbound { frame, .. } = entry {
+            frame["id"] = json!(rpc);
+        }
+    }
+    (read, extra)
+}
+
+#[tokio::test]
+async fn a_refused_gate_writes_no_turn_start_and_a_later_turn_still_runs() {
+    // basic.json with one more config/read before the recorded one: the refused start reads the
+    // setting, then the later start reads it again before its turn/start.
+    let recording = load("codex-0.167.0/basic.json");
+    let (read, extra) = extra_config_read(&recording, 900);
+    let mut entries = recording.entries.clone();
+    entries.splice(read..read, extra);
+    let scratch = GateScratch::new("refused");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let log = gate_log();
+    let mut h = start(
+        &synthetic("gate-refused-then-allowed", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |o| {
+            log_child_stdin(o, &stdin_log);
+            tap_turn_writes(o, &log);
+        },
+    )
+    .await;
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session.start_turn_gated(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings,
+            recording_gate(false, &log),
+        ),
+    )
+    .await
+    .expect("the refused start settles");
+    assert_eq!(result, refused());
+    assert_eq!(logged(&log), ["acquired", "refused"]);
+    // The same input again (the host requeues it), allowed this time: it runs normally.
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session.start_turn_gated(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings,
+            recording_gate(true, &log),
+        ),
+    )
+    .await
+    .expect("the allowed start settles");
+    accepted(result);
+    until(&mut h, is_finished).await;
+    // What the child really read: two setting reads, then one turn/start.
+    let read: Vec<String> = child_read(&stdin_log)
+        .into_iter()
+        .map(|(method, _)| method)
+        .filter(|m| matches!(m.as_str(), "config/read" | "turn/start"))
+        .collect();
+    assert_eq!(read, ["config/read", "config/read", "turn/start"]);
+    assert_eq!(
+        logged(&log),
+        [
+            "acquired",
+            "refused",
+            "acquired",
+            "wrote turn/start",
+            "dropped"
+        ]
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn an_allowed_gate_holds_its_permit_across_the_write_and_drops_it_before_the_answer() {
+    let scratch = GateScratch::new("allowed");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let ready = scratch.path("ready");
+    let release = scratch.path("release");
+    let log = gate_log();
+    let mut h = start(
+        &load("codex-0.167.0/basic.json"),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |o| {
+            log_child_stdin(o, &stdin_log);
+            tap_turn_writes(o, &log);
+            o.env_set
+                .push(("GOAT2_FAKE_CODEX_READY_METHOD".into(), "turn/start".into()));
+            o.env_set.push((
+                "GOAT2_FAKE_CODEX_READY_PATH".into(),
+                ready.clone().into_os_string(),
+            ));
+            o.env_set.push((
+                "GOAT2_FAKE_CODEX_RELEASE_PATH".into(),
+                release.clone().into_os_string(),
+            ));
+        },
+    )
+    .await;
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    let mut turn = Box::pin(h.session.start_turn_gated(
+        input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+        &settings,
+        recording_gate(true, &log),
+    ));
+    // The child received turn/start; it answers only once the release marker exists.
+    tokio::select! {
+        result = &mut turn => panic!("answered before the child got turn/start: {result:?}"),
+        _ = wait_until("the child reads turn/start", || ready.exists()) => {}
+    }
+    assert_eq!(child_read_methods(&stdin_log, "turn/start").len(), 1);
+    // The permit is gone while the answer is still held back: it covered the write and its
+    // flush, never the wait for the reply.
+    tokio::select! {
+        result = &mut turn => panic!("answered before release: {result:?}"),
+        _ = wait_until("the permit drops before the answer", || logged(&log).iter().any(|e| e == "dropped")) => {}
+    }
+    assert!(!release.exists());
+    assert_eq!(logged(&log), ["acquired", "wrote turn/start", "dropped"]);
+    std::fs::write(&release, b"release\n").unwrap();
+    accepted(
+        tokio::time::timeout(Duration::from_secs(10), turn)
+            .await
+            .expect("answered after release"),
+    );
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_refused_gate_keeps_the_adopting_steer_unwritten() {
+    // As a_foreign_turn_seen_while_the_setting_is_read_takes_the_start_as_a_steer, with the first
+    // start refused at the steer's write and the second allowed.
+    let scratch = GateScratch::new("adopting");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("config/read"));
+    let read_id = match entries.last() {
+        Some(Entry::ExpectOutbound { frame, .. }) => frame["id"].clone(),
+        _ => unreachable!(),
+    };
+    entries.push(emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "foreign-turn", "items": [], "status": "inProgress", "error": null}}})));
+    entries.push(emit(json!({"id": read_id, "result": {"config": {}}})));
+    entries.push(adopting_steer(60, &thread, "foreign-turn", "goat-input-1"));
+    entries.push(steer_taken(60, "foreign-turn"));
+    let log = gate_log();
+    let mut h = start(
+        &synthetic("gate-adopting-steer", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |o| {
+            log_child_stdin(o, &stdin_log);
+            tap_turn_writes(o, &log);
+        },
+    )
+    .await;
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session.start_turn_gated(
+            input("goat-input-1", "hi"),
+            &settings,
+            recording_gate(false, &log),
+        ),
+    )
+    .await
+    .expect("the refused start settles");
+    assert_eq!(result, refused());
+    assert_eq!(logged(&log), ["acquired", "refused"]);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session.start_turn_gated(
+            input("goat-input-1", "hi"),
+            &settings,
+            recording_gate(true, &log),
+        ),
+    )
+    .await
+    .expect("the allowed start settles");
+    assert_eq!(accepted(result), "foreign-turn");
+    let events = until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    assert!(
+        matches!(events.last(), Some(EngineEvent::TurnStarted { turn, .. }) if turn.id == "foreign-turn"),
+        "{events:#?}"
+    );
+    assert_eq!(child_read_methods(&stdin_log, "turn/steer").len(), 1);
+    assert!(child_read_methods(&stdin_log, "turn/start").is_empty());
+    assert_eq!(
+        logged(&log),
+        [
+            "acquired",
+            "refused",
+            "acquired",
+            "wrote turn/steer",
+            "dropped"
+        ]
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn() {
+    let scratch = GateScratch::new("slow-write");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let holding = scratch.path("holding");
+    let release = scratch.path("release");
+    // A turn/start far larger than a pipe's buffer: while the child does not read, its write
+    // blocks with the permit held.
+    let big = "x".repeat(1 << 20);
+    let mut t = load("codex-0.167.0/basic.json");
+    for entry in &mut t.entries {
+        if let Entry::ExpectOutbound {
+            frame, wildcards, ..
+        } = entry
+            && frame["method"] == "turn/start"
+        {
+            wildcards.push("/params/input".into());
+        }
+    }
+    // The next start reads the setting, then is refused at its turn/start.
+    let (_, again) = extra_config_read(&t, 901);
+    t.entries.extend(again);
+    let log = gate_log();
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        log_child_stdin(o, &stdin_log);
+        tap_turn_writes(o, &log);
+        o.env_set.push((
+            "GOAT2_FAKE_CODEX_HOLD_BEFORE_METHOD".into(),
+            "turn/start".into(),
+        ));
+        o.env_set.push((
+            "GOAT2_FAKE_CODEX_HOLD_PATH".into(),
+            holding.clone().into_os_string(),
+        ));
+        o.env_set.push((
+            "GOAT2_FAKE_CODEX_HOLD_RELEASE_PATH".into(),
+            release.clone().into_os_string(),
+        ));
+    })
+    .await;
+    let memory_on = Arc::new(tokio::sync::RwLock::new(true));
+    let gate: Arc<dyn goat2_engine_api::SendGate> = Arc::new(FenceGate {
+        memory_on: Arc::clone(&memory_on),
+        log: log.clone(),
+    });
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    let mut turn = Box::pin(h.session.start_turn_gated(
+        input("goat-input-1", &big),
+        &settings,
+        Some(Arc::clone(&gate)),
+    ));
+    // The child stopped reading before turn/start, and the writer holds the permit.
+    tokio::select! {
+        result = &mut turn => panic!("answered while the child does not read: {result:?}"),
+        _ = wait_until("the child holds and the writer has its permit", || holding.exists() && logged(&log).iter().any(|e| e == "acquired")) => {}
+    }
+    // Memory off (the exclusive side, bounded like SEND_FENCE_PAUSE_BOUND) while the write is
+    // stuck in the pipe.
+    let pause_log = log.clone();
+    let pause_fence = Arc::clone(&memory_on);
+    let pause = tokio::spawn(async move {
+        mark(&pause_log, "pause requested");
+        let mut on = tokio::time::timeout(Duration::from_secs(10), pause_fence.write_owned())
+            .await
+            .expect("the pause gets the fence once the write ends (no deadlock)");
+        *on = false;
+        mark(&pause_log, "paused");
+    });
+    tokio::select! {
+        result = &mut turn => panic!("answered while the child does not read: {result:?}"),
+        _ = wait_until("the pause is requested", || logged(&log).iter().any(|e| e == "pause requested")) => {}
+    }
+    assert!(!logged(&log).iter().any(|e| e == "paused"));
+    std::fs::write(&release, b"release\n").unwrap();
+    let (result, paused) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(10), &mut turn),
+        tokio::time::timeout(Duration::from_secs(10), pause)
+    );
+    paused.expect("the pause ends in time").unwrap();
+    accepted(result.expect("the admitted turn is answered"));
+    drop(turn);
+    // The write admitted before the pause finished first; the pause waited for its permit.
+    assert_eq!(
+        logged(&log),
+        [
+            "acquired",
+            "wrote turn/start",
+            "pause requested",
+            "dropped",
+            "paused"
+        ]
+    );
+    until(&mut h, is_finished).await;
+    let starts = child_read_methods(&stdin_log, "turn/start");
+    assert_eq!(starts.len(), 1);
+    assert_eq!(
+        starts[0]["params"]["input"][0]["text"]
+            .as_str()
+            .map(str::len),
+        Some(big.len())
+    );
+    // Memory is off now: the next turn's write is refused and no turn/start reaches the child.
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session
+            .start_turn_gated(input("goat-input-2", "again"), &settings, Some(gate)),
+    )
+    .await
+    .expect("the refused start settles");
+    assert_eq!(result, refused());
+    assert_eq!(child_read_methods(&stdin_log, "turn/start").len(), 1);
+    assert_eq!(child_read_methods(&stdin_log, "config/read").len(), 2);
     finish(h).await;
 }

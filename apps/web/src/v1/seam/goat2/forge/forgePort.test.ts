@@ -92,6 +92,24 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("gates pull on host status and invalidates workspace after success", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing host status subscription");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    await expect(port.pullGit!({ cwd: "/repo", threadId: "t1" })).rejects.toThrow();
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, gitPull: true } as HostFrame);
+    const before = getWorkspaceMutationRevision("/repo");
+    const result = port.pullGit!({ cwd: "/repo", threadId: "t1" });
+    const frame = h.sent.find((f) => f.type === "git_pull");
+    if (frame?.type !== "git_pull") throw new Error("missing git_pull frame");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitPull: { status: "pulled", refName: "main", upstreamRef: "origin/main" } } });
+    await expect(result).resolves.toMatchObject({ status: "pulled" });
+    expect(getWorkspaceMutationRevision("/repo")).toBeGreaterThan(before);
+    stop();
+  });
   it("a thread read that was in flight when a link change invalidated the thread neither fills the cache nor is joined", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);
