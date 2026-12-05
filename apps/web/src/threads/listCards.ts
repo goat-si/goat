@@ -108,7 +108,7 @@ function updateList(last: LastList, keys: readonly string[], cards: Cards, ui: L
 }
 
 /** One mounted list keeps only its current inputs and rows. Skipped publications use the full pass. */
-export function createListCardsProjector() {
+export function createListCardsProjector(readChanges: (previous: Cards, next: Cards) => readonly string[] | null = changedCardKeys) {
   let last: LastList | undefined;
   return (cards: Cards, ui: ListReadState, manual: ReadonlySet<string>, show: boolean, live: Cards) => {
     const marks = marksOf(ui);
@@ -118,7 +118,7 @@ export function createListCardsProjector() {
         last.manual === manual && last.show === show && last.threadId === ui.threadId &&
         last.marks.positions === marks.positions && last.marks.firstSeen === marks.firstSeen &&
         last.marks.hostReadState === marks.hostReadState) {
-      const keys = changedCardKeys(last.cards, cards);
+      const keys = readChanges(last.cards, cards);
       if (keys) projection = updateList(last, keys, cards, ui);
     }
     projection ??= rebuildList(cards, ui, marks, manual, show, live);

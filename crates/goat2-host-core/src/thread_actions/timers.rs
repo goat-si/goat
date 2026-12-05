@@ -69,6 +69,10 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
     // Fast unlocked pre-filter to skip obviously ineligible cards (already settled, archived,
     // pinned, busy, bot); every candidate is then re-read and committed atomically under
     // pr_watch_lock + forge.thread_prs_save_lock + store.append_decided.
+    // Only linked PRs can settle a thread before its inactivity deadline. Keep the
+    // authoritative decision under the locks, but avoid verifying every young idle log.
+    let linked: std::collections::HashSet<_> =
+        host.forge().linked_thread_ids().into_iter().collect();
     let candidates: Vec<ThreadId> = host
         .inner
         .store
@@ -76,12 +80,14 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
         .into_iter()
         .filter(|card| {
             card.settled_at.is_none()
-                && rules::is_auto_settlement_candidate_with_watches(
-                    card,
-                    &CardTimes::of(card),
-                    now,
-                    false,
-                )
+                && (linked.contains(&card.id)
+                    || rules::resolve_auto_settlement_at_with_policy(
+                        card,
+                        &CardTimes::of(card),
+                        now,
+                        policy,
+                    )
+                    .is_some())
         })
         .map(|card| card.id)
         .collect();

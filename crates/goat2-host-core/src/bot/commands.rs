@@ -1632,6 +1632,8 @@ mod tests {
                 text: "ping while archived".into(),
                 mode: None,
                 client_request_id: Some("mcp-send-archived".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -1656,6 +1658,8 @@ mod tests {
                 text: "ping after restore".into(),
                 mode: None,
                 client_request_id: Some("mcp-send-restored".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
