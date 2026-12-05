@@ -6916,6 +6916,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owner_broadcast_lag_replays_owners_and_keeps_thread_stream_live() {
+        use goat2_contracts::screen_relay::{ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind};
+        let (_dir, host, _url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(), Arc::new(|_, _| true));
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef { thread_id: ThreadId::new("env:t"), tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(), generation: 1 };
+        assert!(relay.event_with_controller(seq, &key, &tab, &ScreenTabEventKind::State, None, Some(&ScreenTabController::Agent)));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let (_resync, resync_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(thread(host.clone(), tx, "s".into(), ThreadId::new("t"), None, TailBudget::from_subscribe(None, None, None), false, false, resync_rx, Coalesce { every: Duration::from_millis(50), bytes: 1024 }, true));
+        loop {
+            let item = receiver.recv().await.expect("initial subscription remains open");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            if value["type"] == "browser_tab_owners_caught_up" { break; }
+        }
+        // This current-thread test does not yield during the burst: it deterministically exceeds
+        // the relay broadcast's 4096-entry capacity before the subscription can receive.
+        for _ in 0..4097 {
+            assert!(relay.event_with_controller(seq, &key, &tab, &ScreenTabEventKind::State, None, Some(&ScreenTabController::Human)));
+        }
+        let mut caught_up = false;
+        let mut replay = false;
+        loop {
+            let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await.expect("recovery must answer").expect("thread subscription survives owner lag");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            caught_up |= value["type"] == "thread_caught_up";
+            replay |= value["type"] == "browser_tab_owner" && value["owner"] == "person";
+            if value["type"] == "browser_tab_owners_caught_up" { break; }
+        }
+        assert!(caught_up && replay, "recovery replays thread and current owner");
+        let line = host.store.append(&ThreadId::from("t"), vec![LogEvent::ThreadChanged(Box::default())]).unwrap().lines.remove(0);
+        host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await.expect("later live line must arrive").expect("subscription remains live");
+        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+        assert_eq!(value["type"], "thread_event");
+        assert_eq!(value["line"]["seq"], 2);
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn non_local_thread_subscription_does_not_send_browser_owners() {
         use goat2_contracts::screen_relay::{
             ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
