@@ -1032,6 +1032,7 @@
   "botHome.work.waitingResetUntil": "Wartet auf Nutzungs-Reset · weiter um {time}",
   "botHome.work.deliverables": "{done}/{total} Ergebnisse",
   "botHome.stall.label": "Hängende Arbeit",
+  "botHome.stall.line": "„{title}“: kein Fortschritt seit {time}",
   "botHome.stall.openTask": "Aufgabe öffnen",
   "botHome.stall.wait": "Weiter warten",
   "botHome.stall.failed": "GOAT konnte das nicht ausführen. Versuche es erneut.",

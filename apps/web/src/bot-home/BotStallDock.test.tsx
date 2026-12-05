@@ -24,7 +24,9 @@ describe("stalled work: one quiet line and Stop / Keep waiting", () => {
     host.serveBotWork("reviewer", stalledRow);
     host.notifyStall("reviewer", "t-fix-empty", QUIET_SINCE);
     const d = await waitFor(dock, "the stall dock");
-    expect(d.textContent).toContain(NOTICE);
+    // The conversation already has the host's notice; the dock names the work and its quiet stretch without repeating it.
+    expect(d.textContent).not.toContain(NOTICE);
+    expect(d.textContent).toContain('"Fix empty list fallback": no progress since');
     expect(button(d, "Open task")).not.toBeNull();
     await click(button(d, "Keep waiting"), "Keep waiting");
     await waitFor(() => host.stallWaits.length > 0, "the work_stall_wait command");

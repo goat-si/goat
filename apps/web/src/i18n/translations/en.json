@@ -1032,6 +1032,7 @@
   "botHome.work.waitingResetUntil": "Waiting for usage reset · resumes {time}",
   "botHome.work.deliverables": "{done}/{total} deliverables",
   "botHome.stall.label": "Stalled work",
+  "botHome.stall.line": "\"{title}\": no progress since {time}",
   "botHome.stall.openTask": "Open task",
   "botHome.stall.wait": "Keep waiting",
   "botHome.stall.failed": "GOAT could not do that. Try again.",

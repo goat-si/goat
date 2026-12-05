@@ -10,6 +10,14 @@ export interface Goat2UserNotifiedDraft {
   readonly at: DateTime.Utc;
   /** A session result that leaves the run nothing more to answer (createGoat2ResultWatermarks). */
   readonly answersRun?: boolean;
+  /** goat2_p7_host_events S2: the stalled worker a watchdog notice is about (Stop / Keep waiting act on it). */
+  readonly stall?: { readonly threadId: string; readonly runId: string; readonly lastActivityAt: string };
+}
+
+/** The host's own notice on a bot thread (S2 watchdog stall, S3 missed routine firing): a quiet system notice in the
+ * conversation, never the bot's reply (the web timeline's rule, apps/web projectThread.ts). */
+export function isHostNotice(entry: Pick<Goat2UserNotifiedDraft, "kind" | "source">): boolean {
+  return entry.kind === "notice" && (entry.source === "watchdog" || entry.source === "routine");
 }
 
 const SENTENCE_END = /[.!?…。！？]$/u;

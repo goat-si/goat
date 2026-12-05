@@ -63,6 +63,7 @@ import {
 } from "./threadProjectionSubagents.ts";
 import {
   createGoat2ResultWatermarks,
+  isHostNotice,
   isSessionResult,
   selectProjectedUserNotified,
   type Goat2UserNotifiedDraft,
@@ -1129,6 +1130,7 @@ export function projectGoat2Thread(
             runId: line.runId,
             kind: line.kind,
             ...(line.source !== undefined ? { source: line.source } : {}),
+            ...(line.stall ? { stall: { threadId: line.stall.threadId, runId: line.stall.runId, lastActivityAt: line.stall.lastActivityAt } } : {}),
             text,
             at,
             ...(isSessionResult(line) && resultWatermarks.hides(line.runId) ? { answersRun: true } : {}),
@@ -1365,23 +1367,28 @@ export function projectGoat2Thread(
     } else if (entry.kind === "user_notified") {
       const itemId = allocId(`user-notified:${entry.seq}`, entry.notified.runId);
       maxOrdinal += 1;
+      const base = makeBaseItem(
+        itemId,
+        threadId,
+        entry.notified.runId,
+        maxOrdinal,
+        "completed",
+        entry.notified.at,
+        entry.notified.at,
+        entry.notified.at,
+      );
       const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
-        ...makeBaseItem(
-          itemId,
-          threadId,
-          entry.notified.runId,
-          maxOrdinal,
-          "completed",
-          entry.notified.at,
-          entry.notified.at,
-          entry.notified.at,
-        ),
-        type: "assistant_message",
-        messageId: itemId,
-        text: entry.notified.text,
-        streaming: false,
-        // The result that answers the run in full is its final answer (v1 marks it `final_answer`; zen keeps it).
-        ...(entry.notified.answersRun === true ? { phase: "final_answer" } : {}),
+        ...base,
+        ...(isHostNotice(entry.notified)
+          ? { type: "system_notice", message: entry.notified.text, severity: "info" }
+          : {
+              type: "assistant_message",
+              messageId: itemId,
+              text: entry.notified.text,
+              streaming: false,
+              // The result that answers the run in full is its final answer (v1 marks it `final_answer`; zen keeps it).
+              ...(entry.notified.answersRun === true ? { phase: "final_answer" } : {}),
+            }),
       });
       if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
     } else if (entry.kind === "child") {

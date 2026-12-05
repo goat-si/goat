@@ -1032,6 +1032,7 @@
   "botHome.work.waitingResetUntil": "Ожидание сброса лимита · продолжит в {time}",
   "botHome.work.deliverables": "Результаты: {done}/{total}",
   "botHome.stall.label": "Зависшая работа",
+  "botHome.stall.line": "«{title}»: нет прогресса с {time}",
   "botHome.stall.openTask": "Открыть задачу",
   "botHome.stall.wait": "Продолжить ждать",
   "botHome.stall.failed": "GOAT не удалось это сделать. Попробуйте ещё раз.",

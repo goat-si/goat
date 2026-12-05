@@ -1032,6 +1032,7 @@
   "botHome.work.waitingResetUntil": "Aguardando a renovação do limite de uso · retoma às {time}",
   "botHome.work.deliverables": "{done}/{total} entregas",
   "botHome.stall.label": "Trabalho parado",
+  "botHome.stall.line": "\"{title}\": sem progresso desde {time}",
   "botHome.stall.openTask": "Abrir tarefa",
   "botHome.stall.wait": "Continuar esperando",
   "botHome.stall.failed": "O GOAT não conseguiu fazer isso. Tente de novo.",

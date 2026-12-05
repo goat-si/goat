@@ -1032,6 +1032,7 @@
   "botHome.work.waitingResetUntil": "Esperando el reinicio del límite de uso · se reanuda a las {time}",
   "botHome.work.deliverables": "{done}/{total} entregables",
   "botHome.stall.label": "Trabajo detenido",
+  "botHome.stall.line": "«{title}»: sin avances desde las {time}",
   "botHome.stall.openTask": "Abrir tarea",
   "botHome.stall.wait": "Seguir esperando",
   "botHome.stall.failed": "GOAT no pudo hacerlo. Inténtalo de nuevo.",
