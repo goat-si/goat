@@ -96,6 +96,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     runThreadMenuPick("archive", remote, snoozePresets, NOW, actions);
     runThreadMenuPick("delete", remote, snoozePresets, NOW, actions);
     expect(invoked).toEqual(["markUnread", "archive", "delete"]);
+    // A host that forwards them (remoteThreadCommands) runs the forwarded picks on the thread's machine; fork and
+    // new-thread-on-branch stay off (not forwarded yet).
+    invoked.length = 0;
+    for (const id of ["pin", "settle", "rename", "regenerate-title", "unsnooze", "fork:current", "new-thread-on-branch"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions, { remoteThreadCommands: true });
+    expect(invoked).toEqual(["pin", "settle", "rename", "regenerateTitle", "unsnooze"]);
   });
 
   it("enables Mark unread on idle threads, hides it while running, and keeps snooze presets + Custom… live", () => {

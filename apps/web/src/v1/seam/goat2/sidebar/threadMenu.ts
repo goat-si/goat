@@ -226,7 +226,8 @@ export interface ThreadMenuActions {
 }
 
 /** v1 Sidebar.tsx:2530-2690 (handleThreadContextMenu after the pick): run the picked item. Disabled items never come
- * back from the menu; an id GOAT 2 does not serve does nothing. */
+ * back from the menu; an id GOAT 2 does not serve does nothing. A remote card's action runs only when this host forwards
+ * it to the card's machine (the same rule threadMenuItems uses to enable it); otherwise it does nothing. */
 export function runThreadMenuPick(
   picked: string,
   card: ThreadCard,
@@ -236,9 +237,11 @@ export function runThreadMenuPick(
   options: {
     readonly presets?: ReadonlyArray<SnoozePresetSetting>;
     readonly timestampFormat?: TimestampFormat;
+    /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
+    readonly remoteThreadCommands?: boolean;
   } = {},
 ): void {
-  if (card.machine && isRemoteAction(picked)) return;
+  if (card.machine && isRemoteAction(picked) && !(options.remoteThreadCommands === true && isForwardedAction(picked))) return;
   if (picked.startsWith("snooze:")) {
     if (picked === "snooze:custom") return actions.customSnooze();
     const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -428,6 +431,7 @@ export function openSidebarThreadMenu(input: {
     threadProjectGroup && !threadProjectGroup.archived
       ? { label: threadProjectGroup.displayName, isActive: scopeKeys.includes(threadProjectGroup.projectKey) }
       : null;
+  const remoteThreadCommands = hostClient?.remoteThreadCommands?.() === true;
   const fork = threadForkMenuState(card, {
     connected: hostClient !== null && hostClient.getSnapshot().connection === "open",
     forking: forkingRef.current,
@@ -436,7 +440,7 @@ export function openSidebarThreadMenu(input: {
     ...(input.fromSearch !== undefined ? { fromSearch: input.fromSearch } : {}),
     projectFilter,
     fork,
-    remoteThreadCommands: hostClient?.remoteThreadCommands?.() === true,
+    remoteThreadCommands,
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -475,6 +479,6 @@ export function openSidebarThreadMenu(input: {
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,
-    });
+    }, { remoteThreadCommands });
   });
 }
