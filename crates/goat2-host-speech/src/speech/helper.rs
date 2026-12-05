@@ -131,8 +131,7 @@ impl HelperSpeechBackend {
         }
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
-        let mut child = command
-            .spawn()
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             .map_err(|_| failed("Could not start speech engine."))?;
         let stdin = child
             .stdin
