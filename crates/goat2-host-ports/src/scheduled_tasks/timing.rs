@@ -295,6 +295,28 @@ mod tests {
     }
 
     #[test]
+    fn spring_gap_occurrence_is_once_per_day() {
+        let next = super::compute_next_fixed_time_in_tz;
+        assert_eq!(
+            next(&SpringForward, 2, 30, None, utc(2026, 3, 8, 5, 0)),
+            Some(utc(2026, 3, 8, 7, 0))
+        );
+        assert_eq!(
+            next(&SpringForward, 2, 30, None, utc(2026, 3, 8, 7, 0)),
+            Some(utc(2026, 3, 9, 6, 30))
+        );
+        assert_eq!(
+            super::super::store::fixed_time_grace_in_tz(
+                &SpringForward,
+                "02:30",
+                None,
+                utc(2026, 3, 8, 7, 0)
+            ),
+            Some(7_200_000)
+        );
+    }
+
+    #[test]
     fn a_window_inside_the_spring_forward_gap_opens_the_next_day() {
         // 2026-03-08 00:00 local (EST) = 05:00Z. The 02:15-02:45 window does not exist that day;
         // its start resolves to 03:00 EDT, outside the window, so it opens 2026-03-09 02:15 EDT.

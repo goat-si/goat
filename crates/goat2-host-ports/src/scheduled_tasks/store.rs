@@ -15,8 +15,8 @@ const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
 
-use super::time::{compute_next_run_ms, format_rfc3339_ms};
-use super::timing::{StoredTiming, compute_next_run_for};
+use super::time::{compute_next_fixed_time_in_tz, format_rfc3339_ms, parse_time_of_day};
+use super::timing::{StoredTiming, compute_next_run_for, defer_into_active_hours};
 use super::{
     LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE,
     ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
@@ -40,6 +40,7 @@ pub struct PendingMissedNotice {
     pub title: String,
     pub thread_id: String,
     pub due_at_ms: i64,
+    pub after_seq: u64,
 }
 
 /// Clamp legacy pre-existing interval schedules below `MIN_INTERVAL_MS` up to the minimum cadence
@@ -62,13 +63,25 @@ pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i6
             let half = i64::try_from(every_ms / 2).unwrap_or(i64::MAX);
             Some(half.clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
         }
-        StoredSchedule::FixedTime { .. } => {
-            let following_ms = compute_next_run_ms(&schedule, due_at_ms)?;
-            let gap = following_ms.saturating_sub(due_at_ms);
-            Some((gap / 2).clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
-        }
+        StoredSchedule::FixedTime {
+            time_of_day,
+            weekdays,
+        } => fixed_time_grace_in_tz(&chrono::Local, time_of_day, weekdays.as_deref(), due_at_ms),
         StoredSchedule::Webhook { .. } => None,
     }
+}
+
+/// Compute a fixed-time schedule's grace using the elapsed UTC period in the supplied zone.
+pub fn fixed_time_grace_in_tz<Tz: chrono::TimeZone>(
+    tz: &Tz,
+    time_of_day: &str,
+    weekdays: Option<&[u8]>,
+    due_at_ms: i64,
+) -> Option<i64> {
+    let (hour, minute) = parse_time_of_day(time_of_day).ok()?;
+    let following_ms = compute_next_fixed_time_in_tz(tz, hour, minute, weekdays, due_at_ms)?;
+    let period = following_ms.saturating_sub(due_at_ms);
+    Some((period / 2).clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
 }
 
 const SCHEMA_SQL: &str = "
@@ -77,7 +90,14 @@ CREATE TABLE IF NOT EXISTS missed_notice_outbox (
     task_id TEXT NOT NULL,
     title TEXT NOT NULL,
     thread_id TEXT NOT NULL,
-    due_at_ms INTEGER NOT NULL
+    due_at_ms INTEGER NOT NULL,
+    after_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS deferred_schedule_firings (
+    task_id TEXT PRIMARY KEY REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    due_at_ms INTEGER NOT NULL,
+    deferred_until_ms INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -186,6 +206,15 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
         .collect::<Result<Vec<_>, _>>()?;
     if !names.iter().any(|n| n == "timing_json") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN timing_json TEXT;")?;
+    }
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('missed_notice_outbox')")?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !names.iter().any(|n| n == "after_seq") {
+        conn.execute_batch(
+            "ALTER TABLE missed_notice_outbox ADD COLUMN after_seq INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
     Ok(())
 }
@@ -610,6 +639,15 @@ impl ScheduleStore {
         &mut self,
         now_ms: i64,
     ) -> Result<(Vec<TaskRecord>, Vec<MissedFiring>), ScheduleError> {
+        self.claim_due_tasks_with_cursor(now_ms, |_| 0)
+    }
+
+    /// Capture a thread cursor before each outbox insertion, so retries only inspect newer lines.
+    pub fn claim_due_tasks_with_cursor(
+        &mut self,
+        now_ms: i64,
+        cursor: impl Fn(&str) -> u64,
+    ) -> Result<(Vec<TaskRecord>, Vec<MissedFiring>), ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!(
             "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
@@ -629,8 +667,29 @@ impl ScheduleStore {
         let mut eligible = Vec::new();
         let mut missed = Vec::new();
         for mut task in due {
-            let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
+            let next_due = task.next_run_at_ms.unwrap_or(now_ms);
+            let due_at_ms: i64 = tx.query_row(
+                "SELECT due_at_ms FROM deferred_schedule_firings WHERE task_id = ?1 AND deferred_until_ms = ?2",
+                params![task.id, next_due], |r| r.get(0),
+            ).optional().map_err(db_err)?.unwrap_or(next_due);
             let effective = effective_schedule(&task.schedule);
+            // A catch-up outside active hours is deferred to the next opening, just like
+            // an automatic firing originally scheduled outside the window.
+            if let Some(opening) = defer_into_active_hours(&task.id, &task.timing, now_ms)
+                && opening > now_ms
+            {
+                tx.execute(
+                    "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![task.id, opening, now_ms],
+                ).map_err(db_err)?;
+                tx.execute("INSERT INTO deferred_schedule_firings (task_id, due_at_ms, deferred_until_ms) VALUES (?1, ?2, ?3) ON CONFLICT(task_id) DO UPDATE SET due_at_ms = excluded.due_at_ms, deferred_until_ms = excluded.deferred_until_ms", params![task.id, due_at_ms, opening]).map_err(db_err)?;
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM deferred_schedule_firings WHERE task_id = ?1",
+                params![task.id],
+            )
+            .map_err(db_err)?;
             let next_ms = compute_next_run_for(&task.id, &effective, &task.timing, now_ms);
             tx.execute(
                 "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
@@ -661,8 +720,8 @@ impl ScheduleStore {
                 };
                 if let Some(thread_id) = task.bound_thread_id.as_deref() {
                     tx.execute(
-                        "INSERT INTO missed_notice_outbox (firing_id, task_id, title, thread_id, due_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![record.firing_id, task.id, task.title, thread_id, due_at_ms],
+                        "INSERT INTO missed_notice_outbox (firing_id, task_id, title, thread_id, due_at_ms, after_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![record.firing_id, task.id, task.title, thread_id, due_at_ms, i64::try_from(cursor(thread_id)).unwrap_or(0)],
                     ).map_err(db_err)?;
                 }
                 task.recent_runs.insert(0, record);
@@ -682,7 +741,7 @@ impl ScheduleStore {
 
     /// List pending notices, including those committed before a host crash.
     pub fn pending_missed_notices(&self) -> Result<Vec<PendingMissedNotice>, ScheduleError> {
-        let mut stmt = self.conn.prepare("SELECT firing_id, task_id, title, thread_id, due_at_ms FROM missed_notice_outbox ORDER BY due_at_ms, firing_id").map_err(db_err)?;
+        let mut stmt = self.conn.prepare("SELECT firing_id, task_id, title, thread_id, due_at_ms, after_seq FROM missed_notice_outbox ORDER BY due_at_ms, firing_id").map_err(db_err)?;
         let rows = stmt
             .query_map([], |r| {
                 Ok(PendingMissedNotice {
@@ -691,6 +750,7 @@ impl ScheduleStore {
                     title: r.get(2)?,
                     thread_id: r.get(3)?,
                     due_at_ms: r.get(4)?,
+                    after_seq: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
                 })
             })
             .map_err(db_err)?;

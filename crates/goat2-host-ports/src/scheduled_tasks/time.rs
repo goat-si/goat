@@ -120,7 +120,8 @@ pub fn compute_next_fixed_time_in_tz<Tz: TimeZone>(
             }
             LocalResult::None => {
                 // DST spring-forward gap: advance minute-by-minute (up to 3 hours) to the first
-                // valid local time on the same calendar date strictly after now_ms.
+                // valid local time on the same calendar date. Once it has passed, the
+                // day's occurrence is complete; do not search later valid minutes.
                 let mut found = None;
                 for extra_min in 1..=180i64 {
                     let shifted = naive + Duration::minutes(extra_min);
@@ -130,17 +131,13 @@ pub fn compute_next_fixed_time_in_tz<Tz: TimeZone>(
                     match tz.from_local_datetime(&shifted) {
                         LocalResult::Single(dt) => {
                             let ts = dt.timestamp_millis();
-                            if ts > now_ms {
-                                found = Some(ts);
-                                break;
-                            }
+                            found = (ts > now_ms).then_some(ts);
+                            break;
                         }
                         LocalResult::Ambiguous(earliest, _latest) => {
                             let e_ms = earliest.timestamp_millis();
-                            if e_ms > now_ms {
-                                found = Some(e_ms);
-                                break;
-                            }
+                            found = (e_ms > now_ms).then_some(e_ms);
+                            break;
                         }
                         LocalResult::None => continue,
                     }

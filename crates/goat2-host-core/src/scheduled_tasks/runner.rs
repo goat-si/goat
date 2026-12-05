@@ -41,22 +41,35 @@ const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;
 pub(super) static FAIL_MISSED_APPEND: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(test)]
 pub(super) static FAIL_MISSED_ACK: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(test)]
+pub(super) static MISSED_SCAN_PAGES: Mutex<Option<(String, usize)>> = Mutex::new(None);
 
 // A successful append can be followed by a crash before the SQLite acknowledgement. Search
-// the destination log for the firing key before retrying. The schedule-store mutex serializes
-// delivery passes in this host, and pages keep memory bounded for long-lived bot sessions.
-fn missed_notice_exists(host: &Host, thread: &ThreadId, firing_id: &str) -> Result<bool, String> {
+// only the destination log after the cursor captured at claim time. A separate delivery mutex
+// serializes passes without holding the schedule-store mutex during log reads and appends.
+fn missed_notice_exists(
+    host: &Host,
+    thread: &ThreadId,
+    firing_id: &str,
+    after_seq: u64,
+) -> Result<bool, String> {
     let last = host
         .store()
         .last_seq(thread)
         .ok_or_else(|| "missing notice thread".to_owned())?;
     let mut before = last.saturating_add(1);
-    loop {
+    while before > after_seq.saturating_add(1) {
+        #[cfg(test)]
+        if let Some((id, count)) = MISSED_SCAN_PAGES.lock().unwrap().as_mut()
+            && id == thread.as_str()
+        {
+            *count += 1;
+        }
         let (lines, older) = host
             .store()
             .read_page(thread, before, 128)
             .map_err(|e| e.to_string())?;
-        if lines.iter().any(|line| matches!(&line.event,
+        if lines.iter().any(|line| line.seq > after_seq && matches!(&line.event,
             LogEvent::UserNotified(n) if n.routine_missed.as_ref().and_then(|m| m.firing_id.as_deref()) == Some(firing_id))) {
             return Ok(true);
         }
@@ -64,14 +77,19 @@ fn missed_notice_exists(host: &Host, thread: &ThreadId, firing_id: &str) -> Resu
             return Ok(false);
         };
         before = first.seq;
-        if !older {
+        if !older || before <= after_seq.saturating_add(1) {
             return Ok(false);
         }
     }
+    Ok(false)
 }
 
-fn notify_missed(host: &Host, store: &mut ScheduleStore) {
-    let pending = match store.pending_missed_notices() {
+fn notify_missed(host: &Host, store: &Mutex<ScheduleStore>) {
+    let pending = match store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .pending_missed_notices()
+    {
         Ok(items) => items,
         Err(err) => {
             tracing::warn!(%err, "failed to read missed notice outbox");
@@ -81,14 +99,22 @@ fn notify_missed(host: &Host, store: &mut ScheduleStore) {
     for item in pending {
         let thread = ThreadId::new(&item.thread_id);
         if !crate::bot::registry::is_bot_thread(host, &thread) {
-            if let Err(err) = store.acknowledge_missed_notice(&item.firing_id) {
+            if let Err(err) = store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .acknowledge_missed_notice(&item.firing_id)
+            {
                 tracing::warn!(%err, "failed to discard non-bot missed notice");
             }
             continue;
         }
-        match missed_notice_exists(host, &thread, &item.firing_id) {
+        match missed_notice_exists(host, &thread, &item.firing_id, item.after_seq) {
             Ok(true) => {
-                if let Err(err) = store.acknowledge_missed_notice(&item.firing_id) {
+                if let Err(err) = store
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .acknowledge_missed_notice(&item.firing_id)
+                {
                     tracing::warn!(%err, "failed to acknowledge existing missed notice");
                 }
                 continue;
@@ -105,7 +131,7 @@ fn notify_missed(host: &Host, store: &mut ScheduleStore) {
             continue;
         };
         let text = format!(
-            "Missed the {} run of \"{}\" (GOAT was off).",
+            "Missed the {} run of \"{}\".",
             due.with_timezone(&chrono::Local).format("%H:%M"),
             item.title
         );
@@ -153,7 +179,11 @@ fn notify_missed(host: &Host, store: &mut ScheduleStore) {
                 continue;
             }
         }
-        if let Err(err) = store.acknowledge_missed_notice(&item.firing_id) {
+        if let Err(err) = store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .acknowledge_missed_notice(&item.firing_id)
+        {
             tracing::warn!(%err, task_id = %item.task_id, "failed to acknowledge missed notice");
         }
     }
@@ -172,6 +202,7 @@ struct ActiveScheduledRun {
 /// Host-owned scheduled task registry, persistence facade, and background runner.
 pub struct ScheduledTaskService {
     store: Arc<Mutex<ScheduleStore>>,
+    missed_delivery: Mutex<()>,
     clock: ScheduleClock,
     wake: Arc<Notify>,
     dispatching: Arc<Mutex<HashSet<String>>>,
@@ -189,6 +220,7 @@ impl ScheduledTaskService {
         let _ = store.settle_stale_running((clock)())?;
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
+            missed_delivery: Mutex::new(()),
             clock,
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
@@ -204,6 +236,7 @@ impl ScheduledTaskService {
         let store = ScheduleStore::open_in_memory()?;
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
+            missed_delivery: Mutex::new(()),
             clock: clock.unwrap_or_else(system_clock),
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
@@ -849,13 +882,20 @@ impl ScheduledTaskService {
     pub(crate) async fn fire_due_for_test(&self, host: &Host, now_ms: i64) -> usize {
         let claimed = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            let claimed = store
-                .claim_due_tasks_with_missed(now_ms)
+            store
+                .claim_due_tasks_with_cursor(now_ms, |id| {
+                    host.store().last_seq(&ThreadId::new(id)).unwrap_or(0)
+                })
                 .expect("claim due tasks")
-                .0;
-            notify_missed(host, &mut store);
-            claimed
+                .0
         };
+        {
+            let _delivery = self
+                .missed_delivery
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            notify_missed(host, &self.store);
+        }
         let count = claimed.len();
         for task in claimed {
             let _ = self.dispatch_task(host, task, now_ms).await;
@@ -1369,9 +1409,15 @@ nothing_to_do: None,
                 last_maintenance_ms = now_ms;
             }
 
+            {
+                let _delivery = self
+                    .missed_delivery
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                notify_missed(&host, &self.store);
+            }
             let earliest = {
-                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                notify_missed(&host, &mut store);
+                let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
                 match store.earliest_next_run_ms() {
                     Ok(v) => v,
                     Err(err) => {
@@ -1387,11 +1433,10 @@ nothing_to_do: None,
             {
                 let claimed = {
                     let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                    match store.claim_due_tasks_with_missed(now_ms) {
-                        Ok((tasks, _)) => {
-                            notify_missed(&host, &mut store);
-                            tasks
-                        }
+                    match store.claim_due_tasks_with_cursor(now_ms, |id| {
+                        host.store().last_seq(&ThreadId::new(id)).unwrap_or(0)
+                    }) {
+                        Ok((tasks, _)) => tasks,
                         Err(err) => {
                             tracing::warn!(%err, "scheduled tasks ticker failed to claim due tasks");
                             Vec::new()

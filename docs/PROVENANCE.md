@@ -5,6 +5,7 @@
 | `crates/goat2-host-ports/src/scheduled_tasks/store.rs` | `apps/server/src/scheduledTasks/Schedule.ts:72-80` @ `916b5ccc1b2` | Adapted missed-firing handling; v1 uses a 10-minute grace for fixed-time schedules only. GOAT 2 follows the requested half-period grace clamped to two minutes through two hours and records one skipped occurrence. |
 | `crates/goat2-contracts/src/scheduled_task.rs`, `crates/goat2-host-core/src/scheduled_tasks/` | `packages/contracts/src/scheduledTask.ts:197-275`, `apps/server/src/scheduledTasks/scheduledBotRoutines.ts` @ `916b5ccc1b2` | Run views and bot routine binding adapted to Rust; `check_in` derives from the host's bot session and `work` is not yet supported. |
 | `crates/goat2-contracts/src/log.rs`, `crates/goat2-host-core/src/scheduled_tasks/runner.rs` | `apps/server/src/scheduledTasks/Schedule.ts:72-80` @ `916b5ccc1b2` | New GOAT 2 notice on an existing `user.notified` event for a missed bot routine. |
+| `crates/goat2-host-ports/src/scheduled_tasks/{time.rs,store.rs}`, `crates/goat2-host-core/src/scheduled_tasks/runner.rs` | `apps/server/src/scheduledTasks/Schedule.ts:72-80` @ `916b5ccc1b2` | GOAT 2 missed-firing policy: DST-safe daily occurrences, grace calculated from UTC instants, active-hours deferral retaining the original due time, and cursor-bounded durable notice retries. |
 
 ## GOAT 1 import and attribution
 

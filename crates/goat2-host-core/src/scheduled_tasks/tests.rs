@@ -743,6 +743,15 @@ fn dst_fallback_ambiguous_hour_fires_once_per_day() {
     // Immediately after firing at `earliest_ms`, recomputing must advance to 2026-11-02 01:30 EST
     // (06:30:00Z on Nov 2), NOT 2026-11-01 01:30 EST (06:30:00Z on Nov 1)!
     let next_after = compute_next_fixed_time_in_tz(&FallbackTz, 1, 30, None, earliest_ms).unwrap();
+    assert_eq!(
+        goat2_host_ports::scheduled_tasks::store::fixed_time_grace_in_tz(
+            &FallbackTz,
+            "01:30",
+            None,
+            earliest_ms
+        ),
+        Some(7_200_000)
+    );
     let expected_next_day = Utc
         .with_ymd_and_hms(2026, 11, 2, 6, 30, 0)
         .unwrap()
@@ -1025,6 +1034,36 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         created_at_ms: t0,
         updated_at_ms: t0,
     };
+
+    // 16:59 UTC due, checked at 17:01: a catch-up may not run outside active hours.
+    let due = 1_796_147_940_000_i64;
+    let due = due - due.rem_euclid(86_400_000) + (16 * 60 + 59) * 60_000;
+    let mut windowed = make_task("windowed_claim", 3_600_000, due);
+    windowed.timing.exact_timing = true;
+    windowed.timing.active_hours = Some(super::StoredActiveHours {
+        start: "09:00".into(),
+        end: "17:00".into(),
+        timezone: Some("UTC".into()),
+    });
+    store.insert_task(&windowed).unwrap();
+    assert!(store.claim_due_tasks(due + 120_000).unwrap().is_empty());
+    let deferred = store.get_task("windowed_claim").unwrap().unwrap();
+    assert_eq!(
+        deferred.next_run_at_ms,
+        Some(due - (16 * 60 + 59) * 60_000 + 86_400_000 + 9 * 3_600_000)
+    );
+    let opening = deferred.next_run_at_ms.unwrap();
+    let (claimed, missed) = store.claim_due_tasks_with_missed(opening).unwrap();
+    assert!(claimed.is_empty());
+    assert_eq!(missed.len(), 1);
+    assert_eq!(missed[0].due_at_ms, due);
+    assert!(
+        store
+            .claim_due_tasks_with_missed(opening)
+            .unwrap()
+            .1
+            .is_empty()
+    );
 
     // One millisecond inside the 2-minute floor fires; the boundary is missed.
     store

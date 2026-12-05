@@ -289,6 +289,54 @@ async fn missed_notice_does_not_duplicate_after_ack_failure_and_restart() {
 }
 
 #[tokio::test]
+async fn missed_notice_retry_does_not_scan_older_log_pages() {
+    let (_dir, host, _) = open_host(false).await;
+    let bot = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap();
+    let prior = LogEvent::UserNotified(UserNotified {
+        routine_missed: None,
+        stall: None,
+        run_id: None,
+        kind: NotifyKind::Result,
+        text: "prior history".into(),
+        source: None,
+    });
+    host.append(&bot.session_thread_id, vec![prior; 384])
+        .unwrap();
+    let (_, clock) = clock_at(utc(2026, 12, 1, 9, 0));
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let task = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: MIN as u64,
+            },
+            Some(bot.session_thread_id.as_str()),
+        ))
+        .unwrap();
+    let due = svc
+        .get_task(&task.scheduled_task_id)
+        .unwrap()
+        .unwrap()
+        .next_run_at_ms
+        .unwrap();
+    *super::runner::MISSED_SCAN_PAGES.lock().unwrap() =
+        Some((bot.session_thread_id.to_string(), 0));
+    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    let (_, pages) = super::runner::MISSED_SCAN_PAGES
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap();
+    assert_eq!(pages, 0, "pre-existing pages are not read");
+    let count = host.inner.store.read_after(&bot.session_thread_id, 0).unwrap().into_iter().filter(|l| matches!(&l.event, LogEvent::UserNotified(n) if n.routine_missed.as_ref().is_some_and(|m| m.scheduled_task_id == task.scheduled_task_id))).count();
+    assert_eq!(count, 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn missed_bot_routine_records_one_notice_and_serves_its_view() {
     let (_dir, host, fake) = open_host(false).await;
     assert!(WsHost::serves_routine_missed(&host));
@@ -395,6 +443,7 @@ async fn missed_bot_routine_records_one_notice_and_serves_its_view() {
         })
         .collect();
     assert_eq!(records.len(), 1);
+    assert!(!records[0].text.contains("GOAT was off"));
     assert!(
         !crate::bot::brief::tail(&host, &bot.session_thread_id, &[])
             .contains(&crate::bot::brief::Said::Bot(records[0].text.clone()))
