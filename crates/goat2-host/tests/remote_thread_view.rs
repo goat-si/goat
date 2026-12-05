@@ -101,6 +101,9 @@ impl WsHost for BoundHost {
         self.host.reserve_read(key, args).await
     }
 
+    fn preview_frames(&self) -> Option<Arc<goat2_host::cua::live_frames::LiveFramesHub>> {
+        WsHost::preview_frames(&self.host)
+    }
     fn peer_device_id(&self, node: &str) -> Option<String> {
         if node == "node-a" {
             self.binding.lock().unwrap().clone()
@@ -217,11 +220,28 @@ struct TestHost {
     _dir: tempfile::TempDir,
 }
 
+/// A fake computer-use window on a host (the Playwright fake): Private and its gate signal.
+struct FakePreview {
+    private: Arc<std::sync::atomic::AtomicBool>,
+    signal: Arc<goat2_host::cua::live_frames::LiveStateSignal>,
+}
+
 async fn host(device: &str) -> TestHost {
+    host_with(device, None).await
+}
+
+async fn host_with(device: &str, preview: Option<&FakePreview>) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
+    if let Some(preview) = preview {
+        opts.preview_frames = Some(goat2_host::cua::live_frames::FakeE2eFrameSource::build_hub(
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            preview.private.clone(),
+            preview.signal.clone(),
+        ));
+    }
     let store = LaneAStore::open(&path).unwrap().0;
     // Turns stay open until a test ends them (an agent run can then ask for a secret).
     let fake = FakeEngine::new(FakeScript {
@@ -255,6 +275,8 @@ struct Mesh {
     peer_server: tokio::task::JoinHandle<()>,
     ui_server: tokio::task::JoinHandle<()>,
     url: String,
+    /// B's computer-use window (A has none).
+    preview: FakePreview,
 }
 
 impl Mesh {
@@ -267,14 +289,18 @@ impl Mesh {
     }
 
     async fn new_with_fleet_cap(locate: bool, card_cap: usize) -> Self {
-        let a = host("device-a").await;
-        let b = host("device-b").await;
         let cards =
             goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(card_cap).unwrap());
         let fleet_machines = Arc::new(Mutex::new(vec![MachineRef {
             node_id: "device-b".into(),
             name: "stale name".into(),
         }]));
+        let preview = FakePreview {
+            private: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            signal: goat2_host::cua::live_frames::LiveStateSignal::new(),
+        };
+        let a = host("device-a").await;
+        let b = host_with("device-b", Some(&preview)).await;
         let bound = Arc::new(BoundHost {
             fleet_machines: fleet_machines.clone(),
             cards: cards.clone(),
@@ -327,6 +353,7 @@ impl Mesh {
             peer_server,
             ui_server,
             url,
+            preview,
         }
     }
 
@@ -1339,6 +1366,221 @@ async fn a_remote_thread_s_skills_come_from_its_machine() {
     mesh.close().await;
 }
 
+/// H6 (ui_remote_panels.preview/1): a person on A watches the computer-use window of a thread on
+/// B through A; when B goes private the picture is wiped and no picture follows; a member B does
+/// not let control its threads (a worker) gets no picture.
+#[tokio::test]
+async fn a_remote_thread_s_live_preview_comes_from_its_machine_and_stops_when_it_goes_private() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    let subscribe = |sub: &str| json!({"type":"subscribe_preview_frames","subId":sub,"threadId":id,"machine":remote(),"maxWidth":160,"frameIntervalMs":500});
+    send(&mut ws, subscribe("pf")).await;
+    let picture = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "preview_frame"
+                && frame["subId"] == "pf"
+                && frame["event"]["type"] == "frame"
+            {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("a picture from B");
+    assert_eq!(picture["threadId"], id.as_str());
+
+    mesh.preview
+        .private
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    mesh.preview.signal.bump();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "preview_frame" && frame["event"]["type"] == "unavailable" {
+                assert_eq!(frame["event"]["reason"], "private", "{frame}");
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the private wipe from B");
+    let after = tokio::time::timeout(Duration::from_millis(1500), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "preview_frame" && frame["event"]["type"] == "frame" {
+                return frame;
+            }
+        }
+    })
+    .await;
+    assert!(after.is_err(), "no picture after private: {after:?}");
+    send(&mut ws, json!({"type":"unsubscribe","subId":"pf"})).await;
+
+    mesh.preview
+        .private
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    mesh.preview.signal.bump();
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, subscribe("w-pf")).await;
+    let refused = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            assert!(
+                !(frame["type"] == "preview_frame" && frame["event"]["type"] == "frame"),
+                "a worker got a picture: {frame}"
+            );
+            if frame["type"] == "error" && frame["subId"] == "w-pf" {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("the worker is refused");
+    assert_ne!(refused["code"], "bad_frame", "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
+/// H6 fail-closed: when the thread's machine stops showing life (a stalled link) or its stream
+/// ends (say it cancelled a write when it went private), the person's host wipes the picture it
+/// relayed before it reports the error, so no pre-private picture stays on screen.
+#[tokio::test]
+async fn a_remote_preview_is_wiped_when_its_machine_goes_silent_or_drops_the_stream() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW};
+    /// An owner that sends one picture on the preview stream, then stalls, closes, or keeps
+    /// pinging while it never reads again (the person's host's pong write then blocks).
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum After {
+        Stall,
+        Close,
+        PingWithoutReading,
+    }
+    struct StallingOwner {
+        after: After,
+    }
+    #[async_trait]
+    impl PeerDialer for StallingOwner {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            // A small pipe: a host that writes and is never read blocks soon.
+            let (client, server) = tokio::io::duplex(512);
+            let after = self.after;
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_UI_REMOTE_PANELS.into(),
+                            MESH_CAP_UI_REMOTE_PREVIEW.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
+                        .unwrap(),
+                };
+                if ws
+                    .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                while let Some(Ok(message)) = ws.next().await {
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    if frame["type"] != "subscribe_preview_frames" {
+                        continue;
+                    }
+                    let picture = json!({"type":"preview_frame","subId":frame["subId"],"threadId":frame["threadId"],
+                        "event":{"type":"frame","seq":1,"width":100,"height":80,"mime":"image/jpeg","data":"/9j/4AAQ"}});
+                    ws.send(Message::Text(picture.to_string().into()))
+                        .await
+                        .unwrap();
+                    if after == After::PingWithoutReading {
+                        let mut tick = tokio::time::interval(Duration::from_millis(100));
+                        for _ in 0..200 {
+                            tick.tick().await;
+                            let ping = json!({"type":"ping","at":"2026-12-04T00:00:00Z"});
+                            if ws
+                                .send(Message::Text(ping.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        return;
+                    }
+                    if after == After::Close {
+                        // The picture is on screen at the person's host before the stream ends.
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        let _ = ws.close(None).await;
+                        return;
+                    }
+                    // Stalled: no frame, no ping, the link stays open.
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    return;
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+    for after in [After::Stall, After::Close, After::PingWithoutReading] {
+        let close = after;
+        let mesh = Mesh::new().await;
+        mesh.a
+            .host
+            .set_peer_dialer(Arc::new(StallingOwner { after }));
+        let mut ws = mesh.connect().await;
+        send(&mut ws, json!({"type":"subscribe_preview_frames","subId":"pf","threadId":"t-remote","machine":remote()})).await;
+        let started = tokio::time::Instant::now();
+        let mut seen = Vec::new();
+        let error = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let frame = receive(&mut ws).await;
+                if frame["type"] == "preview_frame" {
+                    seen.push(frame["event"].clone());
+                } else if frame["type"] == "error" && frame["subId"] == "pf" {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("the stream ends with an error");
+        assert_eq!(
+            seen.first().map(|e| e["type"].clone()),
+            Some(json!("frame")),
+            "{close:?} {seen:?}"
+        );
+        assert_eq!(
+            seen.last(),
+            Some(&json!({"type":"unavailable","reason":"private"})),
+            "{close:?}: the wipe comes before the error {error}"
+        );
+        if after != After::Close {
+            assert!(
+                started.elapsed() < Duration::from_secs(7),
+                "{after:?}: given up within the silence limit, took {:?}",
+                started.elapsed()
+            );
+        }
+        drop(ws);
+        mesh.close().await;
+    }
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
@@ -1411,6 +1653,17 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     let refused = command_result(&mut ws, "rename").await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor its live preview (ui_remote_panels.preview/1 is missing).
+    send(&mut ws, json!({"type":"subscribe_preview_frames","subId":"pf","threadId":"t-remote","machine":remote()})).await;
+    let refused = loop {
+        let frame = receive(&mut ws).await;
+        if frame["type"] == "error" && frame["subId"] == "pf" {
+            break frame;
+        }
+    };
+    assert_eq!(refused["code"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
     // Nor skills of its threads.

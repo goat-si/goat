@@ -37,10 +37,19 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-async function flushMicrotasks() {
-  for (let i = 0; i < 6; i++) {
-    await Promise.resolve();
+// Waits on what the transport did, polling with the real timer: vi.waitFor would advance the fake clock on
+// every check and could let a backoff timer satisfy an "at once" assertion. The count of microtasks a
+// fetch Response takes to resolve differs between Node versions (8 on v22, 4 on v26), so none is assumed.
+const realSetTimeout = globalThis.setTimeout;
+async function until(check: () => boolean, what: string, timeoutMs = 2000): Promise<void> {
+  for (let waited = 0; !check(); waited += 5) {
+    if (waited >= timeoutMs) throw new Error("timed out after " + timeoutMs + " ms waiting for " + what);
+    await new Promise((resolve) => realSetTimeout(resolve, 5));
   }
+}
+// Lets every queued continuation (fetch, body read) run before asserting that something did NOT happen.
+async function drainEventLoop(): Promise<void> {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => realSetTimeout(resolve, 0));
 }
 
 afterEach(() => {
@@ -71,7 +80,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-ui-token");
-    await flushMicrotasks();
+    await until(() => FakeSocket.instances.length > 0, "the ticket socket");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -96,7 +105,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const transport = new WebSocketTransport("wss://127.0.0.1:8443/ws", "tls-token");
-    await flushMicrotasks();
+    await until(() => FakeSocket.instances.length > 0, "the ticket socket");
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe("https://127.0.0.1:8443/auth/ws-ticket");
     expect(FakeSocket.instances).toHaveLength(1);
@@ -113,7 +122,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
       vi.stubGlobal("fetch", fetchMock);
 
       const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "legacy-token");
-      await flushMicrotasks();
+      await until(() => FakeSocket.instances.length > 0, "the fallback socket");
 
       expect(FakeSocket.instances).toHaveLength(1);
       const wsUrl = new URL(FakeSocket.instances[0]!.url);
@@ -135,14 +144,14 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     const states: string[] = [];
     const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
     transport.onState((s) => states.push(s));
-    await flushMicrotasks();
+    await until(() => transport.state === "closed", "the 401 to close the transport");
 
     expect(FakeSocket.instances).toHaveLength(0);
     expect(transport.state).toBe("closed");
 
     // Advance past initial 500ms backoff -> retries ticket fetch and opens WS with ?ticket=.
     await vi.advanceTimersByTimeAsync(500);
-    await flushMicrotasks();
+    await until(() => FakeSocket.instances.length > 0, "the retried ticket socket");
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(FakeSocket.instances).toHaveLength(1);
@@ -164,23 +173,23 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
-    await flushMicrotasks();
+    await until(() => transport.state === "closed", "the failed fetch to close the transport");
 
     expect(FakeSocket.instances).toHaveLength(0);
     expect(transport.state).toBe("closed");
 
     // First retry after 500ms fails too -> next retry waits 1000ms.
     await vi.advanceTimersByTimeAsync(500);
-    await flushMicrotasks();
+    await until(() => fetchMock.mock.calls.length === 2 && transport.state === "closed", "the second failed fetch");
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(FakeSocket.instances).toHaveLength(0);
 
     await vi.advanceTimersByTimeAsync(500);
-    await flushMicrotasks();
+    await drainEventLoop();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     await vi.advanceTimersByTimeAsync(500);
-    await flushMicrotasks();
+    await until(() => FakeSocket.instances.length > 0, "the recovered ticket socket");
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(FakeSocket.instances).toHaveLength(1);
     expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe(
@@ -211,7 +220,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
 
     // Even if the stale fetch resolves later, no WebSocket is opened.
     resolveFetch(jsonResponse(200, { ticket: "stale-ticket" }));
-    await flushMicrotasks();
+    await drainEventLoop();
     expect(FakeSocket.instances).toHaveLength(0);
   });
 
@@ -239,12 +248,13 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
 
     // Resolving the first (superseded) fetch does nothing.
     resolvers[0]!(jsonResponse(200, { ticket: "old-ticket" }));
-    await flushMicrotasks();
+    await drainEventLoop();
     expect(FakeSocket.instances).toHaveLength(0);
 
     // Resolving the second (current) fetch opens the WebSocket with the new ticket.
     resolvers[1]!(jsonResponse(200, { ticket: "fresh-ticket" }));
-    await flushMicrotasks();
+    await until(() => FakeSocket.instances.length > 0, "the fresh ticket socket");
+    await drainEventLoop();
     expect(FakeSocket.instances).toHaveLength(1);
     expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("fresh-ticket");
     transport.close();

@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     readonly hasRefreshControl: boolean;
   } | null,
   relaySession: null as { readonly accountId: string } | null,
+  hubLoaded: true,
 }));
 
 vi.mock("react-native", () => ({
@@ -95,12 +96,18 @@ vi.mock("./components/SettingsScreen", () => ({
   SettingsScreen: (props: {
     title: string;
     children?: ReactNode;
-    actions?: ReadonlyArray<{ accessibilityLabel?: string; onPress?: () => void }>;
+    actions?: ReadonlyArray<{ accessibilityLabel?: string; disabled?: boolean; onPress?: () => void }>;
   }) => (
     <div data-testid="settings-screen" data-title={props.title}>
       <h1>{props.title}</h1>
       {props.actions?.map((action, idx) => (
-        <button key={idx} type="button" aria-label={action.accessibilityLabel} onClick={action.onPress} />
+        <button
+          key={idx}
+          type="button"
+          aria-label={action.accessibilityLabel}
+          disabled={action.disabled}
+          onClick={action.disabled ? undefined : action.onPress}
+        />
       ))}
       {props.children}
     </div>
@@ -159,7 +166,7 @@ vi.mock("../connection/hubEnvironment", () => ({
     envs[0]?.environmentId ?? null,
 }));
 vi.mock("../connection/useStoredHubEnvironment", () => ({
-  useStoredHubEnvironment: () => ({ storedHubId: null, loaded: true, error: null }),
+  useStoredHubEnvironment: () => ({ storedHubId: null, loaded: mocks.hubLoaded, error: null }),
 }));
 vi.mock("./HubAccessNotice", () => ({
   HubAccessNotice: () => null,
@@ -189,6 +196,7 @@ vi.mock("../../state/threads", () => ({
 }));
 
 import { SafeGTContext } from "../../i18n/safeGT";
+import { CONNECT_HUB_COPY, resolveConnectHubIntent } from "../connection/connectHubIntent";
 import { SettingsEnvironmentsRouteScreen } from "./SettingsEnvironmentsRouteScreen";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -254,12 +262,150 @@ describe("SettingsEnvironmentsRouteScreen virtualization and i18n", () => {
     expect(host.querySelector('[data-testid="pr-routing"]')).not.toBeNull();
 
     const text = host.textContent ?? "";
-    expect(text).toContain("[i18n:Environments]");
-    expect(text).toContain("[i18n:Change hub]");
+    expect(text).toContain("[i18n:Machines]");
+    expect(text).toContain("[i18n:Change machine]");
     expect(text).toContain("[i18n:1/2 online]");
     expect(text).toContain("[i18n:Advanced]");
-    expect(text).toContain("[i18n:Add another server]");
+    expect(text).toContain("[i18n:Pair another machine]");
 
     act(() => root.unmount());
   });
+});
+
+describe("SettingsEnvironmentsRouteScreen names machines and shows what to do before the first pairing", () => {
+  const identity = (source: string, vars?: Readonly<Record<string, unknown>>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source;
+
+  function render() {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        createElement(
+          SafeGTContext.Provider,
+          { value: identity },
+          createElement(SettingsEnvironmentsRouteScreen),
+        ),
+      );
+    });
+    return { host, unmount: () => act(() => root.unmount()) };
+  }
+
+  function press(host: Element, label: string) {
+    const button = [...host.querySelectorAll("button")].find(
+      (candidate) =>
+        candidate.getAttribute("aria-label") === label || candidate.textContent?.trim() === label,
+    );
+    if (!button) throw new Error(`no button "${label}"`);
+    act(() => button.click());
+  }
+
+  beforeEach(() => {
+    mocks.navigate.mockReset();
+    mocks.relaySession = null;
+    mocks.connectedEnvironments = [];
+  });
+
+  it("explains that nothing is paired and offers one way to pair", () => {
+    const { host, unmount } = render();
+    const header = host.querySelector('[data-testid="list-header"]')?.textContent ?? "";
+    const footer = host.querySelector('[data-testid="list-footer"]')?.textContent ?? "";
+
+    expect(host.querySelector("h1")?.textContent).toBe("Machines");
+    expect(header).toContain("No machine paired");
+    expect(header).toContain("Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.");
+    expect(header).toContain("Pair a machine");
+    expect(footer).not.toContain("Pair another machine");
+    expect(host.textContent).not.toMatch(/hub|server|environment/i);
+
+    press(host.querySelector('[data-testid="list-header"]')!, "Pair a machine");
+    expect(mocks.navigate).toHaveBeenCalledWith("SettingsEnvironmentNew", { intent: "hub" });
+    unmount();
+  });
+
+  it("labels each entry with the title of the page it opens once a machine is paired", () => {
+    mocks.connectedEnvironments = [
+      {
+        environmentId: EnvironmentId.make("env-1"),
+        environmentLabel: "Mac Studio",
+        displayUrl: "10.0.0.1",
+        connectionState: "connected",
+        isEnabled: true,
+        isRelayManaged: false,
+        connectionError: null,
+        connectionErrorTraceId: null,
+      },
+    ];
+    const { host, unmount } = render();
+    const header = host.querySelector('[data-testid="list-header"]')?.textContent ?? "";
+
+    expect(header).not.toContain("No machine paired");
+    expect(header).toContain("Change machine");
+    expect(header).toContain("Mac Studio");
+    expect(host.textContent).not.toMatch(/hub|server|environment/i);
+
+    press(host, "Pair another machine");
+    expect(mocks.navigate).toHaveBeenLastCalledWith("SettingsEnvironmentNew", { intent: "add-server" });
+    press(host, "Change machineMac Studio");
+    expect(mocks.navigate).toHaveBeenLastCalledWith("SettingsEnvironmentNew", {
+      intent: "change-hub",
+      replaceEnvironmentId: EnvironmentId.make("env-1"),
+    });
+    unmount();
+  });
+
+  it.each([
+    ["nothing paired", 0, "Pair a machine"],
+    ["a machine paired", 1, "Change machine"],
+  ])("with %s, the header + is named after the page it opens", (_case, paired, label) => {
+    mocks.connectedEnvironments = paired
+      ? [
+          {
+            environmentId: EnvironmentId.make("env-1"),
+            environmentLabel: "Mac Studio",
+            displayUrl: "10.0.0.1",
+            connectionState: "connected",
+            isEnabled: true,
+            isRelayManaged: false,
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+        ]
+      : [];
+    const { host, unmount } = render();
+    const plus = host.querySelector('[data-testid="settings-screen"] > button');
+    expect(plus?.getAttribute("aria-label")).toBe(label);
+    act(() => (plus as HTMLButtonElement).click());
+    const [route, params] = mocks.navigate.mock.lastCall ?? [];
+    expect(route).toBe("SettingsEnvironmentNew");
+    // The pairing page picks its title from these params, as ConnectionsNewRouteScreen does.
+    const intent = resolveConnectHubIntent({
+      intent: (params as { intent?: string } | undefined)?.intent,
+      savedEnvironmentCount: paired,
+    });
+    expect(CONNECT_HUB_COPY[intent].title).toBe(label);
+    unmount();
+  });
+});
+
+it("keeps the header + off until the saved machine is read, like the pairing row", () => {
+  mocks.hubLoaded = false;
+  mocks.connectedEnvironments = [];
+  mocks.navigate.mockReset();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    act(() => root.render(createElement(SettingsEnvironmentsRouteScreen)));
+    const plus = host.querySelector<HTMLButtonElement>('[data-testid="settings-screen"] > button');
+    expect(plus?.disabled).toBe(true);
+    act(() => plus?.click());
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    mocks.hubLoaded = true;
+  }
 });

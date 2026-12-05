@@ -318,6 +318,7 @@ export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
 export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = lazy(() => import("./SkillsMcpSettingsScreen").then((m) => ({ default: m.SkillsMcpSettingsScreen })));
+export const DeviceSettingsScreen: typeof Api.DeviceSettingsScreen = lazy(() => import("./device/DeviceSettingsScreen").then((m) => ({ default: m.DeviceSettingsScreen })));
 export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;

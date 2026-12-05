@@ -368,8 +368,9 @@ describe("mobile task permissions", () => {
     composer.onChangeDraftMessage("Edited locally");
     composer.onUpdateInteractionMode("plan");
     expect(state.draft.text).toBe("Edited locally");
+    // Plan mode is off (owner 2026-12-05): a plan request is saved to the draft as default.
     expect(state.updateSettings).toHaveBeenCalledWith("secondary:thread", {
-      interactionMode: "plan",
+      interactionMode: "default",
     });
   });
 

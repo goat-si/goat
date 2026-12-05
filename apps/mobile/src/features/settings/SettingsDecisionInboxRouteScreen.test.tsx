@@ -2,7 +2,15 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ query: vi.fn() }));
+const state = vi.hoisted(() => ({
+  query: vi.fn(),
+  navigate: vi.fn(),
+  selectedTargets: [{ environmentId: "origin", label: "Origin" }] as Array<{
+    environmentId: string;
+    label: string;
+  }>,
+  savedConnectionsById: { origin: {} } as Record<string, unknown>,
+}));
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
@@ -46,8 +54,15 @@ vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
 }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
-    selectedTargets: [{ environmentId: "origin", label: "Origin" }],
+    // A fresh list per render, as the real filter hook returns.
+    selectedTargets: [...state.selectedTargets],
   }),
+}));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useSavedRemoteConnections: () => ({ savedConnectionsById: state.savedConnectionsById }),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: state.navigate }),
 }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => state.query() }));
 vi.mock("../../state/server", () => ({
@@ -133,4 +148,60 @@ it.each([
   await act(async () => root.render(<SettingsDecisionInboxRouteScreen />));
   expect(container.textContent).toContain("Refreshed remote rollout");
   expect(container.textContent).not.toContain("Update GOAT on offline.");
+});
+
+async function renderInbox() {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  state.query.mockReturnValue({
+    data: { items: [], unavailableHosts: [], truncated: false },
+    error: null,
+    isPending: false,
+    refresh: vi.fn(),
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<SettingsDecisionInboxRouteScreen />));
+  const buttons = () => [...container.querySelectorAll("button")].map((b) => b.textContent);
+  return { container, buttons, unmount: () => act(async () => root.unmount()) };
+}
+
+it("points to the Inbox tab for answering, since the phone answers decisions there", async () => {
+  const screen = await renderInbox();
+  expect(screen.container.textContent).toContain("Answer open decisions in the Inbox tab.");
+  expect(screen.container.textContent).not.toContain("web or desktop");
+  await screen.unmount();
+});
+
+it("before the first pairing, says why the list is empty and offers Pair a machine", async () => {
+  state.selectedTargets = [];
+  state.savedConnectionsById = {};
+  try {
+    const screen = await renderInbox();
+    expect(screen.container.textContent).toContain(
+      "Pair a machine to see the decisions its agents ask for.",
+    );
+    expect(screen.container.textContent).not.toMatch(/environment/i);
+    expect(screen.buttons()).toEqual(["Pair a machine"]);
+    await act(async () => screen.container.querySelector("button")?.click());
+    expect(state.navigate).toHaveBeenCalledWith("SettingsEnvironmentNew", { intent: "hub" });
+    await screen.unmount();
+  } finally {
+    state.selectedTargets = [{ environmentId: "origin", label: "Origin" }];
+    state.savedConnectionsById = { origin: {} };
+  }
+});
+
+it("with machines paired but none connected or chosen, says when decisions show", async () => {
+  state.selectedTargets = [];
+  try {
+    const screen = await renderInbox();
+    expect(screen.container.textContent).toContain(
+      "Decisions show here when a paired machine is connected.",
+    );
+    expect(screen.container.textContent).not.toMatch(/environment/i);
+    expect(screen.buttons()).toEqual([]);
+    await screen.unmount();
+  } finally {
+    state.selectedTargets = [{ environmentId: "origin", label: "Origin" }];
+  }
 });

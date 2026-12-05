@@ -16,6 +16,8 @@ const nextCommandResult = vi.hoisted(() => ({ value: null as null | object }));
 const nextCommandGate = vi.hoisted(() => ({ value: null as null | Promise<void> }));
 // What this phone's preferences store holds, so a test reads what a switch saved.
 const storedPreferences = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+// Replaces fields of the GOAT Bot home settings for one test (unsupported machines, nothing paired).
+const homeOverride = vi.hoisted(() => ({ value: null as null | Record<string, unknown> }));
 
 vi.mock("react-native", () => ({
   Alert: { alert: alertSpy },
@@ -247,6 +249,7 @@ vi.mock("../goat-bot/useMobileGoatBotHomeSettings", async () => {
         busy: false,
         error: null,
         changeHome: () => {},
+        ...homeOverride.value,
       };
     },
   };
@@ -437,6 +440,10 @@ async function settings(loaded: object | null = null) {
     /** What a screen reader says with Save, after its name, or null. */
     get saveValue() {
       return save()?.getAttribute("aria-valuetext") ?? null;
+    },
+    /** Everything the page reads, in order. */
+    get text() {
+      return container.textContent ?? "";
     },
     /** Each place the text shows on screen, and whether a screen reader skips it. */
     shown: (text: string) =>
@@ -908,4 +915,26 @@ it("Visibility: Show GOAT Bot threads is off by default and is the same device-l
   await act(async () => appAtomRegistry.set(updateMobilePreferencesAtom, { showGoatBotThreads: false }));
   expect(screen.toggle("Show GOAT Bot threads")).toEqual({ checked: false, disabled: false });
   expect(storedPreferences.value.showGoatBotThreads).toBe(false);
+});
+
+it("before any machine is paired, the page asks to pair one instead of updating a server", async () => {
+  homeOverride.value = { supported: false, environments: [], targets: [] };
+  try {
+    await using screen = await settings();
+    expect(screen.text).toContain("Pair a machine to choose where GOAT Bot runs.");
+    expect(screen.text).not.toMatch(/server/i);
+  } finally {
+    homeOverride.value = null;
+  }
+});
+
+it("a paired computer too old for GOAT Bot homes asks to update GOAT on it", async () => {
+  homeOverride.value = { supported: false };
+  try {
+    await using screen = await settings();
+    expect(screen.text).toContain("Update GOAT on your computer to choose where GOAT Bot runs.");
+    expect(screen.text).not.toMatch(/server/i);
+  } finally {
+    homeOverride.value = null;
+  }
 });

@@ -320,6 +320,8 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         soft_delete_receipts: None,
         remote_settings: false,
         checkpoint_revert_markers: false,
+        remote_preview: false,
+        provider_routes: Vec::new(),
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -334,6 +336,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         secrets: false,
         slack_channel: false,
         remote_thread_context: false,
+        ssh_connect: false,
         dev_import: None,
     };
     let status_json = serde_json::to_value(&status).unwrap();

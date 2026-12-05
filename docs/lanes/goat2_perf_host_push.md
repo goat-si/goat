@@ -66,7 +66,7 @@ below to a host without it, and a client that sends none gets exactly today's fr
 Bounds: `known.cards` <= 20,000, `known.remotes` <= 256 sorted by nodeId, open sets <= 256, `cards_changed` <= 256
 cards, `launch_fold.dots` <= 8. `CardsOptions::check` states what serde cannot.
 
-## Host (behind `WsOptions.push`, `GOAT2_PUSH=1`; off by default)
+## Host (`WsOptions.push`; on by default since the phone consumes it, `GOAT2_PUSH=0` turns it off)
 
 `crates/goat2-host-ws/src/ws/push.rs` (connection policy, held cards), `push_fold.rs` (launch fold, pure, unit
 tested), `ws/mod.rs` `cards()` (hold, flush, per-flush `cards_caught_up`, known cards in `cards_answer` and
@@ -116,5 +116,7 @@ Red first: the same tests with the host's `push` off (the contract slice's host)
 
 - Contract slice (commit 1): types, fixtures, `tests/push_budget.rs`; host answers `set_push` / `set_cards_open`
   with `error`, ignores `options`, sends `push` false.
-- Host (commit 2): above, off until `GOAT2_PUSH=1`; turned on by default once goat2_perf_mobile_fleet consumes it.
+- Host (commit 2): landed off (e69e0467b). Default flip (branch goat2_perf_host_push_default): on unless
+  `GOAT2_PUSH` is `0`, `false` or `off`; tests `push_is_on_unless_opted_out`, `ws_host_status_push_follows_the_switch`
+  (default case) and the phone_hello assertion in `phone_ws_streams_cua_state_...` (goat2-host).
 - Proposed for `docs/structure/30_wire.md` (owner edits it): the push/1 rows of the table above.

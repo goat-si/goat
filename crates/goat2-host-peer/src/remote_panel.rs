@@ -109,7 +109,8 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::ThreadPullRequest { thread_id, .. }
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
         | ClientFrame::UnlinkThreadPullRequest { thread_id, .. }
-        | ClientFrame::WatchThreadPullRequest { thread_id, .. } => Some(thread_id),
+        | ClientFrame::WatchThreadPullRequest { thread_id, .. }
+        | ClientFrame::SubscribePreviewFrames { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -153,7 +154,8 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
         | ClientFrame::WatchThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. }
-        | ClientFrame::RescanGlobalSkills { machine, .. } => machine.as_ref(),
+        | ClientFrame::RescanGlobalSkills { machine, .. }
+        | ClientFrame::SubscribePreviewFrames { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

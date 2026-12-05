@@ -30,7 +30,7 @@ or decode a thread's whole log, or a whole table, when it needs only a few lines
 | 10 | `181bd02092` #46905 | Workflow lists by status/tag read only tagged runs | N/A | Same as row 9. |
 | 11 | `e4b3586f72` #46901 | Index the archived-inclusive PR thread sweep | N/A | No thread table to sweep: the PR watch sweep reads its own watch file every 120 s (`crates/goat2-host-core/src/core/pr_watch.rs:20`, `:741-745`). One whole-log read per delivered PR change (`pr_watch.rs:500`) is listed under "Open". |
 | 12 | `0491050317` #46827 | Cache PR chains, precompute sort timestamps | MEASURED, not adopted | The sidebar row derives the current PR and badge per render from the lifted v1 code (`apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx:580`, `packages/v1/source-control-core/src/shared/threadPullRequests.ts` @ 916b5ccc1b2, already caching URL normalization per link). Measured (temporary vitest, Node 26): re-deriving current PR, badge and chains for all 300 rows costs 1.0 ms per full sidebar render with 0-3 PRs per thread, 3.2 ms with 20 triage threads of 30 PRs; well under a 16 ms frame even when every row re-renders. GOAT 1 skipped it too (`80062494d1e`); the files are hash-pinned v1 lifts. |
-| + | #44713 / #44714 | Host CPU / memory / disk load warnings | PORTED, LANDED goat2 `36a72822b84` | Agents already got the level and load per core (`crates/goat2-host-core/src/mcp/host_status.rs:384-404`). Now the person gets them too, from the fleet feed's `HostSample` the host already sends: a rail warning when any live machine's memory, disk or CPU (cpu, load, event loop) is critical (`apps/web/src/v1/seam/goat2/RailHostPressureWarning.tsx`, logic and tests in `hostLoad.ts`) and CPU / memory / disk of the thread's machine in thread details (`seam/components/chat/ThreadDetailsMachineLoad.tsx`). GOAT 1 has neither; copy from upstream (MIT), PROVENANCE 'Host load warnings'. Not ported: upstream's heaviest-agents list and Force stop (the host sends no per-agent memory or CPU). Light check APPROVE `82e66d7530` (P2 open: a stale snapshot can show briefly after a reconnect). |
+| + | #44713 / #44714 | Host CPU / memory / disk load warnings | PORTED, LANDED goat2 `36a72822b84` | Agents already got the level and load per core (`crates/goat2-host-core/src/mcp/host_status.rs:384-404`). Now the person gets them too, from the fleet feed's `HostSample` the host already sends: a rail warning when any live machine's memory, disk or CPU (cpu, load, event loop) is critical (`apps/web/src/v1/seam/goat2/RailHostPressureWarning.tsx`, logic and tests in `hostLoad.ts`) and CPU / memory / disk of the thread's machine in thread details (`seam/components/chat/ThreadDetailsMachineLoad.tsx`). GOAT 1 has neither; copy from upstream (MIT), PROVENANCE 'Host load warnings'. Not ported: upstream's heaviest-agents list and Force stop (the host sends no per-agent memory or CPU). Light check APPROVE `82e66d7530`; its P2 (a stale snapshot after a reconnect) fixed on `goat2_perf_load_stale` (see Open). |
 
 ## Landing
 
@@ -40,6 +40,8 @@ or decode a thread's whole log, or a whole table, when it needs only a few lines
 | `goat2_perf_gate_log` | `549c223613` | crates desk (as `goat2_perf_gate_log_desk@443fbf135c3`), LANDED goat2 `04927114ea1` | rows 1-2 (approval gate view, incarnation token) |
 | `goat2_perf_cua_desk_next` | `9a0ad4a26a` (= `46c04c70a0`) | crates desk (as `goat2_perf_cua_desk_next_desk@f070127711e`), LANDED goat2 `494ec4a7d7f` | computer use desk (Open, first item) |
 | `goat2_perf_load_warnings` | `82e66d7530` | self-landed, LANDED goat2 `36a72822b84` | row + (load warnings) |
+| `goat2_perf_view_bound` | `432c93fc82` | crates desk, READY | view memory bound (Open, first item) |
+| `goat2_perf_load_stale` | `a71dce3b91` | self-landed | row + reconnect fix (P2 of `82e66d7530`) |
 
 Gate for both on cursor (Linux, 4 cores) at goat2 `c6ffb50b84`: fmt, clippy (`goat2-thread-store`, `goat2-host-store`,
 `goat2-host-search`, `goat2-host-core`), `cargo test` of those crates and `goat2-host`, `cargo check --workspace --all-targets
@@ -56,6 +58,23 @@ Whole-log readers left after this lane's fixes, by how often they run:
   Red-first: `a_repeated_desk_answer_reads_only_the_new_lines`, `a_restore_between_the_desk_read_and_its_decision_is_read_again`;
   also `a_revoke_and_a_deny_after_the_desk_view_is_warm_count`. Full review (codex gpt-6.1-terra xhigh) APPROVE; P2 open
   (fix forward): a view keeps every person input and run start, so its memory grows with the thread.
+- View memory: FIXED on `goat2_perf_view_bound` @ `432c93fc82` (READY, crates desk). A compaction keeps only what a
+  later decision reads: the gates keep each person run's Always allow (request, resolution, run start, inputs), the
+  desk keeps per app key its unrevoked Always allow and its newest revoke request; inputs no completed run started stay,
+  and every event keeps only the fields the readers match. A view still holding more than `MAX_HELD` (2,048) entries
+  after a compaction (thousands of Always allows or apps) is dropped after its decision, so that thread is decided from
+  one whole read per call, as before the view existed. Answers never change: equivalence tests compare the view's and
+  the whole log's decisions for the terminal grants, control-plane writes and schedule writes (session and code-cell
+  scopes; Always allow from a completed, interrupted, resent or bot run, none, or every run; live run asking nothing,
+  retrying, declined or a bot's), and the desk with 3,000 apps. Red-first: with the old 256-input cap an interrupted
+  run's Always allow was lost, and without the drop a view held 3,114 (gate) and 2,244 (desk, 750 apps) entries. Full
+  review r1 APPROVE `c4f195797f`; its two P2s (that cap, witnesses growing with keys) fixed forward in `432c93fc82`.
+- Load warnings after a reconnect: FIXED on `goat2_perf_load_stale` @ `a71dce3b91`. The rail warning and thread
+  details showed the fleet snapshot from before a dropped connection until a new one came; now a drop starts a new
+  generation and only a snapshot the host sent on the open connection is shown (a replayed feed and a refusal are not
+  new). Red-first: `hostLoad.hook.test.ts`. Light check APPROVE `026a3519c7`; its two P2s (replay to a first view,
+  drop and reconnect in one batched update) fixed in `a71dce3b91` with red-first tests. Not ported: GOAT 1's fleet
+  heat ranking (`apps/web/src/components/fleet/fleetTelemetry.ts:305` @ 916b5ccc1b2).
 - Per delivery or per firing: `core/pr_watch.rs:500`, `scheduled_tasks/runner.rs:1081` (webhook re-admission check),
   `scheduled_tasks/runner.rs:200` (ancestry slow path), `core/secret_ledger.rs:226`.
 - Per send with a workspace strategy: `core/commands.rs:5398`; per settled upload binding: `core/commands.rs:831`.

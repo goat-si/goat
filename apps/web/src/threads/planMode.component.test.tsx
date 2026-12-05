@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// Exercises the real thread composer with the production plan-mode gate overridden for this test module.
+// Exercises the real thread composer. Most cases override the plan-mode gate (gate.enabled true/false); with
+// gate.enabled === null the production switch in planMode.ts decides (owner 2026-12-05: Plan mode is off).
 import { act, forwardRef } from "react";
 import type { V1ComposerEditorHandle } from "../v1/seam/goat2/surfaces.types.ts";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
@@ -9,8 +10,15 @@ vi.mock("@legendapp/list/react", () => ({
     <div>{props.data.map((item, index) => <div key={index}>{props.renderItem({ item, index })}</div>)}</div>
   ),
 }));
-const gate = vi.hoisted(() => ({ enabled: true }));
-vi.mock("./planMode.ts", () => ({ interactionModeAvailable: (v: { supported: boolean; remote: boolean; bot: boolean }) => gate.enabled && v.supported && !v.remote && !v.bot }));
+const gate = vi.hoisted(() => ({ enabled: true as boolean | null }));
+vi.mock("./planMode.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./planMode.ts")>();
+  return {
+    ...actual,
+    interactionModeAvailable: (v: Parameters<typeof actual.interactionModeAvailable>[0]) =>
+      gate.enabled === null ? actual.interactionModeAvailable(v) : gate.enabled && v.supported && !v.remote && !v.bot,
+  };
+});
 let editor: V1ComposerEditorHandle | null = null;
 vi.mock("@v1/surfaces", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@v1/surfaces")>();
@@ -480,4 +488,31 @@ it("treats /plan as normal input when the switch is off", async () => {
   await enter(host);
   expect(changeCommands()).toHaveLength(0);
   expect(transport.sent.find((f) => f.type === "send_input")).toHaveProperty("text", "/plan");
+});
+
+describe("production plan switch (owner 2026-12-05: Plan mode is off everywhere)", () => {
+  beforeEach(() => { gate.enabled = null; });
+
+  it("renders no Plan/Build toggle and no /plan command for a provider that supports Plan", async () => {
+    const { host, transport } = mountThreadColumn({ card: null });
+    expect(modeButton(host)).toBeNull();
+    act(() => editor!.insertText("/pl"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map((e) => e.textContent ?? "");
+    expect(options.some((text) => text.includes("/plan"))).toBe(false);
+    write("start a thread");
+    await enter(host);
+    const start = transport.sent.find((f) => f.type === "start_thread");
+    expect(start).toBeTruthy();
+    expect(start).not.toHaveProperty("interactionMode");
+  });
+
+  it("loads a thread saved in plan mode as default and sends /plan as text", async () => {
+    const { host, transport, changeCommands } = mountThreadColumn({ card: startedCard({ interactionMode: "plan" }) });
+    expect(modeButton(host)).toBeNull();
+    write("/plan");
+    await enter(host);
+    expect(changeCommands()).toHaveLength(0);
+    expect(transport.sent.find((f) => f.type === "send_input")).toHaveProperty("text", "/plan");
+  });
 });
