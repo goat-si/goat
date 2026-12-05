@@ -492,7 +492,34 @@ for round in 1 2 3 4 5 6 7 8; do
       if [ -z "$BATCH" ]; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
       echo "skip: ${SPECS[$i]} adds nothing on top of goat2 and the squashes before it"; continue
     fi
-    G commit -q -m "$(printf "%b" "${MSGS[$i]}")" || exit 1
+    # Only commits not already reachable from the current train tip are being squashed.
+    credits=$(git log --format='%(trailers:key=Co-authored-by)' "HEAD..${SRCS[$i]}") || exit 1
+    msg=$(printf '%b' "${MSGS[$i]}")
+    msg=$(python3 - "$msg" "$credits" <<'PY'
+import re, sys
+
+message, credits = sys.argv[1:]
+normalized = message.replace('\r\n', '\n')
+# The squash suffix (and optional waiver) was appended after WHAT. Move it out
+# of a final trailer paragraph, leaving the original trailer lines intact.
+suffix = re.search(r' \(squash of [^\n]*\)(?:\n\nOwner test waiver: skipped [^\n]*)?$', normalized)
+trailers = []
+if suffix:
+    before = normalized[:suffix.start()]
+    body, sep, paragraph = before.rpartition('\n\n')
+    if (sep and all(re.fullmatch(r'[A-Za-z-]+: .+', line) for line in paragraph.split('\n'))
+            and any(re.match(r'(?i)^co-authored-by: .+', line) for line in paragraph.split('\n'))):
+        trailers = paragraph.split('\n')
+        message = body + suffix.group()
+for line in credits.splitlines():
+    if line and line.lower() not in {t.lower() for t in trailers}:
+        trailers.append(line)
+if trailers:
+    message += '\n\n' + '\n'.join(trailers)
+print(message, end='')
+PY
+    ) || exit 1
+    G commit -q -m "$msg" || exit 1
     SQUASHES+=("$(git rev-parse HEAD)"); SQSPEC+=("${SPECS[$i]:-$BR}")
   done
   if [ "${#SQUASHES[@]}" -eq 0 ]; then echo "nothing to merge: every branch of the train is already in goat2"; exit 0; fi
