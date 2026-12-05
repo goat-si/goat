@@ -2548,6 +2548,8 @@ async fn host_status(
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
                         remote_secret_answers: true,
+                        // lane goat2_decision_free_text: a typed answer to a durable decision.
+                        decision_free_text: false,
                         // lane goat2_perf_host_push: the push budget (set_push, set_cards_open, subscribe_cards.options)
                         push,
                         remote_assets: true,

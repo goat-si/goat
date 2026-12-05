@@ -122,6 +122,13 @@ remoteSettings?: boolean,
  */
 remoteSecretAnswers?: boolean,
 /**
+ * This host takes a typed answer to a durable decision: `resolve_request` with outcome
+ * `answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`
+ * with `text`. Clients offer the answer box on a decision only when this is true (a host
+ * before it refuses that outcome). Omitted when false.
+ */
+decisionFreeText?: boolean,
+/**
  * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
  * `set_cards_open`, `subscribe_cards.options`). Omitted when false.
  */
