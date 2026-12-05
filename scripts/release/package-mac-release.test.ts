@@ -641,6 +641,10 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
       await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
 
+      await rm(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing speech-helper\/dist\/main\.js/u);
+      await writeFile(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"), "// helper\n");
+
       await rm(join(serverRuntimeDir, "hc"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });

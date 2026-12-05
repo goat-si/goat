@@ -21,7 +21,7 @@ export const GOAT2_PEN_BINARY = "goat2-pen";
 
 // Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
 // built from pen/ by scripts/release/build-pen.sh), helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
-export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper"] as const;
+export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper", "speech-helper"] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
 
 export interface PinnedDownload {
