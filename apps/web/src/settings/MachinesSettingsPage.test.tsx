@@ -441,8 +441,10 @@ describe("Settings › Machines", () => {
   });
 
   it.each([0, undefined])("does not warn for disabled or missing thresholds: %s", (threshold) => {
-    const relay = { bytesToday: 100, ...(threshold === undefined ? {} : { capBytes: threshold, deviceWarningBytes: threshold }), perMachineBytes: { "remote-1": 100 } };
-    const snapshot = { machines: [makeMachine("local-0", "Studio"), makeMachine("remote-1", "Away", { state: "offline", sample: null })], relay };
+    const snapshot = {
+      machines: [makeMachine("local-0", "Studio"), { ...makeMachine("remote-1", "Away", { state: "offline", sample: null }), relayBytesToday: 100 }],
+      ...(threshold === undefined ? {} : { relay: { bytesToday: 100, capBytes: 0, deviceWarningBytes: 0, perMachineBytes: { "remote-1": 100 } } }),
+    };
     const { container } = mountMachines(snapshot, { initialMachineId: "remote-1" });
     expect(container.textContent).not.toContain("relay warning");
     expect(container.textContent?.toLowerCase()).not.toContain("quota");
