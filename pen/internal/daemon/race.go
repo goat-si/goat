@@ -60,10 +60,16 @@ func ControlStream(p session.Payload) bool { return pathrace.ControlStream(p) }
 
 // openMemberPathsVia is openMemberVia with direct candidates raced ahead of the relays (openPathsVia).
 func openMemberPathsVia(ctx context.Context, direct, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, error) {
+	sec, used, _, err := openMemberPathsWinner(ctx, direct, relays, id, nodeID, noise, payload)
+	return sec, used, err
+}
+
+// openMemberPathsWinner is openMemberPathsVia that also returns the URL that won (pathrace.OpenPathsWinner).
+func openMemberPathsWinner(ctx context.Context, direct, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, string, error) {
 	if ControlStream(payload) {
 		ctx = relay.WithControl(ctx)
 	}
-	return openPathsVia(ctx, direct, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
+	return pathrace.OpenPathsWinner(ctx, direct, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
 		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
 	})
 }

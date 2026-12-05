@@ -1,10 +1,11 @@
 // Host load for the person (P1-03.7 (c), upstream t3code 70709c4d4d #44713 web part and 9f887c5a39 #44714, MIT;
 // GOAT 1 916b5ccc1b2 has no sidebar or thread-details equivalent, its pressure reading is fleetTelemetry.ts:592-610).
 // Everything comes from the fleet feed the host already sends (subscribe_fleet: each machine's HostSample with its
-// HostPressure and disk), this machine being the entry reached with no path (crates/goat2-fleet/src/lib.rs:116).
+// HostPressure and disk), this machine being the entry findLocalFleetMachine picks (no path and no lastSeenAt, crates/goat2-fleet/src/lib.rs:120).
 // Only critical pressure earns a warning: a machine that is merely busy is working as intended (upstream).
 import type { FleetSnapshot, HostFolderNotResponding, HostSample } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
+import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider";
 
 /** What slows agents down; overload covers CPU, load and the server's own stalls (upstream groups CPU with io).
@@ -62,6 +63,7 @@ function liveSample(machine: FleetSnapshot["machines"][number]): HostSample | nu
 /** Machines whose memory, disk or CPU is critical right now; none while the connection to the host is down. */
 export function strainedMachines(snapshot: FleetSnapshot | null, connected: boolean): ReadonlyArray<StrainedMachine> {
   if (!connected || snapshot === null) return [];
+  const here = findLocalFleetMachine(snapshot);
   return snapshot.machines.flatMap((machine): ReadonlyArray<StrainedMachine> => {
     const sample = liveSample(machine);
     if (sample === null) return [];
@@ -72,7 +74,7 @@ export function strainedMachines(snapshot: FleetSnapshot | null, connected: bool
     return [{
       nodeId: ref.nodeId,
       name: ref.name.trim() || ref.nodeId,
-      local: machine.status.path == null,
+      local: machine === here,
       kinds,
       diskFreeBytes: sample.disk.availableBytes,
       folders,
@@ -80,12 +82,14 @@ export function strainedMachines(snapshot: FleetSnapshot | null, connected: bool
   });
 }
 
-/** The live sample of the machine a thread runs on: this machine (no path) when `nodeId` is null. */
+/** The live sample of the machine a thread runs on: this machine (findLocalFleetMachine) when `nodeId` is null. A
+ * remote machine whose route Pen has not named also has no path, so a missing path alone does not mean this machine. */
 export function machineSample(snapshot: FleetSnapshot | null, connected: boolean, nodeId: string | null): HostSample | null {
   if (!connected || snapshot === null) return null;
-  const machine = snapshot.machines.find((entry) =>
-    nodeId === null ? entry.status.path == null : entry.status.machine.nodeId === nodeId,
-  );
+  const machine =
+    nodeId === null
+      ? findLocalFleetMachine(snapshot)
+      : snapshot.machines.find((entry) => entry.status.machine.nodeId === nodeId);
   return machine ? liveSample(machine) : null;
 }
 

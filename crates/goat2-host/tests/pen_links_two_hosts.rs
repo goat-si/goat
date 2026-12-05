@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachineRef, MachineState,
+    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachinePath, MachineRef, MachineState,
     ModelSelection, RunStarted, RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
 };
 use goat2_mesh::link::LinkError;
-use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
+use goat2_mesh::pen::{DirectClass, PenPath, ServiceTarget, SnapshotMember};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
@@ -673,7 +673,7 @@ async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_onl
         .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
         .unwrap();
     assert_eq!(remote_row.status.state, MachineState::Online);
-    assert!(remote_row.status.path.is_some());
+    assert_eq!(remote_row.status.path, None, "no path named: unknown");
     assert!(remote_row.status.last_seen_at.is_some());
     assert!(remote_row.status.version.is_some());
 
@@ -1990,14 +1990,10 @@ async fn mux_status_fetch_records_frame_bytes_and_updates_peer_drain_state() {
     fx.pen_links.stop();
 }
 
-/// Semantic-conflict regression: `reconcile_links` reconciles `disconnected_nodes` and `capacity_evicted`
-/// cleanly — un-interest clears active connection path without counting as an LRU eviction, while
-/// capacity eviction clears active connection path, preserves monotonic byte totals, closes the evicted
-/// peer's mux stream, and increments `lru_evictions`.
+/// The path a link's pipe names is cleared both when interest drops (no LRU eviction counted) and on a
+/// capacity eviction, which keeps byte totals, closes the evicted peer's mux stream and counts in `lru_evictions`.
 #[tokio::test]
 async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_eviction() {
-    use goat2_contracts::MachinePath;
-
     let (_dir_1, host_1) = open_host_with_id("dev-evict-1", "Evict Peer 1");
     let (_dir_2, host_2) = open_host_with_id("dev-evict-2", "Evict Peer 2");
 
@@ -2019,6 +2015,12 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
 
     struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
     impl PeerTransport for MapTransport {
+        fn open_with_path(
+            &self,
+            target: ServiceTarget,
+        ) -> goat2_host::pen_links::PathTransportFuture {
+            goat2_host::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
+        }
         fn open(&self, target: ServiceTarget) -> TransportFuture {
             let tx = self.0.get(&target.node_id).cloned();
             Box::pin(async move {

@@ -22,9 +22,9 @@ function sample(over: { reasons?: Array<{ signal: string; level: "elevated" | "c
     admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
   } as unknown as HostSample;
 }
-function machine(nodeId: string, s: HostSample | null, extra: { path?: string | null; state?: string; cached?: boolean } = {}) {
+function machine(nodeId: string, s: HostSample | null, extra: { path?: string | null; state?: string; cached?: boolean; lastSeenAt?: string } = {}) {
   return {
-    status: { machine: { nodeId, name: nodeId === "here" ? "Studio" : "Mini " + nodeId }, state: extra.state ?? "online", path: extra.path ?? null, protocolVersion: 1 },
+    status: { machine: { nodeId, name: nodeId === "here" ? "Studio" : "Mini " + nodeId }, state: extra.state ?? "online", path: extra.path ?? null, ...(extra.lastSeenAt ? { lastSeenAt: extra.lastSeenAt } : {}), protocolVersion: 1 },
     sample: s,
     ...(extra.cached ? { cached: true } : {}),
   };
@@ -75,5 +75,14 @@ describe("host load (P1-03.7 c, upstream #44713/#44714)", () => {
     expect(machineSample(snapshot, true, "unknown")).toBeNull();
     expect(machineSample(snapshot, false, null)).toBeNull();
     expect(machineSample(fleet(machine("here", here, { cached: true })), true, null)).toBeNull();
+  });
+
+  it("does not take a remote machine with an unnamed route for this one", () => {
+    // An older Pen names no route, so a connected remote machine has no path either; it has a lastSeenAt.
+    const here = sample();
+    const there = sample({ reasons: [{ signal: "memory", level: "critical" }] });
+    const snapshot = fleet(machine("a-remote", there, { lastSeenAt: "2026-12-05T00:00:00Z" }), machine("here", here));
+    expect(machineSample(snapshot, true, null)).toBe(here);
+    expect(strainedMachines(snapshot, true).map((m) => [m.nodeId, m.local])).toEqual([["a-remote", false]]);
   });
 });

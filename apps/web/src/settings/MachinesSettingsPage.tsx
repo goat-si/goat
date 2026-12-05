@@ -492,7 +492,8 @@ function MachineList(props: {
     if (m.status.state !== "online") return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
-    if (m.status.path != null && m.sample != null) {
+    // A remote machine whose route Pen has not named yet has no path; its live sample still counts.
+    if (m.sample != null) {
       return webT("settings.machines.runningCount", { count: m.sample.admission.running });
     }
     return webT("settings.machines.status.online");

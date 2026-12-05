@@ -1174,6 +1174,8 @@ pub(crate) async fn placement(
             }
             let drain_state = machine_drain_state(host, &device_id);
             let active_path = links.active_path_for_node(&pen_node_id);
+            // A connected link is reachable whether or not Pen named its route (an older Pen names none).
+            let connected = links.is_member_connected(&pen_node_id);
             let cached = links.cached_host_status(&device_id);
             let relayed = active_path == Some(MachinePath::Relay)
                 || cached
@@ -1245,8 +1247,8 @@ pub(crate) async fn placement(
                 }
                 None => PlacementCandidate {
                     host_key: Some(device_id),
-                    reachable: active_path.is_some(),
-                    compatible: active_path.is_some(),
+                    reachable: connected,
+                    compatible: connected,
                     drain_state,
                     pressure_level: None,
                     load_per_core: None,

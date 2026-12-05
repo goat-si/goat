@@ -390,3 +390,119 @@ async fn stdout_written_just_before_the_ready_line_fails_but_a_closed_stdout_doe
     let _ = std::process::Command::new("kill").arg(pid.trim()).status();
     s.wait().await.unwrap();
 }
+
+/// A pipe that writes its path line with the ready line (Pen 1.9, CONTRACT "Exact dial and the ready line") gives
+/// the stream that path, also when the two lines pass the 128-byte ready read; the path line stays in the stderr tail.
+#[tokio::test]
+async fn the_path_line_after_the_ready_line_names_the_sessions_path() {
+    let long_relay = format!("https://{}.example", "r".repeat(100));
+    for (line, want) in [
+        (
+            format!("pen-path v1 relay {long_relay}"),
+            PenPath::Relay(Some(long_relay.clone())),
+        ),
+        (
+            "pen-path v1 direct tailscale".to_owned(),
+            PenPath::Direct(DirectClass::Tailscale),
+        ),
+        (
+            "pen-path v1 direct lan".to_owned(),
+            PenPath::Direct(DirectClass::Lan),
+        ),
+    ] {
+        let f = Fixture::new();
+        let pen = f.pen(&format!(
+            r#"echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; printf 'pen-ready v1 %s %s\n{line}\n' "$3" "$5" >&2; exec cat"#,
+            f.dir.display(),
+        ));
+        let (arm, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+        arm_after_pid(&f, arm, &mut dial).await;
+        let mut s = settle(dial).await.unwrap();
+        let mut path = s.path();
+        let got = tokio::time::timeout(Duration::from_secs(10), path.wait_for(Option::is_some))
+            .await
+            .expect("the path line is read")
+            .expect("the path line is read before stderr ends")
+            .clone();
+        assert_eq!(got, Some(want), "{line}");
+        s.shutdown().await.unwrap();
+        assert!(s.wait().await.unwrap().success());
+        assert_eq!(s.stderr_tail(), format!("{line}\n"));
+    }
+}
+
+/// An older pipe writes no path line: the path stays unknown (never direct), and watchers see it end with the pipe.
+#[tokio::test]
+async fn a_pipe_without_a_path_line_leaves_the_path_unknown() {
+    for after in [
+        "",
+        "pen-path v2 direct lan\n",
+        "some error text\npen-path v1 relay\n",
+    ] {
+        let f = Fixture::new();
+        let pen = f.pen(&format!(
+            r#"echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; printf 'pen-ready v1 %s %s\n{after}' "$3" "$5" >&2; exec cat"#,
+            f.dir.display(),
+        ));
+        let (arm, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+        arm_after_pid(&f, arm, &mut dial).await;
+        let mut s = settle(dial).await.unwrap();
+        let mut path = s.path();
+        s.shutdown().await.unwrap();
+        assert!(s.wait().await.unwrap().success());
+        let ended = tokio::time::timeout(Duration::from_secs(10), path.wait_for(Option::is_some))
+            .await
+            .expect("the watch ends with the pipe");
+        assert!(ended.is_err(), "{after:?}: a path was read");
+        assert_eq!(*s.path().borrow(), None, "{after:?}");
+    }
+}
+
+#[test]
+fn path_lines_parse_exactly() {
+    let ok = [
+        ("pen-path v1 direct lan", PenPath::Direct(DirectClass::Lan)),
+        (
+            "pen-path v1 direct tailscale",
+            PenPath::Direct(DirectClass::Tailscale),
+        ),
+        (
+            "pen-path v1 direct other",
+            PenPath::Direct(DirectClass::Other),
+        ),
+        (
+            "pen-path v1 direct wan6",
+            PenPath::Direct(DirectClass::Other),
+        ),
+        ("pen-path v1 relay", PenPath::Relay(None)),
+        (
+            "pen-path v1 relay https://pen-relay.example",
+            PenPath::Relay(Some("https://pen-relay.example".into())),
+        ),
+        (
+            "pen-path v1 relay https://user:secret@relay.example:8443/r?token=abc#frag",
+            PenPath::Relay(Some("https://relay.example:8443/r".into())),
+        ),
+        ("pen-path v1 relay https://@/x", PenPath::Relay(None)),
+        ("pen-path v1 relay relay.example", PenPath::Relay(None)),
+    ];
+    for (line, want) in ok {
+        assert_eq!(parse_path_line(line.as_bytes()), Some(want), "{line}");
+    }
+    let long = format!("pen-path v1 relay https://{}", "r".repeat(600));
+    for line in [
+        "",
+        "pen-path v2 direct lan",
+        "pen-path v1 direct",
+        "pen-path v1 direct ",
+        "pen-path v1 direct lan extra",
+        "pen-path v1 relay a b",
+        "pen-path v1 relay ",
+        "pen-path v1 tunnel x",
+        "pen-ready v1 x y",
+        "pen-path v1 relay https://a\rb",
+        long.as_str(),
+    ] {
+        assert_eq!(parse_path_line(line.as_bytes()), None, "{line:?}");
+    }
+}

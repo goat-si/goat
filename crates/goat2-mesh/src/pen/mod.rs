@@ -16,7 +16,10 @@ pub use control::{
     ControlError, InviteWas, OpError, Registration, RegistrationEvent, ReportError, TrafficReport,
     connect, register, register_on, report_traffic, taken_list_answer,
 };
-pub use dial::{OpenError, READY_DEADLINE, ServiceStream, ServiceTarget, open_service};
+pub use dial::{
+    DirectClass, OpenError, PATH_LINE_CAP, PathWatch, PenPath, READY_DEADLINE, ServiceStream,
+    ServiceTarget, open_service, parse_path_line,
+};
 pub use discovery::{
     DEFAULT_TTL_SECS, DiscoveredPeer, DiscoveryCache, MDNS_MULTICAST_V4, MDNS_PORT,
     MDNS_SERVICE_TYPE, MdnsError, MdnsTransport, UdpMdnsTransport, decode_response, discover_peers,
