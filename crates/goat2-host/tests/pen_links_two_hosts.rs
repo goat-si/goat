@@ -675,6 +675,66 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
     }
 }
 
+/// A remote card's pending counts survive the actual peer card replay.
+#[tokio::test]
+async fn remote_pending_request_counts_survive_card_replay() {
+    use goat2_contracts::{RequestId, RequestKind, RequestOpened, RunId};
+
+    let fx = setup_two_hosts().await;
+    let id = ThreadId::from("remote-thread-1");
+    let events = [
+        (RequestKind::Question, "question"),
+        (RequestKind::Approval, "approval"),
+        (RequestKind::Resend, "resend:run-remote-1"),
+    ]
+    .into_iter()
+    .map(|(kind, request_id)| {
+        LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            computer_use_app: None,
+            opened_at: None,
+            request_id: RequestId::new(request_id),
+            run_id: Some(RunId::new("run-remote-1")),
+            item_id: None,
+            kind,
+            summary: request_id.into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        })
+    })
+    .collect();
+    fx._remote.store().append(&id, events).unwrap();
+    let owner = fx._remote.store().card(&id).unwrap();
+    assert_eq!(owner.open_asks, 2);
+    assert_eq!(owner.open_resends, Some(1));
+
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    send_json(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"cards-counts","includeRemote":true}),
+    )
+    .await;
+    send_json(&mut ws, json!({"type":"open_machine","reqId":"open-counts","clientRequestId":"open-counts","machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote Box"}})).await;
+    let card = recv_until(&mut ws, |f| {
+        f["type"] == "card_changed"
+            && f["subId"] == "cards-counts"
+            && f["card"]["id"] == "remote-thread-1"
+    })
+    .await;
+    assert_eq!(card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    assert_eq!(card["card"]["openAsks"], 2);
+    assert_eq!(card["card"]["openResends"], 1);
+}
+
 /// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
 /// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
