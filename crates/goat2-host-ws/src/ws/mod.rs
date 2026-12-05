@@ -457,6 +457,8 @@ fn subscribe_preview_frames(
     tx: &Tx,
     sub_id: String,
     thread_id: ThreadId,
+    surface: Option<goat2_contracts::PreviewFrameSurface>,
+    tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
     bundle_id: Option<String>,
     target: Option<String>,
     max_width: Option<u32>,
@@ -472,48 +474,98 @@ fn subscribe_preview_frames(
         );
         return None;
     }
-    let Some(hub) = host.preview_frames() else {
-        send(
-            tx,
-            HostFrame::PreviewFrame {
-                sub_id,
-                thread_id,
-                event: goat2_contracts::PreviewFrameEvent::Unavailable {
-                    reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
-                },
-            },
-        );
-        return None;
-    };
-    let watch = crate::cua::live_frames::PreviewFrameWatch {
-        thread_id: thread_id.clone(),
-        bundle_id,
-        target,
-        ask: crate::cua::live_frames::ViewerAsk::clamped(max_width, frame_interval_ms),
-    };
-    let mut rx = hub.subscribe(watch);
-    let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
-    let tx = tx.tagged();
-    let live = tx.live.clone();
-    let handle = tokio::spawn(async move {
-        while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
-            let frame = HostFrame::PreviewFrame {
-                sub_id: sub_id.clone(),
-                thread_id: thread_id.clone(),
-                event,
-            };
-            if slot.put(frame, gate_gen, carry_private) {
-                enqueue(
-                    &tx,
-                    Outgoing {
-                        body: Body::PreviewFrame { slot: slot.clone() },
-                        live: None,
+    match surface.unwrap_or_default() {
+        goat2_contracts::PreviewFrameSurface::Browser => {
+            let Some(hub) = host.browser_preview_frames() else {
+                send(
+                    tx,
+                    HostFrame::PreviewFrame {
+                        sub_id,
+                        thread_id,
+                        event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                            reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+                        },
                     },
                 );
-            }
+                return None;
+            };
+            let watch = crate::screen::live_frames::BrowserPreviewWatch {
+                thread_id: thread_id.clone(),
+                tab_id: tab_id.map(|id| id.as_str().to_owned()),
+                ask: crate::screen::live_frames::BrowserViewerAsk::clamped(
+                    max_width,
+                    frame_interval_ms,
+                ),
+            };
+            let mut rx = hub.subscribe(watch);
+            let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
+            let tx = tx.tagged();
+            let live = tx.live.clone();
+            let handle = tokio::spawn(async move {
+                while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+                    let frame = HostFrame::PreviewFrame {
+                        sub_id: sub_id.clone(),
+                        thread_id: thread_id.clone(),
+                        event,
+                    };
+                    if slot.put(frame, gate_gen, carry_private) {
+                        enqueue(
+                            &tx,
+                            Outgoing {
+                                body: Body::PreviewFrame { slot: slot.clone() },
+                                live: None,
+                            },
+                        );
+                    }
+                }
+            });
+            Some(Sub::new(handle, None, live))
         }
-    });
-    Some(Sub::new(handle, None, live))
+        goat2_contracts::PreviewFrameSurface::Desktop => {
+            let Some(hub) = host.preview_frames() else {
+                send(
+                    tx,
+                    HostFrame::PreviewFrame {
+                        sub_id,
+                        thread_id,
+                        event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                            reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+                        },
+                    },
+                );
+                return None;
+            };
+            let watch = crate::cua::live_frames::PreviewFrameWatch {
+                thread_id: thread_id.clone(),
+                bundle_id,
+                target,
+                ask: crate::cua::live_frames::ViewerAsk::clamped(max_width, frame_interval_ms),
+            };
+            let mut rx = hub.subscribe(watch);
+            let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
+            let tx = tx.tagged();
+            let live = tx.live.clone();
+            let handle = tokio::spawn(async move {
+                while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+                    let frame = HostFrame::PreviewFrame {
+                        sub_id: sub_id.clone(),
+                        thread_id: thread_id.clone(),
+                        event,
+                    };
+                    if slot.put(frame, gate_gen, carry_private) {
+                        enqueue(
+                            &tx,
+                            Outgoing {
+                                body: Body::PreviewFrame { slot: slot.clone() },
+                                live: None,
+                            },
+                        );
+                    }
+                }
+            });
+            Some(Sub::new(handle, None, live))
+        }
+    }
 }
 
 /// The person's side of a remote thread's live preview (H6): the owner gates and captures; this
@@ -1832,6 +1884,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 sub_id,
                                 thread_id,
                                 machine: _,
+                                surface,
+                                tab_id,
                                 bundle_id,
                                 target,
                                 max_width,
@@ -1843,6 +1897,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     &tx,
                                     sub_id.clone(),
                                     thread_id,
+                                    surface,
+                                    tab_id,
                                     bundle_id,
                                     target,
                                     max_width,

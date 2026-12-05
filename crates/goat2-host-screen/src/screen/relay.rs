@@ -305,6 +305,24 @@ pub struct TabOwner {
     controller: Option<ScreenTabController>,
 }
 
+#[cfg(test)]
+impl TabOwner {
+    pub(crate) fn for_test(
+        tab_ref: ScreenTabRef,
+        owner: BrowserTabOwner,
+        sequence: u64,
+        closed: bool,
+    ) -> Self {
+        Self {
+            tab_ref,
+            owner,
+            sequence,
+            closed,
+            controller: None,
+        }
+    }
+}
+
 impl State {
     fn learn(&mut self, tab: &ScreenTabRef, closed: bool) {
         let key = tab_key(tab);
@@ -417,6 +435,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::SelectText { tab_ref, .. }
         | ScreenTabRequest::VerifyState { tab_ref, .. }
         | ScreenTabRequest::Screenshot { tab_ref, .. }
+        | ScreenTabRequest::LiveFrame { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }
@@ -731,6 +750,11 @@ impl TabRelay {
         for tab in live {
             self.publish_owner(state, tab, BrowserTabOwner::Indeterminate, false, None);
         }
+    }
+
+    /// Subscribes to all desktop tab ownership/close transitions host-wide.
+    pub fn subscribe_owners(&self) -> tokio::sync::broadcast::Receiver<TabOwner> {
+        self.owners_tx.subscribe()
     }
 
     /// Atomically subscribe and get the current records for a thread.

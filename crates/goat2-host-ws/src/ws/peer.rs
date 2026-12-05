@@ -1137,9 +1137,13 @@ async fn panel_stream_connection(
                             }
                         }
                         // ui_remote_panels.preview/1: a person on another machine watches one of this
-                        // machine's threads' computer-use window. Same hub, slot and gate as the local
-                        // UI socket; the writer below drops or cancels any JPEG the gate closed on.
-                        Ok(ClientFrame::SubscribePreviewFrames { sub_id, thread_id, machine: None, bundle_id, target, max_width, frame_interval_ms }) => {
+                        // machine's threads' browser or computer-use live view. Same hub, slot and
+                        // gate as the local UI socket; the writer drops/cancels any JPEG the gate closed on.
+                        Ok(ClientFrame::SubscribePreviewFrames { sub_id, thread_id, machine: None, surface, tab_id, bundle_id, target, max_width, frame_interval_ms }) => {
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");
+                                continue;
+                            }
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
                                 continue;
@@ -1158,7 +1162,7 @@ async fn panel_stream_connection(
                             subs.remove(&sub_id);
                             preview_keepalive = true;
                             if let Some(sub) = super::subscribe_preview_frames(
-                                &app.host, &tx, sub_id.clone(), thread_id, bundle_id, target, max_width, frame_interval_ms,
+                                &app.host, &tx, sub_id.clone(), thread_id, surface, tab_id, bundle_id, target, max_width, frame_interval_ms,
                             ) {
                                 // Ends when this member loses thread control, like the other panel streams.
                                 subs.insert(sub_id, (sub, PeerCapability::ControlThreads));

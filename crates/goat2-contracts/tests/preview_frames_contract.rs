@@ -1,8 +1,9 @@
 //! Contract round-trip and schema tests for live desktop computer-use preview frames.
 
+use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{
-    ClientFrame, HostFrame, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture, ThreadId,
-    limits,
+    ClientFrame, HostFrame, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
+    PreviewFrameSurface, ThreadId, codegen, limits,
 };
 use serde_json::json;
 
@@ -12,6 +13,8 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         sub_id: "pf-1".into(),
         thread_id: ThreadId::new("t-1"),
         machine: None,
+        surface: None,
+        tab_id: None,
         bundle_id: Some("com.apple.Notes".into()),
         target: Some("Notes".into()),
         max_width: Some(limits::PREVIEW_FRAME_MAX_WIDTH),
@@ -45,6 +48,8 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
             sub_id: "pf-min".into(),
             thread_id: ThreadId::new("t-1"),
             machine: None,
+            surface: None,
+            tab_id: None,
             bundle_id: None,
             target: None,
             max_width: None,
@@ -52,8 +57,43 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         }
     );
 
+    // Browser live-view subscription with surface, tabId, and interactive maxWidth <= 960.
+    let browser_sub = ClientFrame::SubscribePreviewFrames {
+        sub_id: "pf-browser".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        surface: Some(PreviewFrameSurface::Browser),
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+        bundle_id: None,
+        target: None,
+        max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
+        frame_interval_ms: Some(limits::PREVIEW_FRAME_MIN_INTERVAL_MS),
+    };
+    let browser_wire = serde_json::to_value(&browser_sub).expect("serialize browser sub");
+    assert_eq!(
+        browser_wire,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-browser",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-7",
+            "maxWidth": 960,
+            "frameIntervalMs": 500
+        })
+    );
+    let client_validator =
+        jsonschema::validator_for(&codegen::schema_value::<ClientFrame>()).expect("client schema");
+    assert!(client_validator.is_valid(&browser_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(browser_wire).expect("deserialize browser sub"),
+        browser_sub
+    );
+
     // Absent-only optional fields reject explicit null.
     for key in [
+        "surface",
+        "tabId",
         "bundleId",
         "target",
         "maxWidth",
@@ -173,6 +213,46 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
         assert!(
             serde_json::from_value::<HostFrame>(bad).is_err(),
             "event.{key}: null must be rejected"
+        );
+    }
+}
+
+#[test]
+fn screen_tab_live_frame_round_trips_and_matches_schema() {
+    let req = ScreenTabRequest::LiveFrame {
+        tab_ref: ScreenTabRef {
+            thread_id: ThreadId::new("env:t-1"),
+            tab_id: ScreenRelayTabId::new("tab-1").expect("tab id"),
+            generation: 2,
+        },
+        max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
+        quality: Some(72),
+        allow_human_owner: Some(false),
+    };
+    let wire = serde_json::to_value(&req).expect("serialize live_frame");
+    assert_eq!(
+        wire,
+        json!({
+            "op": "live_frame",
+            "tabRef": { "threadId": "env:t-1", "tabId": "tab-1", "generation": 2 },
+            "maxWidth": 960,
+            "quality": 72,
+            "allowHumanOwner": false
+        })
+    );
+    let back: ScreenTabRequest = serde_json::from_value(wire).expect("deserialize live_frame");
+    assert_eq!(back, req);
+
+    // Explicit null on optional live_frame fields must be rejected.
+    for key in ["maxWidth", "quality", "allowHumanOwner"] {
+        let mut bad = json!({
+            "op": "live_frame",
+            "tabRef": { "threadId": "env:t-1", "tabId": "tab-1", "generation": 2 }
+        });
+        bad[key] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<ScreenTabRequest>(bad).is_err(),
+            "{key}: null must be rejected"
         );
     }
 }

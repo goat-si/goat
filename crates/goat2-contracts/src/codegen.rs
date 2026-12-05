@@ -614,6 +614,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadDeleteReceipt>(&cfg)?;
         export::<PreviewFrameEvent>(&cfg)?;
         export::<PreviewFrameNoPicture>(&cfg)?;
+        export::<PreviewFrameSurface>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
@@ -757,6 +758,7 @@ pub fn render_limits() -> String {
         MEMORY_HISTORY_GLOBAL_MAX_BYTES,
         PREVIEW_FRAME_MIN_WIDTH,
         PREVIEW_FRAME_MAX_WIDTH,
+        PREVIEW_FRAME_BROWSER_MAX_WIDTH,
         PREVIEW_FRAME_MIN_INTERVAL_MS,
         PREVIEW_FRAME_MAX_BYTES,
         PREVIEW_FRAME_STALE_MS,

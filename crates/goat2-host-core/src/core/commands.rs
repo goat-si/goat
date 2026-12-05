@@ -10375,6 +10375,12 @@ impl WsHost for Host {
         self.inner.opts.preview_frames.clone()
     }
 
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+        Some(self.inner.browser_preview_frames.clone())
+    }
+
     fn watch_inbox(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {

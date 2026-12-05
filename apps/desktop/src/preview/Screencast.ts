@@ -76,6 +76,8 @@ export interface RedactedCaptureOptions {
   readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   readonly format?: "png" | "jpeg";
   readonly quality?: number;
+  readonly maxWidth?: number;
+  readonly maxBytes?: number;
   readonly filledSecrets?: ReadonlyArray<string>;
 }
 
@@ -577,8 +579,16 @@ export const createScreencast = (deps: {
       let size = workingImage.getSize?.(1) ?? (fallbackPng && readPngDimensions(fallbackPng)) ?? { width: 0, height: 0 };
       if (cssWidth <= 0) cssWidth = dipSize && dipSize.width > 0 ? dipSize.width : size.width;
       if (cssHeight <= 0) cssHeight = dipSize && dipSize.height > 0 ? dipSize.height : size.height;
+      const maxWidth =
+        options?.maxWidth !== undefined && Number.isFinite(options.maxWidth)
+          ? Math.max(16, Math.min(MAX_AUTOMATION_SCREENSHOT_WIDTH, Math.round(options.maxWidth)))
+          : MAX_AUTOMATION_SCREENSHOT_WIDTH;
+      const maxBytes =
+        options?.maxBytes !== undefined && Number.isFinite(options.maxBytes)
+          ? Math.max(1024, Math.min(MAX_AUTOMATION_SCREENSHOT_BYTES, Math.round(options.maxBytes)))
+          : MAX_AUTOMATION_SCREENSHOT_BYTES;
       if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
-        const targetWidth = Math.max(1, Math.min(Math.round(cssWidth), MAX_AUTOMATION_SCREENSHOT_WIDTH));
+        const targetWidth = Math.max(1, Math.min(Math.round(cssWidth), maxWidth));
         const targetHeight = Math.max(1, Math.round(cssHeight * (targetWidth / cssWidth)));
         // NativeImage.getSize reports DIP, while the backing pixels may be Retina scale.
         if (size.width >= targetWidth || size.height >= targetHeight) {
@@ -592,15 +602,26 @@ export const createScreencast = (deps: {
         }
       }
       const jpeg = options?.format === "jpeg" && !!workingImage.toJPEG;
-      const quality = Math.min(100, Math.max(1, Math.round(options?.quality ?? 80)));
-      const encode = (source: CapturedImage): Uint8Array => jpeg && source.toJPEG ? source.toJPEG(quality) : source.toPNG();
+      let activeQuality = Math.min(100, Math.max(1, Math.round(options?.quality ?? 80)));
+      const encode = (source: CapturedImage, qualityOverride = activeQuality): Uint8Array =>
+        jpeg && source.toJPEG ? source.toJPEG(qualityOverride) : source.toPNG();
       let png = fallbackPng && !jpeg ? fallbackPng : encode(workingImage);
+      if (jpeg && png.byteLength > maxBytes && workingImage.toJPEG) {
+        for (const q of [60, 45, 30]) {
+          if (q < activeQuality) {
+            activeQuality = q;
+            png = encode(workingImage, activeQuality);
+            if (png.byteLength <= maxBytes) break;
+          }
+        }
+      }
       size = (jpeg ? readJpegDimensions(png) : readPngDimensions(png)) ?? size;
       if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
-        // Iteratively downscale high-entropy captures that still exceed the host image byte budget while
+        // Iteratively downscale high-entropy captures that still exceed the byte budget while
         // preserving cssWidth/cssHeight so screenshot-to-CSS coordinate mapping stays exact.
+        const maxSteps = options?.maxBytes !== undefined ? Math.max(MAX_AUTOMATION_DOWNSCALE_STEPS, 6) : MAX_AUTOMATION_DOWNSCALE_STEPS;
         let downscaleWidth = size.width;
-        for (let step = 0; step < MAX_AUTOMATION_DOWNSCALE_STEPS && png.byteLength > MAX_AUTOMATION_SCREENSHOT_BYTES && downscaleWidth > 1; step++) {
+        for (let step = 0; step < maxSteps && png.byteLength > maxBytes && downscaleWidth > 1; step++) {
           const nextWidth = Math.max(1, Math.floor(downscaleWidth * 0.75));
           if (nextWidth >= downscaleWidth) break;
           const nextHeight = Math.max(1, Math.round(cssHeight * (nextWidth / cssWidth)));

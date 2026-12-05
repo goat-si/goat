@@ -881,9 +881,9 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
-    /// Subscribe to live desktop computer-use preview frames for a thread's active window
-    /// (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while
-    /// the thread's computer-use window gate is open; unsubscribing stops capture.
+    /// Subscribe to live preview frames for a thread's active desktop computer-use window or
+    /// GOAT browser tab (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while
+    /// subscribed and while the privacy/redaction gate is open; unsubscribing stops capture.
     SubscribePreviewFrames {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -900,6 +900,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+        /// Which live surface to watch (`desktop` or `browser`); absent defaults to `desktop`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::PreviewFrameSurface")]
+        surface: Option<crate::PreviewFrameSurface>,
+        /// Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -922,7 +940,7 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "u32", range(min = 16, max = 480))]
+        #[schemars(with = "u32", range(min = 16, max = 960))]
         max_width: Option<u32>,
         #[serde(
             default,

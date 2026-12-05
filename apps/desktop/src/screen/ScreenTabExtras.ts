@@ -259,6 +259,55 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }
 
+const LIVE_FRAME_MAX_WIDTH = 960;
+const LIVE_FRAME_MIN_WIDTH = 16;
+const LIVE_FRAME_DEFAULT_QUALITY = 70;
+const LIVE_FRAME_MAX_BYTES = 256 * 1024;
+
+export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, tabRef, request, deadline, now, maxReplyBytes } = input;
+  const maxWidth = request["maxWidth"];
+  const quality = request["quality"];
+  const allowHumanOwner = request["allowHumanOwner"];
+  if (
+    (maxWidth !== undefined && (!Number.isSafeInteger(maxWidth) || (maxWidth as number) < LIVE_FRAME_MIN_WIDTH || (maxWidth as number) > LIVE_FRAME_MAX_WIDTH)) ||
+    (quality !== undefined && (!Number.isSafeInteger(quality) || (quality as number) < 1 || (quality as number) > 100)) ||
+    (allowHumanOwner !== undefined && typeof allowHumanOwner !== "boolean")
+  ) {
+    return refused("params_not_allowed");
+  }
+  if (typeof port.captureLiveFrame !== "function") {
+    return refused("unsupported_op");
+  }
+  const captured = await port.captureLiveFrame(tabRef, {
+    deadlineAt: deadline,
+    maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
+    quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
+    maxBytes: LIVE_FRAME_MAX_BYTES,
+    allowHumanOwner: allowHumanOwner === true,
+  });
+  if (isRefusal(captured)) return refused(captured.reason);
+  if (
+    captured.mimeType !== "image/jpeg" ||
+    captured.png.byteLength < 2 ||
+    captured.png[0] !== 0xff ||
+    captured.png[1] !== 0xd8
+  ) {
+    return refused("unavailable");
+  }
+  if (captured.png.byteLength > LIVE_FRAME_MAX_BYTES) {
+    return refused("image_too_large");
+  }
+  const value = {
+    mimeType: "image/jpeg",
+    base64: Buffer.from(captured.png).toString("base64"),
+    width: captured.width,
+    height: captured.height,
+    capturedAt: now(),
+  };
+  return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
+}
+
 export async function serveFetchOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
   const { port, tabRef, request, deadline, maxReplyBytes } = input;
   const url = request["url"];

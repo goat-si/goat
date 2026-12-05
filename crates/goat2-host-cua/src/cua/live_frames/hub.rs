@@ -2,7 +2,7 @@
 //! helper command loop.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,43 +16,7 @@ use super::{
     plan_frames,
 };
 
-/// Synchronous control-state generation fence shared between `CuaAppEngine`/`HostDesk`,
-/// `LiveFramesHub`, and WebSocket preview-frame slots.
-///
-/// Every control-state mutation (stop, pause, revoke, mode change, session lock, activity expiry)
-/// calls [LiveStateSignal::bump], which synchronously increments `gen` before notifying waiters.
-/// Both `LiveFramesHub::deliver` and the WebSocket writer compare a frame's stamped generation
-/// against `generation()` before emitting pixels, preventing any stale JPEG from passing after a
-/// gate closure even before the async reconcile loop finishes.
-#[derive(Default)]
-pub struct LiveStateSignal {
-    generation: AtomicU64,
-    notify: Notify,
-}
-
-impl LiveStateSignal {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    /// Synchronously advances the gate generation and wakes all waiters.
-    pub fn bump(&self) -> u64 {
-        let next = self
-            .generation
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-        self.notify.notify_waiters();
-        next
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
-    }
-
-    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.notify.notified()
-    }
-}
+pub use goat2_host_screen::screen::live_frames::LiveStateSignal;
 
 struct ViewerQueueState {
     /// True once `Private` has been published into this queue and has NOT yet been handed off to

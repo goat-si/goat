@@ -1,13 +1,24 @@
-//! Live desktop computer-use preview frame wire contracts.
+//! Live preview frame wire contracts (desktop computer use and GOAT browser).
 //!
 //! Ported from GOAT 1 `packages/contracts/src/previewSession.ts:116-186` @ `916b5ccc1b2`:
-//! capped at 480 px wide, 500 ms minimum interval (2 fps), and 256 KiB per JPEG frame.
+//! desktop CUA frames capped at 480 px wide, browser live view capped at 960 px wide,
+//! 500 ms minimum interval (2 fps), and 256 KiB per JPEG frame. Never carries page title or URL.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Why a desktop computer-use card currently shows no live picture.
+/// Which live surface a `subscribe_preview_frames` subscription watches.
+/// Absent on the wire defaults to `Desktop` for backward compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewFrameSurface {
+    #[default]
+    Desktop,
+    Browser,
+}
+
+/// Why a live preview card currently shows no live picture.
 /// Matches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -23,14 +34,14 @@ pub enum PreviewFrameNoPicture {
     CaptureFailed,
 }
 
-/// Wire MIME type for live desktop preview frames (v1 `Schema.Literal("image/jpeg")`).
+/// Wire MIME type for live preview frames (v1 `Schema.Literal("image/jpeg")`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 pub enum PreviewFrameMime {
     #[serde(rename = "image/jpeg")]
     ImageJpeg,
 }
 
-/// One live desktop preview update on a `subscribe_preview_frames` subscription.
+/// One live preview update on a `subscribe_preview_frames` subscription.
 /// Matches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -41,7 +52,7 @@ pub enum PreviewFrameEvent {
         #[ts(as = "u64")]
         #[schemars(with = "u64", range(max = 9007199254740991u64))]
         seq: u64,
-        #[schemars(range(min = 1, max = 480))]
+        #[schemars(range(min = 1, max = 960))]
         width: u32,
         #[schemars(range(min = 1, max = 4096))]
         height: u32,
