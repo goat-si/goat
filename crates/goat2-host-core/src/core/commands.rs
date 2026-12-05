@@ -6680,6 +6680,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // withdrawn memory drops the engine's own copy of it (its actor's task, bounded). The
             // command answers now and never waits for an engine.
             drop(memory_fence);
+            if memory_enabled == Some(false) {
+                host.withdraw_live_memory(None);
+            }
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {

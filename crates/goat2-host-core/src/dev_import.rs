@@ -914,6 +914,9 @@ pub fn run_import(
                 // P0-01.8: the policy moved; each live session that carries the withdrawn
                 // memory drops the engine's own copy of it. Messages only: the engine calls run on
                 // the actors' tasks, never under the memory send fence this import holds.
+                if !mem_cfg.0 {
+                    host.withdraw_live_memory(None);
+                }
                 DevImportSectionStatus::Imported
             } else {
                 DevImportSectionStatus::SkippedExisting

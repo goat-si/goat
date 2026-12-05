@@ -146,6 +146,7 @@ impl Host {
             .memory
             .set_thread_ceiling(thread.clone(), ceiling)
             .await?;
+        self.withdraw_live_memory(Some(&thread));
         Ok(())
     }
 

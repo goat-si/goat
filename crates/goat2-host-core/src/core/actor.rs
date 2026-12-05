@@ -5713,6 +5713,9 @@ impl Actor {
                 // P0-01.8: a memory-off or ceiling change that committed while this session was
                 // starting found no session here to withdraw from. A run on a withdrawn session
                 // stops it above; one still live withdraws now.
+                if self.session.as_ref().is_some_and(|s| s.pgen == pgen) {
+                    self.withdraw_session_memory();
+                }
             }
             Err(reason) => {
                 self.host.revoke_tokens(&self.id);
