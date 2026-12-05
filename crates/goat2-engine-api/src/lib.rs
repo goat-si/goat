@@ -1282,6 +1282,21 @@ pub trait EngineSession: Send + Sync {
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
+    /// P0-01.8 (GOAT 1 #3973): memory was turned off, or this thread's memory ceiling changed,
+    /// after the session started with GOAT memory in its instructions. Replace any session
+    /// instructions the engine keeps outside its own writes (state a provider or server reads
+    /// on its own, e.g. OpenCode 2's server-side instructions entry; instructions the driver
+    /// holds to send with later prompts) with `replacement`: the session's instructions
+    /// recomposed without `<goat_memory>` (None: no instructions at all). Instructions the
+    /// engine already sent stay in its history; the host still restarts the session before its
+    /// next turn. The host calls it once per session, outside the memory send fence, bounded
+    /// (it stops the session when this fails or does not answer in time), possibly while a turn
+    /// or another call runs. Default Ok(()): the engine keeps no such copy (its instructions go
+    /// out only with writes the send gate fences, or only at its start).
+    async fn withdraw_memory(&self, replacement: Option<Instructions>) -> Result<(), EngineError> {
+        let _ = replacement;
+        Ok(())
+    }
     /// Change model or runtime mode inside the running session (Claude `set_model` /
     /// `set_permission_mode`, ACP `session/set_mode` / `set_model`). The host calls it only when
     /// the capabilities allow a switch in session; otherwise settings apply from the next turn.
