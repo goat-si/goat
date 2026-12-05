@@ -18,6 +18,7 @@ import {
   refreshGoat2VcsBranch,
   refreshGoat2VcsStatus,
   registerGoat2GitMethods,
+  remoteGitStatusBound,
   removeGoat2VcsWorktree,
   runGoat2GitStackedAction,
   subscribeGoat2VcsBranch,
@@ -95,6 +96,24 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
       yield* switchGoat2VcsRef(wire, { cwd: "/repo", refName: "branch", threadId });
     }), host));
     for (const type of ["git_status", "list_refs", "git_checkout_branch"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
+  });
+
+  it("ends a remote thread's Git status the host never answers with an error (lane goat2_remote_workspace_identity)", async () => {
+    // No answer to git_status, ever: a peer panel request stuck on the owner. The phone stops loading within the bound.
+    const host = makeHostDouble({ command: (frame) => frame.type === "git_status" ? undefined : { type: "command_result", ok: true } });
+    const previous = remoteGitStatusBound.ms;
+    remoteGitStatusBound.ms = 200;
+    try {
+      const failure = await run(scoped((_h, wire) => Effect.gen(function* () {
+        yield* wire.hello;
+        host.push({ type: "host_status", remotePanels: true });
+        return yield* Effect.flip(refreshGoat2VcsStatus(wire, { cwd: "/repo", threadId: "goat2-remote:node:thread" }));
+      }), host));
+      expect(failure).toMatchObject({ operation: "git_status", detail: "The machine running this thread did not answer in 1 s." });
+      expect(host.sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
+    } finally {
+      remoteGitStatusBound.ms = previous;
+    }
   });
 
   it("pulls a remote thread's branch on its owner machine, and a local cwd as a project pull", async () => {

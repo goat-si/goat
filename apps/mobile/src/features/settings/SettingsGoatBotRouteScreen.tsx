@@ -51,7 +51,9 @@ export function SettingsGoatBotRouteScreen() {
       >
         {!supported ? (
           <Text className="text-foreground-muted">
-            Update a connected server to choose where GOAT Bot runs.
+            {environments.length === 0
+              ? "Pair a machine to choose where GOAT Bot runs."
+              : "Update GOAT on your computer to choose where GOAT Bot runs."}
           </Text>
         ) : (
           <>

@@ -86,6 +86,8 @@ pub(crate) async fn handle_host(
         "ssh.host_list" => Some(handle_ssh_host_list(host, caller, args).await),
         "ssh.host_status" => Some(handle_ssh_host_status(host, caller, args).await),
         "ssh.host_prepare" => Some(handle_ssh_host_prepare(host, caller, args).await),
+        "ssh.host_add" => Some(super::ssh_connect::handle_host_add(host, caller, args).await),
+        "ssh.host_forget" => Some(super::ssh_connect::handle_host_forget(host, caller, args).await),
         "docs.search" => Some(super::docs::handle_search(host, caller, args).await),
         "docs.read" => Some(super::docs::handle_read(host, caller, args).await),
         "environment.read" => Some(super::environment::handle_read(host, caller, args).await),
@@ -4203,10 +4205,15 @@ async fn handle_ssh_host_list(host: &Host, caller: &Caller, args: Value) -> Surf
                     })
                 })
                 .collect();
+            let ssh_targets = match super::ssh_connect::ssh_targets(host).await {
+                Ok(targets) => targets,
+                Err(err) => return err,
+            };
             SurfaceResult::ok(json!({
                 "hosts": hosts,
                 "machines": machines,
                 "thisMachine": this_machine,
+                "sshTargets": ssh_targets,
             }))
         }
         other => other,
@@ -4319,14 +4326,8 @@ async fn handle_ssh_host_prepare(host: &Host, caller: &Caller, args: Value) -> S
     if let Err(msg) = crate::ssh::host_prepare::validate_ssh_host_alias(&args.host) {
         return invalid_params(msg);
     }
-    let ru_caller = mcp_remote_update_caller(host, caller);
-    if let Err(err) = crate::remote_update::authorize_remote_update(
-        &ru_caller,
-        crate::remote_update::RemoteUpdateAction::PreStage,
-    ) {
-        return remote_update_response_to_surface(
-            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
-        );
+    if let Err(res) = authorize_ssh_host_write(host, caller) {
+        return res;
     }
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
@@ -4355,6 +4356,22 @@ async fn handle_ssh_host_prepare(host: &Host, caller: &Caller, args: Value) -> S
             false,
         ),
     }
+}
+
+/// The authority `ssh.host_prepare`, `ssh.host_add` and `ssh.host_forget` share: they reach other machines with this
+/// machine's SSH keys, so only a top-level owner thread may call them (child and worker threads are refused).
+#[allow(clippy::result_large_err)]
+pub(crate) fn authorize_ssh_host_write(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
+    let ru_caller = mcp_remote_update_caller(host, caller);
+    crate::remote_update::authorize_remote_update(
+        &ru_caller,
+        crate::remote_update::RemoteUpdateAction::PreStage,
+    )
+    .map_err(|err| {
+        remote_update_response_to_surface(
+            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
+        )
+    })
 }
 
 // ------------------------------------------------------------------ Remote Update

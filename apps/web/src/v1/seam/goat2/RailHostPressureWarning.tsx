@@ -94,7 +94,7 @@ function kindExplanation(gt: GT, kind: StrainKind, machine: StrainedMachine | nu
             { free: formatBytes(machine.diskFreeBytes) },
           );
     case "cpu":
-      return gt("Work waits for a free CPU most of the time, so agents and builds run slowly.");
+      return gt("The machine cannot keep up with its work, so agents and builds run slowly.");
     case "folders":
       return gt(
         "Files, Git and agents in these folders fail until their disk answers. On a Mac this is usually a privacy prompt waiting for approval.",

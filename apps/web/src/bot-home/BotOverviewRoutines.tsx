@@ -152,9 +152,11 @@ export interface BotOverviewRoutinesProps {
   readonly now: () => Date;
   /** Opens the Routines page, where routines are created and managed. */
   readonly onOpenRoutines: () => void;
+  /** Told how many routines the host has after each successful read (the inspector's Suggested reads it). */
+  readonly onRoutineCount?: ((count: number) => void) | undefined;
 }
 
-export function BotOverviewRoutines({ store, connection, now, onOpenRoutines }: BotOverviewRoutinesProps) {
+export function BotOverviewRoutines({ store, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
   const copy = useBotHomeCopy();
   const locale = useWebLocale();
   const titleId = useId();
@@ -176,6 +178,8 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines }: 
   }
   const storeRef = useRef(store);
   storeRef.current = store;
+  const countRef = useRef(onRoutineCount);
+  countRef.current = onRoutineCount;
 
   // ratchet-allow react-effect-hooks -- asks the host for its routines when the link opens, on Retry, every BOT_ROUTINES_REFRESH_MS while the window is visible and when it shows again (no host push exists); offline sends nothing
   useEffect(() => {
@@ -187,8 +191,10 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines }: 
         .listRoutines()
         .then((result) => {
           if (!active) return;
-          if (result.ok) setLoad({ kind: "ready", routines: result.routines });
-          else if (result.kind === "unavailable") setLoad({ kind: "unavailable" });
+          if (result.ok) {
+            setLoad({ kind: "ready", routines: result.routines });
+            countRef.current?.(result.routines.length);
+          } else if (result.kind === "unavailable") setLoad({ kind: "unavailable" });
           // A failed background refresh keeps the rows it already showed; the first load says what went wrong.
           else if (quiet) return;
           else if (result.kind === "disconnected") setLoad((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
@@ -357,7 +363,7 @@ export function BotOverviewRoutines({ store, connection, now, onOpenRoutines }: 
 }
 
 /** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. */
-export function HostBotOverviewRoutines({ onOpenRoutines }: { readonly onOpenRoutines: () => void }) {
+export function HostBotOverviewRoutines({ onOpenRoutines, onRoutineCount }: { readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
   const [bound, setBound] = useState(() => ({ client, store: createHostRoutinesStore(client), generation: 0 }));
@@ -367,5 +373,5 @@ export function HostBotOverviewRoutines({ onOpenRoutines }: { readonly onOpenRou
     Object.is,
   );
   // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} connection={connection} now={now} onOpenRoutines={onOpenRoutines} />;
+  return <BotOverviewRoutines key={bound.generation} store={bound.store} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
 }

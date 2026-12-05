@@ -12,6 +12,8 @@ const LEADS: Readonly<Record<string, { readonly title: string; readonly text: st
   "/settings/providers": { title: "Providers", text: "The coding agents GOAT runs, with their accounts and models." },
   "/settings/storage": { title: "Storage", text: "Where worktrees live, when they are cleaned up, and artifacts and logs." },
   "/settings/goat-bot": { title: "GOAT Bot", text: "GOAT Bot answers your messages and starts work for you." },
+  // v1 had no Devices page (its section sat under Integrations, settingsNav.ts:74-78); this lead is new.
+  "/settings/devices": { title: "Devices", text: "Simulators on this machine, and whether agents may control them." },
 };
 
 export function SettingsPageLead() {

@@ -3,6 +3,12 @@ import { useState } from "react";
 import { act, useEffect, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+// Home lists the phone's saved and fleet computers; these tests do not look at them.
+vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
+vi.mock("../../lib/appState", async (original) => ({
+  ...(await original<typeof import("../../lib/appState")>()),
+  useReduceMotionEnabled: () => false,
+}));
 import {
   BotId,
   BotThreadRow,
@@ -428,11 +434,12 @@ async function press(label: string) {
 }
 const home = () => container.querySelector('[data-testid="goat-bot-home-scroll"]');
 
-it("shows Work, Routines, then Machines on Home, and files then Memory in Library", async () => {
+it("shows Work, Routines, then computers apart from active work on Home, and Files then Memory in Library", async () => {
   state.rows = [task("t1", "Check the disks")];
   await open();
   for (const text of [
-    "Machines",
+    "Connected computers",
+    "GOAT Bot's active work",
     "bot computer",
     "Work",
     "Check the disks",
@@ -442,10 +449,17 @@ it("shows Work, Routines, then Machines on Home, and files then Memory in Librar
     expect(container.textContent).toContain(text);
   const content = home()?.textContent ?? "";
   expect(content.indexOf("Work")).toBeLessThan(content.indexOf("Routines"));
-  expect(content.indexOf("Routines")).toBeLessThan(content.indexOf("Machines"));
+  expect(content.indexOf("Routines")).toBeLessThan(content.indexOf("Connected computers"));
+  expect(content.indexOf("Connected computers")).toBeLessThan(
+    content.indexOf("GOAT Bot's active work"),
+  );
   await press("Library");
+  expect(container.textContent).toContain("Files");
   expect(container.textContent).toContain("bot files");
   expect(container.textContent).toContain("Memory");
+  expect((container.textContent ?? "").indexOf("bot files")).toBeLessThan(
+    (container.textContent ?? "").indexOf("Memory"),
+  );
   await press("Draft a note");
   expect(state.draft).toHaveBeenCalledWith("Remember this");
   expect(button("Library")).toBeUndefined();

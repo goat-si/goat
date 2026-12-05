@@ -92,6 +92,9 @@ FIX="$TEST_HOME/Developer/goat2"
 mkdir -p "$FIX/scripts/release"
 cp "$ROOT/scripts/build-dev-app.sh" "$ROOT/scripts/build-computer-use-helper.sh" "$FIX/scripts/"
 cp "$ROOT/scripts/release/mac-runner-preflight.sh" "$FIX/scripts/release/"
+# The committed Ed25519 release public key: Nightly and Stable builds refuse to start without one.
+mkdir -p "$FIX/apps/desktop/resources"
+cp "$ROOT/apps/desktop/resources/release-public-key.pem" "$FIX/apps/desktop/resources/"
 git -C "$FIX" init -q -b goat2
 git -C "$FIX" add -A
 git -C "$FIX" commit -q -m fixture
@@ -156,6 +159,31 @@ grep -q '^codesign --force' "$WORK/calls.log" && ok "nightly happy path ran a re
   || fail "nightly happy path: codesign was never asked to sign"
 build unlocked goat ok --channel stable --sign-identity "$GOAT_ID"
 went_on "stable, explicit GOAT identity: the build goes on"
+
+echo "==> build-dev-app.sh: the release public key (P1 backlog: a hand-built Nightly could never update)"
+KEY="$FIX/apps/desktop/resources/release-public-key.pem"
+mv "$KEY" "$WORK/release-public-key.pem"
+build unlocked goat ok --channel nightly
+fast_fail "nightly without apps/desktop/resources/release-public-key.pem" "no Ed25519 release public key" "GOAT2_RELEASE_PUBLIC_KEY_FILE"
+run unlocked goat ok "$FULL_PATH" env GOAT2_RELEASE_PUBLIC_KEY_FILE="$WORK/release-public-key.pem" bash "$FIX/scripts/build-dev-app.sh" --no-install --channel nightly
+went_on "nightly with GOAT2_RELEASE_PUBLIC_KEY_FILE and no committed key: the build goes on"
+has "release public key: $WORK/release-public-key.pem" && ok "nightly names the key it bundles" || { fail "nightly: key source not shown"; show; }
+echo "not a key" > "$KEY"
+build unlocked goat ok --channel stable --sign-identity "$GOAT_ID"
+fast_fail "stable with a release-public-key.pem that is no PEM public key" "is not a PEM public key of at most 16 KiB"
+if command -v node >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1 &&
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 2>/dev/null | openssl pkey -pubout > "$KEY" 2>/dev/null; then
+  build unlocked goat ok --channel nightly
+  fast_fail "nightly with a P-256 public key (the app takes Ed25519 only)" "Ed25519 SPKI only"
+else
+  echo "skip: no node or openssl here for the non-Ed25519 key case"
+fi
+run unlocked goat ok "$FULL_PATH" env GOAT2_RELEASE_PUBLIC_KEY_FILE="$WORK/no-such-key.pem" bash "$FIX/scripts/build-dev-app.sh" --no-install --channel nightly
+fast_fail "nightly with GOAT2_RELEASE_PUBLIC_KEY_FILE naming a missing file (no fallback)" "which is not a file"
+rm "$KEY"
+build locked none fail --channel dev
+went_on "dev without a release public key: the build goes on (Dev does not take official updates)"
+mv "$WORK/release-public-key.pem" "$KEY"
 
 echo "==> build-dev-app.sh: gh on PATH"
 # A gh only in a folder the preflight adds for itself (~/.local/bin) is not on the build's PATH: still refused.

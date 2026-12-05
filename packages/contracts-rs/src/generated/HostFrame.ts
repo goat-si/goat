@@ -43,6 +43,7 @@ import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
+import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
@@ -153,6 +154,12 @@ remoteSkills?: boolean,
  */
 checkpointRevertMarkers?: boolean,
 /**
+ * This host relays the live preview frames of a thread on another machine
+ * (`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when
+ * this is true. Omitted when false.
+ */
+remotePreview?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -218,10 +225,21 @@ slackChannel?: boolean,
  */
 remoteThreadContext?: boolean,
 /**
+ * True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+ * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+ */
+sshConnect?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
-devImport?: DevImportStatus, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
+devImport?: DevImportStatus,
+/**
+ * Route health of this host's provider instances: whether each reaches the model endpoint it routes
+ * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
+ * nothing to say, which is also what a host before this field sends.
+ */
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */

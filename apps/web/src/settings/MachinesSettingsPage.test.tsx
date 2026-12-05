@@ -214,7 +214,7 @@ function mountMachines(
     }
   };
 
-  const emitHostStatusPhones = (max: number | null) => {
+  const emitHostStatusPhones = (max: number | null, extra: Record<string, unknown> = {}) => {
     const sub = transport.sent
       .filter((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status")
       .at(-1);
@@ -227,7 +227,8 @@ function mountMachines(
           disk: { level: "ok", since, availableBytes: 50 * 2 ** 30, totalBytes: 100 * 2 ** 30 },
           admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
           ...(max !== null ? { phones: { max } } : {}),
-        });
+          ...extra,
+        } as HostFrame);
       });
     }
   };
@@ -243,6 +244,19 @@ function findMachineRow(container: HTMLElement, name: string): HTMLButtonElement
 }
 
 describe("Settings › Machines", () => {
+  it("turns Add a machine on when the host can add machines over SSH and opens the dialog", () => {
+    const { container, emitHostStatusPhones } = mountMachines({ machines: [makeMachine("local-0", "Studio Box")] });
+    expect(container.querySelector('[data-planned="machines-add"]')).not.toBeNull();
+    emitHostStatusPhones(null, { sshConnect: true });
+    expect(container.querySelector('[data-planned="machines-add"]')).toBeNull();
+    const add = container.querySelector<HTMLButtonElement>("[data-machines-add]");
+    expect(add?.textContent).toContain("Add a machine");
+    act(() => add?.click());
+    const dialog = document.querySelector('[data-add-machine-dialog]');
+    expect(dialog?.textContent).toContain("Connect another machine over SSH.");
+  });
+
+
   it("keeps genuinely live controls un-planned and gates unimplemented host controls honestly as Planned", () => {
     const keys = Object.keys(PLANNED);
     expect(keys).not.toContain("machines-details");
