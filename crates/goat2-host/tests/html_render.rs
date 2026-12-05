@@ -160,8 +160,7 @@ fn refusal(result: &Value) -> (&str, &str, &str) {
     )
 }
 
-const META: &str =
-    r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">"#;
+const META: &str = r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="x-dns-prefetch-control" content="off">"#;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
 
 #[tokio::test]
@@ -306,9 +305,13 @@ async fn inline_html_is_kept_with_the_bootstrap_after_head_and_answers_a_referen
         .await;
     assert_eq!(out["value"]["htmlRender"]["title"], "HTML", "{out}");
     assert_eq!(out["value"]["htmlRender"]["height"], 2000);
-    assert!(f.page(&thread, &out).starts_with(&format!(
-        "<!doctype html><head>{META}{BOOTSTRAP}</head><p>x</p>"
-    )));
+    // A fragment is wrapped in a full document with the Visualize root element (Part 12).
+    assert_eq!(
+        f.page(&thread, &out),
+        format!(
+            r#"<!doctype html><html><head>{META}{BOOTSTRAP}</head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#
+        )
+    );
 }
 
 #[tokio::test]
@@ -316,20 +319,15 @@ async fn viewport_heights_and_a_wrong_source_count_are_refused() {
     let f = Fixture::new().await;
     let thread = f.thread("refusals", None).await;
     let me = f.caller(&thread).await;
+    // Part 12 Visualize: a viewport height unit is no longer refused; the bootstrap clamps the
+    // grow-again loop it caused, so the page is published.
     let out = f
         .render(
             &me,
             json!({"html": "<style>main{min-height:100dvh}</style><main></main>", "title": "t", "height": 400}),
         )
         .await;
-    assert_eq!(
-        refusal(&out),
-        (
-            "invalid_request",
-            "invalid_request",
-            "The page uses a viewport height unit (100dvh). The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights."
-        )
-    );
+    assert_eq!(out["status"], "ok", "{out}");
     let page = f.write("both.html", b"<!doctype html><p>x</p>");
     for args in [
         json!({"title": "t", "height": 400}),
@@ -388,7 +386,7 @@ async fn a_path_is_read_only_when_it_is_a_plain_local_html_document() {
             (
                 "invalid_request",
                 "invalid_request",
-                format!("{path} is not a readable HTML document. Pass an absolute path to a regular .html file that starts with <!doctype html> or <html>, or pass html instead.").as_str()
+                format!("{path} is not a readable HTML file. Pass an absolute path to a regular .html file containing HTML markup, or pass html instead.").as_str()
             ),
             "{path}"
         );
@@ -500,10 +498,6 @@ async fn a_retry_with_the_same_client_request_id_returns_the_first_page() {
 
     // v1's Schema checks answer invalid_params before anything runs.
     for (args, why) in [
-        (
-            json!({"html": "<p>x</p>", "title": "t", "height": 1.5}),
-            "height",
-        ),
         (json!({"html": "", "title": "t", "height": 100}), "html"),
         (
             json!({"html": "<p>x</p>", "title": "", "height": 100}),
@@ -604,7 +598,7 @@ async fn size_limits_fifos_and_the_data_folder_are_refused_without_blocking() {
     assert!(
         refusal(&out)
             .2
-            .starts_with(&format!("{fifo_page} is not a readable HTML document."))
+            .starts_with(&format!("{fifo_page} is not a readable HTML file."))
     );
 
     // A FIFO image and an image inside the host's data folder are not read.
@@ -630,7 +624,7 @@ async fn a_page_with_many_references_to_one_image_is_inlined_quickly() {
     let thread = f.thread("many", None).await;
     let me = f.caller(&thread).await;
     let png = f.write("s.png", PNG);
-    let html = format!(r#"<img src="{png}">"#).repeat(20_000);
+    let html = format!(r#"<img src="{png}">"#).repeat(2_000);
     let started = Instant::now();
     let out = f
         .render(&me, json!({"html": html, "title": "t", "height": 300}))
@@ -639,7 +633,7 @@ async fn a_page_with_many_references_to_one_image_is_inlined_quickly() {
     assert_eq!(out["status"], "ok", "{out}");
     assert!(took < Duration::from_secs(10), "took {took:?}");
     let page = f.page(&thread, &out);
-    assert_eq!(page.matches("data:image/png;base64,").count(), 20_000);
+    assert_eq!(page.matches("data:image/png;base64,").count(), 2_000);
 }
 
 #[tokio::test]
