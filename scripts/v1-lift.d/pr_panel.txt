@@ -32,3 +32,8 @@ adapted:apps/web/src/components/pullRequest/PullRequestReviewForm.tsx 630617b027
 adapted:apps/web/src/components/pullRequest/pullRequestReviewStore.ts 4ef011c55113356d3b7d852b44226562373ca95f9d5f4a8f3e4bc7fd068adf8d
 apps/web/src/components/pullRequest/PullRequestStaleReviewComments.tsx
 apps/web/src/components/pullRequest/PullRequestStaleInlineDraft.tsx
+apps/web/src/components/pullRequest/PullRequestCandidatePicker.tsx
+pkg:@goat/client-runtime/pull-request-reviewers
+packages/client-runtime/src/pullRequestReviewers.ts
+adapted:apps/web/src/components/pullRequest/PullRequestReviewerPicker.tsx b386af7cf36de5919fc44181cbb9268a973f7a95108312ec1555bf4cbe5bfde5
+adapted:apps/web/src/components/pullRequest/PullRequestLabelPicker.tsx 09ccdcc52f1d042e0f69ced4cdb1310036140444d226829e216d4c64f2ba6853

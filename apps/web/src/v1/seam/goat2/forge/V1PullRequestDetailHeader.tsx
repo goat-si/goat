@@ -208,13 +208,16 @@ function MetaRow({ icon, label, children }: { icon: ReactNode; label: string; ch
 /** v1 PullRequestSummaryTab.tsx Reviewers row: requested reviewers as avatars, "None" when empty. */
 export function V1PullRequestReviewersRow({
   reviewers,
+  picker,
 }: {
-  readonly reviewers: ReadonlyArray<PullRequestActor>;
+  readonly reviewers: ReadonlyArray<PullRequestActor> | undefined;
+  readonly picker?: ReactNode;
 }) {
   return (
     <div data-pr-detail-reviewers="">
       <MetaRow icon={<UsersIcon className="size-3.5" />} label="Reviewers">
-        {reviewers.length === 0 ? (
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
+        {reviewers === undefined ? <span className="text-muted-foreground">Unavailable</span> : reviewers.length === 0 ? (
           <span className="text-muted-foreground">None</span>
         ) : (
           <span className="flex items-center -space-x-1">
@@ -225,6 +228,8 @@ export function V1PullRequestReviewersRow({
             ))}
           </span>
         )}
+        {picker}
+        </span>
       </MetaRow>
     </div>
   );

@@ -18,7 +18,7 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
   const stop = port.subscribe(() => {});
   const hostSub = sent.find((frame) => frame.type === "subscribe_host_status");
   if (hostSub?.type !== "subscribe_host_status") throw new Error("missing status");
-  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_submit_review", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
+  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_submit_review", "pull_request_reviewer_candidates", "pull_request_request_reviewers", "pull_request_label_candidates", "pull_request_set_labels", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
   const emit = (frame: HostFrame) => frameCb?.(frame);
   const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
   const answerProvider = (index: number, account: string) => {
@@ -40,6 +40,61 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
 }
 const scope = { cwd: "/repo", pullRequest: pr, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
 describe("PR actions transport", () => {
+  it("routes reviewer search and request to the remote owner", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0);
+    const read = h.port.getPrReviewerCandidates?.({ ...scope, input: { query: "alice" } });
+    h.answerProvider(2, "alice"); await h.flush();
+    const query = h.sent.find((frame) => frame.type === "pull_request_reviewer_candidates");
+    if (query?.type !== "pull_request_reviewer_candidates") throw new Error("missing reviewer query");
+    expect(query).toMatchObject({ machine: scope.machine, threadId: scope.threadId, input: { query: "alice" } });
+    h.emit({ type: "command_result", reqId: query.reqId, ok: true, value: { pullRequestReviewerCandidates: { candidates: [], truncated: false } } });
+    await expect(read).resolves.toEqual({ candidates: [], truncated: false });
+    const write = h.port.requestPrReviewers?.({ ...scope, input: { reviewers: [{ id: "alice", kind: "user" }], requested: true } }, "reviewer-attempt");
+    h.answerProvider(3, "alice"); await h.flush();
+    const frame = h.sent.find((item) => item.type === "pull_request_request_reviewers");
+    if (frame?.type !== "pull_request_request_reviewers") throw new Error("missing reviewer request");
+    expect(frame).toMatchObject({ machine: scope.machine, threadId: scope.threadId, clientRequestId: "reviewer-attempt" });
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason: "not_available", message: "unsupported", retryable: false } });
+    await expect(write).rejects.toMatchObject({ reason: "owner_unavailable", message: "Pull request actions unavailable on Peer." });
+    expect(h.sent.filter((item) => item.type === "pull_request_request_reviewers")).toHaveLength(1); h.stop();
+  });
+  it("rejects a candidate response that predates PR invalidation", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0);
+    const read = h.port.getPrLabelCandidates?.({ ...scope, input: {} });
+    h.answerProvider(2, "alice"); await h.flush();
+    const old = h.sent.find((frame) => frame.type === "pull_request_label_candidates");
+    if (old?.type !== "pull_request_label_candidates") throw new Error("missing label query");
+    const write = h.port.runPrAction?.({ ...scope, input: { action: "close" } }, "mutate");
+    h.answerProvider(3, "alice"); await h.flush();
+    const frame = h.sent.find((item) => item.type === "pull_request_run_action");
+    if (frame?.type !== "pull_request_run_action") throw new Error("missing write");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} }); await write;
+    h.emit({ type: "command_result", reqId: old.reqId, ok: true, value: { pullRequestLabelCandidates: { candidates: [], truncated: false } } });
+    await expect(read).rejects.toMatchObject({ reason: "stale_capability" }); h.stop();
+  });
+  it("routes label changes to the remote owner and does not retry an unknown outcome", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0);
+    const version = h.port.getVersion();
+    const write = h.port.setPrLabels?.({ ...scope, input: { labels: ["bug"], applied: true } }, "label-attempt");
+    h.answerProvider(2, "alice"); await h.flush();
+    const frame = h.sent.find((item) => item.type === "pull_request_set_labels");
+    if (frame?.type !== "pull_request_set_labels") throw new Error("missing label write");
+    expect(frame).toMatchObject({ machine: scope.machine, threadId: scope.threadId, clientRequestId: "label-attempt", input: { labels: ["bug"], applied: true } });
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "lost", retryable: false } });
+    await expect(write).rejects.toMatchObject({ code: "unknown_outcome" });
+    expect(h.port.getVersion()).toBeGreaterThan(version);
+    expect(h.sent.filter((item) => item.type === "pull_request_set_labels")).toHaveLength(1); h.stop();
+  });
+  it("never dispatches candidate or label frames absent from host status", async () => {
+    const h = harness();
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities"] } as HostFrame);
+    await expect(h.port.getPrReviewerCandidates?.({ ...scope, input: {} })).rejects.toThrow("unavailable");
+    await expect(h.port.getPrLabelCandidates?.({ ...scope, input: {} })).rejects.toThrow("unavailable");
+    await expect(h.port.setPrLabels?.({ ...scope, input: { labels: ["bug"], applied: true } }, "attempt")).rejects.toThrow("unavailable");
+    expect(h.sent.filter((frame) => frame.type === "pull_request_reviewer_candidates" || frame.type === "pull_request_label_candidates" || frame.type === "pull_request_set_labels")).toHaveLength(0); h.stop();
+  });
   it("routes review submission to the owner and reports an unsupported owner without retry", async () => {
     const h = harness(); await h.loadCapabilities(scope, 0);
     const review = h.port.submitPrReview?.({ ...scope, input: { verdict: "approve", body: "", comments: [], expectedHeadSha: "head", revision: { baseSha: "base", headSha: "head" } } }, "review-attempt");

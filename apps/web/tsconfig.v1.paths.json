@@ -140,6 +140,9 @@
       "@goat/client-runtime/pull-request-reactions": [
         "./src/v1/packages/client-runtime/src/pullRequestReactions.ts"
       ],
+      "@goat/client-runtime/pull-request-reviewers": [
+        "./src/v1/packages/client-runtime/src/pullRequestReviewers.ts"
+      ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"
       ],

@@ -1,8 +1,8 @@
-import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef, PullRequestReviewerCandidateList, PullRequestLabelCandidateList, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
-export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_submit_review";
+export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels";
 export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
 export interface PrActionsPort {
   supportsPrMethod?(method: PrActionMethod): boolean;
@@ -15,6 +15,10 @@ export interface PrActionsPort {
   setPrThreadResolution?(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId: string): Promise<void>;
   setPrReaction?(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId: string): Promise<void>;
   submitPrReview?(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId: string): Promise<void>;
+  getPrReviewerCandidates?(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">): Promise<PullRequestReviewerCandidateList>;
+  requestPrReviewers?(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId: string): Promise<void>;
+  getPrLabelCandidates?(input: Omit<CommandBody<"pull_request_label_candidates">, "type">): Promise<PullRequestLabelCandidateList>;
+  setPrLabels?(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId: string): Promise<void>;
   observePrProviders?(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, providers: ReadonlyArray<ForgeProviderStatus>): void;
 }
 export class PrActionError extends Error {
@@ -96,6 +100,16 @@ export function createPrActionsPort(client: HostClient, hooks: {
     }
     if (!result.ok) throw ownerError(scope, result.error, "Pull request action failed.");
   }
+  async function candidateRead(scope: PrActionScope, method: PrActionMethod, run: () => ReturnType<HostClient["pullRequestReviewerCandidates"]>) {
+    if (!supports(method)) throw unavailable();
+    await checkAccount(scope);
+    if (!supports(method)) throw unavailable();
+    const generation = hooks.generation(scope), epoch = hooks.epoch();
+    const result = await run();
+    if (!result.ok) throw ownerError(scope, result.error, "Could not load pull request candidates.");
+    if (generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports(method)) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: "Pull request permissions changed while loading candidates.", retryable: false }, "");
+    return result.value;
+  }
   return {
     supportsPrMethod: supports,
     observePrProviders(scope, providers) {
@@ -134,5 +148,9 @@ export function createPrActionsPort(client: HostClient, hooks: {
     setPrThreadResolution: (input, id) => mutation(input, "pull_request_set_thread_resolution", () => client.pullRequestSetThreadResolution(input, id)),
     setPrReaction: (input, id) => mutation(input, "pull_request_set_reaction", () => client.pullRequestSetReaction(input, id)),
     submitPrReview: (input, id) => mutation(input, "pull_request_submit_review", () => client.pullRequestSubmitReview(input, id)),
+    async getPrReviewerCandidates(input) { const value = await candidateRead(input, "pull_request_reviewer_candidates", () => client.pullRequestReviewerCandidates(input)); if (!value?.pullRequestReviewerCandidates) throw new Error("Invalid reviewer candidates response from host."); return value.pullRequestReviewerCandidates; },
+    requestPrReviewers: (input, id) => mutation(input, "pull_request_request_reviewers", () => client.pullRequestRequestReviewers(input, id)),
+    async getPrLabelCandidates(input) { const value = await candidateRead(input, "pull_request_label_candidates", () => client.pullRequestLabelCandidates(input)); if (!value?.pullRequestLabelCandidates) throw new Error("Invalid label candidates response from host."); return value.pullRequestLabelCandidates; },
+    setPrLabels: (input, id) => mutation(input, "pull_request_set_labels", () => client.pullRequestSetLabels(input, id)),
   };
 }

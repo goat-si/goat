@@ -13,6 +13,7 @@ import {
   ExternalLinkIcon,
   FileDiffIcon,
   RefreshCwIcon,
+  TagIcon,
 } from "../../../components/solar";
 import ChatMarkdown from "../../../components/ChatMarkdown";
 import { Badge } from "../../../components/ui/badge";
@@ -29,12 +30,18 @@ import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequ
 import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
 import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../../../components/pullRequest/PullRequestDiscussionContext";
 import { PullRequestReviewContext } from "../../../components/pullRequest/PullRequestReviewContext";
+import { PullRequestPeopleContext, type PullRequestPeopleControls } from "../../../components/pullRequest/PullRequestPeopleContext";
+import { PullRequestReviewerPicker } from "../../../components/pullRequest/PullRequestReviewerPicker";
+import { PullRequestLabelPicker } from "../../../components/pullRequest/PullRequestLabelPicker";
 import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";
+import { usePrPeople } from "./usePrPeople.ts";
+import type { PrActionMethod } from "./forgePrActionsPort.ts";
+import type { ForgePort } from "./forgePort.ts";
 import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
@@ -75,6 +82,9 @@ const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly l
   { id: "timeline", labelKey: "threadPr.tab.timeline" },
   { id: "code", labelKey: "threadPr.tab.code" },
 ];
+function supportsAtVersion(port: ForgePort, version: number, method: PrActionMethod): boolean {
+  return Number.isFinite(version) && port.supportsPrMethod?.(method) === true;
+}
 
 export function V1PullRequestDetailSurface({
   threadId,
@@ -105,6 +115,7 @@ export function V1PullRequestDetailSurface({
   const machine = resolvedMachine.scopeObj?.machine;
   const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
   const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
+  const people = usePrPeople(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, discussion);
   const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending: discussion.pending });
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
@@ -207,7 +218,12 @@ export function V1PullRequestDetailSurface({
   const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
   const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
   const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
-  const available = (method: Parameters<NonNullable<typeof port.supportsPrMethod>>[0]) => port.supportsPrMethod?.(method) === true && !discussion.unavailable.includes(method);
+  const available = (method: PrActionMethod) => supportsAtVersion(port, version, method) && !discussion.unavailable.includes(method);
+  const reviewerAllowed = available("pull_request_reviewer_candidates") && available("pull_request_request_reviewers") && !!port.getPrReviewerCandidates && !!port.requestPrReviewers && capabilities?.reviewers.request === true && capabilities.reviewers.listCandidates === true && viewer?.requestReviewers === true;
+  const labelAllowed = available("pull_request_label_candidates") && available("pull_request_set_labels") && !!port.getPrLabelCandidates && !!port.setPrLabels && capabilities?.labels === true && viewer?.labels === true;
+  const peopleControls: PullRequestPeopleControls = { ...people, reviewerAllowed, reviewerSearchable: capabilities?.reviewers.searchCandidates === true, reviewerDisabledReason: people.reviewerError ?? people.searchError ?? (!available("pull_request_reviewer_candidates") || !available("pull_request_request_reviewers") ? "Reviewer requests are unavailable on this host." : "Asking someone to review needs write access on this repository"), labelAllowed, labelDisabledReason: people.labelError ?? (!available("pull_request_label_candidates") || !available("pull_request_set_labels") ? "Label changes are unavailable on this host." : "Changing labels needs triage access on this repository"), version, scopeKey: actionScopeKey, pending: discussion.pending || prActions.pending, blocked: discussion.uncertain };
+  // ratchet-allow react-effect-hooks -- v1 refreshes labels with detail; GOAT 2 reads applied state from candidate results.
+  useEffect(() => { if (enabled && visible && summary && cwd && labelAllowed && !people.labelUnavailable && !people.uncertain) void people.loadLabels(); }, [enabled, visible, actionScopeKey, version, labelAllowed, !!summary]);
   const controls: PullRequestDiscussionControls = {
     pending: discussion.pending || prActions.pending,
     blocked: discussion.uncertain,
@@ -227,6 +243,7 @@ export function V1PullRequestDetailSurface({
   return (
     <PullRequestDiscussionContext value={controls}>
     <PullRequestReviewContext value={review}>
+    <PullRequestPeopleContext value={peopleControls}>
     <div
       data-right-panel="pull-request"
       data-pr-number={reference.number}
@@ -333,6 +350,9 @@ export function V1PullRequestDetailSurface({
 
         {prActions.uncertain ? <p role="alert" className="text-xs text-warning-foreground">{prActions.uncertain}</p> : null}
         {discussion.message ? <p role="alert" className="text-xs text-destructive">{discussion.message}</p> : null}
+        {people.message ? <div role="alert" className="text-xs text-destructive">{people.message} {people.uncertain ? <Button size="xs" variant="outline" disabled={people.running || !labelAllowed} onClick={() => void people.acknowledgeLabels()}>I've checked the PR</Button> : null}</div> : null}
+        {people.reviewerUnavailable && (people.reviewerError || people.searchError) ? <p role="alert" className="text-xs text-destructive">{people.reviewerError ?? people.searchError}</p> : null}
+        {people.labelError ? <div role="alert" className="text-xs text-destructive">{people.labelError} {!people.labelUnavailable ? <Button size="xs" variant="outline" onClick={() => void people.retryLabels()}>Retry labels</Button> : null}</div> : null}
         {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
         {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} {prActions.ownerUnavailable !== "permissions" ? <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>Retry permissions</Button> : null}</div> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_capabilities") ? <p className="text-xs text-muted-foreground">Pull request permissions unavailable on this host.</p> : null}
@@ -419,9 +439,8 @@ export function V1PullRequestDetailSurface({
                 <PullRequestChecksList checks={activeDetail.checks ?? []} />
               </section>
 
-              {activeDetail.reviewers ? (
-                <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} />
-              ) : null}
+              {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
+              {capabilities?.labels === true ? <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"><span className="flex items-center gap-1.5 text-muted-foreground"><TagIcon className="size-3.5" />Labels</span><span className="flex min-w-0 flex-wrap items-center gap-1">{people.labels ? people.labels.candidates.filter((entry) => people.overlays[entry.name] ?? entry.isApplied).map((entry) => <span key={entry.name} className="rounded-full border border-border/70 px-2 py-0.5 text-xs">{entry.name}{people.uncertain && people.overlays[entry.name] !== undefined ? " · outcome uncertain" : ""}</span>) : <span className="text-muted-foreground">Unavailable</span>}{people.labels && !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? <span className="text-muted-foreground">{people.labels.truncated ? "Labels partially loaded" : "None"}</span> : null}<PullRequestLabelPicker /></span></div> : null}
 
               <section className="space-y-1.5">
                 <h4 className="font-medium text-xs text-muted-foreground">Description</h4>
@@ -495,6 +514,7 @@ export function V1PullRequestDetailSurface({
       </ScrollArea>}
       {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} body={discussion.draft("composer", "")} setBody={(body) => discussion.setDraft("composer", body)} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
+    </PullRequestPeopleContext>
     </PullRequestReviewContext>
     </PullRequestDiscussionContext>
   );
