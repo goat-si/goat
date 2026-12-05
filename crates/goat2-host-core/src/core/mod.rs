@@ -2231,7 +2231,7 @@ impl Host {
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
-        let had_prior_threads = !self.inner.store.cards().is_empty();
+        let had_prior_threads = self.inner.store.card_count() != 0;
         // opencodex_sync reaches each OpenCodex Child's own host over Pen for its fenced sync (P1-03.1). Here, not in
         // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
         self.fleet_updater()
@@ -2338,7 +2338,7 @@ impl Host {
         // (tests, parity replays) must not do.
         self.inner.stall.note(
             "startup",
-            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.cards().len() }),
+            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.card_count() }),
         );
         Ok(())
     }
@@ -6405,6 +6405,8 @@ mod command_tail_tests {
 #[cfg(test)]
 mod phone_invite_tests;
 #[cfg(test)]
+mod snapshot_reads_tests;
+#[cfg(test)]
 mod thread_start_replay_tests;
 
 #[cfg(test)]
@@ -7746,6 +7748,7 @@ mod tool_output_seal_tests {
             .checkpoints
             .set_baseline_budget_for_test(Duration::from_millis(50));
         let (entered_rx, release_tx) = host.inner.checkpoints.arm_restore_pause();
+        let (_, card_updates) = store.subscribe_cards(None);
 
         // Start revert_checkpoint on t1 and pause it mid-restore after RestoringGuard is active.
         let revert_host = host.clone();
@@ -7795,17 +7798,32 @@ mod tool_output_seal_tests {
         assert!(revert_val.checkpoint_revert.unwrap().restored_files);
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "v1\n");
 
-        for _ in 0..100 {
-            if fake.turn_attempts().len() >= 2 {
-                break;
+        let expected = [t1.clone(), t2.clone()];
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut completed = std::collections::HashSet::new();
+            while completed.len() < expected.len() {
+                let update = card_updates
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("both waiting turns should complete after restore");
+                if let crate::store::StoreCardUpdate::Changed(card) = update
+                    && expected.contains(&card.id)
+                    && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
+                {
+                    completed.insert(card.id.clone());
+                }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
+        .expect("wait for completed turns");
         assert_eq!(
             fake.turn_attempts().len(),
             2,
             "both waiting turns should start after restore completes"
         );
+        for thread in [&t1, &t2] {
+            assert!(fake.turn_attempts().iter().any(|(id, _)| id == thread));
+        }
 
         // Even with the tiny 50 ms baseline budget, t1's new turn invalidated the stale undo ref.
         for _ in 0..100 {

@@ -875,7 +875,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SearchThreads { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
-        | ClientFrame::ListScheduledTasks { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        | ClientFrame::ListScheduledTasks { .. }
+        | ClientFrame::ListBotWork { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // orchestration:operate (includes remote-thread writes routed to bound peers)
         ClientFrame::SendInput { .. }

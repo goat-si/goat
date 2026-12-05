@@ -13,6 +13,8 @@ use goat2_host_testkit as _;
 mod delegation_delivery;
 #[path = "remote_dispatch_pen2/preparation_retry.rs"]
 mod preparation_retry;
+#[path = "remote_dispatch_pen2/reply_wait.rs"]
+mod reply_wait;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -930,6 +932,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Second remote instruction".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("remote-send-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -950,6 +954,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Second remote instruction".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("remote-send-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -1018,6 +1024,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Message to existing thread".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -1110,6 +1118,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Another coordinator".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -1324,6 +1334,8 @@ async fn remote_send_respects_mode_and_worker_scope() {
         text: text.into(),
         mode: Some(InputMode::Followup),
         client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     };
     let denied = a
         .host
@@ -1861,6 +1873,8 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     text: "ping".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -3226,6 +3240,9 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 host: None,
                 run_id: None,
                 until_delegated_work_settled: None,
+                after_seq: None,
+                input_id: None,
+                return_reply: None,
             },
         )
         .await;
@@ -3282,6 +3299,9 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                     host: None,
                     run_id: None,
                     until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -4342,6 +4362,8 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     text: "to the old peer".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -4350,6 +4372,33 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     assert!(
         captured.lock().unwrap().is_none(),
         "a send frame reached the old peer"
+    );
+
+    // A reply wait (lane goat2_mcp_reply_delivery S1) is asked only of a peer that advertises
+    // remote_dispatch.wait_reply/1: the old peer gets no frame and the caller a clear refusal.
+    let refused = surface_error(
+        peer_a
+            .host
+            .thread_wait(
+                &coord_caller,
+                goat2_host::api::ThreadWaitArgs {
+                    thread_id: ThreadId::new("thr_legacy_remote_1"),
+                    timeout_ms: Some(1_000),
+                    host: Some("peer-legacy".into()),
+                    run_id: None,
+                    until_delegated_work_settled: None,
+                    after_seq: Some(1),
+                    input_id: None,
+                    return_reply: Some(true),
+                },
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(refused.message.contains("update"), "{refused:?}");
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "a wait frame reached the old peer"
     );
 
     let stop = serde_json::from_value(serde_json::json!({
@@ -4588,6 +4637,9 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
                     host: None,
                     run_id: None,
                     until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -5795,6 +5847,8 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         text: text.into(),
         mode: None,
         client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     };
     let read = || ThreadReadArgs {
         thread_id: target.clone(),
@@ -5935,6 +5989,8 @@ async fn send_while_the_caller_changes(
                     text,
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await
@@ -6104,6 +6160,8 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     text: "also $review".into(),
                     mode: Some(InputMode::Steer),
                     client_request_id: Some("remote-skills-send".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,

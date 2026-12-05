@@ -107,13 +107,19 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 38] = [
+/// Peer serves `PeerRpcBody::WaitThread`: a reply wait (`thread.wait` with `afterSeq`, `inputId` or
+/// `returnReply`) on one of its threads, under the authorization of a remote `thread.read`
+/// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
+/// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
+pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
+pub const MESH_CAPABILITIES: [&str; 39] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
+    MESH_CAP_REMOTE_WAIT_REPLY,
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,

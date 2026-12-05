@@ -31,7 +31,7 @@ adapted:apps/web/src/components/chat/goatThreadCalls.ts f0d467e51d0c82f131730ad3
 apps/web/src/components/chat/terminalAssistantMessages.ts
 apps/web/src/components/chat/useNoticeCutOff.ts
 apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts
-apps/web/src/components/chat/AssistantCitationSource.tsx
+adapted:apps/web/src/components/chat/AssistantCitationSource.tsx 202808069ca38a052db882e52530af5da516fa368c4d60b7caceb8bfe6d1c72f  # GOAT 2 Q21: guard inactive highlight styles
 apps/web/src/components/chat/WorktreeSetupCard.tsx
 apps/web/src/components/pullRequest/pullRequestIcons.tsx
 apps/web/src/lib/sentFromNavigation.ts
@@ -162,7 +162,7 @@ apps/web/src/lib/surfaceShortcutKey.ts
 apps/web/src/components/chat/useAssistantCitationTarget.ts
 apps/web/src/components/chat/useDeferredWorkLoading.ts
 apps/web/src/components/chat/useThreadFindNavigation.ts
-apps/web/src/components/chat/threadFindHighlights.ts
+adapted:apps/web/src/components/chat/threadFindHighlights.ts 002077a705cc356a8cc1c8891968ef1e77d3b3f33ac2209c137c4360f4da6b13  # GOAT 2 Q21: guard inactive highlight styles
 apps/web/src/components/chat/useThreadFindPositionReader.ts
 apps/web/src/components/chat/threadFindStore.ts
 apps/web/src/components/chat/threadFindPosition.ts

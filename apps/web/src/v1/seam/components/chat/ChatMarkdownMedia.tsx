@@ -4,7 +4,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // enforces strict media URL sanitization (blocking javascript:/file:/vbscript:/data:text/html), and opens the
 // ExpandedImageDialog lightbox on click via onImageExpand.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { createContext, memo, useCallback, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { createContext, memo, useCallback, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import type { Element as HastElement } from "hast";
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import { mediaFileReference, mediaUrlReference } from "../../../packages/client-runtime/src/mediaReference.ts";
@@ -12,7 +12,8 @@ import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import type { MediaActionSource } from "../media/MediaActions.ts";
-import type { ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
+import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
+import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
 
 type ChatMarkdownAssetResource = AssetResource;
 
@@ -95,6 +96,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   );
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   const rawResolved =
     assetState._tag === "Success"
@@ -113,8 +115,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       .finally(() => setRetrying(false));
   }, [refreshUrl, retrying]);
 
-  const handleExpand = useCallback(() => {
-    if (!props.onImageExpand || !safeSrc) return;
+  const buildGalleryItem = (): ExpandedImageItem | null => {
+    if (!safeSrc) return null;
     const actionsSource = assetMediaActionsSource({
       environmentId: props.environmentId,
       resource: props.resource,
@@ -124,19 +126,32 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       workspaceRoot: props.workspaceRoot,
       originalUrl: props.originalUrl,
     });
-    props.onImageExpand({
-      images: [
-        {
-          src: safeSrc,
-          name: displayName,
-          ...(kind === "video" ? { type: "video" as const } : {}),
-          ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
-          ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
-          actionsSource,
-        },
-      ],
-      index: 0,
-    });
+    return {
+      src: safeSrc,
+      name: displayName,
+      ...(kind === "video" ? { type: "video" as const } : {}),
+      ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+      ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
+      actionsSource,
+    };
+  };
+
+  const attachImage = (node: HTMLImageElement | null) => {
+    imgRef.current = node;
+    if (!node) return;
+    const item = buildGalleryItem();
+    if (item && kind === "image") markdownImageItems.set(node, item);
+  };
+
+  const handleExpand = useCallback(() => {
+    if (!props.onImageExpand) return;
+    const item = buildGalleryItem();
+    if (!item) return;
+    if (kind === "image" && imgRef.current) {
+      props.onImageExpand(markdownImageGallery(imgRef.current, item));
+      return;
+    }
+    props.onImageExpand({ images: [item], index: 0 });
   }, [props.onImageExpand, safeSrc, props.environmentId, props.resource, kind, displayName, props.workspaceRoot, props.originalUrl, props.srcFragment]);
 
   if (assetState._tag === "Loading" && !safeSrc) {
@@ -191,8 +206,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   const img = (
     <img
       {...props.imageProps}
+      ref={attachImage}
       src={safeSrc}
       alt={props.alt}
+      decoding="async"
       loading="lazy"
       data-markdown-copy={props.copyMarkdown}
       className={combinedClass}
@@ -316,6 +333,7 @@ export function ChatMarkdownDirectMedia(props: {
   const t = useWebT();
   const safeUri = sanitizeMediaUrl(props.uri, props.kind);
   const [failedUri, setFailedUri] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   if (!safeUri || failedUri === safeUri) {
     return <ChatMarkdownImageFallback alt={props.alt} copyMarkdown={props.copyMarkdown} kind={props.kind} />;
@@ -335,11 +353,24 @@ export function ChatMarkdownDirectMedia(props: {
     );
   }
 
+  const directItem: ExpandedImageItem = {
+    src: safeUri,
+    name: props.alt || safeUri.split("/").at(-1) || t("botSidebar.libraryImage"),
+    originalUrl: safeUri,
+  };
+
+  const attachDirectImage = (node: HTMLImageElement | null) => {
+    imgRef.current = node;
+    if (node) markdownImageItems.set(node, directItem);
+  };
+
   const img = (
     <img
       {...props.imageProps}
+      ref={attachDirectImage}
       src={safeUri}
       alt={props.alt}
+      decoding="async"
       loading="lazy"
       data-markdown-copy={props.copyMarkdown}
       className={[MEDIA_CLASS, props.onImageExpand ? "cursor-zoom-in" : "", props.className]
@@ -355,16 +386,11 @@ export function ChatMarkdownDirectMedia(props: {
     <button
       type="button"
       onClick={() =>
-        props.onImageExpand?.({
-          images: [
-            {
-              src: safeUri,
-              name: props.alt || safeUri.split("/").at(-1) || t("botSidebar.libraryImage"),
-              originalUrl: safeUri,
-            },
-          ],
-          index: 0,
-        })
+        props.onImageExpand?.(
+          imgRef.current
+            ? markdownImageGallery(imgRef.current, directItem)
+            : { images: [directItem], index: 0 },
+        )
       }
       aria-label={props.alt ? t("chat.expandMedia", { name: props.alt }) : t("chat.expandImage")}
       data-markdown-image-expand=""

@@ -686,5 +686,6 @@
   "42a02a4b27828027": "Indisponible",
   "8bd4debf3479adec": "{provider}, {status}",
   "bdc0b4461091d084": "Pour associer via Tailscale, activez Tailscale sur ce téléphone et sur la machine, connectés au même tailnet.",
-  "60211092e5e19da2": "Sans compte, ce téléphone ne reçoit des alertes que lorsque GOAT y est ouvert."
+  "60211092e5e19da2": "Sans compte, ce téléphone ne reçoit des alertes que lorsque GOAT y est ouvert.",
+  "217df8805d3b4f9e": "Mettez GOAT 2 à jour sur {machine}"
 }
