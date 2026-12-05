@@ -3771,6 +3771,10 @@ impl Actor {
             )?;
             crate::send_trace::mark("write_accepted_done");
         }
+        // A message reached the thread while a run waits on its model (a child's report, a
+        // person's or agent's follow-up): thread activity, as any thread event is in v1's stall
+        // watch (ProviderRetryStallWatch.ts:34-53).
+        self.note_run_activity();
         if releases_hold {
             self.set_held(false);
         }
@@ -7621,7 +7625,9 @@ impl Actor {
     }
 
     /// The engine event as a signal for the running run's wait: a retry, model output (the
-    /// provider answers), or other activity. Events of another turn or outside a run do nothing.
+    /// provider answers), or other activity. An event of another turn of this thread (a late
+    /// item, a native subagent's) is a sign of life too: v1 counts any event on the thread
+    /// (ProviderRetryStallWatch.ts:34-53). Events outside a run do nothing.
     fn watch_engine_event(&mut self, event: &EngineEvent) {
         enum Signal<'a> {
             Retry(
@@ -7629,7 +7635,12 @@ impl Actor {
                 &'a goat2_contracts::ProviderRetry,
             ),
             Output,
+            /// The model writes text (assistant, reasoning, plan): output, and the turn waits on
+            /// no tool any more.
+            Text,
             Activity,
+            /// A tool call without an item of its own started (true) or ended.
+            ToolWait(&'a ItemId, bool),
         }
         let (turn, signal) = match event {
             EngineEvent::ProviderRetry {
@@ -7637,8 +7648,17 @@ impl Actor {
                 failure,
                 retry,
             } => (Some(turn_id.as_str()), Signal::Retry(failure, retry)),
-            EngineEvent::TextDelta { turn_id, .. }
-            | EngineEvent::ContentDelta { turn_id, .. }
+            EngineEvent::TextDelta { turn_id, .. } => (Some(turn_id.as_str()), Signal::Text),
+            EngineEvent::ContentDelta {
+                turn_id,
+                stream_kind:
+                    goat2_contracts::ContentStreamKind::AssistantText
+                    | goat2_contracts::ContentStreamKind::ReasoningText
+                    | goat2_contracts::ContentStreamKind::ReasoningSummaryText
+                    | goat2_contracts::ContentStreamKind::PlanText,
+                ..
+            } => (Some(turn_id.as_str()), Signal::Text),
+            EngineEvent::ContentDelta { turn_id, .. }
             | EngineEvent::ItemStarted { turn_id, .. }
             | EngineEvent::RequestOpened { turn_id, .. } => {
                 (Some(turn_id.as_str()), Signal::Output)
@@ -7653,6 +7673,11 @@ impl Actor {
             | EngineEvent::TokenUsage { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
             EngineEvent::AuthRequired { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
             EngineEvent::SteerUpdated { turn_id, .. } => (Some(turn_id.as_str()), Signal::Activity),
+            EngineEvent::ToolWait {
+                turn_id,
+                item_id,
+                waiting,
+            } => (Some(turn_id.as_str()), Signal::ToolWait(item_id, *waiting)),
             // Ends the run, or not the run's.
             EngineEvent::TurnFinished { .. }
             | EngineEvent::TurnStarted { .. }
@@ -7671,13 +7696,20 @@ impl Actor {
         let Phase::Running(run) = &mut self.phase else {
             return;
         };
-        if run.turn_id.is_empty() || turn.is_some_and(|t| t != run.turn_id) {
+        if run.turn_id.is_empty() {
             return;
         }
+        // Another turn's event: alive, never a retry, recovery or wait of this run; a wait's end
+        // still settles it (a late end named by the turn that started it).
+        let signal = match signal {
+            Signal::ToolWait(id, false) => Signal::ToolWait(id, false),
+            _ if turn.is_some_and(|t| t != run.turn_id) => Signal::Activity,
+            other => other,
+        };
         let now = super::provider_wait::Now::read();
         // Republished only when something was or is shown (a delta is the common case).
         let was_shown = run.wait.shown();
-        match signal {
+        let recovered = match signal {
             Signal::Retry(failure, retry) => {
                 run.wait.on_retry(now, failure.clone(), retry.clone());
                 let episode = run.wait.episode();
@@ -7698,36 +7730,63 @@ impl Actor {
                     );
                     self.host.item_started(&self.id, Box::new(item));
                 }
+                None
             }
-            Signal::Output => {
-                if let Some(end) = run.wait.on_output(now)
-                    && let Phase::Running(run) = &self.phase
-                {
-                    // v1 "Provider recovered (N retries)": the row is kept, completed.
-                    let item = self.retry_item(
-                        run,
-                        end.episode,
-                        end.failure,
-                        end.retry,
-                        end.since_ms,
-                        TurnItemStatus::Completed,
-                    );
-                    let run_id = run.run_id.clone();
-                    self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                        run_id,
-                        item,
-                        engine_locator: None,
-                        blob: None,
-                    }))]);
-                }
+            Signal::Output => run.wait.on_output(now),
+            Signal::Text => run.wait.on_model_text(now),
+            Signal::ToolWait(item_id, waiting) => {
+                run.wait.tool_wait(now, item_id.as_str(), waiting)
             }
             Signal::Activity => {
                 run.wait.on_activity(now);
+                None
             }
+        };
+        if let Some(end) = recovered
+            && let Phase::Running(run) = &self.phase
+        {
+            // v1 "Provider recovered (N retries)": the row is kept, completed.
+            let item = self.retry_item(
+                run,
+                end.episode,
+                end.failure,
+                end.retry,
+                end.since_ms,
+                TurnItemStatus::Completed,
+            );
+            let run_id = run.run_id.clone();
+            self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id,
+                item,
+                engine_locator: None,
+                blob: None,
+            }))]);
         }
         if let Phase::Running(run) = &self.phase
             && (was_shown || run.wait.shown())
         {
+            let view = run.wait.view();
+            self.publish_wait(view);
+        }
+        if let Phase::Running(run) = &self.phase
+            && let Some(at) = run.wait.next_check()
+        {
+            self.arm_wait_check(at);
+        }
+    }
+
+    /// Thread activity outside the engine (an input reached the thread) while a run waits on its
+    /// model: a sign of life of the thread, as an engine event of another turn.
+    fn note_run_activity(&mut self) {
+        let Phase::Running(run) = &mut self.phase else {
+            return;
+        };
+        if run.turn_id.is_empty() {
+            return;
+        }
+        let was_shown = run.wait.shown();
+        run.wait.on_activity(super::provider_wait::Now::read());
+        if was_shown {
             let view = run.wait.view();
             self.publish_wait(view);
         }
@@ -8168,7 +8227,7 @@ impl Actor {
             // start_turn answer, while this actor still awaits it); see Host::bind_start_gate.
             EngineEvent::TurnStarted { .. } => {}
             // Shown and timed by [Self::watch_engine_event].
-            EngineEvent::ProviderRetry { .. } => {}
+            EngineEvent::ProviderRetry { .. } | EngineEvent::ToolWait { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
                     && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)

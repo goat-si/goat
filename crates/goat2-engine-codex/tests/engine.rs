@@ -1240,6 +1240,67 @@ async fn a_running_command_shows_first_and_its_completion_keeps_id_and_place() {
     finish(h).await;
 }
 
+/// Codex `sleep` (it ends early when input arrives) is no item of its own, as in v1, but the
+/// turn waits on it: a ToolWait while it lasts, so the host does not call the turn silent. A
+/// sleep of another turn says nothing.
+#[tokio::test]
+async fn a_sleep_is_a_tool_wait_and_never_an_item() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let sleep = json!({"type": "sleep", "id": "sleep-1", "durationMs": 840_000});
+    let note = |method: &str, turn: &str, item: Value| {
+        emit(
+            json!({"method": method, "params": {"threadId": thread, "turnId": turn, "startedAtMs": 1_795_953_000_000_i64, "completedAtMs": 1_795_953_840_000_i64, "item": item}}),
+        )
+    };
+    entries.push(note(
+        "item/started",
+        "someone-elses-turn",
+        json!({"type": "sleep", "id": "sleep-other", "durationMs": 1000}),
+    ));
+    entries.push(note("item/started", &turn, sleep.clone()));
+    entries.push(note("item/completed", &turn, sleep));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("sleep", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let waits: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ToolWait {
+                turn_id,
+                item_id,
+                waiting,
+            } => Some((turn_id.clone(), item_id.as_str().to_string(), *waiting)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        vec![
+            (turn.clone(), "sleep-1".to_string(), true),
+            (turn.clone(), "sleep-1".to_string(), false),
+        ],
+        "{events:#?}"
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. }
+            if item.id.as_str().starts_with("sleep")
+    )));
+    finish(h).await;
+}
+
 #[tokio::test]
 async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
     let t = load("codex-0.167.0/basic.json");

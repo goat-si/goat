@@ -316,6 +316,126 @@ async fn silence_without_a_retry_is_shown_only_while_nothing_is_pending() {
     assert!(finished(&t, &id).is_empty());
 }
 
+/// Owner report 2026-12-05 (Desk A): the agent slept 14 minutes on Codex `sleep` while its gate
+/// ran, and the composer said "No response from the model". A tool the turn waits on without an
+/// item is in flight like a running tool; once it ends, a real stall still shows.
+#[tokio::test]
+async fn a_tool_the_turn_waits_on_without_an_item_is_not_silence() {
+    let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
+    let id = start_user_thread(&t, "pw-sleep", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let waits = Waits::new(&t, &id);
+    let turn = t.fake.active_turn(&id).unwrap();
+    let wait = |waiting: bool| EngineEvent::ToolWait {
+        turn_id: turn.clone(),
+        item_id: "sleep-1".into(),
+        waiting,
+    };
+    assert!(t.fake.emit(&id, wait(true)));
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(waits.state(), None, "a sleeping turn is not silent");
+    assert!(
+        t.host.running_items(&id).is_empty(),
+        "never a row of its own"
+    );
+    assert!(t.fake.emit(&id, wait(false)));
+    eventually("silent after the sleep", || {
+        waits.state() == Some(ProviderWaitState::Silent)
+    })
+    .await;
+    assert!(running(&t, &id));
+}
+
+/// A tool wait whose end never comes (light check P2) is settled once the model writes again:
+/// a turn the model answers in waits on no tool, so a later real stall still shows.
+#[tokio::test]
+async fn model_text_settles_a_tool_wait_whose_end_never_came() {
+    let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
+    let id = start_user_thread(&t, "pw-sleep-lost", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let waits = Waits::new(&t, &id);
+    let turn = t.fake.active_turn(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ToolWait {
+            turn_id: turn.clone(),
+            item_id: "sleep-lost".into(),
+            waiting: true,
+        },
+    ));
+    // Command output is no model text: the wait stays open.
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ContentDelta {
+            turn_id: turn.clone(),
+            item_id: "cmd-1".into(),
+            stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
+            text: "compiling".into(),
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(waits.state(), None, "still waiting on the sleep");
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::TextDelta {
+            turn_id: turn,
+            item_id: "answer".into(),
+            text: "back".into(),
+        },
+    ));
+    eventually("silent after the model went quiet again", || {
+        waits.state() == Some(ProviderWaitState::Silent)
+    })
+    .await;
+}
+
+/// Any event of the thread is a sign of life (v1 ProviderRetryStallWatch.ts:34-53): an engine
+/// event of another turn (a late item, a native subagent's) ends the silence notice.
+#[tokio::test]
+async fn an_event_of_another_turn_ends_the_silence_notice() {
+    let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
+    let id = start_user_thread(&t, "pw-other-turn", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let waits = Waits::new(&t, &id);
+    eventually("silent", || {
+        waits.state() == Some(ProviderWaitState::Silent)
+    })
+    .await;
+    let mut late = late_text(&id, "late-other", "done");
+    late.status = TurnItemStatus::Completed;
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: "an-earlier-turn".into(),
+            item: Box::new(late),
+            locator: None,
+        },
+    ));
+    eventually("another turn's event ends it", || waits.state().is_none()).await;
+    eventually("silent again", || {
+        waits.state() == Some(ProviderWaitState::Silent)
+    })
+    .await;
+    assert!(running(&t, &id));
+}
+
+/// A message reaching the thread while the run waits (a child's report, a follow-up) is thread
+/// activity too: the owner listed child and inbound messages with engine activity.
+#[tokio::test]
+async fn a_message_reaching_the_thread_ends_the_silence_notice() {
+    let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
+    let id = start_user_thread(&t, "pw-inbound", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let waits = Waits::new(&t, &id);
+    eventually("silent", || {
+        waits.state() == Some(ProviderWaitState::Silent)
+    })
+    .await;
+    send(&t, &id, "pw-report", "child report", InputMode::Followup).await;
+    eventually("an inbound message ends it", || waits.state().is_none()).await;
+    assert!(running(&t, &id));
+}
+
 #[tokio::test]
 async fn stop_during_a_retry_interrupts_the_run_and_settles_its_row() {
     let t = setup_with(manual(), |o| {
