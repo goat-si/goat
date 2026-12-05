@@ -3,7 +3,6 @@
 #import <dispatch/dispatch.h>
 #import <notify.h>
 #include <sys/socket.h>
-#include <fcntl.h>
 #include <unistd.h>
 
 // Each block retains its own writer. Closing the reader on cancellation is safe even
@@ -13,7 +12,7 @@
 @end
 @implementation GoatPressureWriter
 - (void)dealloc { if (_fd >= 0) close(_fd); }
-- (void)wake { char byte = 1; (void)send(_fd, &byte, 1, 0); }
+- (void)wake:(char)source { (void)send(_fd, &source, 1, 0); }
 @end
 
 @interface GoatPressureWatch : NSObject
@@ -30,7 +29,7 @@
 }
 @end
 
-// The reader is transferred to the caller. Individual registration failures do not
+// The writer is transferred to this registration. Individual registration failures do not
 // disable the remaining sources; the periodic sampler remains authoritative.
 void *goat_pressure_start(int writer_fd) {
     int one = 1;
@@ -46,18 +45,18 @@ void *goat_pressure_start(int writer_fd) {
     watch.memory = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
         DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, queue);
     if (watch.memory) {
-        dispatch_source_set_event_handler(watch.memory, ^{ [writer wake]; });
+        dispatch_source_set_event_handler(watch.memory, ^{ [writer wake:'M']; });
         dispatch_resume(watch.memory);
     }
     NSProcessInfo *process = [NSProcessInfo processInfo];
     (void)process.thermalState;
     watch.thermal = [[NSNotificationCenter defaultCenter]
         addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil
-        usingBlock:^(__unused NSNotification *note) { [writer wake]; }];
-    [writer wake]; // Close the read/subscribe race with an authoritative recheck.
+        usingBlock:^(__unused NSNotification *note) { [writer wake:'T']; }];
+    [writer wake:'I']; // Close the read/subscribe race with an authoritative recheck.
     int token = -1;
     if (notify_register_dispatch(kIOPSNotifyPowerSource, &token, queue,
-                                 ^(__unused int t) { [writer wake]; }) == NOTIFY_STATUS_OK) {
+                                 ^(__unused int t) { [writer wake:'P']; }) == NOTIFY_STATUS_OK) {
         watch.powerToken = token;
     }
     return (__bridge_retained void *)watch;
@@ -67,7 +66,3 @@ void goat_pressure_stop(void *handle) {
     if (handle) { GoatPressureWatch *watch = (__bridge_transfer GoatPressureWatch *)handle; (void)watch; }
 }
 
-// Tests post through the real Foundation observer, without changing machine state.
-void goat_pressure_test_thermal(void) {
-    [[NSNotificationCenter defaultCenter] postNotificationName:NSProcessInfoThermalStateDidChangeNotification object:nil];
-}
