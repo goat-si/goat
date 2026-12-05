@@ -274,6 +274,9 @@ interface AgentTab {
   closed: boolean;
   kept: boolean;
   keptReason?: string;
+  metadataRevision?: number;
+  metadataRunning?: boolean;
+  metadataPending?: { revision: number; event: Extract<AutomationEvent, { kind: "state" }>; url: string; title: string } | undefined;
 }
 
 export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
@@ -397,24 +400,53 @@ export function createAutomationPorts(deps: {
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
+  // One source read per tab at a time; later state changes supersede the pending result.
+  const pumpMetadata = async (runtimeTabId: string, tab: AgentTab): Promise<void> => {
+    if (tab.metadataRunning) return;
+    tab.metadataRunning = true;
+    try {
+      while (tab.metadataPending) {
+        const pending = tab.metadataPending;
+        tab.metadataPending = undefined;
+        try {
+          const sources = await deps.tabs.observeSources(runtimeTabId);
+          const state = deps.tabs.state(runtimeTabId);
+          if (!sources || typeof sources === "string" || destroyed || agentTabs.get(runtimeTabId) !== tab || tab.closed || tab.controller !== "agent" || state?.controller === "human" || !state || tab.metadataRevision !== pending.revision || tab.generation !== pending.event.ref.generation || tab.surfaceGeneration !== pending.event.surfaceGeneration || !metadataSubscribers.has(tab.threadKey) || state.navStatus.kind === "Idle" || state.navStatus.url !== pending.url || state.navStatus.title !== pending.title) continue;
+          const { sensitiveValues } = buildObservationDraft({ ref: pending.event.ref, surfaceGeneration: tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField });
+          if (!sessions.remember(tab.threadKey, sensitiveValues, sources.cookies) || "kind" in primarySessions.masking(tab.threadKey)) continue;
+          const metadata = maskAndAdmitStrings(metadataSessions, tab.threadKey, [pending.url, pending.title], 4096, DEFAULT_OBSERVATION_LIMITS.maxTextChars);
+          if (!Array.isArray(metadata)) continue;
+          const event: AutomationEvent = { ...pending.event, url: metadata[0], title: metadata[1] };
+          for (const listener of [...listeners]) listener(event, tab.threadKey);
+        } catch {
+          // Source collection or masking failed: the already-sent owner stays valid without metadata.
+        }
+      }
+    } finally {
+      tab.metadataRunning = false;
+    }
+  };
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
     const raw = state && state.navStatus.kind !== "Idle" ? state.navStatus : null;
     const canReportMetadata = ownerReport && metadataSubscribers.has(tab.threadKey) && tab.controller === "agent" && !tab.closed && raw;
-    const metadata = canReportMetadata && !("kind" in primarySessions.masking(tab.threadKey))
-      ? maskAndAdmitStrings(metadataSessions, tab.threadKey, [raw.url, raw.title], 4096, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
-      : null;
-    const event: AutomationEvent = {
+    const revision = (tab.metadataRevision ?? 0) + 1;
+    tab.metadataRevision = revision;
+    tab.metadataPending = undefined;
+    const event: Extract<AutomationEvent, { kind: "state" }> = {
       kind: "state",
       ref: refOf(runtimeTabId, tab),
       surfaceGeneration: tab.surfaceGeneration,
       controller: tab.controller,
       ...(ownerReport ? {} : { ownerReport: false }),
-      ...(metadata && Array.isArray(metadata) ? { url: metadata[0], title: metadata[1] } : {}),
       nav,
       ...(reset ? { reset } : {}),
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
+    if (canReportMetadata) {
+      tab.metadataPending = { revision, event, url: raw.url, title: raw.title };
+      void pumpMetadata(runtimeTabId, tab);
+    }
   };
 
   const offTabs = deps.tabs.subscribe((runtimeTabId, state) => {

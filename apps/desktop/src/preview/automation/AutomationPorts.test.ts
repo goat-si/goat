@@ -151,8 +151,31 @@ test("owner metadata learns page secrets before publication and withholds on col
   }
 });
 
+test("pending metadata is dropped after takeover or guest replacement", async () => {
+  for (const mode of ["human", "replacement"] as const) {
+    const h = harness();
+    const events: AutomationEvent[] = [];
+    const port = h.ports.portFor(THREAD);
+    port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+    let release!: (value: unknown) => void;
+    h.setSources(new Promise((resolve) => { release = resolve; }));
+    const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+    await flush();
+    const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
+    await opening;
+    const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+    h.set(runtime, mode === "human" ? { ...current, controller: "human" } : { ...current, webContentsId: 8 });
+    release(echoPage("test-secret-value"));
+    await flush();
+    const metadata = events.filter((event) => event.kind === "state" && event.title !== undefined);
+    if (mode === "human") assert.equal(metadata.length, 0);
+    else assert.ok(metadata.every((event) => event.kind === "state" && event.ref.generation === 2));
+  }
+});
+
 test("agent ownership reports navigation metadata, human reports never do", async () => {
   const h = harness();
+  h.setSources(echoPage("test-secret-value"));
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
   port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
@@ -161,7 +184,7 @@ test("agent ownership reports navigation metadata, human reports never do", asyn
   const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
   await opening;
   await flush();
-  const agent = events.find((event) => event.kind === "state" && event.controller === "agent") as AutomationEvent & { title?: string; url?: string };
+  const agent = events.find((event) => event.kind === "state" && event.controller === "agent" && event.title !== undefined) as AutomationEvent & { title?: string; url?: string };
   assert.equal(agent.title, "Example");
   assert.equal(agent.url, "https://example.com/");
   const current = h.tabs.get(runtime) as DesktopPreviewTabState;
