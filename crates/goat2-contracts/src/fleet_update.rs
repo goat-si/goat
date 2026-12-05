@@ -267,6 +267,11 @@ pub struct OpenCodexHostSyncFailure {
     pub host: String,
     pub role: Option<OpenCodexRole>,
     pub error: String,
+    /// Set when the Child refused a sync bound to another link (OpenCodex `ocx sync --expect-link`, exit 5):
+    /// nothing was changed on that machine. Absent for every other failure and from hosts before P1-03.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub link_mismatch: Option<OpenCodexLinkMismatchReason>,
 }
 
 /// Result of `opencodex_sync`.
@@ -277,4 +282,121 @@ pub struct OpenCodexSyncResult {
     pub synced_hosts: Vec<String>,
     pub failed_hosts: Vec<OpenCodexHostSyncFailure>,
     pub models_loaded: u32,
+    /// Children not synced this time, with nothing changed on them (P1-03.1): a sync restarts the Child's OpenCodex
+    /// runtime and ends the turns it relays, so it runs only while that machine's GOAT host holds all its work.
+    /// Empty from hosts before P1-03.1.
+    #[serde(default)]
+    pub deferred_hosts: Vec<OpenCodexHostSyncDeferral>,
+    /// Children whose sync was sent but whose outcome never came back (timeout or lost stream): it may have run.
+    /// Never retried automatically; the next `opencodex_sync` reads the machine again. Empty from hosts before
+    /// P1-03.1.
+    #[serde(default)]
+    pub unknown_hosts: Vec<OpenCodexHostSyncUnknown>,
+}
+
+crate::open_enum! {
+    /// Why OpenCodex refused a link-bound Child sync: the `reason` of the last stderr line
+    /// `{"phase":"child_link_mismatch","reason":R}` of `ocx sync --expect-link <linkId>` (exit 5; lidge-jun/opencodex
+    /// `src/client/sync-expectation.ts`). A reason this build does not know is `other`; OpenCodex's text never
+    /// travels.
+    pub enum OpenCodexLinkMismatchReason => OpenCodexLinkMismatchReasonKnown {
+        Disconnected => "disconnected",
+        InvalidState => "invalid_state",
+        DisconnectPending => "disconnect_pending",
+        PendingOperation => "pending_operation",
+        HubClient => "hub_client",
+        LinkClient => "link_client",
+        OtherLink => "other_link",
+        OtherKey => "other_key",
+        ClientInitiatedLink => "client_initiated_link",
+        Other => "other",
+    }
+}
+
+crate::open_enum! {
+    /// Why a Child was not synced this time; nothing changed on it.
+    pub enum OpenCodexSyncDeferral => OpenCodexSyncDeferralKnown {
+        /// Threads work on that machine (a run, queued input, a live subagent, or a run waiting for the person).
+        Busy => "busy",
+        /// That machine's activity could not be read, which counts as busy.
+        ActivityUnknown => "activity_unknown",
+        /// The Home has no OpenCodex link to that machine, or more than one.
+        NoLink => "no_link",
+        /// That machine is reached only over SSH: no GOAT host there can hold its work during the sync. Sync it by
+        /// hand while nothing works there (it ends any running turn).
+        NotFenced => "not_fenced",
+        /// That machine's GOAT 2 host does not offer the fenced sync yet: update it first.
+        ChildTooOld => "child_too_old",
+        /// That machine's OpenCodex cannot bind a sync to its link (`ocx sync --expect-link`, OpenCodex 2.93.0 and
+        /// later): update OpenCodex there first. GOAT never falls back to an unbound sync.
+        OpencodexTooOld => "opencodex_too_old",
+    }
+}
+
+crate::open_enum! {
+    /// Why the outcome of a sent Child sync is unknown.
+    pub enum OpenCodexSyncUnknownCause => OpenCodexSyncUnknownCauseKnown {
+        /// No answer within the deadline; the sync may still run or have run.
+        TimedOut => "timed_out",
+        /// The Pen stream ended before the answer.
+        StreamLost => "stream_lost",
+    }
+}
+
+/// A Child `opencodex_sync` did not sync this time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodexHostSyncDeferral {
+    pub host: String,
+    pub reason: OpenCodexSyncDeferral,
+    /// Threads working there, when `reason` is `busy` and the count is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub busy_threads: Option<u32>,
+}
+
+/// A Child whose sync outcome is unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodexHostSyncUnknown {
+    pub host: String,
+    pub cause: OpenCodexSyncUnknownCause,
+}
+
+/// What a Child's GOAT host answers to the Home's fenced sync request (mesh RPC `opencodex_child_sync`). The Child
+/// closes admission of new work and checks that none runs, then runs `ocx sync --json --expect-link <linkId>` and keeps
+/// admission closed until OpenCodex is done (including its own runtime restart).
+///
+/// The Home counts an answer it cannot decode (an outcome a newer Child added) and any transport loss after the
+/// request was sent as `unknown`: the sync may have run. `unknown` is never retried automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "outcome",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum OpenCodexChildSyncOutcome {
+    Synced {
+        models_loaded: u32,
+    },
+    Deferred {
+        reason: OpenCodexSyncDeferral,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        busy_threads: Option<u32>,
+    },
+    LinkMismatch {
+        reason: OpenCodexLinkMismatchReason,
+    },
+    /// `ocx sync` ran past its deadline on the Child: it may have changed the machine. Never retried automatically;
+    /// the next `opencodex_sync` reads the machine again.
+    Unknown {
+        cause: OpenCodexSyncUnknownCause,
+    },
+    /// `ocx sync` failed for another reason; `error` is one redacted line, at most 2048 characters (the Home cuts a
+    /// longer one). OpenCodex can fail after applying part of a sync (its restart or journal hand-over failed), so a
+    /// failure never means "nothing changed"; running `opencodex_sync` again is safe.
+    Failed {
+        error: String,
+    },
 }

@@ -9991,6 +9991,32 @@
         }
       ]
     },
+    "OpenCodexHostSyncDeferral": {
+      "description": "A Child `opencodex_sync` did not sync this time.",
+      "properties": {
+        "busyThreads": {
+          "description": "Threads working there, when `reason` is `busy` and the count is known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/OpenCodexSyncDeferral"
+        }
+      },
+      "required": [
+        "host",
+        "reason"
+      ],
+      "type": "object"
+    },
     "OpenCodexHostSyncFailure": {
       "description": "Per-host failure entry returned by `opencodex_sync`.",
       "properties": {
@@ -9999,6 +10025,17 @@
         },
         "host": {
           "type": "string"
+        },
+        "linkMismatch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenCodexLinkMismatchReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the Child refused a sync bound to another link (OpenCodex `ocx sync --expect-link`, exit 5):\nnothing was changed on that machine. Absent for every other failure and from hosts before P1-03.1."
         },
         "role": {
           "anyOf": [
@@ -10017,6 +10054,44 @@
       ],
       "type": "object"
     },
+    "OpenCodexHostSyncUnknown": {
+      "description": "A Child whose sync outcome is unknown.",
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/OpenCodexSyncUnknownCause"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "cause"
+      ],
+      "type": "object"
+    },
+    "OpenCodexLinkMismatchReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "disconnected",
+            "invalid_state",
+            "disconnect_pending",
+            "pending_operation",
+            "hub_client",
+            "link_client",
+            "other_link",
+            "other_key",
+            "client_initiated_link",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "OpenCodexRole": {
       "description": "OpenCodex topology role for a machine (Home must always update before Children).",
       "enum": [
@@ -10025,9 +10100,35 @@
       ],
       "type": "string"
     },
+    "OpenCodexSyncDeferral": {
+      "anyOf": [
+        {
+          "enum": [
+            "busy",
+            "activity_unknown",
+            "no_link",
+            "not_fenced",
+            "child_too_old",
+            "opencodex_too_old"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "OpenCodexSyncResult": {
       "description": "Result of `opencodex_sync`.",
       "properties": {
+        "deferredHosts": {
+          "default": [],
+          "description": "Children not synced this time, with nothing changed on them (P1-03.1): a sync restarts the Child's OpenCodex\nruntime and ends the turns it relays, so it runs only while that machine's GOAT host holds all its work.\nEmpty from hosts before P1-03.1.",
+          "items": {
+            "$ref": "#/$defs/OpenCodexHostSyncDeferral"
+          },
+          "type": "array"
+        },
         "failedHosts": {
           "items": {
             "$ref": "#/$defs/OpenCodexHostSyncFailure"
@@ -10051,6 +10152,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "unknownHosts": {
+          "default": [],
+          "description": "Children whose sync was sent but whose outcome never came back (timeout or lost stream): it may have run.\nNever retried automatically; the next `opencodex_sync` reads the machine again. Empty from hosts before\nP1-03.1.",
+          "items": {
+            "$ref": "#/$defs/OpenCodexHostSyncUnknown"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -10059,6 +10168,20 @@
         "modelsLoaded"
       ],
       "type": "object"
+    },
+    "OpenCodexSyncUnknownCause": {
+      "anyOf": [
+        {
+          "enum": [
+            "timed_out",
+            "stream_lost"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ParentRef": {
       "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).\nFor forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief.",

@@ -894,6 +894,7 @@ impl FleetUpdater {
                         "opencodex_sync failed probing target"
                     );
                     probe_failures.push(OpenCodexHostSyncFailure {
+                        link_mismatch: None,
                         host: target.host,
                         role: None,
                         error: format!("runtime probe failed: {err}"),
@@ -914,6 +915,8 @@ impl FleetUpdater {
         if homes.is_empty() && children.is_empty() {
             probe_failures.sort_by(|a, b| a.host.cmp(&b.host));
             return OpenCodexSyncResult {
+                deferred_hosts: Vec::new(),
+                unknown_hosts: Vec::new(),
                 home_host: None,
                 synced_hosts: Vec::new(),
                 failed_hosts: probe_failures,
@@ -962,6 +965,7 @@ impl FleetUpdater {
                         home_failure = Some(err.clone());
                     }
                     failed_hosts.push(OpenCodexHostSyncFailure {
+                        link_mismatch: None,
                         host: home.host,
                         role: Some(OpenCodexRole::Home),
                         error: err,
@@ -976,6 +980,7 @@ impl FleetUpdater {
                         home_failure = Some(err.clone());
                     }
                     failed_hosts.push(OpenCodexHostSyncFailure {
+                        link_mismatch: None,
                         host: home.host,
                         role: Some(OpenCodexRole::Home),
                         error: err,
@@ -988,6 +993,7 @@ impl FleetUpdater {
         if let Some(ref err) = home_failure {
             for child in children {
                 failed_hosts.push(OpenCodexHostSyncFailure {
+                    link_mismatch: None,
                     host: child.host,
                     role: Some(OpenCodexRole::Child),
                     error: format!("skipped because OpenCodex Home sync failed: {err}"),
@@ -1030,6 +1036,7 @@ impl FleetUpdater {
                     Ok(item) => child_outcomes.push(item),
                     Err(join_err) => {
                         failed_hosts.push(OpenCodexHostSyncFailure {
+                            link_mismatch: None,
                             host: "child".to_string(),
                             role: Some(OpenCodexRole::Child),
                             error: format!("child sync task aborted: {join_err}"),
@@ -1047,6 +1054,7 @@ impl FleetUpdater {
                     }
                     Err(err) => {
                         failed_hosts.push(OpenCodexHostSyncFailure {
+                            link_mismatch: None,
                             host,
                             role: Some(OpenCodexRole::Child),
                             error: err,
@@ -1057,6 +1065,8 @@ impl FleetUpdater {
         }
 
         OpenCodexSyncResult {
+            deferred_hosts: Vec::new(),
+            unknown_hosts: Vec::new(),
             home_host,
             synced_hosts,
             failed_hosts,
