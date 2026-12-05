@@ -248,7 +248,11 @@ fn an_npm_install_on_disk_is_refused_with_the_native_path() {
     let error = spawn.expect_err("codex.cmd is refused");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
     assert!(
-        error.to_string().contains("codex.cmd is a script"),
+        // The hit is spelled as PATHEXT lists it (codex.CMD): Windows names are case-insensitive.
+        error
+            .to_string()
+            .to_lowercase()
+            .contains(r"\npm\codex.cmd is a script"),
         "{error}"
     );
     assert!(error.to_string().contains(NPM_NATIVE_CODEX_HINT), "{error}");
@@ -280,8 +284,14 @@ async fn a_codex_exe_on_path_is_resolved_and_started() {
         Err(error) => Err(error.to_string()),
     };
     let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(resolved.unwrap(), exe);
-    assert_eq!(probed, Some(exe.display().to_string()));
+    // Spelled as PATHEXT lists it (codex.EXE): the same file on a case-insensitive folder.
+    let same = |path: &str| path.eq_ignore_ascii_case(&exe.display().to_string());
+    let resolved = resolved.unwrap();
+    assert!(same(&resolved.display().to_string()), "{resolved:?}");
+    assert_eq!(
+        probed.as_deref(),
+        Some(resolved.display().to_string().as_str())
+    );
     assert!(
         matches!(status, Ok(Some(ref s)) if s.success()),
         "the codex.exe on PATH ran: {status:?}"
