@@ -152,6 +152,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
    - `pnpm check:ratchets`
    - `python3 scripts/v1-lift.py --check`
 4. **Stable promotion gates** (when `--channel stable`):
+   - Before the first Stable, the release owner must provision the ML-DSA-65 key, bundle its public key and publish both signatures over `SHA256SUMS`. Desktop updates and installers must verify hybrid signatures, and the signed-manifest updater must verify both or be disabled for Stable. Track these manual prerequisites in the [hybrid verifier lane brief](lanes/goat2_p10_update_hybrid.md).
    - Annotated stable tag object binds directly to commit `<sha>` (`.object.type == "commit"` and `.object.sha == <sha>`).
    - A published non-draft prerelease nightly on `goat-si/goat2-releases` matching `(<shortSha>)` (explicitly referenced via `Promoted-From:` tag trailer or `nightly_tag` input, or uniquely matched), whose `goat2-release-manifest-nightly-*-<shortSha>.json` asset verifies `.commit == <full-40-char-sha>`.
    - Repository variable `GOAT2_STABLE_HOLD` is not `'true'`.

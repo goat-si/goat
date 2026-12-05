@@ -74,6 +74,8 @@ fn local_options(dir: &Path, archive: &Path, keys: &Keys, with_pq_key: bool) -> 
         data_dir,
         yes: false,
         stage_only: true,
+        restart_unmanaged: false,
+        not_after_ms: None,
     }
 }
 
@@ -252,6 +254,8 @@ fn a_hybrid_host_feed_needs_its_mldsa65_signature() {
             data_dir,
             yes: false,
             stage_only: true,
+            restart_unmanaged: false,
+            not_after_ms: None,
         }
     };
 
