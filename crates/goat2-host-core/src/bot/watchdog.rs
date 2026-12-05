@@ -1345,6 +1345,27 @@ pub fn stall_wait(host: &Host, thread: &ThreadId, run_id: &RunId, last_activity_
     found
 }
 
+/// Whether the notice still names an unacknowledged stalled run and quiet stretch.
+pub(crate) fn stall_can_stop(
+    host: &Host,
+    thread: &ThreadId,
+    run_id: &RunId,
+    last_activity_at: &str,
+) -> bool {
+    if !work_ledger::admission_on(host) {
+        return false;
+    }
+    work_ledger::with(host, |l| {
+        l.entry_for_thread(thread).is_some_and(|e| {
+            e.state == WorkState::Running
+                && e.stall_alerted
+                && !e.stall_waited
+                && e.run.as_ref().is_some_and(|r| r.run_id == run_id.as_str())
+                && activity_text(e.last_progress_at_ms) == last_activity_at
+        })
+    })
+}
+
 /// Hook (host start): the supervisor, when the switch is on.
 pub(crate) fn start(host: &Host) {
     if enabled() {

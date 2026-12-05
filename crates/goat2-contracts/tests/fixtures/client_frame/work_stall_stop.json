@@ -1,0 +1,8 @@
+{
+  "type": "work_stall_stop",
+  "reqId": "req-1",
+  "clientRequestId": "request-1",
+  "threadId": "thread-1",
+  "runId": "run-1",
+  "lastActivityAt": "2027-01-15T08:00:00.000Z"
+}

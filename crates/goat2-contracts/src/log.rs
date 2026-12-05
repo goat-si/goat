@@ -1196,7 +1196,7 @@ pub struct UserNotified {
     #[ts(optional)]
     pub source: Option<NotificationSource>,
     /// A stalled worker this notice is about (`source: "watchdog"`): the UI offers Stop
-    /// (`stop_thread`) and Wait (`work_stall_wait`) on it.
+    /// (`work_stall_stop`) and Wait (`work_stall_wait`) on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stall: Option<WorkStall>,
