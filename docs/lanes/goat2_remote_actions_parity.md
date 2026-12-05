@@ -78,7 +78,7 @@ full peers; phones and voters never).
   checkThreadOperations); side chat update notice and the toast in the 9-language catalog.
 - S6 (test-only): a remote thread's held Codex turn is stopped on its machine (two-host test), READY at Desk B.
 
-## Next-wave queue (not started; owner wind-down 2026-12-05)
+## Next-wave queue (owner wind-down 2026-12-05)
 
 Each is its own slice through the same peer forwarding path and authorization (`thread_commands.rs` kind + closed
 allowlist in `rpc.rs` + a peer cap + a host status flag + `REMOTE_THREAD_OPS` owner entry), with a two-host host test and a
@@ -99,3 +99,18 @@ screen test, full review for the Rust/contract part.
 6. **Fix-forward P2s noted in review, not yet done:** an owner reopen test for the side chat start receipt (S2 R2 P2: the
    test shows the persisted peer-scoped receipt, not an in-process owner restart); a pinned drag that passes the check but
    meets an offline owner midway still stops after earlier writes (S4 P2, partial-write recovery).
+
+## Wave 2 delivery roadmap
+
+Land each row through Desk B on `goat2_remote_actions_parity_w2_s<N>`, in order.
+
+| Slice | Owner-side work | Acceptance evidence |
+|---|---|---|
+| S1 | Route workspace status, restore, change and worktree handoff through thread control. Move change off the panel refusal while preserving phone workspace restrictions. Share the MCP worktree handoff implementation with the person command and keep the agent's full-access and live-run checks. | Start with the failing person handoff. Exercise all four controls with two hosts and a screen, including a stale workspace and an older owner receiving zero commands. |
+| S2 | Forward removal by thread ID. Require ManageThreads before owner execution and verify the managed record against the actual worktree at removal. Preserve local path removal. | Test trusted removal, worker refusal, unowned or replaced directories, old peers, and the screen action. |
+| S3 | Give a fork a person control to merge into its origin. Forward merge, MCP app requests and memory receipts to the thread owner. Preserve lineage and item checks, request-key replay rules and read freshness. | Exercise the real dock/menu, app and receipt calls, including colliding local IDs, failed lineage checks and older peers. |
+| S4 | Reopen the side-chat owner from its persisted data and retry the peer request. Reconcile partly applied pinned reorders against authoritative card state and provide a retry for remaining writes. | Two-host restart/replay with the same and conflicting keys. Screen drag with one successful write followed by an offline or uncertain owner, then reconnect and recover. |
+
+S1–S3 each need a closed per-operation RPC field list, negotiated peer capability, host flag and client owner entry. Each slice needs GOAT 1 file and line references, red-first tests and independent review on the head integrated with current goat2.
+
+**Open item (coordinator decision, 2026-12-05).** Browser/desktop owners P3-B/P3-U own `handoff_take_over`. The host validates a screen handoff request and returns `not_available` until the screen owner is wired. Wave 2 S2 covers worktree removal only.
