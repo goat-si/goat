@@ -54,6 +54,20 @@ it.each(["local", "worktree"] as const)("prepares the %s checkout and starts a P
   const started = sent.find((frame) => frame.type === "start_thread");
   expect(started).toMatchObject({ kind: "user", ...(mode === "worktree" ? { workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/pr-worktree", branch: "pr-branch" } } : {}) });
 });
+it("allows a deliberate new checkout after reopening a completed checkout", async () => {
+  await page.viewport(1440, 900); const sent = show("local");
+  await page.getByRole("button", { name: "Check out" }).click();
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Open thread" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Check out" }).click();
+  await page.getByRole("button", { name: "Check out again" }).click();
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  await expect.poll(() => sent.filter((frame) => frame.type === "start_thread").length).toBe(2);
+  const attempts = sent.filter((frame) => frame.type === "git_prepare_pull_request_thread");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]?.clientRequestId).not.toBe(attempts[1]?.clientRequestId);
+});
 it("links the created thread to the prepared pull request when the host advertises linking", async () => {
   await page.viewport(1440, 900); const sent = show("worktree", { advertiseLink: true });
   await page.getByRole("button", { name: "Check out" }).click(); await page.getByRole("button", { name: "Worktree", exact: true }).click();
@@ -106,6 +120,7 @@ it("keeps an uncertain thread start from being retried", async () => {
   await page.getByRole("button", { name: "Check out" }).click(); await page.getByRole("button", { name: "Worktree", exact: true }).click();
   await expect.element(page.getByText(/thread may have started.*check the sidebar/i)).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Start thread" })).toBeDisabled();
+  expect(page.getByRole("button", { name: "Check out again" }).elements()).toHaveLength(0);
   expect(sent.filter((frame) => frame.type === "git_prepare_pull_request_thread")).toHaveLength(1);
   expect(sent.filter((frame) => frame.type === "start_thread")).toHaveLength(1);
 });
@@ -137,6 +152,7 @@ it.each(["success", "unknown"])("settles a pending checkout in its original PR s
   const sent = show("local", { holdPrepare: (frame, deliver) => { finish = () => deliver(outcome === "unknown" ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "lost", retryable: false } } : { type: "command_result", reqId: frame.reqId, ok: true, value: { gitPreparePullRequestThread: { pullRequest: { number: PR_OPEN.number, title: PR_OPEN.title, url: PR_OPEN.url, baseBranch: PR_OPEN.baseBranch, headBranch: PR_OPEN.headBranch, state: "open" }, branch: "pr-branch", worktreePath: null, isOnPullRequestHead: true } } }); } });
   await page.getByRole("button", { name: "Check out" }).click(); await page.getByRole("button", { name: "Local", exact: true }).click();
   await expect.poll(() => Boolean(finish)).toBe(true);
+  expect(page.getByRole("button", { name: "Check out again" }).elements()).toHaveLength(0);
   const ref = rightPanelThreadRef("t-billing");
   useRightPanelStore.getState().openPullRequest(ref, { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: 7713, url: "https://github.com/goat-si/goat/pull/7713" });
   await expect.element(page.getByText("Other checkout PR")).toBeVisible();

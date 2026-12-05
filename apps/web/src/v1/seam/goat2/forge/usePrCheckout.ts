@@ -67,5 +67,8 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
       await startPrepared(prepared, canNavigate);
     } catch { failure({ code: "unknown_outcome" }, "", "checkout"); }
   };
-  return { ...snapshot, canStart, prepare, openStarted: () => { if (snapshot.startedThreadId) onOpenThread?.(snapshot.startedThreadId); } };
+  const checkoutAgain = () => update((state) => state.startedThreadId && !state.pending && !state.uncertain
+    ? { ...state, startedThreadId: null, prepared: null, mode: null, message: null }
+    : state);
+  return { ...snapshot, canStart, prepare, checkoutAgain, openStarted: () => { if (snapshot.startedThreadId) onOpenThread?.(snapshot.startedThreadId); } };
 }
