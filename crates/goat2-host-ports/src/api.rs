@@ -197,6 +197,30 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`), current rules and every
+    /// saved change; None = this host keeps no keybindings (`host_status.keybindings` false).
+    fn watch_keybindings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::KeybindingEntry>>> {
+        None
+    }
+    /// Where the keybindings file lives on this machine, shown in Settings > Shortcuts; None together
+    /// with `watch_keybindings`.
+    fn keybindings_config_path(&self) -> Option<String> {
+        None
+    }
+    /// Replace this machine's custom keyboard shortcuts (`keybindings_save`; with `if_absent` only when
+    /// the file does not exist yet): the rules now saved, or why nothing was written.
+    fn save_keybindings(
+        &self,
+        _rules: Vec<goat2_contracts::KeybindingEntry>,
+        _if_absent: bool,
+    ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "keyboard shortcuts are not kept by this host",
+        )))
+    }
     /// Live host-wide computer-use control state, current value and every change.
     fn watch_computer_use_state(
         &self,

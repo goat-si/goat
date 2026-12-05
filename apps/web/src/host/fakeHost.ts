@@ -12,6 +12,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
+import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
@@ -46,6 +47,9 @@ export interface FakeThread {
   /** Files the thread keeps for its frames (the host's asset service), served by create_asset_url as data: URLs. */
   assets?: Record<string, { mime: string; body: string }>;
 }
+/** Where the fake host says the keybindings file lives (goat2-host: <dataDir>/keybindings.json). */
+export const FAKE_KEYBINDINGS_PATH = "~/.goat2/keybindings.json";
+
 export interface FakeWorld {
   forgePullRequests?: { host: string; repository: string; items: PullRequestSummary[]; error?: CommandError };
   epoch: string;
@@ -318,6 +322,28 @@ export class FakeHost implements Transport {
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   private appearanceSyncSupported = true;
+  /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
+  private keybindings: KeybindingEntry[] = [];
+  /** Whether <dataDir>/keybindings.json exists (any save creates it, even of an empty list). */
+  private keybindingsFileExists = false;
+  private keybindingsServed = true;
+
+  /** The custom keybindings the fake host holds (tests). */
+  getKeybindings(): ReadonlyArray<KeybindingEntry> {
+    return this.keybindings;
+  }
+
+  /** Tests: the host file as another window left it (`null`: no file yet). */
+  setKeybindingsFile(rules: ReadonlyArray<KeybindingEntry> | null): void {
+    this.keybindingsFileExists = rules !== null;
+    this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
+  }
+
+  /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
+  setKeybindingsServed(served: boolean): void {
+    this.keybindingsServed = served;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
 
   /** Read or replace the fake host's persisted client appearance state (tests & demo sync). */
   getAppearance(): ClientAppearanceSettings {
@@ -500,6 +526,7 @@ export class FakeHost implements Transport {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
+      ...(this.keybindingsServed ? { keybindings: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
@@ -1495,6 +1522,26 @@ export class FakeHost implements Transport {
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
         return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+      case "keybindings_get":
+        if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
+        return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+      case "keybindings_save": {
+        if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
+        // goat2-host keybindings_bounds_error: at most 256 rules, non-blank key/command up to 64, when up to 256.
+        const bad = frame.rules.length > 256 || frame.rules.some((rule) =>
+          rule.key.trim() === "" || rule.key.length > 64 || rule.command.trim() === "" || rule.command.length > 64 ||
+          (rule.when !== undefined && (rule.when.trim() === "" || rule.when.length > 256)));
+        if (bad) return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_params", message: "keybinding outside the bounds", retryable: false } };
+        if (frame.ifAbsent === true && this.keybindingsFileExists) {
+          return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+        }
+        this.keybindingsFileExists = true;
+        this.keybindings = frame.rules.map((rule) => ({ ...rule }));
+        const rules = [...this.keybindings];
+        // goat2-host pushes keybindings_updated to every local window after the write, after the answer.
+        queueMicrotask(() => this.emit({ type: "keybindings_updated", rules }));
+        return this.ok({ keybindings: rules, keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+      }
       // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
       case "fleet_update_check":
       case "fleet_update_apply":

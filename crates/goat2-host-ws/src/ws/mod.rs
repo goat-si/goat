@@ -1308,6 +1308,24 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     } else {
         None
     };
+    // Push `keybindings_updated` to local UI clients after every saved keybindings change (any
+    // window's `keybindings_save`), so each open window recompiles its shortcuts. The current value is
+    // marked seen first: a client reads it with `keybindings_get`, connect sends nothing.
+    let _keybindings_task = if phone.is_none() {
+        app.host.watch_keybindings().map(|mut keybindings_rx| {
+            keybindings_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while keybindings_rx.changed().await.is_ok() {
+                    let rules = keybindings_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::keybindings_updated(rules));
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
@@ -1847,6 +1865,42 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         }
                                     }
                                 });
+                            }
+                            ClientFrame::KeybindingsGet { req_id, .. } => {
+                                let reply = match (app.host.watch_keybindings(), app.host.keybindings_config_path()) {
+                                    (Some(rx), path) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            keybindings: Some(rx.borrow().clone()),
+                                            keybindings_config_path: path,
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    (None, _) => HostFrame::command_err(
+                                        req_id,
+                                        crate::api::command_error(
+                                            crate::api::Reason::NotAvailable,
+                                            "keyboard shortcuts are not kept by this host",
+                                        ),
+                                    ),
+                                };
+                                send(&tx, reply);
+                            }
+                            ClientFrame::KeybindingsSave { req_id, rules, if_absent, .. } => {
+                                // A whole-file write of at most 256 short rules: answered inline, in
+                                // arrival order, so two windows' saves land in the order they were sent.
+                                let reply = match app.host.save_keybindings(rules, if_absent.unwrap_or(false)) {
+                                    Ok(saved) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            keybindings: Some(saved),
+                                            keybindings_config_path: app.host.keybindings_config_path(),
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
                             }
                             ClientFrame::SubscribeFleet { sub_id } => {
                                 subs.remove(&sub_id);
@@ -2911,6 +2965,8 @@ async fn host_status(
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
+                        // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
+                        keybindings: host.watch_keybindings().is_some(),
                         remote_secret_answers: true,
                         // lane goat2_decision_free_text: a typed answer to a durable decision.
                         // The actor takes resolve_request answered + text on a decision, and

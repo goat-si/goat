@@ -4308,6 +4308,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeUsage { .. }
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
+        | Command::KeybindingsGet { .. }
+        | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
         | Command::SubscribeHostStatus { .. }
@@ -10052,6 +10054,43 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
         Some(self.inner.computer_use_state.subscribe())
+    }
+
+    fn watch_keybindings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::KeybindingEntry>>> {
+        Some(self.inner.appearance.watch_keybindings())
+    }
+
+    fn keybindings_config_path(&self) -> Option<String> {
+        Some(
+            self.inner
+                .appearance
+                .keybindings_path()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
+    fn save_keybindings(
+        &self,
+        rules: Vec<goat2_contracts::KeybindingEntry>,
+        if_absent: bool,
+    ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<crate::api::CommandError>> {
+        use crate::appearance::KeybindingsSaveError;
+        self.inner
+            .appearance
+            .save_keybindings(rules, if_absent)
+            .map_err(|error| match error {
+                KeybindingsSaveError::Invalid(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::InvalidParams,
+                    why,
+                )),
+                KeybindingsSaveError::NotSaved(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    why,
+                )),
+            })
     }
 
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {

@@ -26,6 +26,7 @@ import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
+import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
@@ -365,6 +366,16 @@ memoryEffectivePrompt?: MemoryEffectivePromptPreview,
  * Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
  */
 usageLedger?: UsageLedgerSnapshot,
+/**
+ * Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
+ * in file order. Absent-only; null is invalid.
+ */
+keybindings?: Array<KeybindingEntry>,
+/**
+ * With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),
+ * shown in Settings > Shortcuts. Absent-only; null is invalid.
+ */
+keybindingsConfigPath?: string,
 /**
  * Result of `list_scheduled_tasks`.
  */

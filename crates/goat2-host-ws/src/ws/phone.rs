@@ -1059,6 +1059,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::NativeAppIconUrl { .. }
         // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
         | ClientFrame::UpdateSettings { .. }
+        // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
+        | ClientFrame::KeybindingsGet { .. }
+        | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
         | ClientFrame::RemoveGlobalSkill { .. }

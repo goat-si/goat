@@ -929,6 +929,46 @@ pub enum ClientFrame {
         #[schemars(with = "bool")]
         refresh: Option<bool>,
     },
+    /// Read this machine's custom keyboard shortcuts (Settings > Shortcuts; `<dataDir>/keybindings.json`).
+    /// Answered by `command_result` with `value.keybindings` (the custom rules in file order; `[]` when
+    /// there are none) and `value.keybindingsConfigPath`. Local UI connections only; clients send it only
+    /// when `host_status.keybindings` is true.
+    #[serde(deserialize_with = "closed_keybindings_get")]
+    #[schemars(extend("additionalProperties" = false))]
+    KeybindingsGet {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Replace this machine's custom keyboard shortcuts with `rules`, in order (GOAT 1
+    /// `server.upsertKeybinding` / `removeKeybinding` both end in one whole-file write). The host
+    /// writes the file atomically, answers `command_result` with the saved `value.keybindings` and
+    /// `value.keybindingsConfigPath`, and sends `keybindings_updated` to every local UI connection.
+    /// Rules outside [crate::keybindings_bounds_error]'s bounds are refused `invalid_params`, and a
+    /// file the host cannot safely overwrite (newer schema, unreadable) `not_available`; nothing is
+    /// written then. With `ifAbsent: true` the host writes only when the file does not exist yet (a
+    /// browser profile moving the shortcuts it kept before the host did) and otherwise answers the rules
+    /// already in the file, unchanged. Local UI connections only, sent only when
+    /// `host_status.keybindings` is true.
+    #[serde(deserialize_with = "closed_keybindings_save")]
+    #[schemars(extend("additionalProperties" = false))]
+    KeybindingsSave {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(max = 256))]
+        rules: Vec<crate::KeybindingEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        if_absent: Option<bool>,
+    },
     /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
     #[serde(deserialize_with = "closed_subscribe_projects")]
     #[schemars(extend("additionalProperties" = false))]
@@ -7480,6 +7520,26 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::UsageLedgerSnapshot")]
     pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
+    /// Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
+    /// in file order. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::KeybindingEntry>")]
+    pub keybindings: Option<Vec<crate::KeybindingEntry>>,
+    /// With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),
+    /// shown in Settings > Shortcuts. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub keybindings_config_path: Option<String>,
     /// Result of `list_scheduled_tasks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -8006,6 +8066,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_settings: bool,
+        /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
+        /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
+        /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
+        /// when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        keybindings: bool,
         /// This host sends a person's answer to a secret request of a thread on another machine
         /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
         /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
@@ -9150,6 +9217,11 @@ pub enum HostFrame {
     AppearanceUpdated {
         appearance: Box<crate::ClientAppearanceSettings>,
     },
+    /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`, in file order), pushed to
+    /// every connected local UI WebSocket client after each saved change (`keybindings_save` from any
+    /// window), so every open window recompiles its shortcuts. Not sent at connect: read with
+    /// `keybindings_get`.
+    KeybindingsUpdated { rules: Vec<crate::KeybindingEntry> },
     /// Live desktop computer-use preview frame or unavailability reason for a
     /// `subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).
     PreviewFrame {
@@ -9797,6 +9869,16 @@ closed_frame!(closed_remove_phones, (String, String, Vec<String>), {
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_project_clones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_keybindings_get, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_keybindings_save, (String, String, Vec<crate::KeybindingEntry>, Option<bool>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    rules: Vec<crate::KeybindingEntry>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] if_absent: Option<bool>
+}, |r: Raw| (r.req_id, r.client_request_id, r.rules, r.if_absent));
 closed_frame!(closed_cancel_project_clone, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -11590,6 +11672,10 @@ impl HostFrame {
         Self::AppearanceUpdated {
             appearance: Box::new(appearance),
         }
+    }
+
+    pub fn keybindings_updated(rules: Vec<crate::KeybindingEntry>) -> Self {
+        Self::KeybindingsUpdated { rules }
     }
 }
 

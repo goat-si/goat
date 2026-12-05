@@ -845,6 +845,28 @@
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
     },
+    "KeybindingEntry": {
+      "description": "One custom keyboard shortcut entry in `<dataDir>/keybindings.json` (GOAT 1 `KeybindingRule`:\n`key` like `mod+shift+k`, a command id, an optional `when` condition). The UI owns the grammar\nof `key` and `when`; the host keeps rules in order and checks only the bounds\n([keybindings_bounds_error]).",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "key"
+      ],
+      "type": "object"
+    },
     "KnownCard": {
       "additionalProperties": false,
       "description": "One card version a client holds.",
@@ -4603,6 +4625,69 @@
       "required": [
         "type",
         "reqId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read this machine's custom keyboard shortcuts (Settings > Shortcuts; `<dataDir>/keybindings.json`).\nAnswered by `command_result` with `value.keybindings` (the custom rules in file order; `[]` when\nthere are none) and `value.keybindingsConfigPath`. Local UI connections only; clients send it only\nwhen `host_status.keybindings` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "keybindings_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Replace this machine's custom keyboard shortcuts with `rules`, in order (GOAT 1\n`server.upsertKeybinding` / `removeKeybinding` both end in one whole-file write). The host\nwrites the file atomically, answers `command_result` with the saved `value.keybindings` and\n`value.keybindingsConfigPath`, and sends `keybindings_updated` to every local UI connection.\nRules outside [crate::keybindings_bounds_error]'s bounds are refused `invalid_params`, and a\nfile the host cannot safely overwrite (newer schema, unreadable) `not_available`; nothing is\nwritten then. With `ifAbsent: true` the host writes only when the file does not exist yet (a\nbrowser profile moving the shortcuts it kept before the host did) and otherwise answers the rules\nalready in the file, unchanged. Local UI connections only, sent only when\n`host_status.keybindings` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ifAbsent": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/KeybindingEntry"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "type": {
+          "const": "keybindings_save",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "rules"
       ],
       "type": "object"
     },
