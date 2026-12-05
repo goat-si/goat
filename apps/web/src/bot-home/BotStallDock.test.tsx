@@ -37,15 +37,25 @@ describe("stalled work: one quiet line and Stop / Keep waiting", () => {
   it("Stop stops exactly that stalled run through the fenced work_stall_stop (host S2b) and the dock goes", async () => {
     const { container, host } = await mountBotHome({ botId: "reviewer", panelOpen: true });
     host.serveBotWork("reviewer", stalledRow);
-    host.notifyStall("reviewer", "t-fix-empty", QUIET_SINCE);
+    const runId = host.notifyStall("reviewer", "t-fix-empty", QUIET_SINCE);
     const d = await waitFor(dock, "the stall dock");
     expect(button(d, "Open task")).toBeNull();
     await click(button(d, "Stop"), "Stop");
     await waitFor(() => host.stallStops.length > 0, "the work_stall_stop command");
-    expect(host.stallStops).toEqual([{ threadId: "t-fix-empty", runId: expect.any(String), lastActivityAt: QUIET_SINCE }]);
+    expect(host.stallStops).toEqual([{ threadId: "t-fix-empty", runId, lastActivityAt: QUIET_SINCE }]);
     await waitFor(() => dock() === null, "the dock to go");
     await waitFor(() => container.querySelector('[data-task="t-fix-empty"][data-task-status="done"]'), "the stopped task");
     expect(host.stallWaits).toEqual([]);
+  });
+
+  it("withdraws Stop once the worker starts a new run, so a stale Stop is never sent (review P2)", async () => {
+    const { host } = await mountBotHome({ botId: "reviewer", panelOpen: true });
+    host.serveBotWork("reviewer", stalledRow);
+    host.notifyStall("reviewer", "t-fix-empty", QUIET_SINCE);
+    await waitFor(dock, "the stall dock");
+    host.startNewRun("t-fix-empty");
+    await waitFor(() => dock() === null, "the dock to go when the worker moves on");
+    expect(host.stallStops).toEqual([]);
   });
 
   it("without host_status.botStallStop: Open task opens the stalled worker in the panel and stops nothing (review P1)", async () => {

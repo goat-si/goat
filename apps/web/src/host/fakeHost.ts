@@ -510,16 +510,27 @@ export class FakeHost implements Transport {
   }
   /** S2: the watchdog's notice on the bot's own thread about a worker quiet since lastActivityAt (user.notified notice,
    * source watchdog, stall), as goat2-host writes it. */
-  notifyStall(botId: string, workerThreadId: string, lastActivityAt: string) {
+  notifyStall(botId: string, workerThreadId: string, lastActivityAt: string): string {
     const bot = this.world.bots.find((b) => b.botId === botId);
     const t = bot ? this.world.threads[bot.sessionThreadId] : undefined;
     const w = this.world.threads[workerThreadId];
     if (!t || !w) throw new Error("no such bot or worker");
+    if (!w.card.activeRunId) this.touch(w, { activeRunId: "r-stalled" });
     const runId = w.card.activeRunId ?? "r-stalled";
     this.append(t, { type: "user.notified", runId: null, kind: "notice", source: "watchdog",
       text: '"' + w.card.title + '" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.',
       stall: { threadId: workerThreadId, runId, lastActivityAt } });
     this.touch(t, {});
+    return runId;
+  }
+  /** A worker starts a new run (its stall notice is about the old one). */
+  private runSeq = 0;
+  startNewRun(workerThreadId: string): string {
+    const w = this.world.threads[workerThreadId];
+    if (!w) throw new Error("no such worker");
+    const runId = "r-next-" + ++this.runSeq;
+    this.touch(w, { status: "running", activeRunId: runId });
+    return runId;
   }
   servePhones() {
     this.phonesServed = true;
@@ -2237,6 +2248,8 @@ export class FakeHost implements Transport {
           const i = rows.findIndex((r) => r.threadId === frame.threadId && r.state === "no_progress" && Date.parse(r.since) === Date.parse(frame.lastActivityAt));
           const w = this.world.threads[frame.threadId];
           if (i < 0 || !w) continue;
+          // S2b: only that exact run, still the active one; a stale request stops nothing.
+          if (w.card.activeRunId !== frame.runId) return this.unavailable("stall_not_found", "not_found", "This work is not stalled any more.");
           this.stopRun(w);
           const next = rows.map((r, j) => (j === i ? { ...r, state: "done", since: this.opts.now() } : r));
           this.botWorkRows.set(botId, next);
