@@ -245,6 +245,31 @@ fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
     }
 }
 
+fn storage_cleanup_approval_available(opted_in: bool, supported: bool) -> bool {
+    opted_in && supported
+}
+
+#[cfg(test)]
+mod storage_cleanup_switch_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_requires_explicit_opt_in_and_supported_platform() {
+        let mut opts = HostOptions::new(PathBuf::new(), 0, String::new(), String::new());
+        assert!(!opts.storage_cleanup_approval_enabled);
+        assert!(!storage_cleanup_approval_available(false, true));
+        opts.storage_cleanup_approval_enabled = true;
+        assert!(!storage_cleanup_approval_available(
+            opts.storage_cleanup_approval_enabled,
+            false
+        ));
+        assert!(storage_cleanup_approval_available(
+            opts.storage_cleanup_approval_enabled,
+            true
+        ));
+    }
+}
+
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
@@ -253,6 +278,8 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
+    /// Owner opt-in for the person-approved storage cleanup workflow. Off by default.
+    pub storage_cleanup_approval_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
     pub clone_git_bin: Option<PathBuf>,
@@ -446,6 +473,10 @@ impl std::fmt::Debug for HostOptions {
             .field("refresh_busy_within", &self.refresh_busy_within)
             .field("stop_agents_wait", &self.stop_agents_wait)
             .field("provider_handoff", &self.provider_handoff)
+            .field(
+                "storage_cleanup_approval_enabled",
+                &self.storage_cleanup_approval_enabled,
+            )
             .field("auto_settle_after", &self.auto_settle_after)
             .field("auto_settle_sweep", &self.auto_settle_sweep)
             .field("storage_cleanup_sweep", &self.storage_cleanup_sweep)
@@ -499,6 +530,7 @@ impl HostOptions {
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
             plan_mode_enabled: false,
+            storage_cleanup_approval_enabled: false,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -1268,6 +1300,13 @@ impl crate::engine::acp::RegistryUsageSink for RegistryUsage {
 }
 
 impl Host {
+    /// Whether the complete person-approved storage cleanup workflow can be served.
+    pub fn serves_storage_cleanup_approval(&self) -> bool {
+        storage_cleanup_approval_available(
+            self.inner.opts.storage_cleanup_approval_enabled,
+            cfg!(any(target_os = "linux", target_os = "macos")),
+        )
+    }
     /// Build the host with one engine factory, registered as the `codex` driver (tests, and the
     /// host until more drivers are built in). See [Host::open_with_factories].
     pub fn open(
