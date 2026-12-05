@@ -2403,6 +2403,7 @@
   "previewSessions.show": "显示屏幕上的智能体",
   "previewSessions.close": "关闭",
   "previewSessions.noPreview": "无预览",
+  "previewSessions.personInControl": "有人正在操作",
   "previewSessions.private": "私密",
   "previewSessions.notUpdating": "画面未更新",
   "previewSessions.reason.screenRecordingNotGranted": "请为 GOAT Computer Use 允许屏幕录制",

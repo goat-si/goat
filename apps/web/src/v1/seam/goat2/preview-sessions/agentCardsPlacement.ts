@@ -65,6 +65,9 @@ export interface AgentCardsPlacement {
  * A column of `width` at the pane's right edge, starting under the thread header where the
  * floating mini player does. Something already in that column (the pinned thread details card,
  * the mini player) comes first and the column follows it, or, further down, the column ends above.
+ * GOAT 2 (owner report 2026-12-05): when what fills the column leaves less than a card's room
+ * (a tall Details card reaching the window's bottom gave the stack no height at all), the column
+ * stands beside it instead, so a card never collapses to nothing.
  */
 function placeAgentColumn(input: {
   readonly pane: Box;
@@ -72,10 +75,30 @@ function placeAgentColumn(input: {
   readonly width: number;
   readonly obstacles: ReadonlyArray<Box>;
 }): AgentCardsPlacement {
+  const edge = placeAgentColumnAt(input, input.pane.right - AGENT_CARD_GAP_PX);
+  if (edge.maxHeight >= MIN_CARD_SPACE_PX) return edge;
+  let columnRight = input.pane.right - AGENT_CARD_GAP_PX;
+  for (let step = 0; step < input.obstacles.length; step += 1) {
+    const columnLeft = columnRight - input.width;
+    const blocking = input.obstacles.filter((obstacle) => obstacle.right > columnLeft && obstacle.left < columnRight);
+    if (blocking.length === 0) break;
+    columnRight = Math.min(...blocking.map((obstacle) => obstacle.left)) - AGENT_CARD_GAP_PX;
+    if (columnRight - input.width < input.pane.left + AGENT_CARD_GAP_PX) break;
+    const beside = placeAgentColumnAt(input, columnRight);
+    if (beside.maxHeight >= MIN_CARD_SPACE_PX) return beside;
+  }
+  return edge;
+}
+
+function placeAgentColumnAt(input: {
+  readonly pane: Box;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly width: number;
+  readonly obstacles: ReadonlyArray<Box>;
+}, columnRight: number): AgentCardsPlacement {
   const { pane, viewport, width } = input;
   let top = pane.top + AGENT_CARD_GAP_PX;
   let bottom = viewport.height - AGENT_CARD_GAP_PX;
-  const columnRight = pane.right - AGENT_CARD_GAP_PX;
   const columnLeft = columnRight - width;
   for (const obstacle of [...input.obstacles].toSorted((a, b) => a.top - b.top)) {
     if (!(obstacle.right > columnLeft && obstacle.left < columnRight)) continue;

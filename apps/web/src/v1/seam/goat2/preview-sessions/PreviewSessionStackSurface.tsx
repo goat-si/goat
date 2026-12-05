@@ -1,7 +1,13 @@
 // Adapted from GOAT 1 PreviewSessionStackSurface.tsx @916b5ccc1b2: position the floating stack under its header control.
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { observeResize } from "../../../lib/observeResize.ts";
 import { layoutAgentScreen } from "./agentCardsPlacement.ts";
+
+/**
+ * Where the stack stands now. A tab's webview is placed over its card by measurement, so a move of the stack that
+ * resizes nothing must still reach the card (GOAT 1 PreviewSessionStack.tsx layoutVersion:127-134 @916b5ccc1b2).
+ */
+export const AgentStackLayoutContext = createContext("");
 
 export function PreviewSessionStackSurface({ children, anchorKey, dockedHidden = false }: { readonly children: ReactNode; readonly anchorKey?: string | undefined; readonly dockedHidden?: boolean }) {
   const probe = useRef<HTMLSpanElement | null>(null);
@@ -46,5 +52,6 @@ export function PreviewSessionStackSurface({ children, anchorKey, dockedHidden =
     window.addEventListener("scroll", measure, true);
     return () => { changes.disconnect(); moves.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
   }, [anchorKey]);
-  return <><span ref={probe} style={{ display: "contents" }} /><div data-agent-screen-stack-position="" hidden={!position || dockedHidden} style={{ position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight, display: position && !dockedHidden ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}>{children}</div></>;
+  const layoutVersion = position && !dockedHidden ? `${position.top}|${position.right}|${position.maxHeight}` : "hidden";
+  return <><span ref={probe} style={{ display: "contents" }} /><div data-agent-screen-stack-position="" hidden={!position || dockedHidden} style={{ position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight, display: position && !dockedHidden ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}><AgentStackLayoutContext value={layoutVersion}>{children}</AgentStackLayoutContext></div></>;
 }
