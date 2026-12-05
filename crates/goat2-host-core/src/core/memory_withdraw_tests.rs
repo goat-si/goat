@@ -90,6 +90,7 @@ async fn send_input(host: &Host, thread: &ThreadId, label: &str) {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();

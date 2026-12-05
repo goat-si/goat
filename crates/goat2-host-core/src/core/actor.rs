@@ -88,6 +88,7 @@ mod native_skill_author_tests {
             created_by,
             sender_thread_id: sender.map(ThreadId::from),
             creation_source: None,
+            model_override: None,
         }
     }
 
@@ -1234,6 +1235,7 @@ mod compact_input_classification_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
     fn engine(q: &QueuedInput) -> crate::engine::EngineInput {
@@ -11324,6 +11326,7 @@ mod authored_input_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
 
@@ -13878,6 +13881,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
