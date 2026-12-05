@@ -307,3 +307,44 @@ The production row test failed when WorkspaceCardSync rendered on an unrelated c
 | Reset React commits | 12 | 12 |
 
 The final churn profile attributed 5 ms to read baselines versus 646 ms on the parent. On the final revision, churn fell by 897 ms and 155 commits despite the host publishing 208 → 253 batches at the median. Both reset medians were 199 ms and 12 commits. The final focused run passed 68 unit cases and all five production Chromium row-render cases. The presentation timing hook now owns its own module, and the paced store owns its list projector; the code ratchets passed without a ceiling change. In a separate real mesh run on the reviewed repair, first interactions were 1.6/0.2 ms; visible long tasks were 1/0/1/0/3. Reset took 726 ms, including 567 ms to caught-up and 159 ms to paint. Five partial lists committed before caught-up. That real run predated the final first-seen and timer freshness fixes.
+
+Slice 7 landed as `fa370539a8d`; the post-push typecheck passed on the landed tip.
+
+#### Scroll style attribution
+
+A 50-frame Chromium SelectorStats trace recorded 107 ms of selector matching. Four named find/citation highlight selectors together accounted for 12.5 ms, the largest selector family in the trace. A separate cc-15 control tested the full style cost of those rules. At 91612e63461 on four cores, six production owner-load runs alternated between the unchanged CSS and a test page with only the four named highlight styles removed. The CSSOM contained seven matching compiled rules including variants, and no registered ranges used the names. Each run scrolled 240 frames from offset 288,404 to 161,111 and finished at height 307,670. All five selected cases passed each run.
+
+| Scroll metric, median of three (raw runs) | Unchanged CSS | Rules removed in measurement |
+|---|---:|---:|
+| p50 frame ms | 22 (23, 22, 22) | 17 (17, 17, 17) |
+| p95 frame ms | 26 (29, 26, 26) | 20 (20, 20, 20) |
+| Main-thread ms | 5,289 (5,485, 5,289, 5,205) | 3,971 (3,971, 3,957, 3,975) |
+| Style ms | 2,354 (2,445, 2,354, 2,333) | 1,097 (1,092, 1,097, 1,115) |
+| Layout ms | 241 (265, 240, 241) | 232 (231, 232, 256) |
+
+This diagnostic estimates the cost when the highlight features are inactive. An implementation must preserve actual selection ranges, colors, theme overrides and citation animations when they are active.
+
+### Q21 slice 8 — inactive highlight styles
+
+GOAT 2's CSS scoping now guards only the four named thread-find and citation highlight selectors. Find and citation users acquire zero-specificity markers on the nearest v1 boundary before painting ranges. Multiple consumers can share a boundary; closing the last one removes its marker. The original declarations, theme variables and citation fade remain in the v1 stylesheet. On lidge, an isolated CSSOM comparison measured 1,571 ms of scroll style work with the original rules, 731 ms with an inactive ancestor guard and 843 ms with the rules removed. Those single diagnostic runs used the same 240-frame scroll and final geometry.
+
+In Chromium the old inactive find rule still computed the configured highlight color. The guarded rule is transparent until a real range is painted. Tests covered find registration and teardown, custom colors, the original dark behavior, overlapping comment/pulse ranges, separate boundaries and owner documents. A detached-citation test caught focus moving from the user's input to the cited text; c720d1d645 uses the source window's HTMLElement and frame scheduler. Seven production Chromium cases passed, including native selection fallback without the custom highlight registry. The real app's three find shortcut, menu and navigation scenarios passed. Terra reviewed 89d37e5d1c; the provenance and focus follow-ups are recorded on the final source.
+
+| Production measurement on lidge, three-run median (min–max) | fa370539a8d | c720d1d645 |
+|---|---:|---:|
+| Churn main-thread ms | 3,623 (3,621–3,837) | 3,637 (3,633–3,783) |
+| Churn React commits | 147 (144–147) | 147 |
+| Reset main-thread ms | 180 (178–202) | 185 (180–193) |
+| Reset React commits | 12 | 12 |
+| First mount component renders | 7,259 | 7,259 |
+| First mount main-thread ms | 410 (403–424) | 320 (315–352) |
+| First timeline paint ms | 317 (295–344) | 254 (251–279) |
+| Warm remount component renders | 7,564 | 7,564 |
+| Warm remount main-thread ms | 207 (191–215) | 164 (158–180) |
+| Warm timeline paint ms | 161 (141–163) | 126 (122–139) |
+| Scroll frame p50 ms | 17 | 17 |
+| Scroll frame p95 ms | 19 (18–21) | 20 (20–21) |
+| Scroll main-thread ms | 3,228 (3,221–3,381) | 2,449 (2,411–2,456) |
+| Scroll style ms | 1,559 (1,549–1,590) | 731 (725–734) |
+
+Each revision finished the scroll at offset 161,111 and height 307,670. On lidge the frame median stayed at the display interval and p95 increased 1 ms; style work fell by 828 ms. In the real mesh run, return/focus first interaction was 2.8/0.2 ms, visible long tasks were 1/0/1/0/2, and reset took 809 ms (677 ms to caught-up, 132 ms to paint). The 50 ms reset budget remains open.
