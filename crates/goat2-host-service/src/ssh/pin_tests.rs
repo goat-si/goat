@@ -37,7 +37,7 @@ fn managed_aliases_are_stable_short_and_distinct_per_user_and_port() {
 #[test]
 fn writes_a_private_pin_conf_and_one_include_first_in_config() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    test_ssh_dir(home.path());
     std::fs::write(
         home.path().join(".ssh/config"),
         "Host other\n  HostName o\n",
@@ -244,7 +244,7 @@ fn a_configured_identity_is_kept_without_forcing_identities_only() {
 #[test]
 fn rollback_undoes_only_what_this_write_made() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    test_ssh_dir(home.path());
     std::fs::write(home.path().join(".ssh/config"), "Host other\n").unwrap();
     let a = "goat2-a-00000001";
     let b = "goat2-b-00000002";
@@ -607,34 +607,36 @@ async fn goats_ssh_runner_resolves_the_pin_options_with_real_openssh() {
     assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
 }
 
-/// Windows (the 2026-12-05 real-PC failure): GOAT's folders and files are owner-only even when the folder above lets
-/// other accounts write (an inheritable Modify for Everyone, set here so the test does not depend on %TEMP%'s own
-/// ACL), and OpenSSH for Windows accepts the Include'd conf. An existing ~/.ssh/config keeps its own DACL, and an
-/// older loose goat2-hosts folder and pin are made owner-only.
+/// Windows helpers: accounts and folder ACLs set with icacls, independent of goat2_host_kit::owner_acl.
 #[cfg(windows)]
-#[test]
-fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
-    use goat2_host_kit::owner_acl::is_owner_only;
-    let icacls = |path: &Path, args: &[&str]| {
+mod win {
+    use std::path::{Path, PathBuf};
+
+    pub fn icacls(path: &Path, args: &[&str]) {
         let out = std::process::Command::new("icacls")
             .arg(path)
             .args(args)
             .output()
             .unwrap();
         assert!(out.status.success(), "icacls {args:?} failed");
-    };
-    let whoami = std::process::Command::new("whoami")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .unwrap();
-    let me = String::from_utf8_lossy(&whoami.stdout)
-        .trim()
-        .rsplit(',')
-        .next()
-        .unwrap()
-        .trim_matches('"')
-        .to_owned();
-    let dacl = |path: &Path| -> String {
+    }
+
+    pub fn me() -> String {
+        let out = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .rsplit(',')
+            .next()
+            .unwrap()
+            .trim_matches('"')
+            .to_owned()
+    }
+
+    /// The DACL part of the SDDL, read by PowerShell.
+    pub fn dacl(path: &Path) -> String {
         let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command"])
             .arg(format!("(Get-Acl -LiteralPath '{}').Sddl", path.display()))
@@ -644,30 +646,65 @@ fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
         sddl.split_once("D:")
             .map(|(_, d)| d.to_owned())
             .unwrap_or(sddl)
-    };
-    let root = tempfile::tempdir().unwrap();
-    let loose = |name: &str| {
-        let dir = root.path().join(name);
+    }
+
+    pub fn owner_only(path: &Path) -> bool {
+        goat2_host_kit::owner_acl::is_owner_only(path).unwrap()
+    }
+
+    /// A folder whose entries (inherited by what is made in it) allow this user full control and Everyone Modify.
+    pub fn loose(parent: &Path, name: &str) -> PathBuf {
+        let dir = parent.join(name);
         std::fs::create_dir(&dir).unwrap();
         icacls(
             &dir,
             &[
                 "/inheritance:r",
                 "/grant:r",
-                &format!("*{me}:(OI)(CI)F"),
+                &format!("*{}:(OI)(CI)F", me()),
                 "/grant",
                 "*S-1-1-0:(OI)(CI)M",
             ],
         );
-        // Control: a file made there without GOAT is writable by Everyone.
+        // Control: a file made there without GOAT is changeable by Everyone.
         std::fs::write(dir.join("control"), "x").unwrap();
-        assert!(!is_owner_only(&dir.join("control")).unwrap());
+        assert!(!owner_only(&dir.join("control")));
         dir
-    };
+    }
+
+    /// A folder like a Windows profile: this user, SYSTEM and Administrators have full control, inherited.
+    pub fn profile(parent: &Path, name: &str) -> PathBuf {
+        let dir = parent.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        icacls(
+            &dir,
+            &[
+                "/inheritance:r",
+                "/grant:r",
+                &format!("*{}:(OI)(CI)F", me()),
+                "/grant",
+                "*S-1-5-18:(OI)(CI)F",
+                "/grant",
+                "*S-1-5-32-544:(OI)(CI)F",
+            ],
+        );
+        dir
+    }
+}
+
+/// Windows (the 2026-12-05 real-PC failure): GOAT's folders and files are owner-only even when the folder above lets
+/// other accounts write (an inheritable Modify for Everyone, set here so the test does not depend on %TEMP%'s own
+/// ACL), and OpenSSH for Windows accepts the Include'd conf. In a profile-like home, the person's ~/.ssh and
+/// ~/.ssh/config keep their DACLs, and a goat2-hosts folder and pin an older GOAT left there are made owner-only.
+#[cfg(windows)]
+#[test]
+fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
+    use win::*;
+    let root = tempfile::tempdir().unwrap();
     let alias = "goat2-10-0-0-5-1a2b3c4d";
 
     // A fresh home: GOAT creates ~/.ssh, goat2-hosts, the pin, the conf and ~/.ssh/config.
-    let home = loose("fresh");
+    let home = loose(root.path(), "fresh");
     write_pin(&home, alias, &resolved(), &key()).unwrap();
     let hosts = hosts_dir(&home);
     for path in [
@@ -678,7 +715,7 @@ fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
         home.join(".ssh").join("config"),
     ] {
         assert!(
-            is_owner_only(&path).unwrap(),
+            owner_only(&path),
             "{} is not owner-only: {}",
             path.display(),
             dacl(&path)
@@ -704,8 +741,8 @@ fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
     let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(check_effective(&home, alias, &effective), Ok(()));
 
-    // The person's own ~/.ssh and config, and a loose goat2-hosts and pin left by an older GOAT.
-    let home = loose("existing");
+    // A profile-like home: the person's own ~/.ssh and config, and the goat2-hosts and pin an older GOAT left.
+    let home = profile(root.path(), "existing");
     let hosts = hosts_dir(&home);
     std::fs::create_dir_all(&hosts).unwrap();
     std::fs::write(
@@ -716,9 +753,9 @@ fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
     let config = home.join(".ssh").join("config");
     std::fs::write(&config, "Host other\n  HostName o\n").unwrap();
     icacls(&config, &["/grant", "*S-1-5-32-545:(R)"]);
-    let config_dacl = dacl(&config);
-    assert!(!is_owner_only(&hosts).unwrap());
-    assert!(!is_owner_only(&pin_path(&home, alias)).unwrap());
+    let (config_dacl, ssh_dacl) = (dacl(&config), dacl(&home.join(".ssh")));
+    assert!(!owner_only(&hosts));
+    assert!(!owner_only(&pin_path(&home, alias)));
     write_pin(&home, alias, &resolved(), &key()).unwrap();
     for path in [
         hosts.clone(),
@@ -726,7 +763,7 @@ fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
         conf_path(&home, alias),
     ] {
         assert!(
-            is_owner_only(&path).unwrap(),
+            owner_only(&path),
             "{} is not owner-only: {}",
             path.display(),
             dacl(&path)
@@ -742,8 +779,174 @@ fn windows_pins_are_owner_only_under_a_folder_others_may_write() {
         config_dacl,
         "the person's config keeps its DACL"
     );
-    assert!(
-        !is_owner_only(&home.join(".ssh")).unwrap(),
-        "the person's ~/.ssh is left as it was"
+    assert_eq!(
+        dacl(&home.join(".ssh")),
+        ssh_dacl,
+        "the person's ~/.ssh keeps its DACL"
     );
+}
+
+/// R1 P1-1 (upgrade path), Windows: before any use GOAT's goat2-hosts folder, pin and conf are made owner-only, or the
+/// use is refused when another account could have changed them; a pin another account replaced is never accepted.
+#[cfg(windows)]
+#[test]
+fn windows_older_loose_pins_are_refused_or_made_owner_only_before_use() {
+    use win::*;
+    let root = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    let attacker = CollectedKey {
+        algorithm: "ssh-ed25519".into(),
+        key_base64: "AAAAC3NzaC1lZDI1NTE5AAAAIA==".into(),
+    };
+    let refused = |r: Result<CollectedKey, PinError>, why: &str| match r {
+        Err(PinError::Conflict(m)) => assert!(m.contains("could have changed"), "{why}: {m}"),
+        other => panic!("{why}: expected a refusal, got {other:?}"),
+    };
+    // GOAT's text for this alias, written once in a home of its own.
+    let source = profile(root.path(), "source");
+    write_pin(&source, alias, &resolved(), &key()).unwrap();
+    let conf_text = std::fs::read_to_string(conf_path(&source, alias)).unwrap();
+    let pin_text = |k: &CollectedKey| format!("{alias} {} {}\n", k.algorithm, k.key_base64);
+
+    // 1. goat2-hosts lets Everyone write and its pin and conf inherit that (what an older GOAT left in such a
+    // folder); the pin now holds another account's key. Every use is refused and nothing is made owner-only.
+    let home = profile(root.path(), "loose-folder");
+    std::fs::create_dir(home.join(".ssh")).unwrap();
+    let hosts = hosts_dir(&home);
+    std::fs::create_dir(&hosts).unwrap();
+    icacls(&hosts, &["/grant", "*S-1-1-0:(OI)(CI)M"]);
+    std::fs::write(pin_path(&home, alias), pin_text(&attacker)).unwrap();
+    std::fs::write(conf_path(&home, alias), &conf_text).unwrap();
+    refused(
+        verify_managed(&home, alias, &ResolvedSsh::default()),
+        "verify",
+    );
+    assert!(matches!(
+        secure_managed(&home, alias),
+        Err(PinError::Conflict(_))
+    ));
+    assert!(matches!(
+        write_pin(&home, alias, &resolved(), &attacker),
+        Err(PinError::Conflict(_))
+    ));
+    assert!(!owner_only(&hosts) && !owner_only(&pin_path(&home, alias)));
+    // Forget clears it; the folder is then made owner-only and a new approval writes a new pin.
+    assert_eq!(forget(&home, alias), Ok(true));
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    assert!(owner_only(&hosts) && owner_only(&pin_path(&home, alias)));
+    assert_eq!(pinned_key(&home, alias), Some(key()));
+
+    // 2. In an owner-only goat2-hosts, a pin with an explicit Modify entry for Everyone that now holds another key:
+    // refused, and still not owner-only.
+    let home = profile(root.path(), "loose-pin");
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    icacls(&pin_path(&home, alias), &["/grant", "*S-1-1-0:M"]);
+    std::fs::write(pin_path(&home, alias), pin_text(&attacker)).unwrap();
+    refused(
+        verify_managed(&home, alias, &ResolvedSsh::default()),
+        "replaced pin",
+    );
+    assert!(!owner_only(&pin_path(&home, alias)));
+
+    // 3. An unchanged conf with an explicit Modify entry for Everyone: using it is refused, publishing the same
+    // approval again makes it owner-only.
+    let home = profile(root.path(), "loose-conf");
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    icacls(&conf_path(&home, alias), &["/grant", "*S-1-1-0:M"]);
+    refused(
+        verify_managed(&home, alias, &ResolvedSsh::default()),
+        "loose conf",
+    );
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    assert!(
+        owner_only(&conf_path(&home, alias)),
+        "{}",
+        dacl(&conf_path(&home, alias))
+    );
+    assert_eq!(secure_managed(&home, alias), Ok(()));
+
+    // 4. What an older GOAT left in a profile-like ~/.ssh (only this user, SYSTEM and Administrators may change it):
+    // made owner-only on first use, and the pin is read.
+    let home = profile(root.path(), "old-profile");
+    std::fs::create_dir(home.join(".ssh")).unwrap();
+    let hosts = hosts_dir(&home);
+    std::fs::create_dir(&hosts).unwrap();
+    std::fs::write(pin_path(&home, alias), pin_text(&key())).unwrap();
+    std::fs::write(conf_path(&home, alias), &conf_text).unwrap();
+    assert_eq!(secure_managed(&home, alias), Ok(()));
+    for path in [
+        hosts.clone(),
+        pin_path(&home, alias),
+        conf_path(&home, alias),
+    ] {
+        assert!(
+            owner_only(&path),
+            "{} is not owner-only: {}",
+            path.display(),
+            dacl(&path)
+        );
+    }
+    assert_eq!(pinned_key(&home, alias), Some(key()));
+}
+
+/// R1 P1-2 (parent swap), Windows: an existing ~/.ssh that another account may change is refused for every write and
+/// use (that account could rename goat2-hosts and put its own in place), and GOAT leaves its permissions alone.
+#[cfg(windows)]
+#[test]
+fn windows_a_ssh_folder_other_accounts_may_change_is_refused() {
+    use win::*;
+    let root = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    let refused = |r: Result<(), PinError>, why: &str| match r {
+        Err(PinError::Conflict(m)) => {
+            assert!(
+                m.contains("Another account on this PC (S-1-1-0) can change"),
+                "{why}: {m}"
+            );
+            assert!(m.contains(".ssh"), "{why}: {m}");
+        }
+        other => panic!("{why}: expected a refusal, got {other:?}"),
+    };
+    // A loose ~/.ssh before GOAT writes anything: no folder or file is written.
+    let home = profile(root.path(), "before");
+    let ssh = loose(&home, ".ssh");
+    let ssh_dacl = dacl(&ssh);
+    refused(
+        write_pin(&home, alias, &resolved(), &key()).map(drop),
+        "write",
+    );
+    refused(PinLock::acquire(&home).map(drop), "lock");
+    assert!(!hosts_dir(&home).exists());
+    assert_eq!(
+        dacl(&ssh),
+        ssh_dacl,
+        "GOAT leaves the person's ~/.ssh alone"
+    );
+
+    // ~/.ssh loosened after GOAT pinned a host, then goat2-hosts replaced by another account's folder holding its own
+    // key (a rename it may do in such a ~/.ssh): every use is refused, and nothing in it is made owner-only.
+    let home = profile(root.path(), "after");
+    write_pin(&home, alias, &resolved(), &key()).unwrap();
+    let ssh = home.join(".ssh");
+    icacls(&ssh, &["/grant", "*S-1-1-0:(OI)(CI)M"]);
+    refused(secure_managed(&home, alias), "loosened");
+    refused(
+        verify_managed(&home, alias, &ResolvedSsh::default()).map(drop),
+        "verify",
+    );
+    std::fs::rename(hosts_dir(&home), ssh.join("moved")).unwrap();
+    std::fs::create_dir(hosts_dir(&home)).unwrap();
+    let forged = format!("{alias} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n");
+    std::fs::write(pin_path(&home, alias), forged).unwrap();
+    std::fs::copy(
+        ssh.join("moved").join(format!("{alias}.conf")),
+        conf_path(&home, alias),
+    )
+    .unwrap();
+    refused(secure_managed(&home, alias), "replaced folder");
+    refused(
+        verify_managed(&home, alias, &ResolvedSsh::default()).map(drop),
+        "verify replaced",
+    );
+    assert!(!owner_only(&hosts_dir(&home)) && !owner_only(&pin_path(&home, alias)));
 }

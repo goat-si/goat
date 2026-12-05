@@ -132,9 +132,8 @@ pub fn hosts_dir(home: &Path) -> PathBuf {
 }
 
 /// Creates `~/.ssh` and `~/.ssh/goat2-hosts` private to this user. On Unix both get mode 0700 (as GOAT 1 does). On
-/// Windows a folder GOAT creates gets an owner-only protected DACL (goat2_host_kit::owner_acl), and an existing
-/// goat2-hosts (GOAT's own folder) is made owner-only on its handle when it is not, so no other account can add,
-/// rename or delete a pin in it. An existing `~/.ssh` is the person's and keeps its permissions on Windows.
+/// Windows see [windows_acl]: a folder GOAT creates is owner-only, an existing `~/.ssh` that other accounts may
+/// change is refused, and an existing goat2-hosts is made owner-only once its pins and confs are found trustworthy.
 fn make_hosts_dir(home: &Path) -> Result<(), PinError> {
     let ssh = home.join(".ssh");
     let dir = hosts_dir(home);
@@ -145,31 +144,9 @@ fn make_hosts_dir(home: &Path) -> Result<(), PinError> {
     };
     #[cfg(windows)]
     {
-        use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
         std::fs::create_dir_all(home).map_err(|e| create_err(e, home))?;
-        for (path, ours) in [(&ssh, false), (&dir, true)] {
-            match Pinned::create(path, Kind::Dir) {
-                Ok(_) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(create_err(e, path)),
-            }
-            if ours {
-                let pinned = Pinned::open(path, Kind::Dir).map_err(|e| {
-                    PinError::Conflict(format!(
-                        "GOAT cannot use {} as its folder: {e}",
-                        path.display()
-                    ))
-                })?;
-                if pinned.verdict().map_err(|e| create_err(e, path))? != Verdict::Exact {
-                    pinned.make_exact().map_err(|e| {
-                        PinError::Io(format!(
-                            "could not make {} private to this Windows account: {e}",
-                            path.display()
-                        ))
-                    })?;
-                }
-            }
-        }
+        windows_acl::secure_ssh_dir(&ssh, true)?;
+        windows_acl::secure_hosts_dir(&dir, true)?;
     }
     #[cfg(not(windows))]
     {
@@ -184,6 +161,149 @@ fn make_hosts_dir(home: &Path) -> Result<(), PinError> {
     Ok(())
 }
 
+/// Before every use of a GOAT alias: on Windows, `~/.ssh` must be changeable only by this user, SYSTEM and
+/// Administrators, goat2-hosts is made owner-only (after its pins and confs are found trustworthy), and the alias's
+/// pin and conf must not be changeable by any other account (else refused: their content may have been replaced)
+/// and are then made owner-only on their handles. Creates nothing. Nothing to do on other platforms (GOAT has always
+/// written them 0600 in a 0700 folder there).
+pub fn secure_managed(home: &Path, alias: &str) -> Result<(), PinError> {
+    let ssh = home.join(".ssh");
+    let dir = hosts_dir(home);
+    for path in [&ssh, &dir, &pin_path(home, alias), &conf_path(home, alias)] {
+        refuse_symlink(path)?;
+    }
+    #[cfg(windows)]
+    {
+        if !windows_acl::secure_ssh_dir(&ssh, false)?
+            || !windows_acl::secure_hosts_dir(&dir, false)?
+        {
+            return Ok(());
+        }
+        for path in [pin_path(home, alias), conf_path(home, alias)] {
+            windows_acl::secure_file(&path, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Windows permissions of GOAT's SSH files (OpenSSH for Windows lets only the owner, SYSTEM and Administrators
+/// change a config file it reads; contrib/win32/win32compat/w32-sshfileperm.c). Every check and change works on a
+/// handle that refuses links ([goat2_host_kit::owner_acl::Pinned]).
+#[cfg(windows)]
+mod windows_acl {
+    use std::path::Path;
+
+    use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+
+    use super::PinError;
+
+    fn unusable(path: &Path, e: std::io::Error) -> PinError {
+        PinError::Conflict(format!("GOAT cannot use {}: {e}", path.display()))
+    }
+
+    fn harden(pinned: &Pinned, path: &Path) -> Result<(), PinError> {
+        if pinned.verdict().map_err(|e| unusable(path, e))? == Verdict::Exact {
+            return Ok(());
+        }
+        pinned.make_exact().map_err(|e| {
+            PinError::Io(format!(
+                "could not make {} private to this Windows account: {e}",
+                path.display()
+            ))
+        })
+    }
+
+    /// An existing `~/.ssh` is the person's: GOAT never changes its permissions, and refuses it when another account
+    /// may change it (that account could rename goat2-hosts and put its own pins in place). A missing one is created
+    /// owner-only when `create`. False when it is missing and not created.
+    pub fn secure_ssh_dir(ssh: &Path, create: bool) -> Result<bool, PinError> {
+        if create {
+            match Pinned::create(ssh, Kind::Dir) {
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(unusable(ssh, e)),
+            }
+        }
+        let pinned = match Pinned::open_readonly(ssh, Kind::Dir) {
+            Ok(pinned) => pinned,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(unusable(ssh, e)),
+        };
+        if let Some(who) = pinned.foreign_writer().map_err(|e| unusable(ssh, e))? {
+            return Err(PinError::Conflict(format!(
+                "Another account on this PC ({who}) can change {}, so it could replace the hosts GOAT saved there. \
+                 Make that folder changeable only by you, SYSTEM and Administrators (Properties > Security), then try \
+                 again; GOAT does not change the permissions of your own folder.",
+                ssh.display()
+            )));
+        }
+        Ok(true)
+    }
+
+    /// goat2-hosts is GOAT's: created owner-only (when `create`), or made owner-only on its handle. When it is not
+    /// owner-only yet, every pin and conf in it is checked first (a file another account may change is refused), since
+    /// making the folder owner-only rewrites the inherited entries of the files in it. False when missing and not
+    /// created.
+    pub fn secure_hosts_dir(dir: &Path, create: bool) -> Result<bool, PinError> {
+        if create {
+            match Pinned::create(dir, Kind::Dir) {
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(unusable(dir, e)),
+            }
+        }
+        let pinned = match Pinned::open(dir, Kind::Dir) {
+            Ok(pinned) => pinned,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(unusable(dir, e)),
+        };
+        if pinned.verdict().map_err(|e| unusable(dir, e))? == Verdict::Exact {
+            return Ok(true);
+        }
+        // The folder is held (not renamable) while its files are read.
+        let entries = std::fs::read_dir(dir).map_err(|e| unusable(dir, e))?;
+        for entry in entries {
+            let path = entry.map_err(|e| unusable(dir, e))?.path();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.ends_with(".conf") || name.ends_with(".known_hosts") {
+                let file =
+                    Pinned::open_readonly(&path, Kind::File).map_err(|e| unusable(&path, e))?;
+                refuse_foreign(&file, &path)?;
+            }
+        }
+        harden(&pinned, dir)?;
+        Ok(true)
+    }
+
+    fn refuse_foreign(file: &Pinned, path: &Path) -> Result<(), PinError> {
+        if let Some(who) = file.foreign_writer().map_err(|e| unusable(path, e))? {
+            return Err(PinError::Conflict(format!(
+                "Another account on this PC ({who}) could have changed {}, so GOAT does not trust it. Forget that \
+                 host in GOAT and add it again.",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// One of GOAT's files (a pin or conf), when it exists: refused when another account may change it, unless
+    /// `content_checked` (the caller compares or rewrites its content now), then made owner-only on its handle.
+    pub fn secure_file(path: &Path, content_checked: bool) -> Result<(), PinError> {
+        let pinned = match Pinned::open(path, Kind::File) {
+            Ok(pinned) => pinned,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(unusable(path, e)),
+        };
+        if !content_checked {
+            refuse_foreign(&pinned, path)?;
+        }
+        harden(&pinned, path)
+    }
+}
+
 /// Writes one file of a [PinTxn]: `~/.ssh/config` is the person's file ([write_user_file]), the rest are GOAT's.
 fn write_txn_file(home: &Path, path: &Path, text: &str) -> Result<(), String> {
     if path == home.join(".ssh").join("config") {
@@ -191,6 +311,22 @@ fn write_txn_file(home: &Path, path: &Path, text: &str) -> Result<(), String> {
     } else {
         write_private(path, text)
     }
+}
+
+/// Tests: `~/.ssh` as a person's own folder normally is, changeable only by them (on Windows a test's %TEMP% may let
+/// other accounts write, and GOAT refuses such a ~/.ssh).
+#[cfg(test)]
+pub(crate) fn test_ssh_dir(home: &Path) {
+    #[cfg(windows)]
+    drop(
+        goat2_host_kit::owner_acl::Pinned::create(
+            &home.join(".ssh"),
+            goat2_host_kit::owner_acl::Kind::Dir,
+        )
+        .unwrap(),
+    );
+    #[cfg(not(windows))]
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
 }
 
 /// `~/.ssh/goat2-hosts/<alias>.known_hosts`.
@@ -376,6 +512,13 @@ pub fn write_pin(
     ] {
         refuse_symlink(path)?;
     }
+    make_hosts_dir(home)?;
+    // On Windows an existing pin and conf are made owner-only before they are read: a pin is then kept only when it
+    // holds the key the person approves now, and a conf only when it is the text GOAT writes now.
+    #[cfg(windows)]
+    for path in [pin_path(home, alias), conf_path(home, alias)] {
+        windows_acl::secure_file(&path, true)?;
+    }
     let pin_before = read_plain(&pin_path(home, alias))?;
     if let Some(text) = &pin_before {
         match parse_pin(alias, text) {
@@ -387,12 +530,6 @@ pub fn write_pin(
         return Err(PinError::Conflict(format!(
             "Your ~/.ssh/config already defines {alias}; GOAT does not change it."
         )));
-    }
-    make_hosts_dir(home)?;
-    // A pin kept as it is (same key) was written by GOAT: on Windows it is made owner-only like a new one.
-    #[cfg(windows)]
-    if pin_before.is_some() {
-        make_owner_only(&pin_path(home, alias))?;
     }
     let mut txn = PinTxn {
         home: home.to_owned(),
@@ -428,23 +565,6 @@ pub fn write_pin(
         txn.writes.push((path, before, text));
     }
     Ok(txn)
-}
-
-/// Makes one of GOAT's own files owner-only on its handle (Windows), when it is not already.
-#[cfg(windows)]
-fn make_owner_only(path: &Path) -> Result<(), PinError> {
-    use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
-    let fail = |e: std::io::Error| {
-        PinError::Io(format!(
-            "could not make {} private to this Windows account: {e}",
-            path.display()
-        ))
-    };
-    let pinned = Pinned::open(path, Kind::File).map_err(fail)?;
-    if pinned.verdict().map_err(fail)? != Verdict::Exact {
-        pinned.make_exact().map_err(fail)?;
-    }
-    Ok(())
 }
 
 /// Undoes one [write_pin]: each file goes back to what it held, but only while it still holds what GOAT wrote.
@@ -513,20 +633,15 @@ pub fn check_effective(home: &Path, alias: &str, effective: &ResolvedSsh) -> Res
     }
 }
 
-/// Before every use of a GOAT alias: plain pin and conf files, exactly one pinned key, and `ssh -G` (run with the pin
-/// options) resolving to the host, port, user and route GOAT saved. Returns the pinned key.
+/// Before every use of a GOAT alias: the files made trustworthy by [secure_managed] (or refused), plain pin and conf
+/// files, exactly one pinned key, and `ssh -G` (run with the pin options) resolving to the host, port, user and route
+/// GOAT saved. Returns the pinned key.
 pub fn verify_managed(
     home: &Path,
     alias: &str,
     effective: &ResolvedSsh,
 ) -> Result<CollectedKey, PinError> {
-    for path in [
-        hosts_dir(home),
-        pin_path(home, alias),
-        conf_path(home, alias),
-    ] {
-        refuse_symlink(&path)?;
-    }
+    secure_managed(home, alias)?;
     let key = pinned_key(home, alias).ok_or_else(|| {
         PinError::Conflict(format!(
             "The saved key for {alias} is missing or unreadable; add the host again."

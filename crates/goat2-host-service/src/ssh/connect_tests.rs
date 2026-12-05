@@ -265,7 +265,7 @@ impl FleetJoin for FakeJoin {
 
 fn setup() -> (tempfile::TempDir, Arc<FakeSsh>, SshConnector, FakeJoin) {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    super::super::pin::test_ssh_dir(home.path());
     std::fs::write(home.path().join(".ssh/config"), "Host devbox\n  HostName 10.0.0.5\n  Port 2222\n  User jun\nInclude ~/.ssh/goat2-pen/config\n").unwrap();
     std::fs::create_dir_all(home.path().join(".ssh/goat2-pen")).unwrap();
     std::fs::write(
