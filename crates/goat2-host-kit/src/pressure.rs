@@ -11,6 +11,7 @@
 //! limited cgroup) and adds PSI; Windows keeps them on Task Manager's Available and adds the commit
 //! charge and Windows' own low-memory event.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -691,12 +692,29 @@ pub struct Monitor {
 #[derive(Debug)]
 struct MonitorState {
     non_disk: State,
-    disk: State,
+    legacy_disk: Option<DiskState>,
+    disks: BTreeMap<PathBuf, DiskState>,
     last_resources: Option<SystemTime>,
-    last_disk: Option<SystemTime>,
-    volume: Option<PathBuf>,
-    disk_available: Option<u64>,
-    disk_total: Option<u64>,
+    created: SystemTime,
+}
+
+#[derive(Debug)]
+struct DiskState {
+    state: State,
+    last: Option<SystemTime>,
+    available: Option<u64>,
+    total: Option<u64>,
+}
+
+impl DiskState {
+    fn new(now: SystemTime) -> Self {
+        Self {
+            state: State::new(now),
+            last: None,
+            available: None,
+            total: None,
+        }
+    }
 }
 
 impl Monitor {
@@ -705,12 +723,10 @@ impl Monitor {
             settings,
             inner: Mutex::new(MonitorState {
                 non_disk: State::new(now),
-                disk: State::new(now),
+                legacy_disk: None,
+                disks: BTreeMap::new(),
                 last_resources: None,
-                last_disk: None,
-                volume: None,
-                disk_available: None,
-                disk_total: None,
+                created: now,
             }),
         }
     }
@@ -719,14 +735,19 @@ impl Monitor {
     pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
         let mut st = self.inner.lock().expect("pressure");
         self.step_resources(&mut st, sample, interval, now);
-        self.step_disk(&mut st, sample, interval, now);
-        Self::snapshot_of(&st)
+        self.step_disk(
+            st.legacy_disk.get_or_insert_with(|| DiskState::new(now)),
+            sample,
+            interval,
+            now,
+        );
+        self.snapshot_of(&st)
     }
 
     pub fn feed_resources(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
         let mut st = self.inner.lock().expect("pressure");
         self.step_resources(&mut st, sample, interval, now);
-        Self::snapshot_of(&st)
+        self.snapshot_of(&st)
     }
 
     pub fn feed_disk_at(
@@ -737,15 +758,33 @@ impl Monitor {
         now: SystemTime,
     ) -> Snapshot {
         let mut st = self.inner.lock().expect("pressure");
-        if st.volume.as_deref().is_some_and(|old| old != volume) {
-            st.disk = State::new(now);
-            st.last_disk = None;
-            st.disk_available = None;
-            st.disk_total = None;
+        let disk = st
+            .disks
+            .entry(volume.to_path_buf())
+            .or_insert_with(|| DiskState::new(now));
+        self.step_disk(disk, sample, interval, now);
+        self.snapshot_of(&st)
+    }
+
+    /// Forget a service-evicted volume only when it holds no pressure.
+    pub fn forget_disk_volume(&self, volume: &Path) -> bool {
+        let mut st = self.inner.lock().expect("pressure");
+        if st.disks.get(volume).is_some_and(|disk| {
+            let sample = Sample {
+                disk_available_bytes: disk.available,
+                disk_total_bytes: disk.total,
+                ..Sample::default()
+            };
+            disk.state.level == Level::Ok
+                && disk.last.is_some()
+                && disk.available.is_some()
+                && classify(&sample, &self.settings, 1.0).0 == Level::Ok
+        }) {
+            st.disks.remove(volume);
+            true
+        } else {
+            false
         }
-        st.volume = Some(volume.to_path_buf());
-        self.step_disk(&mut st, sample, interval, now);
-        Self::snapshot_of(&st)
     }
 
     fn step_resources(
@@ -762,29 +801,23 @@ impl Monitor {
         st.non_disk.step(&sample.non_disk(), &self.settings, now);
     }
 
-    fn step_disk(
-        &self,
-        st: &mut MonitorState,
-        sample: &Sample,
-        interval: Duration,
-        now: SystemTime,
-    ) {
-        if stale(st.last_disk, interval, now) {
-            st.disk.restart_evidence();
+    fn step_disk(&self, st: &mut DiskState, sample: &Sample, interval: Duration, now: SystemTime) {
+        if stale(st.last, interval, now) {
+            st.state.restart_evidence();
         }
         if let Some(available) = sample.disk_available_bytes {
-            st.last_disk = Some(now);
-            st.disk.step(&sample.disk_only(), &self.settings, now);
-            st.disk_available = Some(available);
-            st.disk_total = sample.disk_total_bytes.filter(|total| *total > 0);
+            st.last = Some(now);
+            st.state.step(&sample.disk_only(), &self.settings, now);
+            st.available = Some(available);
+            st.total = sample.disk_total_bytes.filter(|total| *total > 0);
         } else {
-            st.disk.restart_evidence();
-            st.last_disk = None;
+            st.state.restart_evidence();
+            st.last = None;
         }
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        Self::snapshot_of(&self.inner.lock().expect("pressure"))
+        self.snapshot_of(&self.inner.lock().expect("pressure"))
     }
 
     /// Whether recent stalls can still combine with future stalls in the window.
@@ -798,8 +831,15 @@ impl Monitor {
         })
     }
 
-    fn snapshot_of(st: &MonitorState) -> Snapshot {
-        let (nd, d) = (&st.non_disk, &st.disk);
+    fn snapshot_of(&self, st: &MonitorState) -> Snapshot {
+        let nd = &st.non_disk;
+        let disk = st
+            .legacy_disk
+            .iter()
+            .chain(st.disks.values())
+            .max_by(|a, b| self.disk_order(a, b));
+        let empty = State::new(st.created);
+        let d = disk.map_or(&empty, |d| &d.state);
         let level = nd.level.max(d.level);
         let since = if nd.level == d.level {
             nd.since.min(d.since)
@@ -818,9 +858,48 @@ impl Monitor {
             event_loop_delay_ms: nd.event_loop_delay_ms(),
             disk_level: d.level,
             disk_since: d.since,
-            disk_available_bytes: st.disk_available,
-            disk_total_bytes: st.disk_total,
+            disk_available_bytes: disk.and_then(|d| d.available),
+            disk_total_bytes: disk.and_then(|d| d.total),
         }
+    }
+
+    fn disk_order(&self, a: &DiskState, b: &DiskState) -> std::cmp::Ordering {
+        let rank = |d: &DiskState| {
+            let sample = Sample {
+                disk_available_bytes: d.available,
+                disk_total_bytes: d.total,
+                ..Sample::default()
+            };
+            let measured = classify(&sample, &self.settings, 1.0).0;
+            let (gib, percent) = if d.state.level.max(measured) == Level::Critical {
+                (
+                    self.settings.critical_disk_free_gib,
+                    self.settings.critical_disk_free_percent,
+                )
+            } else {
+                (
+                    self.settings.elevated_disk_free_gib,
+                    self.settings.elevated_disk_free_percent,
+                )
+            };
+            let threshold = disk_threshold_bytes(d.total, gib, percent);
+            let headroom = d
+                .available
+                .map(|v| {
+                    if threshold > 0.0 {
+                        v as f64 / threshold
+                    } else {
+                        f64::INFINITY
+                    }
+                })
+                .unwrap_or(f64::INFINITY);
+            (d.state.level, measured, headroom)
+        };
+        let (al, am, ah) = rank(a);
+        let (bl, bm, bh) = rank(b);
+        al.cmp(&bl)
+            .then(am.cmp(&bm))
+            .then_with(|| bh.total_cmp(&ah))
     }
 }
 
@@ -933,9 +1012,10 @@ mod tests {
             at(630),
         );
         assert_eq!(snap.level, Level::Critical);
-        assert_eq!(snap.disk_level, Level::Ok);
+        // An unknown reading from another volume cannot erase A's held pressure.
+        assert_eq!(snap.disk_level, Level::Critical);
         assert_eq!(snap.load_per_core, Some(3.5));
-        assert_eq!(snap.disk_available_bytes, None);
+        assert_eq!(snap.disk_available_bytes, disk.disk_available_bytes);
     }
 
     #[test]
@@ -945,6 +1025,47 @@ mod tests {
         assert_eq!(sample.disk_available_bytes, None);
         assert!(sample.memory_total_bytes.is_some());
         assert!(goat2_fleet::probe::read_disk(Path::new("/missing/goat-volume")).is_none());
+    }
+
+    #[test]
+    fn independent_volumes_keep_holds_and_recover_only_on_own_readings() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let disk = |free: u64| Sample {
+            disk_available_bytes: Some(free << 30),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        for t in (0..=180).step_by(30) {
+            m.feed_disk_at(&disk(10), Path::new("/a"), SAMPLE_INTERVAL, at(t));
+            m.feed_disk_at(&disk(12), Path::new("/b"), SAMPLE_INTERVAL, at(t));
+        }
+        assert_eq!(m.snapshot().disk_level, Level::Critical);
+        assert_eq!(m.snapshot().disk_available_bytes, Some(10 << 30));
+        assert!(
+            m.snapshot()
+                .reasons
+                .iter()
+                .any(|r| r.message.contains("disk 10 GiB"))
+        );
+        for t in (210..=540).step_by(30) {
+            m.feed_disk_at(&disk(100), Path::new("/b"), SAMPLE_INTERVAL, at(t));
+        }
+        let snap = m.feed_disk_at(
+            &Sample::default(),
+            Path::new("/b"),
+            SAMPLE_INTERVAL,
+            at(570),
+        );
+        assert_eq!(snap.disk_level, Level::Critical);
+        assert_eq!(snap.disk_available_bytes, Some(10 << 30));
+        assert!(!m.forget_disk_volume(Path::new("/a")));
+        assert!(!m.forget_disk_volume(Path::new("/b")));
+        m.feed_disk_at(&disk(100), Path::new("/b"), SAMPLE_INTERVAL, at(570));
+        assert!(m.forget_disk_volume(Path::new("/b")));
+        for t in (600..=900).step_by(30) {
+            m.feed_disk_at(&disk(100), Path::new("/a"), SAMPLE_INTERVAL, at(t));
+        }
+        assert_eq!(m.snapshot().disk_level, Level::Ok);
     }
 
     #[test]
