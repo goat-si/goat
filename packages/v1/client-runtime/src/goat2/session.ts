@@ -118,6 +118,32 @@ const isOverCapSocketFailure = (
   return false;
 };
 
+// Pen's 4401 (the native bridge's ERR_PEN_REFUSED at dial, apps/mobile/modules/goat-pen) has two causes the phone cannot
+// tell apart: the machine no longer lists this phone (removed or replaced there: pair again), or GOAT on it has no Pen
+// registration right now (quit, crashed, updating or restarting its Pen run; Pen closes and refuses listed phones with
+// 4401 until GOAT registers again, pen/internal/daemon/clients_test.go). GOAT 1 #3584: say both, keep rechecking slowly
+// (the second cause ends on its own), and never park the phone in a state only re-pairing would leave.
+const PEN_REFUSED_CLOSE_CODE = 4401;
+const PEN_REFUSED_RECHECK_MS = 30_000;
+const PEN_REFUSED_ERROR_CODE = "ERR_PEN_REFUSED";
+
+const isRefusedMessage = (value: unknown): boolean =>
+  typeof value === "string" && (value === PEN_REFUSED_ERROR_CODE || value.startsWith(`${PEN_REFUSED_ERROR_CODE}:`));
+
+const isRefusedSocketFailure = (
+  socket: Goat2PenSocketLike,
+  error: { readonly code?: number; readonly reason?: string; readonly message?: string },
+): boolean => {
+  if (error.code === PEN_REFUSED_CLOSE_CODE) return true;
+  if (isRefusedMessage(error.reason) || isRefusedMessage(error.message)) return true;
+  const failure = socket.failure;
+  if (typeof failure === "object" && failure !== null) {
+    if ((failure as { readonly code?: unknown }).code === PEN_REFUSED_ERROR_CODE) return true;
+    if (isRefusedMessage((failure as { readonly message?: unknown }).message)) return true;
+  }
+  return false;
+};
+
 const resolveRetryAfterMillis = (
   socket: Goat2PenSocketLike,
   error: { readonly code?: number; readonly reason?: string; readonly message?: string },
@@ -722,6 +748,14 @@ export const makeGoat2RpcSession = (
         return new ConnectionBlockedError({
           reason: "unsupported",
           detail: error.message,
+        });
+      }
+      if (isRefusedSocketFailure(penSocket, error)) {
+        return new ConnectionTransientError({
+          reason: "transport",
+          hop: "server",
+          detail: `GOAT on ${connection.label} is not running, or ${connection.label} no longer lists this phone (it was removed or replaced there). If GOAT is running on ${connection.label}, pair this phone with it again.`,
+          retryAfterMillis: PEN_REFUSED_RECHECK_MS,
         });
       }
       const retryAfterMillis = resolveRetryAfterMillis(penSocket, error);
