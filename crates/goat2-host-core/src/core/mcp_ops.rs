@@ -4269,6 +4269,19 @@ impl McpHost for Host {
                 "task is larger than 64 KB once written to the log (quotes, backslashes and control characters count twice or more)",
             );
         }
+        // S1b: refuse a kind from a caller that is not a bot's thread before anything starts.
+        // A continued round keeps the kind its child recorded when it was created.
+        let caller_card = self.inner.store.card(&caller.thread_id);
+        let bot_work_kind = match crate::core::commands::bot_work_kind_for(
+            caller_card
+                .as_ref()
+                .is_some_and(|card| crate::core::commands::is_bot_work_caller(self, card)),
+            args.bot_work_kind,
+            args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree),
+        ) {
+            Ok(kind) => kind,
+            Err(message) => return err(ErrorCode::InvalidRequest, "invalid_params", message),
+        };
         if let Some(continue_from) = args.continue_from.clone() {
             return self.continue_child_round(caller, args, continue_from).await;
         }
@@ -4301,6 +4314,7 @@ impl McpHost for Host {
                     timeout_ms: args.timeout_ms,
                     client_request_id: args.client_request_id,
                     machine: args.machine,
+                    bot_work_kind: args.bot_work_kind,
                 },
             )
             .await;
@@ -4600,6 +4614,7 @@ impl McpHost for Host {
                     ),
                     cwd: child_cwd,
                 },
+                bot_work_kind,
             },
             child_strategy,
         ) {
@@ -9610,6 +9625,7 @@ mod handoff_tests {
                     runtime_mode: RuntimeMode::ApprovalRequired,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -10149,6 +10165,7 @@ mod handoff_tests {
                     runtime_mode: RuntimeMode::ApprovalRequired,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -10756,6 +10773,7 @@ mod handoff_tests {
                     runtime_mode: RuntimeMode::ApprovalRequired,
                     cwd: host.inner.opts.default_cwd.clone(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -11830,6 +11848,7 @@ mod paging_tests {
             fenced: None,
             provider_wait: None,
             handoff_pending: None,
+            bot_work_kind: None,
         }
     }
 
@@ -11983,6 +12002,7 @@ mod mcp3b_contract_tests {
                         runtime_mode: RuntimeMode::Auto,
                         cwd: dir.path().display().to_string(),
                     },
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -12148,6 +12168,7 @@ mod mcp3b_contract_tests {
                     runtime_mode: RuntimeMode::Auto,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -12294,6 +12315,7 @@ mod mcp3b_contract_tests {
                     runtime_mode: RuntimeMode::Auto,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap()
@@ -12328,6 +12350,7 @@ mod mcp3b_contract_tests {
                     runtime_mode: RuntimeMode::Auto,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap()
@@ -12413,6 +12436,7 @@ mod mcp3b_contract_tests {
                     notify_on_completion: None,
                     report_delivery: None,
                     client_request_id: Some("launch-local-1".into()),
+                    bot_work_kind: None,
                 },
             )
             .await;
@@ -13132,6 +13156,7 @@ mod mcp3b_contract_tests {
                     runtime_mode: RuntimeMode::Auto,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -13504,6 +13529,7 @@ mod mcp3b_contract_tests {
                     runtime_mode: RuntimeMode::Auto,
                     cwd: dir.path().display().to_string(),
                 },
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -14021,6 +14047,7 @@ mod mcp3b_contract_tests {
                     runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
                     cwd,
                 },
+                bot_work_kind: None,
             },
         )
         .expect("create target thread");
@@ -14194,6 +14221,7 @@ mod mcp3b_contract_tests {
                         runtime_mode: RuntimeMode::ApprovalRequired,
                         cwd: dir.path().display().to_string(),
                     },
+                    bot_work_kind: None,
                 },
             )
             .expect("create target thread")

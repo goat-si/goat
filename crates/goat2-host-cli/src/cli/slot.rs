@@ -454,7 +454,8 @@ pub(crate) async fn execute_with_options(
     cmd.process_group(0);
 
     let started = Instant::now();
-    let mut child = match cmd.spawn() {
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let mut child = match goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) {
         Ok(child) => child,
         Err(err) => {
             return CliOutcome::error(

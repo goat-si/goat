@@ -223,6 +223,13 @@ pub struct SshThreadLaunchArgs {
     pub message: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// What this work is for (S1b), as on `thread.launch`: only a bot's thread may set it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
+    pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
 }
 
 /// `ssh.host_list` arguments.

@@ -21,6 +21,7 @@ import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
 import type { GitCreateBranchResult } from "./GitCreateBranchResult.ts";
 import type { GitDeleteBranchResult } from "./GitDeleteBranchResult.ts";
 import type { GitInitResult } from "./GitInitResult.ts";
+import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
@@ -152,6 +153,10 @@ gitStatus?: GitStatusResult,
  * Result of `git_run_action` (P3-G). Absent-only; null is invalid.
  */
 gitAction?: GitActionResult,
+/**
+ * Result of `git_pull`.
+ */
+gitPull?: GitPullResult,
 /**
  * Result of `git_create_branch`. Absent-only; null is invalid.
  */

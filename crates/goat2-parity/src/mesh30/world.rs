@@ -258,6 +258,7 @@ impl World {
                     open_resends: None,
                     pull_requests: None,
                     background_wake: false,
+                    bot_work_kind: None,
                 });
                 machine_of.push(m);
                 base_titles.push(title);

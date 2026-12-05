@@ -433,6 +433,7 @@ impl HostClient {
             sub_id: sub_id.clone(),
             after: None,
             include_remote: None,
+            options: None,
         })
         .await?;
 
@@ -1582,6 +1583,9 @@ fn update_settings_frame(
         cursor_window_border: None,
         new_worktrees_start_from_origin: None,
         text_generation_model_selection,
+        source_control_writing_style: None,
+        source_control_custom_instructions: None,
+        follow_change_request_templates: None,
         thread_title_instructions: None,
         disabled_global_skills: None,
         agent_tool_listing: None,

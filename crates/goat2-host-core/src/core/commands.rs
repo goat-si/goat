@@ -650,47 +650,77 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
+struct ThreadCheckout {
+    raw_cwd: String,
+    canonical_cwd: std::path::PathBuf,
+    workspace: goat2_contracts::ThreadWorkspace,
+}
+
 async fn matching_thread_checkout(
     host: &Host,
     thread_id: Option<&ThreadId>,
     repo_root: Option<&std::path::Path>,
-) -> Option<std::path::PathBuf> {
-    let card = host.inner.store.card(thread_id?)?;
-    card.workspace.as_ref()?;
-    let cwd = std::path::Path::new(card.resolved_cwd())
+) -> Option<ThreadCheckout> {
+    let id = thread_id?;
+    let card = host.inner.store.card(id)?;
+    let workspace = card.workspace.clone()?;
+    let raw_cwd = card.resolved_cwd().to_owned();
+    let warn = |stage: &'static str| {
+        tracing::warn!(thread_id = %id, stage, "could not determine thread checkout");
+    };
+    let cwd = std::path::Path::new(&raw_cwd)
         .canonicalize()
+        .map_err(|_| warn("thread_cwd"))
         .ok()?;
     let root = host
         .inner
         .forge
         .git_worktree_root(&cwd)
         .await
-        .ok()?
-        .canonicalize()
+        .map_err(|_| warn("thread_git_root"))
         .ok()?;
-    (root == repo_root?.canonicalize().ok()?).then_some(cwd)
+    let root = root
+        .canonicalize()
+        .map_err(|_| warn("thread_git_root_path"))
+        .ok()?;
+    let command_root = repo_root?
+        .canonicalize()
+        .map_err(|_| warn("command_git_root_path"))
+        .ok()?;
+    (root == command_root).then_some(ThreadCheckout {
+        raw_cwd,
+        canonical_cwd: cwd,
+        workspace,
+    })
 }
 
 fn record_git_branch(
     host: &Host,
     thread_id: Option<&ThreadId>,
-    cwd: Option<&std::path::Path>,
+    checkout: Option<&ThreadCheckout>,
     branch: &str,
 ) -> Result<(), StoreError> {
     let Some(id) = thread_id else {
         return Ok(());
     };
-    let Some(cwd) = cwd else {
+    let Some(checkout) = checkout else {
         return Ok(());
     };
     host.append_decided(id, |card| {
         let Some(mut workspace) = card.workspace.clone() else {
             return Vec::new();
         };
-        let matches = std::path::Path::new(card.resolved_cwd())
-            .canonicalize()
-            .is_ok_and(|candidate| candidate == cwd);
-        if !matches || workspace.branch.as_deref() == Some(branch) {
+        let matches = card.resolved_cwd() == checkout.raw_cwd
+            && workspace.root == checkout.workspace.root
+            && workspace.worktree_path == checkout.workspace.worktree_path
+            && workspace.mode == checkout.workspace.mode
+            && workspace.managed == checkout.workspace.managed
+            && workspace.repository == checkout.workspace.repository;
+        let same_checkout = match std::path::Path::new(card.resolved_cwd()).canonicalize() {
+            Ok(current) => current == checkout.canonical_cwd,
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        };
+        if !matches || !same_checkout || workspace.branch.as_deref() == Some(branch) {
             return Vec::new();
         }
         workspace.branch = Some(branch.to_owned());
@@ -1024,10 +1054,55 @@ pub(crate) struct NewThread {
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
     pub launched_by: Option<goat2_contracts::LaunchLineage>,
+    /// Recorded as `thread.created` `botWorkKind` (see [bot_work_kind_for]).
+    pub bot_work_kind: Option<goat2_contracts::BotWorkKind>,
     pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
     /// The project the thread belongs to (C5-22 `start_thread` projectId).
     pub project_id: Option<goat2_contracts::ProjectId>,
+}
+
+/// Refusal text for a `botWorkKind` argument from a caller that is not a bot's thread.
+pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
+    "botWorkKind is only for work a bot's thread starts; leave it out";
+
+/// Whether `card` is a bot's thread for [bot_work_kind_for] (S1b), from provenance the host
+/// itself recorded: a registered bot's own session thread; one of that bot's channel
+/// conversations (a `kind: bot` thread whose parent is the same bot's session thread, as the
+/// Slack runtime creates them; a person's `start_thread` gives a `bot` thread no parent); or a
+/// thread the host stamped with a `botWorkKind` when a bot's thread started it (here or on a
+/// peer that checked its caller). A card's `botId` alone does not count: a person's
+/// `start_thread` may set it on a user thread.
+pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
+    card.bot_work_kind.is_some()
+        || crate::bot::registry::is_bot_thread(host, &card.id)
+        || (card.kind == ThreadKind::Bot
+            && card.parent.as_ref().is_some_and(|parent| {
+                crate::bot::registry::bot_of_thread(host, &parent.thread_id)
+                    .is_some_and(|bot| card.bot_id.as_ref() == Some(&bot.bot_id))
+            }))
+}
+
+/// The `botWorkKind` a new thread records (S1b, owner decision D5); `bot_caller` is
+/// [is_bot_work_caller] of the starting thread. For a bot, its explicit kind wins; without one
+/// the host records GOAT 1's rule (goat `apps/server/src/mcp/ThreadLaunchMcpService.ts:400-412`,
+/// `toolkits/ssh/handlers.ts:433-441` @916b5ccc1b2): `coding` when the thread gets its own
+/// worktree (`worktree`, false for Scratch), else `general`. Another caller records nothing,
+/// and naming a kind is refused with [BOT_WORK_KIND_NOT_A_BOT]. Never read from the title or
+/// the provider.
+pub(crate) fn bot_work_kind_for(
+    bot_caller: bool,
+    requested: Option<goat2_contracts::BotWorkKindKnown>,
+    worktree: bool,
+) -> Result<Option<goat2_contracts::BotWorkKind>, &'static str> {
+    use goat2_contracts::BotWorkKind;
+    match (bot_caller, requested) {
+        (false, Some(_)) => Err(BOT_WORK_KIND_NOT_A_BOT),
+        (false, None) => Ok(None),
+        (true, Some(kind)) => Ok(Some(kind.into())),
+        (true, None) if worktree => Ok(Some(BotWorkKind::Coding)),
+        (true, None) => Ok(Some(BotWorkKind::General)),
+    }
 }
 
 /// Create a thread; `id` = a derived id (idempotency key) or a new random one.
@@ -1074,6 +1149,7 @@ pub(crate) fn create_thread_with_workspace(
             bot_id: t.bot_id,
             parent: t.parent,
             launched_by: t.launched_by,
+            bot_work_kind: t.bot_work_kind,
             side_chat_of: t.side_chat_of,
             forked_from: None,
             engine_ref: None,
@@ -2288,6 +2364,7 @@ async fn handle_merge_back_inner(
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
+            | Command::GitPull { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitInit { .. }
@@ -2339,6 +2416,7 @@ async fn handle_merge_back_inner(
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
+                    | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
                     | Command::GitInit { .. }
@@ -3649,6 +3727,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SlackChannel { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
+        | Command::SetPush { .. }
+        | Command::SetCardsOpen { .. }
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
@@ -3663,6 +3743,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TerminalRestart { .. }
         | Command::ListRefs { .. }
         | Command::GitStatus { .. }
+        | Command::GitPull { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
         | Command::GitInit { .. }
@@ -4184,24 +4265,18 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        Command::ImportFromDev { .. } => {
-            let host_clone = host.clone();
-            let result = tokio::task::spawn_blocking(move || host_clone.import_from_dev())
-                .await
-                .map_err(|e| command_error(Reason::Internal, format!("dev import join: {e}")))?;
-            match result {
-                Ok(report) => Ok(CommandValue {
-                    dev_import: Some(report),
-                    ..CommandValue::default()
-                }),
-                Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
-                    Err(Refused::passing(Reason::NotAvailable, msg))
-                }
-                Err(crate::dev_import::DevImportError::Internal(msg)) => {
-                    Err(Refused::passing(Reason::Internal, msg))
-                }
+        Command::ImportFromDev { .. } => match host.import_from_dev().await {
+            Ok(report) => Ok(CommandValue {
+                dev_import: Some(report),
+                ..CommandValue::default()
+            }),
+            Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
+                Err(Refused::passing(Reason::NotAvailable, msg))
             }
-        }
+            Err(crate::dev_import::DevImportError::Internal(msg)) => {
+                Err(Refused::passing(Reason::Internal, msg))
+            }
+        },
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())
@@ -4807,6 +4882,7 @@ async fn execute_1(
                 side_chat_of,
                 engine,
                 project_id: project.as_ref().map(|(_, p)| p.id.clone()),
+                bot_work_kind: None,
             };
             // In a project, created while the project is live, so it cannot interleave with that
             // project's delete (projects/service.rs while_live). Stage the workspace strategy on
@@ -6413,6 +6489,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             goat_bot_alerts,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
+            source_control_writing_style,
+            source_control_custom_instructions,
+            follow_change_request_templates,
             thread_title_instructions,
             disabled_global_skills,
             agent_tool_listing,
@@ -6449,7 +6528,19 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // unfenced could let it deliver memory after memory was reported off.
             let _memory_fence = if memory_enabled == Some(false) {
                 match host.inner.memory.send_fence_pause().await {
-                    Some(fence) => Some(fence),
+                    Some(fence) => {
+                        // Every frozen session block built so far is revoked durably before the
+                        // setting is stored (never reused for a resumed session, also after a
+                        // restart); when that cannot be recorded the change is refused.
+                        if let Err(why) = host.inner.memory.revoke_frozen_memory() {
+                            return Err(command_error(
+                                Reason::NotAllowed,
+                                format!("Memory was not turned off: {why}. Try again."),
+                            )
+                            .into());
+                        }
+                        Some(fence)
+                    }
                     None => {
                         return Err(command_error(
                             Reason::NotAllowed,
@@ -6473,6 +6564,15 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(style) = source_control_writing_style {
+                        s.source_control_writing_style = style;
+                    }
+                    if let Some(instructions) = source_control_custom_instructions {
+                        s.source_control_custom_instructions = instructions;
+                    }
+                    if let Some(follow) = follow_change_request_templates {
+                        s.follow_change_request_templates = follow;
                     }
                     if let Some(text) = thread_title_instructions {
                         s.thread_title_instructions = text;
@@ -6675,6 +6775,47 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
+/// The source-control text options of a git action: saved writing style, custom instructions and
+/// template opt-in, whether the selected text writer is Claude (CLAUDE.md is then read), and for a
+/// PR the thread's redacted context (GOAT 1 GitManager.ts:475-525).
+async fn git_text_options(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    action: goat2_contracts::GitStackedAction,
+) -> crate::forge::git_actions::GitTextOptions {
+    let settings = host.inner.settings.get();
+    let claude_writer = host
+        .inner
+        .providers
+        .factory_for_start(
+            settings
+                .text_generation_model_selection
+                .instance_id
+                .as_str(),
+        )
+        .is_ok_and(|(_, _, driver)| driver == "claudeAgent");
+    let thread_context = match thread_id {
+        Some(id)
+            if matches!(
+                action,
+                goat2_contracts::GitStackedAction::CreatePr
+                    | goat2_contracts::GitStackedAction::CommitPushPr
+            ) =>
+        {
+            crate::git_text::thread_context(host, id).await
+        }
+        _ => None,
+    };
+    crate::forge::git_actions::GitTextOptions {
+        style: settings.source_control_writing_style,
+        custom_instructions: settings.source_control_custom_instructions,
+        follow_templates: settings.follow_change_request_templates,
+        thread_context,
+        claude_writer,
+        ..Default::default()
+    }
+}
+
 /// Isolated partition for [Command::GitRunAction] so its deep git-action future chain does not
 /// share [execute_10]'s debug stack frame on 2 MiB Linux test threads.
 async fn execute_14(host: &Host, frame: Command) -> Executed {
@@ -6747,9 +6888,11 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                 Some(lock) => Some(lock.lock_owned().await),
                 None => None,
             };
+            let options = git_text_options(host, thread_id.as_ref(), action).await;
             match Box::pin(host.inner.forge.git_run_action_guarded(
                 input,
                 thread_id.clone(),
+                &options,
                 repo_guard.as_ref(),
             ))
             .await
@@ -6758,7 +6901,7 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                     if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
                         && let Some(branch) = result.branch.name.as_deref()
                     {
-                        record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), branch)
+                        record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), branch)
                             .map_err(store_error)?;
                     }
                     if result.pr.summary.is_some()
@@ -6784,7 +6927,7 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                         && branch.status == goat2_contracts::GitBranchStepStatus::Created
                         && let Some(name) = branch.name.as_deref()
                         && let Err(store_err) =
-                            record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), name)
+                            record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), name)
                     {
                         tracing::error!(error = %store_err, "failed to record branch after partial git action");
                     }
@@ -6835,6 +6978,36 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 global_skills: Some(inventory),
                 ..Default::default()
             })
+        }
+        Command::GitPull {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host.inner.forge.git_pull(cwd_path, thread_id).await {
+                Ok(result) => Ok(CommandValue {
+                    git_pull: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => Err(crate::forge::ws::map_forge_error(err.into()).into()),
+            }
         }
         Command::GitCreateBranch {
             cwd,
@@ -6903,7 +7076,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                         record_git_branch(
                             host,
                             thread_id.as_ref(),
-                            record_cwd.as_deref(),
+                            record_cwd.as_ref(),
                             &result.branch,
                         )
                         .map_err(store_error)?;
@@ -6992,7 +7165,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     record_git_branch(
                         host,
                         thread_id.as_ref(),
-                        record_cwd.as_deref(),
+                        record_cwd.as_ref(),
                         &result.branch,
                     )
                     .map_err(store_error)?;
@@ -8960,6 +9133,7 @@ impl WsHost for Host {
             },
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
+            git_text_generation: crate::git_text::ready(self),
         })
     }
 
@@ -9515,6 +9689,113 @@ impl Host {
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test]
+    async fn matching_thread_checkout_warns_on_resolution_failure_without_paths() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::io::Write;
+
+        #[derive(Clone)]
+        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let start = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"start", "clientRequestId":"warning-test", "kind":"user",
+            "modelSelection":{"instanceId":"codex", "model":"test-model"}
+        }))
+        .unwrap();
+        let id = host.command(start).await.unwrap().thread_id.unwrap();
+        let capture = Capture(Arc::default());
+        let writer = capture.clone();
+        let subscriber = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        for root in [
+            dir.path().join("missing-secret-path"),
+            dir.path().to_path_buf(),
+        ] {
+            let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+                "mode":"local", "root":root, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
+            })).unwrap();
+            host.append(
+                &id,
+                vec![crate::worktree::wiring::workspace_changed(workspace)],
+            )
+            .unwrap();
+            capture.0.lock().unwrap().clear();
+            {
+                let _guard = tracing::dispatcher::set_default(&subscriber);
+                assert!(
+                    matching_thread_checkout(&host, Some(&id), Some(dir.path()))
+                        .await
+                        .is_none()
+                );
+            }
+            let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+            assert!(
+                output.contains("could not determine thread checkout"),
+                "missing warning: {output}"
+            );
+            assert!(output.contains(id.as_str()));
+            assert!(!output.contains(&root.to_string_lossy().to_string()));
+        }
+        let other_repo = dir.path().join("other-repo");
+        std::fs::create_dir(&other_repo).unwrap();
+        assert!(
+            goat2_host_testkit::git()
+                .current_dir(&other_repo)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+            "mode":"local", "root":other_repo, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
+        })).unwrap();
+        host.append(
+            &id,
+            vec![crate::worktree::wiring::workspace_changed(workspace)],
+        )
+        .unwrap();
+        capture.0.lock().unwrap().clear();
+        {
+            let _guard = tracing::dispatcher::set_default(&subscriber);
+            assert!(
+                matching_thread_checkout(&host, Some(&id), Some(dir.path()))
+                    .await
+                    .is_none()
+            );
+        }
+        assert!(
+            capture.0.lock().unwrap().is_empty(),
+            "an unrelated checkout is not a resolution failure"
+        );
+        host.shutdown().await;
+    }
 
     #[test]
     fn every_memory_wire_variant_uses_the_memory_dispatcher() {
@@ -10103,6 +10384,7 @@ mod dedupe_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Followup,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -10839,6 +11121,7 @@ mod dedupe_tests {
             request_hash: None,
             engine: example.engine.clone(),
             follow_up_mode: FollowUpMode::Followup,
+            bot_work_kind: None,
         };
         if case.starts_with("fence-") && case != "fence-self" {
             store.create(&caller_id, created(None)).unwrap();

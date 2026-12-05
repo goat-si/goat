@@ -335,7 +335,9 @@ pub(crate) async fn run_command(
             cmd.as_std_mut(),
             options.env.is_none(),
         );
-        let mut child = cmd.spawn().map_err(|_| could_not_run())?;
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map_err(|_| could_not_run())?;
         let mut group = crate::probe::support::GroupGuard { pgid: child.id() };
         let mut stdout = child.stdout.take().ok_or_else(could_not_run)?;
         let mut stderr = child.stderr.take().ok_or_else(could_not_run)?;

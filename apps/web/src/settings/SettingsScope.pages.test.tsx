@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Screen-level tests for machine-scoped settings across General, Storage, Source Control, Computer use,
 // Skills & MCP, Memory, "All environments" fan-out partial failure toasts, and device-only hiding.
-import { act, useState, type ReactNode } from "react";
+import { Suspense, act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -69,6 +69,18 @@ class MultiMachineSettingsTransport implements Transport {
   private failRemoteWriteMessage: string | null;
   private localSubId: string | null = null;
   private remoteSubId: string | null = null;
+  pendingReplies = 0;
+
+  protected scheduleReply(fn: () => void): void {
+    this.pendingReplies += 1;
+    queueMicrotask(() => {
+      try {
+        fn();
+      } finally {
+        this.pendingReplies -= 1;
+      }
+    });
+  }
 
   constructor(opts: {
     localSettings?: Partial<HostSettings>;
@@ -85,7 +97,7 @@ class MultiMachineSettingsTransport implements Transport {
   send(frame: ClientFrame): void {
     this.sent.push(frame);
     if (frame.type === "subscribe_host_status") {
-      queueMicrotask(() =>
+      this.scheduleReply(() =>
         this.emit({
           type: "host_status",
           subId: frame.subId,
@@ -99,7 +111,7 @@ class MultiMachineSettingsTransport implements Transport {
       return;
     }
     if (frame.type === "subscribe_fleet") {
-      queueMicrotask(() =>
+      this.scheduleReply(() =>
         this.emit({ type: "fleet", subId: frame.subId, snapshot: TWO_MACHINE_FLEET }),
       );
       return;
@@ -107,7 +119,7 @@ class MultiMachineSettingsTransport implements Transport {
     if (frame.type === "subscribe_settings") {
       if (frame.machine?.nodeId === MAC_B.nodeId) {
         this.remoteSubId = frame.subId;
-        queueMicrotask(() =>
+        this.scheduleReply(() =>
           this.emit({
             type: "settings",
             subId: frame.subId,
@@ -117,7 +129,7 @@ class MultiMachineSettingsTransport implements Transport {
         );
       } else {
         this.localSubId = frame.subId;
-        queueMicrotask(() =>
+        this.scheduleReply(() =>
           this.emit({
             type: "settings",
             subId: frame.subId,
@@ -131,7 +143,7 @@ class MultiMachineSettingsTransport implements Transport {
     if (frame.type === "update_settings") {
       const targetRemote = frame.machine?.nodeId === MAC_B.nodeId;
       if (targetRemote && this.failRemoteWriteMessage) {
-        queueMicrotask(() =>
+        this.scheduleReply(() =>
           this.emit({
             type: "command_result",
             reqId: frame.reqId,
@@ -176,7 +188,7 @@ class MultiMachineSettingsTransport implements Transport {
       }
       const subId = targetRemote ? this.remoteSubId : this.localSubId;
       const nextSettings = targetRemote ? this.remoteSettingsData : this.localSettings;
-      queueMicrotask(() => {
+      this.scheduleReply(() => {
         if (subId) {
           this.emit({
             type: "settings",
@@ -190,7 +202,7 @@ class MultiMachineSettingsTransport implements Transport {
       return;
     }
     if (frame.type === "forge_providers") {
-      queueMicrotask(() =>
+      this.scheduleReply(() =>
         this.emit({
           type: "command_result",
           reqId: frame.reqId,
@@ -201,7 +213,7 @@ class MultiMachineSettingsTransport implements Transport {
       return;
     }
     if (frame.type === "subscribe_storage_cleanup" || frame.type === "subscribe_memory") {
-      queueMicrotask(() =>
+      this.scheduleReply(() =>
         this.emit({
           type: "error",
           subId: frame.subId,
@@ -212,7 +224,7 @@ class MultiMachineSettingsTransport implements Transport {
       return;
     }
     if (frame.type === "rescan_global_skills") {
-      queueMicrotask(() =>
+      this.scheduleReply(() =>
         this.emit({
           type: "command_result",
           reqId: frame.reqId,
@@ -287,11 +299,30 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function flush(): Promise<void> {
+async function waitForUi<T>(fn: () => T, timeout = 5000): Promise<T> {
+  return vi.waitFor(
+    async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return fn();
+    },
+    { timeout, interval: 10 },
+  );
+}
+
+async function waitForSettledTransport(
+  transport: MultiMachineSettingsTransport,
+  requiredTypes: ReadonlyArray<ClientFrame["type"]>,
+): Promise<void> {
+  await waitForUi(() => {
+    for (const type of requiredTypes) {
+      expect(transport.sent.some((f) => f.type === type)).toBe(true);
+    }
+    expect(transport.pendingReplies).toBe(0);
+  });
   await act(async () => {
     await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 15));
   });
 }
 
@@ -323,7 +354,7 @@ function mountScopedPage(opts: {
             selectedMachineId={selected}
             onSelectMachine={setSelected}
           >
-            {opts.children}
+            <Suspense fallback={null}>{opts.children}</Suspense>
           </SettingsScopeProvider>
         </HostProvider>
       </V1I18n>
@@ -338,6 +369,7 @@ function mountScopedPage(opts: {
   });
   cleanups.push(() => {
     act(() => root.unmount());
+    client.close();
     container.remove();
   });
   return { container, transport, client };
@@ -351,11 +383,11 @@ describe("Settings machine scope across all host-backed pages", () => {
       "/settings/snap-shot",
       "/settings/voice",
     ]) {
-      const { container } = mountScopedPage({
+      const { container, transport } = mountScopedPage({
         pathname,
         children: <SettingsScopeSentence />,
       });
-      await flush();
+      await waitForSettledTransport(transport, ["subscribe_host_status", "subscribe_fleet"]);
       expect(container.querySelector("[data-settings-scope-sentence]"), pathname).toBeNull();
     }
 
@@ -364,7 +396,7 @@ describe("Settings machine scope across all host-backed pages", () => {
       transportOpts: { remoteSettingsCap: false },
       children: <SettingsScopeSentence />,
     });
-    await flush();
+    await waitForSettledTransport(older.transport, ["subscribe_host_status", "subscribe_fleet"]);
     expect(older.container.querySelector("[data-settings-scope-sentence]")).toBeNull();
   });
 
@@ -387,51 +419,61 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-    await flush();
 
     // Default with 2 machines is "All environments".
-    const sentence = container.querySelector("[data-settings-scope-sentence]");
-    expect(sentence?.textContent).toContain("Applying settings across");
-    expect(sentence?.textContent).toContain("All environments");
+    const worktreeSwitch = await waitForUi(() => {
+      const sentence = container.querySelector("[data-settings-scope-sentence]");
+      expect(sentence?.textContent).toContain("Applying settings across");
+      expect(sentence?.textContent).toContain("All environments");
+      const sw = container.querySelector<HTMLButtonElement>('#start-from-origin [role="switch"]');
+      expect(sw).not.toBeNull();
+      return sw;
+    });
 
     // Toggle "Start new worktrees from origin" under "All environments": fans out to Mac A + Mac B and fires GOAT 1 partial failure toast.
-    const worktreeSwitch = container.querySelector<HTMLButtonElement>(
-      '#start-from-origin [role="switch"]',
-    );
-    expect(worktreeSwitch).not.toBeNull();
     act(() => {
       worktreeSwitch?.click();
     });
-    await flush();
 
-    const fanOutFrames = transport.sent.filter((f) => f.type === "update_settings");
-    expect(fanOutFrames).toHaveLength(2);
-    expect(fanOutFrames.some((f) => f.machine === undefined)).toBe(true);
-    expect(fanOutFrames.some((f) => f.machine?.nodeId === MAC_B.nodeId)).toBe(true);
-    expect(toasts.at(-1)).toMatchObject({
-      type: "error",
-      title: "Setting saved on some environments",
+    await waitForUi(() => {
+      const fanOutFrames = transport.sent.filter((f) => f.type === "update_settings");
+      expect(fanOutFrames).toHaveLength(2);
+      expect(fanOutFrames.some((f) => f.machine === undefined)).toBe(true);
+      expect(fanOutFrames.some((f) => f.machine?.nodeId === MAC_B.nodeId)).toBe(true);
+      expect(toasts.at(-1)).toMatchObject({
+        type: "error",
+        title: "Setting saved on some environments",
+      });
+      expect(toasts.at(-1)?.description).toContain("Could not save on Mac B: Mac B is offline");
+      expect(toasts.at(-1)?.description).toContain("Saved on Mac A.");
     });
-    expect(toasts.at(-1)?.description).toContain("Could not save on Mac B: Mac B is offline");
-    expect(toasts.at(-1)?.description).toContain("Saved on Mac A.");
 
     // Switch scope to Mac B only: reads Mac B's value (false) without touching Mac A.
     const trigger = container.querySelector<HTMLButtonElement>("[data-settings-scope-trigger]");
     act(() => {
       trigger?.click();
     });
-    const macBOption = container.querySelector<HTMLButtonElement>(
-      `[data-settings-scope-option="${MAC_B.nodeId}"]`,
-    );
+    const macBOption = await waitForUi(() => {
+      const opt = container.querySelector<HTMLButtonElement>(
+        `[data-settings-scope-option="${MAC_B.nodeId}"]`,
+      );
+      expect(opt).not.toBeNull();
+      return opt;
+    });
     act(() => {
       macBOption?.click();
     });
-    await flush();
 
-    expect(container.querySelector("[data-settings-scope-sentence]")?.textContent).toContain(
-      "Applying settings on",
-    );
-    expect(worktreeSwitch?.getAttribute("aria-checked")).toBe("false");
+    await waitForUi(() => {
+      expect(container.querySelector("[data-settings-scope-sentence]")?.textContent).toContain(
+        "Applying settings on",
+      );
+      expect(
+        container
+          .querySelector<HTMLButtonElement>('#start-from-origin [role="switch"]')
+          ?.getAttribute("aria-checked"),
+      ).toBe("false");
+    });
   });
 
   it("Source Control: switching to Mac B hides local forge discovery and toggles worktree default on Mac B only", async () => {
@@ -444,22 +486,25 @@ describe("Settings machine scope across all host-backed pages", () => {
       },
       children: <SourceControlSettingsMain />,
     });
-    await flush();
 
-    expect(container.querySelector("[data-forge-providers-remote-only]")).not.toBeNull();
-    const toggle = container.querySelector<HTMLButtonElement>('button[role="switch"]');
-    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    const toggle = await waitForUi(() => {
+      expect(container.querySelector("[data-forge-providers-remote-only]")).not.toBeNull();
+      const sw = container.querySelector<HTMLButtonElement>('button[role="switch"]');
+      expect(sw?.getAttribute("aria-checked")).toBe("false");
+      return sw;
+    });
     act(() => {
       toggle?.click();
     });
-    await flush();
 
-    const writes = transport.sent.filter((f) => f.type === "update_settings");
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatchObject({
-      type: "update_settings",
-      newWorktreesStartFromOrigin: true,
-      machine: MAC_B,
+    await waitForUi(() => {
+      const writes = transport.sent.filter((f) => f.type === "update_settings");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        type: "update_settings",
+        newWorktreesStartFromOrigin: true,
+        machine: MAC_B,
+      });
     });
   });
 
@@ -473,28 +518,30 @@ describe("Settings machine scope across all host-backed pages", () => {
       },
       children: <ComputerUseSettingsMain />,
     });
-    await flush();
 
-    expect(container.querySelector("[data-cua-remote-only]")).not.toBeNull();
-    expect(container.querySelector("[data-cua-helper-card]")).toBeNull();
-
-    const masterSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="Enable Computer Use"]',
-    );
-    expect(masterSwitch?.getAttribute("aria-checked")).toBe("false");
+    const masterSwitch = await waitForUi(() => {
+      expect(container.querySelector("[data-cua-remote-only]")).not.toBeNull();
+      expect(container.querySelector("[data-cua-helper-card]")).toBeNull();
+      const sw = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Enable Computer Use"]',
+      );
+      expect(sw?.getAttribute("aria-checked")).toBe("false");
+      return sw;
+    });
     act(() => {
       masterSwitch?.click();
     });
-    await flush();
 
-    expect(
-      transport.sent.some(
-        (f) =>
-          f.type === "update_settings" &&
-          f.computerUseEnabled === true &&
-          f.machine?.nodeId === MAC_B.nodeId,
-      ),
-    ).toBe(true);
+    await waitForUi(() => {
+      expect(
+        transport.sent.some(
+          (f) =>
+            f.type === "update_settings" &&
+            f.computerUseEnabled === true &&
+            f.machine?.nodeId === MAC_B.nodeId,
+        ),
+      ).toBe(true);
+    });
   });
 
   it("Storage: switching to Mac B edits worktree retention rules on Mac B and shows remote-only notices for local disk/cleanup", async () => {
@@ -515,28 +562,30 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-    await flush();
 
-    expect(container.querySelector("[data-disk-usage-remote-only]")).not.toBeNull();
-    expect(container.querySelector("[data-cleanup-remote-only]")).not.toBeNull();
-
-    const mergeSwitch = container.querySelector<HTMLElement>(
-      '[role="switch"][aria-label="Delete merged worktrees"]',
-    );
-    expect(mergeSwitch?.getAttribute("aria-checked")).toBe("false");
+    const mergeSwitch = await waitForUi(() => {
+      expect(container.querySelector("[data-disk-usage-remote-only]")).not.toBeNull();
+      expect(container.querySelector("[data-cleanup-remote-only]")).not.toBeNull();
+      const sw = container.querySelector<HTMLElement>(
+        '[role="switch"][aria-label="Delete merged worktrees"]',
+      );
+      expect(sw?.getAttribute("aria-checked")).toBe("false");
+      return sw;
+    });
     act(() => {
       mergeSwitch?.click();
     });
-    await flush();
 
-    expect(
-      transport.sent.some(
-        (f) =>
-          f.type === "update_settings" &&
-          f.storageCleanup?.worktreeOnMerge === true &&
-          f.machine?.nodeId === MAC_B.nodeId,
-      ),
-    ).toBe(true);
+    await waitForUi(() => {
+      expect(
+        transport.sent.some(
+          (f) =>
+            f.type === "update_settings" &&
+            f.storageCleanup?.worktreeOnMerge === true &&
+            f.machine?.nodeId === MAC_B.nodeId,
+        ),
+      ).toBe(true);
+    });
   });
 
   it("Skills & MCP: switching to Mac B edits agent tools settings on Mac B and shows remote-only notices for local MCP/skills folders", async () => {
@@ -553,28 +602,29 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-    await flush();
 
-    expect(container.querySelector("[data-mcp-remote-only]")).not.toBeNull();
-    expect(container.querySelector("[data-global-skills-remote-only]")).not.toBeNull();
-
-    const themeSwitch = container.querySelector<HTMLButtonElement>(
-      '#agent-tools [role="switch"]',
-    );
-    expect(themeSwitch?.getAttribute("aria-checked")).toBe("true");
+    // SkillsMcpSettingsScreen is React.lazy in @v1/surfaces; wait for lazy mount + remote scope + live Mac B settings.
+    const themeSwitch = await waitForUi(() => {
+      expect(container.querySelector("[data-mcp-remote-only]")).not.toBeNull();
+      expect(container.querySelector("[data-global-skills-remote-only]")).not.toBeNull();
+      const sw = container.querySelector<HTMLButtonElement>('#agent-tools [role="switch"]');
+      expect(sw?.getAttribute("aria-checked")).toBe("true");
+      return sw;
+    });
     act(() => {
       themeSwitch?.click();
     });
-    await flush();
 
-    expect(
-      transport.sent.some(
-        (f) =>
-          f.type === "update_settings" &&
-          f.enableAgentThemeWrites === false &&
-          f.machine?.nodeId === MAC_B.nodeId,
-      ),
-    ).toBe(true);
+    await waitForUi(() => {
+      expect(
+        transport.sent.some(
+          (f) =>
+            f.type === "update_settings" &&
+            f.enableAgentThemeWrites === false &&
+            f.machine?.nodeId === MAC_B.nodeId,
+        ),
+      ).toBe(true);
+    });
   });
 
   it("Memory: switching to Mac B edits all remote HostSettings memory toggles on Mac B only", async () => {
@@ -587,28 +637,30 @@ describe("Settings machine scope across all host-backed pages", () => {
       },
       children: <MemorySettingsMain />,
     });
-    await flush();
 
-    expect(container.querySelector("[data-memory-remote-settings]")).not.toBeNull();
-    expect(container.querySelector("[data-memory-remote-only]")).not.toBeNull();
-
-    const memSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="Use memory in conversations"]',
-    );
-    expect(memSwitch?.getAttribute("aria-checked")).toBe("false");
+    const memSwitch = await waitForUi(() => {
+      expect(container.querySelector("[data-memory-remote-settings]")).not.toBeNull();
+      expect(container.querySelector("[data-memory-remote-only]")).not.toBeNull();
+      const sw = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Use memory in conversations"]',
+      );
+      expect(sw?.getAttribute("aria-checked")).toBe("false");
+      return sw;
+    });
     act(() => {
       memSwitch?.click();
     });
-    await flush();
 
-    expect(
-      transport.sent.some(
-        (f) =>
-          f.type === "update_settings" &&
-          f.memoryEnabled === true &&
-          f.machine?.nodeId === MAC_B.nodeId,
-      ),
-    ).toBe(true);
+    await waitForUi(() => {
+      expect(
+        transport.sent.some(
+          (f) =>
+            f.type === "update_settings" &&
+            f.memoryEnabled === true &&
+            f.machine?.nodeId === MAC_B.nodeId,
+        ),
+      ).toBe(true);
+    });
   });
 
   it("P1 regression: remote-only single-machine fleet and incomplete transitions fail closed and never write bare local update_settings", async () => {
@@ -785,51 +837,61 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
     cleanups.push(() => {
       act(() => root.unmount());
+      client.close();
       container.remove();
     });
-    await flush();
 
     // 1. Start save #1 on Mac A (toggle true -> false); leave it pending.
     const sw = () => container.querySelector<HTMLButtonElement>('#start-from-origin [role="switch"]');
-    expect(sw()?.getAttribute("aria-checked")).toBe("true");
+    await waitForUi(() => {
+      expect(sw()?.getAttribute("aria-checked")).toBe("true");
+    });
     act(() => {
       sw()?.click();
     });
-    await flush();
-    expect(deferredUpdates).toHaveLength(1);
+    await waitForUi(() => {
+      expect(deferredUpdates).toHaveLength(1);
+    });
     const staleSaveA = deferredUpdates[0];
 
     // 2. Switch to Mac B, then back to Mac A.
     act(() => {
       setScopeExternally(MAC_B.nodeId);
     });
-    await flush();
-    expect(sw()?.getAttribute("aria-checked")).toBe("false");
+    await waitForUi(() => {
+      expect(sw()?.getAttribute("aria-checked")).toBe("false");
+    });
 
     act(() => {
       setScopeExternally(MAC_A.nodeId);
     });
-    await flush();
-    expect(sw()?.getAttribute("aria-checked")).toBe("true");
+    await waitForUi(() => {
+      expect(sw()?.getAttribute("aria-checked")).toBe("true");
+    });
 
     // 3. Start save #2 on Mac A and resolve it first (ok: true).
     act(() => {
       sw()?.click();
     });
-    await flush();
-    expect(deferredUpdates).toHaveLength(2);
+    await waitForUi(() => {
+      expect(deferredUpdates).toHaveLength(2);
+    });
     const newerSaveA = deferredUpdates[1];
     act(() => {
       newerSaveA?.reply(true);
     });
-    await flush();
-    expect(sw()?.getAttribute("aria-checked")).toBe("false");
+    await waitForUi(() => {
+      expect(sw()?.getAttribute("aria-checked")).toBe("false");
+    });
 
     // 4. Now resolve the stale save #1 late with an error: must NOT overwrite UI or set stale error!
     act(() => {
       staleSaveA?.reply(false);
     });
-    await flush();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(sw()?.getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).not.toContain("Stale A save failed");
   });
@@ -846,12 +908,12 @@ describe("Settings machine scope across all host-backed pages", () => {
       override send(frame: ClientFrame): void {
         if (frame.type === "subscribe_fleet") {
           this.sent.push(frame);
-          queueMicrotask(() => this.emit({ type: "fleet", subId: frame.subId, snapshot: remoteOnlyFleet }));
+          this.scheduleReply(() => this.emit({ type: "fleet", subId: frame.subId, snapshot: remoteOnlyFleet }));
           return;
         }
         if (frame.type === "update_settings" && frame.machine?.nodeId === macC.nodeId) {
           this.sent.push(frame);
-          queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} }));
+          this.scheduleReply(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} }));
           return;
         }
         super.send(frame);
@@ -862,7 +924,7 @@ describe("Settings machine scope across all host-backed pages", () => {
       remoteSettingsData: { memoryEnabled: false },
     });
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    await flush();
+    await waitForSettledTransport(transport, ["subscribe_host_status"]);
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -877,20 +939,23 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1I18n>,
       );
     });
-    cleanups.push(() => { act(() => root.unmount()); container.remove(); });
-    await flush();
+    cleanups.push(() => { act(() => root.unmount()); client.close(); container.remove(); });
 
     // Renders MemoryRemoteScopeView reading representative remote settings (Mac B: false), never local subscribe_memory.
-    expect(container.querySelector("[data-memory-remote-settings]")).not.toBeNull();
+    const memSwitch = await waitForUi(() => {
+      expect(container.querySelector("[data-memory-remote-settings]")).not.toBeNull();
+      const sw = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Use memory in conversations"]');
+      expect(sw?.getAttribute("aria-checked")).toBe("false");
+      return sw;
+    });
     expect(transport.sent.filter((f) => f.type === "subscribe_memory")).toHaveLength(0);
-    const memSwitch = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Use memory in conversations"]');
-    expect(memSwitch?.getAttribute("aria-checked")).toBe("false");
     act(() => { memSwitch?.click(); });
-    await flush();
 
-    const writes = transport.sent.filter((f) => f.type === "update_settings");
-    expect(writes).toHaveLength(2);
-    expect(writes.every((f) => f.machine !== undefined)).toBe(true);
-    expect(writes.map((f) => f.machine?.nodeId).sort()).toEqual([MAC_B.nodeId, macC.nodeId].sort());
+    await waitForUi(() => {
+      const writes = transport.sent.filter((f) => f.type === "update_settings");
+      expect(writes).toHaveLength(2);
+      expect(writes.every((f) => f.machine !== undefined)).toBe(true);
+      expect(writes.map((f) => f.machine?.nodeId).sort()).toEqual([MAC_B.nodeId, macC.nodeId].sort());
+    });
   });
 });
