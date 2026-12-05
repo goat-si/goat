@@ -914,12 +914,17 @@ pub enum Msg {
         permit: RunPermit,
         inputs: Vec<InputId>,
         cwd: String,
+        fresh: bool,
     },
     DiskStartSlot {
         pgen: u64,
         inputs: Vec<InputId>,
         cwd: String,
+        fresh: bool,
         reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    OverflowDuringStart {
+        pgen: u64,
     },
     PlanPermit {
         generation: u64,
@@ -1026,6 +1031,7 @@ impl std::fmt::Debug for Msg {
             Msg::Permit(_) => "permit",
             Msg::DiskPermit { .. } => "disk_permit",
             Msg::DiskStartSlot { .. } => "disk_start_slot",
+            Msg::OverflowDuringStart { .. } => "overflow_during_start",
             Msg::PlanPermit { .. } => "plan_permit",
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
@@ -1678,6 +1684,8 @@ struct Actor {
     /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).
     tui_wait_armed: bool,
     not_before: Option<Instant>,
+    disk_retry_until: Option<Instant>,
+    disk_retry_wait: Option<tokio::task::AbortHandle>,
     idle_gen: u64,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
     wait_timer_at: Option<Instant>,
@@ -1753,6 +1761,9 @@ impl Drop for Actor {
         if let Some(wait) = self.permit_wait.take() {
             wait.abort();
         }
+        if let Some(wait) = self.disk_retry_wait.take() {
+            wait.abort();
+        }
         if self.session.take().is_some() {
             self.host.inner.memory.on_session_ended();
         }
@@ -1809,6 +1820,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tui_check_needed: true,
         tui_wait_armed: false,
         not_before: None,
+        disk_retry_until: None,
+        disk_retry_wait: None,
         idle_gen: 0,
         wait_timer_at: None,
         auth_reprobed_at: None,
@@ -1873,6 +1886,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 && let Some(wait) = actor.permit_wait.take()
             {
                 wait.abort();
+            }
+            if (actor.deleted || actor.is_fenced() || (actor.held && actor.start_only.is_none()))
+                && let Some(wait) = actor.disk_retry_wait.take()
+            {
+                wait.abort();
+                actor.disk_retry_until = None;
             }
             // A deleted thread's actor stays (refusing everything) until the host has deleted the
             // store thread and forgotten it, so no command can find a closed mailbox while the card
@@ -2180,6 +2199,7 @@ impl Actor {
             || !self.fork_holds.is_empty()
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
+            || self.disk_retry_until.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
             || self.preparation_failed()
         {
@@ -2962,6 +2982,7 @@ impl Actor {
                 permit,
                 inputs,
                 cwd,
+                fresh,
             } => {
                 if generation == self.permit_generation
                     && matches!(self.phase, Phase::WaitingPermit)
@@ -2976,7 +2997,13 @@ impl Actor {
                         .iter()
                         .map(|input| input.input_id.clone())
                         .collect();
-                    if same_cwd && inputs == current_inputs && !self.host.is_shutting_down() {
+                    if self.host.disk_overflow_active() {
+                        self.requeue_overflow(permit);
+                    } else if !fresh {
+                        self.delay_disk_retry();
+                        self.requeue_overflow(permit);
+                    } else if same_cwd && inputs == current_inputs && !self.host.is_shutting_down()
+                    {
                         self.on_checked_permit(permit).await;
                     } else {
                         self.phase = Phase::Idle;
@@ -2989,6 +3016,7 @@ impl Actor {
                 pgen,
                 inputs,
                 cwd,
+                fresh,
                 reply,
             } => {
                 let current_inputs: Vec<_> = self
@@ -3000,20 +3028,34 @@ impl Actor {
                     crate::worktree::wiring::engine_in_workspace(&card).cwd == cwd
                 });
                 let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
+                let overflow = self.host.disk_overflow_active();
                 let valid = current
                     && inputs == current_inputs
                     && same_cwd
+                    && fresh
+                    && !overflow
                     && !self.is_fenced()
                     && !(self.held && self.start_only.is_none())
                     && !self.resend_blocked()
                     && !self.host.is_shutting_down();
                 if current && !valid {
+                    if !fresh && !overflow {
+                        self.delay_disk_retry();
+                    }
                     self.pgen = self.pgen.wrapping_add(1);
                     self.phase = Phase::Idle;
                     self.withdraw_starts();
                     self.maybe_start();
                 }
                 let _ = reply.send(valid);
+            }
+            Msg::OverflowDuringStart { pgen } => {
+                if pgen == self.pgen && matches!(self.phase, Phase::Starting(_)) {
+                    self.pgen = self.pgen.wrapping_add(1);
+                    self.phase = Phase::Idle;
+                    self.withdraw_starts();
+                    self.maybe_start();
+                }
             }
             Msg::PlanPermit {
                 generation,
@@ -5431,6 +5473,27 @@ impl Actor {
         Ok(())
     }
 
+    fn delay_disk_retry(&mut self) {
+        if let Some(wait) = self.disk_retry_wait.take() {
+            wait.abort();
+        }
+        let at = Instant::now() + std::time::Duration::from_secs(1);
+        self.disk_retry_until = Some(at);
+        let tx = self.tx.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            let _ = tx.send(Msg::Tick);
+        });
+        self.disk_retry_wait = Some(task.abort_handle());
+    }
+
+    fn requeue_overflow(&mut self, permit: RunPermit) {
+        self.phase = Phase::Idle;
+        self.withdraw_starts();
+        drop(permit);
+        self.maybe_start();
+    }
+
     fn maybe_start(&mut self) {
         // Idle with no run: a hold left by a start that did not become a run goes now.
         if matches!(self.phase, Phase::Idle) {
@@ -5443,6 +5506,13 @@ impl Actor {
             || self.is_fenced()
         {
             return;
+        }
+        if let Some(until) = self.disk_retry_until {
+            if Instant::now() < until {
+                return;
+            }
+            self.disk_retry_until = None;
+            self.disk_retry_wait = None;
         }
         let pending = self.pending();
         let batch = self.batch_from(&pending);
@@ -5518,12 +5588,13 @@ impl Actor {
             let host = self.host.clone();
             let tx = self.tx.clone();
             let task = tokio::spawn(async move {
-                host.check_start_disk(std::path::Path::new(&cwd)).await;
+                let fresh = host.check_start_disk(std::path::Path::new(&cwd)).await;
                 let _ = tx.send(Msg::DiskPermit {
                     generation,
                     permit,
                     inputs,
                     cwd,
+                    fresh,
                 });
             });
             self.permit_wait = Some(task.abort_handle());
@@ -5617,6 +5688,8 @@ impl Actor {
             self.stop_session(&reason).await;
         }
         if let Some(session) = &self.session {
+            let pending_ref = (card.engine_ref.as_ref() != Some(&session.engine_ref))
+                .then(|| session.engine_ref.clone());
             if session.session.is_exited() {
                 tracing::info!(
                     thread = %self.id,
@@ -5629,7 +5702,7 @@ impl Actor {
                     return;
                 }
             } else if !self.stale_session_restartable() {
-                self.begin_run(permit, None).await;
+                self.begin_run(permit, pending_ref).await;
                 return;
             } else {
                 // PRD providers P9: the reused session runs a program that changed since it started
@@ -5699,12 +5772,13 @@ impl Actor {
                 None => host.inner.sched.start_slot().await,
             };
             let slot_valid = if waited_for_slot && host.disk_preflight_enabled() {
-                host.check_start_disk(std::path::Path::new(&spec_cwd)).await;
+                let fresh = host.check_start_disk(std::path::Path::new(&spec_cwd)).await;
                 let (reply, rx) = tokio::sync::oneshot::channel();
                 tx.send(Msg::DiskStartSlot {
                     pgen,
                     inputs: slot_inputs,
                     cwd: spec_cwd.clone(),
+                    fresh,
                     reply,
                 })
                 .is_ok()
@@ -5997,6 +6071,10 @@ impl Actor {
                     } else if current.is_none() {
                         approval_guards.clear();
                         Err("thread disappeared before engine start".to_owned())
+                    } else if host.disk_overflow_active() {
+                        approval_guards.clear();
+                        let _ = tx.send(Msg::OverflowDuringStart { pgen });
+                        Err("disk overflow held this start".to_owned())
                     } else {
                         #[cfg(test)]
                         if frozen_l1.is_some() {
@@ -6048,7 +6126,12 @@ impl Actor {
                         // Still allowed: a driver that supports it passes its write of these
                         // instructions through a gate that checks the policy again under the memory
                         // send fence; for the others the check above is the last one.
-                        let started = if frozen_l1.is_some() && factory.send_gate_support() {
+                        let started = if host.disk_overflow_active() {
+                            let _ = tx.send(Msg::OverflowDuringStart { pgen });
+                            Err(crate::engine::EngineError::StartFailed(
+                                "disk overflow held this start".to_owned(),
+                            ))
+                        } else if frozen_l1.is_some() && factory.send_gate_support() {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
                                 host: host.clone(),
                                 thread: spec.thread_id.clone(),
@@ -6074,7 +6157,14 @@ impl Actor {
                                         ),
                                         first_message_preamble: None,
                                     });
-                                    factory.start(spec).await
+                                    if host.disk_overflow_active() {
+                                        let _ = tx.send(Msg::OverflowDuringStart { pgen });
+                                        Err(crate::engine::EngineError::StartFailed(
+                                            "disk overflow held this start".to_owned(),
+                                        ))
+                                    } else {
+                                        factory.start(spec).await
+                                    }
                                 }
                                 other => other,
                             }
@@ -6693,6 +6783,10 @@ impl Actor {
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
+        if self.host.disk_overflow_active() {
+            self.requeue_overflow(permit);
+            return;
+        }
         let Some(card) = self.host.inner.store.card(&self.id) else {
             self.phase = Phase::Idle;
             return;
@@ -6703,7 +6797,12 @@ impl Actor {
         }
         // Bot model policy: this reply's model (the thread's, a one-reply override or an approved
         // backup), checked right before the send; nothing is sent when it cannot run.
-        let turn_model = match self.turn_model(&card).await {
+        let turn_model_result = self.turn_model(&card).await;
+        if self.host.disk_overflow_active() {
+            self.requeue_overflow(permit);
+            return;
+        }
+        let turn_model = match turn_model_result {
             Ok(plan) => plan,
             Err((reason, unavailable)) => {
                 self.fail_before_send_with(permit, &reason, unavailable)
@@ -6713,7 +6812,7 @@ impl Actor {
         };
         let mut batch = self.batch_from(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
-        let selected = self.start_only.take().is_some();
+        let selected = self.start_only.is_some();
         // A continuation never shares a batch: start_continuation takes it alone, and inside a
         // larger batch it would go out with start_turn as a prompt. First: it runs alone;
         // later: the batch stops before it.
@@ -6724,20 +6823,9 @@ impl Actor {
             batch.truncate(at.max(1));
         }
         if batch.is_empty() || (self.held && !selected) {
+            self.start_only.take();
             self.phase = Phase::Idle;
             return;
-        }
-        // A follow-up that is not an automatic wake leaves an end-of-turn settle undone (v1
-        // ThreadSettlementAfterRun.ts:37-56).
-        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
-            let continuations: Vec<InputId> =
-                self.continuations.iter().map(|(i, _)| i.clone()).collect();
-            if !batch
-                .iter()
-                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
-            {
-                self.settle_after = None;
-            }
         }
         // A continuation the engine offered runs alone, through start_continuation; it is
         // consumed by this start whatever the engine answers.
@@ -6749,10 +6837,6 @@ impl Actor {
                 .map(|(_, key)| key.clone()),
             _ => None,
         };
-        if continuation.is_some() {
-            self.continuations
-                .retain(|(id, _)| *id != batch[0].input_id);
-        }
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
         let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
@@ -6762,6 +6846,25 @@ impl Actor {
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         let is_background_wake = self.classify_background_wake_batch(&batch).await;
+        if self.host.disk_overflow_active() {
+            self.requeue_overflow(permit);
+            return;
+        }
+        self.start_only.take();
+        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+            let continuations: Vec<InputId> =
+                self.continuations.iter().map(|(i, _)| i.clone()).collect();
+            if !batch
+                .iter()
+                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
+            {
+                self.settle_after = None;
+            }
+        }
+        if continuation.is_some() {
+            self.continuations
+                .retain(|(id, _)| *id != batch[0].input_id);
+        }
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
         });
