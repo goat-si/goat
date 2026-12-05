@@ -151,6 +151,22 @@ test("human takeover is emitted and an idle tab can be claimed again", async () 
   assert.equal(reclaimed.controller, "agent");
 });
 
+test("claiming an already agent-controlled tab emits its owner again", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  h.attach();
+  const ref = (await opening) as AgentTabRef;
+  await flush();
+  events.length = 0;
+  assert.equal((await port.claimTab(id(2), ref)).claimed, true);
+  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+});
+
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);

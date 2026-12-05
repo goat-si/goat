@@ -254,6 +254,25 @@ const maskOf = (card: HTMLElement | null) => card?.querySelector<HTMLElement>("[
 const masked = () => maskOf(article()) !== null || article()?.textContent?.includes("A person is in control") === true;
 const shotCard = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="shot.test"]');
 
+it("keeps an expanded card masked for another window's person hold and unknown ownership", async () => {
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
+  await expect.poll(middleOfPicture).toBe(frame);
+  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Expand"]')!);
+  fake.emitBrowserTabOwner(id, runtimeTabId, "person");
+  await expect.poll(() => maskOf(article())).toBe("person");
+  expect(middleOfPicture()).not.toBe(frame);
+  fake.emitBrowserTabOwner(id, runtimeTabId, "unknown");
+  await expect.poll(() => maskOf(article())).toBe("unknown");
+  expect(middleOfPicture()).not.toBe(frame);
+});
+
+it("does not reveal a screenshot-only card from a partial owner inventory after restart", async () => {
+  const { frame } = await mount({ width: 1600, height: 1400 }, 40, { screenRunTab: "shot.test" });
+  await expect.poll(middleOfPicture).toBe(frame);
+  await expect.poll(() => maskOf(shotCard())).toBe("unknown");
+  expect(shotCard()?.querySelector("img")).toBeNull();
+});
+
 it("masks local human input immediately and waits for a newer host claim", async () => {
   const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
   await expect.poll(middleOfPicture).toBe(frame);

@@ -40,6 +40,17 @@ it("keeps a local takeover through a replay with an older agent record", () => {
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
 });
 
+it("keeps local input on host restart but accepts a newer claim from the restarted sequence", () => {
+  owner("agent", 100); ready();
+  notePersonInput(threadId, tabId, "human");
+  owner("person", 101);
+  notePersonInput(threadId, tabId, "none");
+  noteBrowserOwner({ type: "browser_tab_owners_reset", threadId: null });
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("agent", 1); ready();
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
+});
+
 it("does not release local input for a delayed agent record before the host reports the takeover", () => {
   owner("agent", 1); ready();
   notePersonInput(threadId, tabId, "human");
