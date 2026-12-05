@@ -1,41 +1,37 @@
-// Mirrors the mobile composer Markdown code-context scanner.
+// Adapted from the mobile composer Markdown scanner for literal text in ProseMirror.
+type FenceContainer = { kind: "quote" } | { kind: "list"; indent: number };
+
 function stripContainerPrefixes(
   text: string,
   lineStart: number,
   lineEnd: number,
-  stripLists: boolean,
-  listIndent: number,
-): { pos: number; quoteDepth: number; listIndent: number } {
+): { pos: number; containers: FenceContainer[] } {
   let p = lineStart;
-  let quoteDepth = 0;
-  let nextListIndent = 0;
-  const maxLeadingSpaces = stripLists ? 3 : listIndent + 3;
+  const containers: FenceContainer[] = [];
   while (p < lineEnd) {
     let s = p;
     let spaces = 0;
-    const limit = p === lineStart ? maxLeadingSpaces : 3;
-    while (s < lineEnd && text[s] === " " && spaces < limit) {
+    while (s < lineEnd && text[s] === " " && spaces < 3) {
       s += 1;
       spaces += 1;
     }
     if (s < lineEnd && text[s] === ">") {
-      quoteDepth += 1;
+      containers.push({ kind: "quote" });
       p = s + 1;
       if (p < lineEnd && (text[p] === " " || text[p] === "\t")) p += 1;
       continue;
     }
     if (
-      stripLists &&
       s < lineEnd &&
       (text[s] === "-" || text[s] === "*" || text[s] === "+") &&
       s + 1 < lineEnd &&
       (text[s + 1] === " " || text[s + 1] === "\t")
     ) {
+      containers.push({ kind: "list", indent: s + 2 - p });
       p = s + 2;
-      nextListIndent = p - lineStart;
       continue;
     }
-    if (stripLists && s < lineEnd && text[s]! >= "0" && text[s]! <= "9") {
+    if (s < lineEnd && text[s]! >= "0" && text[s]! <= "9") {
       let d = s;
       while (d < lineEnd && d - s < 9 && text[d]! >= "0" && text[d]! <= "9") d += 1;
       if (
@@ -44,15 +40,48 @@ function stripContainerPrefixes(
         d + 1 < lineEnd &&
         (text[d + 1] === " " || text[d + 1] === "\t")
       ) {
+        containers.push({ kind: "list", indent: d + 2 - p });
         p = d + 2;
-        nextListIndent = p - lineStart;
         continue;
       }
     }
     p = s;
     break;
   }
-  return { pos: p, quoteDepth, listIndent: nextListIndent };
+  return { pos: p, containers };
+}
+
+// A fence ends when any enclosing list or quote ends. Blank list-item lines may
+// omit indentation, but a blank line still needs every enclosing quote marker.
+function fenceContentStart(text: string, start: number, end: number, containers: FenceContainer[]): number | null {
+  let p = start;
+  for (const [i, container] of containers.entries()) {
+    if (container.kind === "list") {
+      let spaces = 0;
+      while (p < end && text[p] === " " && spaces < container.indent) {
+        p += 1;
+        spaces += 1;
+      }
+      if (spaces < container.indent) {
+        if (/^[ \t\r]*$/.test(text.slice(p, end))) {
+          return containers.slice(i + 1).some((next) => next.kind === "quote") ? null : end;
+        }
+        return null;
+      }
+    } else {
+      let spaces = 0;
+      while (p < end && text[p] === " " && spaces < 3) {
+        p += 1;
+        spaces += 1;
+      }
+      if (text[p] !== ">") return null;
+      p += 1;
+      if (text[p] === " " || text[p] === "\t") p += 1;
+    }
+  }
+  const content = p;
+  while (p < end && text[p] === " " && p - content < 3) p += 1;
+  return p;
 }
 
 export function isCursorInMarkdownCodeContext(text: string, cursorInput: number): boolean {
@@ -63,8 +92,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
 
   let fenceChar: "`" | "~" | null = null;
   let fenceLength = 0;
-  let fenceQuoteDepth = 0;
-  let fenceListIndent = 0;
+  let fenceContainers: FenceContainer[] = [];
   let inlineBacktickLength = 0;
   let i = 0;
 
@@ -90,24 +118,14 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
       if (inlineBacktickLength === 0) {
         // Strip CommonMark container prefixes (block quotes `> `, bullet/ordered list markers)
         // plus up to 3 leading spaces so fenced code blocks inside quotes/lists are recognized.
-        let stripped = stripContainerPrefixes(
-          text,
-          i,
-          lineEnd,
-          fenceChar === null,
-          fenceListIndent,
-        );
-        // In CommonMark, a fenced code block inside a block quote terminates when the
-        // enclosing block quote ends (fewer `>` markers than when the fence opened).
-        if (fenceChar !== null && fenceQuoteDepth > 0 && stripped.quoteDepth < fenceQuoteDepth) {
+        let p: number | null = fenceChar === null ? null : fenceContentStart(text, i, lineEnd, fenceContainers);
+        if (p === null) {
           fenceChar = null;
-          fenceLength = 0;
-          fenceQuoteDepth = 0;
-          fenceListIndent = 0;
-          stripped = stripContainerPrefixes(text, i, lineEnd, true, 0);
+          const opening = stripContainerPrefixes(text, i, lineEnd);
+          fenceContainers = opening.containers;
+          p = opening.pos;
         }
-        const p = stripped.pos;
-        const marker = text[p];
+        const marker: string | undefined = text[p];
         if (fenceChar !== null) {
           // Check for closing fence of same character and >= opening length.
           if (marker === fenceChar) {
@@ -126,8 +144,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
                 if (lineEnd >= cursor) return true;
                 fenceChar = null;
                 fenceLength = 0;
-                fenceQuoteDepth = 0;
-                fenceListIndent = 0;
+                fenceContainers = [];
                 i = lineEnd + 1;
                 continue;
               }
@@ -147,8 +164,6 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
             if (!hasBacktickInInfo) {
               fenceChar = marker;
               fenceLength = run;
-              fenceQuoteDepth = stripped.quoteDepth;
-              fenceListIndent = stripped.listIndent;
               if (lineEnd >= cursor) return true;
               i = lineEnd + 1;
               continue;

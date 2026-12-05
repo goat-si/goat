@@ -20,11 +20,10 @@ import {
   __resetComposerTriggerCachesForTests,
   type WorkspacePathSearchPort,
 } from "./useComposerTriggerSources.ts";
-import { createAppChipAttrs } from "./composerChipNodes.tsx";
+import { COMPOSER_CHIP_EXTENSIONS, createAppChipAttrs } from "./composerChipNodes.tsx";
 import { parseMarkdownToTiptapContent, serializeComposerDoc } from "./composerMarkdown.ts";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { COMPOSER_CHIP_EXTENSIONS } from "./composerChipNodes.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -134,20 +133,31 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       });
     }
     act(() => root.render(createElement(Harness)));
-    for (const trigger of ["@", "$", "#", "/"]) {
+    const menu = () => document.querySelector('[data-composer-trigger-menu="true"]');
+    function typeAfter(prefix: string, trigger: string) {
       setText(editorHandle, "");
+      typeText(editorHandle, prefix);
       typeText(editorHandle, trigger);
-      expect(document.querySelector('[data-composer-trigger-menu="true"]'), `outside ${trigger}`).not.toBeNull();
-      for (const prefix of ["`code ", "```\ncode ", "> ```\n> code ", "- ```\n  code "]) {
-        setText(editorHandle, "");
-        typeText(editorHandle, prefix);
-        typeText(editorHandle, trigger);
-        expect(document.querySelector('[data-composer-trigger-menu="true"]'), `${prefix}${trigger}`).toBeNull();
+      return menu();
+    }
+    for (const trigger of ["@", "$", "#", "/"]) {
+      expect(typeAfter("", trigger), `outside ${trigger}`).not.toBeNull();
+      for (const prefix of [
+        "`code ", "```\ncode ", "> ```\n> code ", "- ```\n  code ",
+        "- ```\n  code\n\n  ", "> - ```\n>   code\n>   ", "- > ```\n  > code\n  > ",
+      ]) {
+        expect(typeAfter(prefix, trigger), `${prefix}${trigger}`).toBeNull();
       }
       for (const prefix of ["`code` ", "\\`text ", "```\ncode\n```\n", "`unfinished\n\nprose ", "```\n`\n```\nprose "]) {
         setText(editorHandle, prefix);
         typeText(editorHandle, trigger);
-        expect(document.querySelector('[data-composer-trigger-menu="true"]'), `${prefix}${trigger}`).not.toBeNull();
+        expect(menu(), `${prefix}${trigger}`).not.toBeNull();
+      }
+      for (const prefix of [
+        "- ```\n  code\nprose ", "> - ```\n>   code\n> prose ",
+        "- > ```\n  > code\nprose ", "- - ```\n    code\n  prose ",
+      ]) {
+        expect(typeAfter(prefix, trigger), prefix).not.toBeNull();
       }
     }
   });
