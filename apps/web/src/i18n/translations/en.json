@@ -6364,5 +6364,14 @@
   "chat.mediaSelectIndex": "Show {index} of {total}: {name}",
   "chat.mediaZoomableAria": "{name}, zoomable image",
   "chat.mediaZoomableDesc": "Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.",
-  "chat.playVideo": "Play {name}"
+  "chat.playVideo": "Play {name}",
+  "fleet.machineConnection.enabled": "Enable {name}",
+  "fleet.machineConnection.on": "On",
+  "fleet.machineConnection.off": "Off",
+  "fleet.machineConnection.unreachable": "Unreachable",
+  "fleet.machineConnection.timeout": "Timed out",
+  "fleet.machineConnection.refused": "Refused",
+  "fleet.machineConnection.disconnected": "Disconnected",
+  "fleet.machineConnection.retryAt": "Retry at {time}",
+  "fleet.machineConnection.retryNow": "Retry now"
 }
