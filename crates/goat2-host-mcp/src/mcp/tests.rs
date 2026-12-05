@@ -803,6 +803,17 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.interrupt");
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_thread_resend(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadResendArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_resend(&self, _: &api::Caller, _: api::ThreadResendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.resend");
+        SurfaceResult::ok(json!({}))
+    }
     async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.stop");
         SurfaceResult::ok(json!({}))

@@ -790,6 +790,10 @@ pub enum Msg {
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
+    /// Like [`Msg::Resolve`], refused when the thread's live `runtime_mode` is above the ceiling:
+    /// checked here, so a runtime-mode change ([`Msg::ChangeThread`]) cannot race it
+    /// (`thread.resend`).
+    ResolveWithCeiling(Resolution, goat2_contracts::RuntimeMode, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -1003,6 +1007,7 @@ impl std::fmt::Debug for Msg {
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) => "resolve",
+            Msg::ResolveWithCeiling(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
@@ -1908,6 +1913,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::ResolveWithCeiling(_, _, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Organize(_, reply) | Msg::OrganizeWithCeiling(_, _, reply) => {
             drop(reply.send(Err(gone())))
@@ -2793,6 +2799,28 @@ impl Actor {
             Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,
             Msg::Resolve(resolution, reply) => {
                 let result = self.resolve(resolution).await;
+                let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
+            Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
+                let result = match self.host.inner.store.card(&self.id) {
+                    None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+                    Some(card)
+                        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) =>
+                    {
+                        Err(Refusal::new(
+                            Reason::RuntimeModeEscalationDenied,
+                            format!(
+                                "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                                card.id,
+                                card.engine.runtime_mode.as_str(),
+                                ceiling.as_str()
+                            ),
+                        ))
+                    }
+                    Some(_) => self.resolve(resolution).await,
+                };
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();

@@ -13,6 +13,8 @@ use goat2_host_testkit as _;
 mod delegation_delivery;
 #[path = "remote_dispatch_pen2/preparation_retry.rs"]
 mod preparation_retry;
+#[path = "remote_dispatch_pen2/resend.rs"]
+mod resend;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
