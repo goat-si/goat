@@ -431,36 +431,44 @@ mod tests {
                 pid = pid_file.display()
             ),
         );
+        // Its own process group, so the shell and its holder are stopped together by group (no stale pid signalled).
+        use std::os::unix::process::CommandExt;
         let mut cmd = Command::new(&fake);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            .process_group(0);
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).unwrap();
+        let group = child.id() as i32;
+        // SAFETY: kill(2) on the process group this test created; the group outlives the shell while its holder runs.
+        let stop_group = || unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        };
         // Proof the fake started the holder: its pid file (bounded wait, no deadline armed yet).
         let wait_until = Instant::now() + Duration::from_secs(10);
-        let pid = loop {
-            if let Some(pid) = std::fs::read_to_string(&pid_file)
+        let ready = loop {
+            if std::fs::read_to_string(&pid_file)
                 .ok()
-                .and_then(|s| s.trim().parse::<i32>().ok())
+                .is_some_and(|s| s.trim().parse::<i32>().is_ok())
             {
-                break Some(pid);
+                break true;
             }
             if Instant::now() > wait_until {
-                break None;
+                break false;
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let Some(pid) = pid else {
-            let _ = child.kill();
+        if !ready {
+            stop_group();
             let _ = child.wait();
             panic!("the fake tailscale did not record its background child within 10 s");
-        };
+        }
         // Only now arm the bound under test. The holder keeps stdout open for 30 s; the read must not wait for it.
         let started = Instant::now();
         let out = bounded_stdout(child, Duration::from_millis(500));
         let took = started.elapsed();
-        // SAFETY: kill(2) on the test's own grandchild pid; it is reparented to init, so init reaps it.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        // The shell was reaped by bounded_stdout; the holder is reparented to init, which reaps it once killed.
+        stop_group();
         assert!(took < Duration::from_secs(10), "read took {took:?}");
         assert!(out.is_some(), "the fake had a stdout pipe");
     }
