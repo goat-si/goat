@@ -287,7 +287,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       currentMachineId,
       samples,
       records,
-      identityBlockedIds: new Set((input.alerts ?? []).filter((a) => a.kind === "identity").flatMap((a) => [a.machine.nodeId, ...(a.holder ? [a.holder.nodeId] : [])])),
+      identityBlockedIds: new Set((input.alerts ?? []).filter((a) => a.kind === "identity").map((a) => a.machine.nodeId)),
       refused,
       entries,
       observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,

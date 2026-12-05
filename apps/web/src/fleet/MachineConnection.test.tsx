@@ -51,3 +51,28 @@ it("suppresses duplicate requests while pending and hides unsupported controls",
   expect(el.querySelector('[data-machine-retry]')).toBeNull();
   act(() => root.unmount());
 });
+it("retries a reachable Pen peer whose GOAT probe failed", async () => {
+  const send = vi.fn().mockResolvedValue({ ok: true });
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const status = { ...machine, state: "goat_off", link: { phase: "idle", reason: "unreachable" } } as const;
+  await act(async () => root.render(<MachineConnection status={status} live send={send} />));
+  expect(el.textContent).toContain("Unreachable");
+  const retry = el.querySelector('[data-machine-retry]') as HTMLButtonElement | null;
+  expect(retry).not.toBeNull();
+  await act(async () => retry!.click());
+  expect(send).toHaveBeenCalledWith({ type: "retry_machine", machine: status.machine });
+  act(() => root.unmount());
+});
+it("hides stale errors when the selected machine changes", async () => {
+  const send = vi.fn().mockResolvedValue({ ok: false, error: { message: "Refused by host" } });
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  await act(async () => root.render(<MachineConnection status={machine} live send={send} />));
+  await act(async () => (el.querySelector('[role="switch"]') as HTMLButtonElement).click());
+  expect(el.querySelector('[role="alert"]')).not.toBeNull();
+  await act(async () => root.render(<MachineConnection status={{ ...machine, machine: { nodeId: "other", name: "Other" } }} live send={send} />));
+  await act(async () => root.render(<MachineConnection status={machine} live send={send} />));
+  expect(el.querySelector('[role="alert"]')).toBeNull();
+  act(() => root.unmount());
+});

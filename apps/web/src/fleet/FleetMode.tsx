@@ -28,7 +28,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   const selectedRemoteMachine =
     selected === null
       ? null
-      : (machines.slice(1).find((m) => m.status.machine.nodeId === selected && m.status.enabled !== false && !alerts.some((a) => a.machine.nodeId === selected || a.holder?.nodeId === selected))?.status.machine ?? null);
+      : (machines.slice(1).find((m) => m.status.machine.nodeId === selected && m.status.enabled !== false && !alerts.some((a) => a.machine.nodeId === selected))?.status.machine ?? null);
   useMachineInterest(selectedRemoteMachine, "focus", { open: true });
   const openState = useMachineOpenState(selectedRemoteMachine?.nodeId ?? null);
   const actions = useMachineActions();

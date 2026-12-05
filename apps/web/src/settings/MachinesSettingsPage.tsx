@@ -268,7 +268,7 @@ function Detail({
             </div>
           </div>
         </div>
-        {!current && live && held.length === 0 ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
+        {!current && live && !alerts.some((alert) => alert.machine.nodeId === machine.status.machine.nodeId) ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
         {showPeerConnect ? <PeerConnectButton key={machine.status.machine.nodeId} machine={machine} /> : null}
       </div>
 
@@ -748,7 +748,7 @@ export function MachinesSettingsMain({
     ? null
     : alerts.find((a) => a.machine.nodeId === machineId) ?? null;
   const picked = machines.find((m) => m.status.machine.nodeId === machineId) ?? machines[0] ?? null;
-  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] && picked.status.enabled !== false && heldAlerts(alerts, picked.status.machine.nodeId).length === 0 ? picked.status.machine : null;
+  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] && picked.status.enabled !== false && !alerts.some((alert) => alert.machine.nodeId === picked.status.machine.nodeId) ? picked.status.machine : null;
   useMachineInterest(pickedRemoteMachine, "focus", { open: true });
 
   return (
