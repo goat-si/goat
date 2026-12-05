@@ -4523,5 +4523,16 @@
   "forge.abort": "Abort",
   "forge.checkoutContinue": "Check out feature branch & continue",
   "forge.initFailed": "Git initialization failed",
-  "forge.initializing": "Initializing..."
+  "forge.initializing": "Initializing...",
+  "pullRequest.linkTitle": "Link pull request",
+  "pullRequest.linkDescription": "Attach a pull request to this thread by its URL, or by its number for this thread's repository.",
+  "pullRequest.linkPlaceholder": "Pull request URL or #42",
+  "pullRequest.linking": "Linking...",
+  "pullRequest.link": "Link",
+  "pullRequest.linkError": "Could not link the pull request.",
+  "pullRequest.linkEmpty": "Paste a pull request URL or enter 123 / #123.",
+  "pullRequest.linkInvalid": "Use a pull request URL, 123, or #123.",
+  "pullRequest.linkNoProject": "No project in this environment can read {repository}.",
+  "pullRequest.linkNoRepository": "Paste the full pull request URL; this thread has no repository to resolve the number against.",
+  "pullRequest.linkNoHostUrl": "Paste a full URL; this project's host has no known {kind} URL."
 }

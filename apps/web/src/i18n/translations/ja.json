@@ -4523,5 +4523,16 @@
   "forge.abort": "中止",
   "forge.checkoutContinue": "機能ブランチをチェックアウトして続行",
   "forge.initFailed": "Git の初期化に失敗しました",
-  "forge.initializing": "初期化中..."
+  "forge.initializing": "初期化中...",
+  "pullRequest.linkTitle": "プルリクエストをリンク",
+  "pullRequest.linkDescription": "URL またはこのスレッドのリポジトリ内の番号でプルリクエストをリンクします。",
+  "pullRequest.linkPlaceholder": "プルリクエストの URL または #42",
+  "pullRequest.linking": "リンク中...",
+  "pullRequest.link": "リンク",
+  "pullRequest.linkError": "プルリクエストをリンクできませんでした。",
+  "pullRequest.linkEmpty": "プルリクエストの URL または 123 / #123 を入力してください。",
+  "pullRequest.linkInvalid": "プルリクエストの URL、123、または #123 を使用してください。",
+  "pullRequest.linkNoProject": "この環境で {repository} を読み取れるプロジェクトはありません。",
+  "pullRequest.linkNoRepository": "完全な URL を入力してください。このスレッドには番号の参照先となるリポジトリがありません。",
+  "pullRequest.linkNoHostUrl": "完全な URL を入力してください。このホストの {kind} URL は不明です。"
 }

@@ -4523,5 +4523,16 @@
   "forge.abort": "Abbrechen",
   "forge.checkoutContinue": "Feature-Branch auschecken und fortfahren",
   "forge.initFailed": "Git-Initialisierung fehlgeschlagen",
-  "forge.initializing": "Initialisierung..."
+  "forge.initializing": "Initialisierung...",
+  "pullRequest.linkTitle": "Pull Request verknüpfen",
+  "pullRequest.linkDescription": "Verknüpfe einen Pull Request über seine URL oder Nummer im Repository dieses Threads.",
+  "pullRequest.linkPlaceholder": "Pull-Request-URL oder #42",
+  "pullRequest.linking": "Verknüpfen...",
+  "pullRequest.link": "Verknüpfen",
+  "pullRequest.linkError": "Pull Request konnte nicht verknüpft werden.",
+  "pullRequest.linkEmpty": "Füge eine Pull-Request-URL ein oder gib 123 / #123 ein.",
+  "pullRequest.linkInvalid": "Verwende eine Pull-Request-URL, 123 oder #123.",
+  "pullRequest.linkNoProject": "Kein Projekt in dieser Umgebung kann {repository} lesen.",
+  "pullRequest.linkNoRepository": "Füge die vollständige Pull-Request-URL ein; dieser Thread hat kein Repository für die Nummer.",
+  "pullRequest.linkNoHostUrl": "Füge eine vollständige URL ein; für diesen Host ist keine {kind}-URL bekannt."
 }

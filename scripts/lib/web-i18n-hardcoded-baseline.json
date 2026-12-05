@@ -363,14 +363,6 @@
     "Context handoff pending",
     "Context handoff"
   ],
-  "apps/web/src/v1/seam/components/pullRequest/LinkPullRequestDialog.tsx": [
-    "Link pull request",
-    "Attach a pull request to this thread by its URL, or by its number for this thread's repository.",
-    "Pull request URL or #42",
-    "Cancel",
-    "Linking...",
-    "Link"
-  ],
   "apps/web/src/v1/seam/components/settings/ProviderAuthTerminal.tsx": [
     "Provider sign-in terminal"
   ],

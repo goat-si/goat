@@ -4523,5 +4523,16 @@
   "forge.abort": "Отменить",
   "forge.checkoutContinue": "Переключиться на ветку функции и продолжить",
   "forge.initFailed": "Ошибка инициализации Git",
-  "forge.initializing": "Инициализация..."
+  "forge.initializing": "Инициализация...",
+  "pullRequest.linkTitle": "Связать pull request",
+  "pullRequest.linkDescription": "Свяжите pull request с тредом по URL или номеру в его репозитории.",
+  "pullRequest.linkPlaceholder": "URL pull request или #42",
+  "pullRequest.linking": "Связывание...",
+  "pullRequest.link": "Связать",
+  "pullRequest.linkError": "Не удалось связать pull request.",
+  "pullRequest.linkEmpty": "Вставьте URL pull request или введите 123 / #123.",
+  "pullRequest.linkInvalid": "Используйте URL pull request, 123 или #123.",
+  "pullRequest.linkNoProject": "Ни один проект в этой среде не может прочитать {repository}.",
+  "pullRequest.linkNoRepository": "Вставьте полный URL: у треда нет репозитория для поиска номера.",
+  "pullRequest.linkNoHostUrl": "Вставьте полный URL: адрес {kind} для этого хоста неизвестен."
 }

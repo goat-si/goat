@@ -4523,5 +4523,16 @@
   "forge.abort": "中止",
   "forge.checkoutContinue": "检出功能分支并继续",
   "forge.initFailed": "Git 初始化失败",
-  "forge.initializing": "正在初始化..."
+  "forge.initializing": "正在初始化...",
+  "pullRequest.linkTitle": "关联拉取请求",
+  "pullRequest.linkDescription": "通过 URL 或该线程仓库中的编号关联拉取请求。",
+  "pullRequest.linkPlaceholder": "拉取请求 URL 或 #42",
+  "pullRequest.linking": "正在关联...",
+  "pullRequest.link": "关联",
+  "pullRequest.linkError": "无法关联拉取请求。",
+  "pullRequest.linkEmpty": "粘贴拉取请求 URL，或输入 123 / #123。",
+  "pullRequest.linkInvalid": "请使用拉取请求 URL、123 或 #123。",
+  "pullRequest.linkNoProject": "此环境中没有项目可以读取 {repository}。",
+  "pullRequest.linkNoRepository": "请粘贴完整 URL；此线程没有可用于解析编号的仓库。",
+  "pullRequest.linkNoHostUrl": "请粘贴完整 URL；此主机的 {kind} URL 未知。"
 }

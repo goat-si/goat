@@ -4523,5 +4523,16 @@
   "forge.abort": "중단",
   "forge.checkoutContinue": "기능 브랜치를 체크아웃하고 계속",
   "forge.initFailed": "Git을 초기화하지 못했어요",
-  "forge.initializing": "초기화하는 중..."
+  "forge.initializing": "초기화하는 중...",
+  "pullRequest.linkTitle": "풀 리퀘스트 연결",
+  "pullRequest.linkDescription": "URL이나 이 스레드의 저장소에 있는 번호로 풀 리퀘스트를 연결해요.",
+  "pullRequest.linkPlaceholder": "풀 리퀘스트 URL 또는 #42",
+  "pullRequest.linking": "연결하는 중...",
+  "pullRequest.link": "연결",
+  "pullRequest.linkError": "풀 리퀘스트를 연결하지 못했어요.",
+  "pullRequest.linkEmpty": "풀 리퀘스트 URL을 붙여 넣거나 123 / #123을 입력해 주세요.",
+  "pullRequest.linkInvalid": "풀 리퀘스트 URL, 123 또는 #123을 사용해 주세요.",
+  "pullRequest.linkNoProject": "이 환경에서 {repository}을(를) 읽을 수 있는 프로젝트가 없어요.",
+  "pullRequest.linkNoRepository": "전체 풀 리퀘스트 URL을 붙여 넣어 주세요. 이 스레드에는 번호를 찾을 저장소가 없어요.",
+  "pullRequest.linkNoHostUrl": "전체 URL을 붙여 넣어 주세요. 이 호스트의 {kind} URL을 알 수 없어요."
 }

@@ -4523,5 +4523,16 @@
   "forge.abort": "Abortar",
   "forge.checkoutContinue": "Fazer checkout da branch de recurso e continuar",
   "forge.initFailed": "Falha ao inicializar Git",
-  "forge.initializing": "Inicializando..."
+  "forge.initializing": "Inicializando...",
+  "pullRequest.linkTitle": "Vincular pull request",
+  "pullRequest.linkDescription": "Vincule uma pull request a esta conversa pela URL ou pelo número no repositório.",
+  "pullRequest.linkPlaceholder": "URL da pull request ou #42",
+  "pullRequest.linking": "Vinculando...",
+  "pullRequest.link": "Vincular",
+  "pullRequest.linkError": "Não foi possível vincular a pull request.",
+  "pullRequest.linkEmpty": "Cole uma URL de pull request ou digite 123 / #123.",
+  "pullRequest.linkInvalid": "Use uma URL de pull request, 123 ou #123.",
+  "pullRequest.linkNoProject": "Nenhum projeto neste ambiente pode ler {repository}.",
+  "pullRequest.linkNoRepository": "Cole a URL completa; esta conversa não tem um repositório para resolver o número.",
+  "pullRequest.linkNoHostUrl": "Cole uma URL completa; o host não tem uma URL de {kind} conhecida."
 }

@@ -4523,5 +4523,16 @@
   "forge.abort": "Abandonner",
   "forge.checkoutContinue": "Extraire la branche de fonctionnalité et continuer",
   "forge.initFailed": "Échec de l’initialisation Git",
-  "forge.initializing": "Initialisation..."
+  "forge.initializing": "Initialisation...",
+  "pullRequest.linkTitle": "Associer une pull request",
+  "pullRequest.linkDescription": "Associez une pull request à ce fil par son URL ou son numéro dans le dépôt.",
+  "pullRequest.linkPlaceholder": "URL de pull request ou #42",
+  "pullRequest.linking": "Association...",
+  "pullRequest.link": "Associer",
+  "pullRequest.linkError": "Impossible d’associer la pull request.",
+  "pullRequest.linkEmpty": "Collez une URL de pull request ou saisissez 123 / #123.",
+  "pullRequest.linkInvalid": "Utilisez une URL de pull request, 123 ou #123.",
+  "pullRequest.linkNoProject": "Aucun projet de cet environnement ne peut lire {repository}.",
+  "pullRequest.linkNoRepository": "Collez l’URL complète ; ce fil n’a pas de dépôt pour résoudre le numéro.",
+  "pullRequest.linkNoHostUrl": "Collez une URL complète ; aucune URL {kind} n’est connue pour cet hôte."
 }
