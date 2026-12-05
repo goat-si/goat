@@ -66,8 +66,7 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
             .collect(),
         partial: result.partial,
         omissions: vec![
-            "Inventory is bounded; snapshots and other storage categories are not included."
-                .into(),
+            "Inventory is bounded; snapshots and other storage categories are not included.".into(),
         ],
     })
 }
@@ -218,6 +217,8 @@ mod tests {
         let wt = data.join("worktrees/project/checkout");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         let git = |args: &[&str]| {
             let result = goat2_host_testkit::git()
                 .args([
