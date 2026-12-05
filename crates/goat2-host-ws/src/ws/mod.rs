@@ -3002,7 +3002,7 @@ async fn host_status(
                         // P3-S: the desktop attaches only when this host serves the relay (the switch).
                         screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                         screen_relay_ready: value.screen_relay_ready,
-                        screen_relay_owner_metadata: true,
+                        screen_relay_owner_metadata: false,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
                         // Live VCS status/branch subscriptions + isolated upstream refresh.

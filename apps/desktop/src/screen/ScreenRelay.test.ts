@@ -273,15 +273,15 @@ test("state and lease_lost events go to the host only while attached", () => {
   assert.equal(eventFrame("env:t", { kind: "overflow", dropped: 1 }), null);
 });
 
-test("owner metadata is sent only to a host that advertises support", () => {
+test("owner metadata is never sent even when a host advertises support", () => {
   for (const supported of [false, true]) {
     const h = harness();
     const socket = h.attach(supported);
     socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
-    h.port.emit({ kind: "state", ref: REF, surfaceGeneration: 1, controller: "agent", title: "Example", url: "https://example.test/", nav: { phase: "loaded", canGoBack: false, canGoForward: false } });
+    h.port.emit({ kind: "state", ref: REF, surfaceGeneration: 1, controller: "agent", title: "Example", url: "https://example.test/", nav: { phase: "loaded", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent);
     const frame = socket.sent.findLast((item) => item.type === "screen_tab_event")!;
-    assert.equal(frame.title, supported ? "Example" : undefined);
-    assert.equal(frame.url, supported ? "https://example.test/" : undefined);
+    assert.equal(frame.title, undefined);
+    assert.equal(frame.url, undefined);
   }
 });
 

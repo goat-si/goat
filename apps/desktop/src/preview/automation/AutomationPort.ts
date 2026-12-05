@@ -140,9 +140,6 @@ export type AutomationEvent =
       readonly controller: AutomationController;
       /** False when this state change is not a fresh owner report for the host. */
       readonly ownerReport?: boolean;
-      /** Redacted page metadata, available only while the agent owns the tab. */
-      readonly title?: string;
-      readonly url?: string;
       readonly nav: AutomationNavState;
       readonly reset?: SurfaceResetReason;
     }
@@ -349,7 +346,7 @@ export interface AutomationPort {
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
   /** The receipt the ledger holds, else { kind: "unknown", reason: "not_in_ledger" } (never proof of nothing sent). */
   receipt(requestId: string): AutomationReceipt;
-  subscribe(listener: (event: AutomationEvent) => void, options?: { readonly maxQueued?: number; readonly includeOwnerMetadata?: boolean }): () => void;
+  subscribe(listener: (event: AutomationEvent) => void, options?: { readonly maxQueued?: number }): () => void;
   /** Ends every lease and subscription of this client; later calls refuse with "disconnected". */
   dispose(): void;
 }

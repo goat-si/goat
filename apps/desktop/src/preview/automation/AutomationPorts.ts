@@ -44,7 +44,7 @@ import {
   type ObservationLimits,
 } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
-import { createAutomationActions, maskAndAdmitStrings } from "./AutomationActions.ts";
+import { createAutomationActions } from "./AutomationActions.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -277,9 +277,6 @@ interface AgentTab {
   closed: boolean;
   kept: boolean;
   keptReason?: string;
-  metadataRevision?: number;
-  metadataRunning?: boolean;
-  metadataPending?: { revision: number; event: Extract<AutomationEvent, { kind: "state" }>; url: string; title: string } | undefined;
 }
 
 export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
@@ -299,16 +296,7 @@ export function createAutomationPorts(deps: {
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
   const ledger = createReceiptLedger(epoch);
   /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
-  const primarySessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
-  const metadataSessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
-  const sessions = {
-    ...primarySessions,
-    remember: (...args: Parameters<typeof primarySessions.remember>) => {
-      const accepted = primarySessions.remember(...args);
-      if (accepted) metadataSessions.remember(...args);
-      return accepted;
-    },
-  };
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
   const fence = createSecretFence();
   const readDoc = createDocIdentityReader(deps.tabs);
@@ -395,7 +383,6 @@ export function createAutomationPorts(deps: {
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
-  const metadataSubscribers = new Map<string, number>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
   let destroyed = false;
@@ -403,39 +390,8 @@ export function createAutomationPorts(deps: {
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
-  // One source read per tab at a time; later state changes supersede the pending result.
-  const pumpMetadata = async (runtimeTabId: string, tab: AgentTab): Promise<void> => {
-    if (tab.metadataRunning) return;
-    tab.metadataRunning = true;
-    try {
-      while (tab.metadataPending) {
-        const pending = tab.metadataPending;
-        tab.metadataPending = undefined;
-        try {
-          const sources = await deps.tabs.observeSources(runtimeTabId);
-          const state = deps.tabs.state(runtimeTabId);
-          if (!sources || typeof sources === "string" || sources.cookiesComplete !== true || sources.metadataSourcesComplete !== true || destroyed || agentTabs.get(runtimeTabId) !== tab || tab.closed || tab.controller !== "agent" || state?.controller === "human" || !state || tab.metadataRevision !== pending.revision || tab.generation !== pending.event.ref.generation || tab.surfaceGeneration !== pending.event.surfaceGeneration || !metadataSubscribers.has(tab.threadKey) || state.navStatus.kind === "Idle" || state.navStatus.url !== pending.url || state.navStatus.title !== pending.title) continue;
-          const { sensitiveValues } = buildObservationDraft({ ref: pending.event.ref, surfaceGeneration: tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField });
-          if (!sessions.remember(tab.threadKey, sensitiveValues, sources.cookies) || "kind" in primarySessions.masking(tab.threadKey)) continue;
-          const metadata = maskAndAdmitStrings(metadataSessions, tab.threadKey, [pending.url, pending.title], 4096, DEFAULT_OBSERVATION_LIMITS.maxTextChars);
-          if (!Array.isArray(metadata)) continue;
-          const event: AutomationEvent = { ...pending.event, url: metadata[0], title: metadata[1] };
-          for (const listener of [...listeners]) listener(event, tab.threadKey);
-        } catch {
-          // Source collection or masking failed: the already-sent owner stays valid without metadata.
-        }
-      }
-    } finally {
-      tab.metadataRunning = false;
-    }
-  };
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
-    const raw = state && state.navStatus.kind !== "Idle" ? state.navStatus : null;
-    const canReportMetadata = ownerReport && metadataSubscribers.has(tab.threadKey) && tab.controller === "agent" && !tab.closed && raw;
-    const revision = (tab.metadataRevision ?? 0) + 1;
-    tab.metadataRevision = revision;
-    tab.metadataPending = undefined;
     const event: Extract<AutomationEvent, { kind: "state" }> = {
       kind: "state",
       ref: refOf(runtimeTabId, tab),
@@ -446,10 +402,7 @@ export function createAutomationPorts(deps: {
       ...(reset ? { reset } : {}),
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
-    if (canReportMetadata) {
-      tab.metadataPending = { revision, event, url: raw.url, title: raw.title };
-      void pumpMetadata(runtimeTabId, tab);
-    }
+
   };
 
   const offTabs = deps.tabs.subscribe((runtimeTabId, state) => {
@@ -904,8 +857,6 @@ export function createAutomationPorts(deps: {
       subscribe(listener, options) {
         if (disposed || destroyed) return () => undefined;
         let ended = false;
-        const metadata = options?.includeOwnerMetadata === true;
-        if (metadata) metadataSubscribers.set(threadKey, (metadataSubscribers.get(threadKey) ?? 0) + 1);
         // A listener that throws ends its own subscription; nothing escapes into the main process (review P2 on ba281b4).
         const deliver = (event: AutomationEvent) => {
           if (ended) return;
@@ -919,10 +870,7 @@ export function createAutomationPorts(deps: {
         let scheduled = false;
         const onEvent = (event: AutomationEvent, eventThread: string) => {
           if (eventThread !== threadKey) return;
-          if (!metadata && event.kind === "state") {
-            const { title: _title, url: _url, ...withoutMetadata } = event;
-            queue.push(withoutMetadata);
-          } else queue.push(event);
+          queue.push(event);
           if (!scheduled) {
             scheduled = true;
             queueMicrotask(() => {
@@ -934,11 +882,6 @@ export function createAutomationPorts(deps: {
         const end = () => {
           if (ended) return;
           ended = true;
-          if (metadata) {
-            const remaining = (metadataSubscribers.get(threadKey) ?? 1) - 1;
-            if (remaining === 0) metadataSubscribers.delete(threadKey);
-            else metadataSubscribers.set(threadKey, remaining);
-          }
           listeners.delete(onEvent);
           own.delete(onOwn);
           ends.delete(end);

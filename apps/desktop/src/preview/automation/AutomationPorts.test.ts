@@ -41,6 +41,7 @@ function harness(openWaitMs = 1000) {
   let sendFails = false;
   let sources: unknown = null;
   let sourcesThrow = false;
+  let sourcesReads = 0;
   /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
   let navigateExpires = false;
   /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
@@ -63,7 +64,7 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
-      observeSources: async (id) => { if (sourcesThrow) throw new Error("collection failed"); return devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null; },
+      observeSources: async (id) => { sourcesReads++; if (sourcesThrow) throw new Error("collection failed"); return devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null; },
       cdp: async (id) =>
         devtools
           ? "devtools_open"
@@ -119,6 +120,7 @@ function harness(openWaitMs = 1000) {
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
     setSourcesThrow: (value: boolean) => (sourcesThrow = value),
+    sourcesReads: () => sourcesReads,
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
     setRendererLate: (value: boolean) => (rendererLate = value),
   };
@@ -131,7 +133,7 @@ test("relay owner frames never contain page metadata for any source or controlle
   const h = harness();
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
-  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  port.subscribe((event) => events.push(event));
   h.setSources(echoPage("field-secret"));
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -148,18 +150,19 @@ test("relay owner frames never contain page metadata for any source or controlle
   h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });
   await flush();
   const unknown = { kind: "state", ref: { threadId: THREAD, tabId: runtime, generation: 1 }, surfaceGeneration: 1, controller: "unknown", nav: { phase: "idle", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent;
-  const frames = [...events, unknown].map((event) => eventFrame(THREAD, event, true)).filter((frame) => frame?.type === "screen_tab_event" && frame.kind === "state");
-  assert.ok(frames.some((frame) => frame?.controller === "agent"));
+  const frames = [...events, unknown].map((event) => eventFrame(THREAD, event)).filter((frame) => frame?.type === "screen_tab_event" && frame.kind === "state");
+  assert.ok(frames.filter((frame) => frame?.controller === "agent").length >= 3, "successful, failed-cookie, and cross-origin states must each emit an owner");
   assert.ok(frames.some((frame) => frame?.controller === "human"));
   assert.ok(frames.some((frame) => frame?.controller === "unknown"));
   assert.ok(frames.every((frame) => !("title" in frame!) && !("url" in frame!)), "owner relay frames must never contain title or URL");
+  assert.equal(h.sourcesReads(), 0, "owner reports do not collect page content");
 });
 
 test("cookie source failure withholds metadata while retaining the agent owner", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  port.subscribe((event) => events.push(event));
   const cookies = await readObservationCookies(async () => { throw new Error("cookie read failed"); }, "https://example.com/");
   h.setSources({ ...echoPage("different-field-secret"), ...cookies });
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
@@ -188,11 +191,11 @@ test("cookie source failure withholds metadata while retaining the agent owner",
   assert.ok(events.every((event) => !("title" in event) && !("url" in event)), "incomplete page sources must withhold metadata");
 });
 
-test("owner metadata learns page secrets before publication and withholds on collection failure", async () => {
+test("owner reports omit page secrets even when collection is unavailable", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  port.subscribe((event) => events.push(event));
   const secret = "s3ssionCookieValue42";
   h.setSources(echoPage(secret));
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
@@ -214,12 +217,12 @@ test("owner metadata learns page secrets before publication and withholds on col
   }
 });
 
-test("pending metadata is dropped after takeover or guest replacement", async () => {
+test("takeover and guest replacement never produce owner metadata", async () => {
   for (const mode of ["human", "replacement"] as const) {
     const h = harness();
     const events: AutomationEvent[] = [];
     const port = h.ports.portFor(THREAD);
-    port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+    port.subscribe((event) => events.push(event));
     let release!: (value: unknown) => void;
     h.setSources(new Promise((resolve) => { release = resolve; }));
     const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
@@ -230,26 +233,26 @@ test("pending metadata is dropped after takeover or guest replacement", async ()
     h.set(runtime, mode === "human" ? { ...current, controller: "human" } : { ...current, webContentsId: 8 });
     release(echoPage("test-secret-value"));
     await flush();
-    const metadata = events.filter((event) => event.kind === "state" && event.title !== undefined);
-    if (mode === "human") assert.equal(metadata.length, 0);
-    else assert.ok(metadata.every((event) => event.kind === "state" && event.ref.generation === 2));
+    const metadata = events.filter((event) => event.kind === "state" && "title" in event);
+    assert.equal(metadata.length, 0);
+    if (mode === "replacement") assert.ok(events.some((event) => event.kind === "state" && event.ref.generation === 2));
   }
 });
 
-test("agent ownership reports navigation metadata, human reports never do", async () => {
+test("agent and human ownership reports omit navigation metadata", async () => {
   const h = harness();
   h.setSources(echoPage("test-secret-value"));
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
-  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  port.subscribe((event) => events.push(event));
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
   const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
   await opening;
   await flush();
-  const agent = events.find((event) => event.kind === "state" && event.controller === "agent" && event.title !== undefined) as AutomationEvent & { title?: string; url?: string };
-  assert.equal(agent.title, "Example");
-  assert.equal(agent.url, "https://example.com/");
+  const agent = events.find((event) => event.kind === "state" && event.controller === "agent") as AutomationEvent & { title?: string; url?: string };
+  assert.equal(agent.title, undefined);
+  assert.equal(agent.url, undefined);
   const current = h.tabs.get(runtime) as DesktopPreviewTabState;
   h.set(runtime, { ...current, controller: "human" });
   await flush();
@@ -731,12 +734,12 @@ test("I3a observe: Chromium snapshots -> masked, delivered observation; field va
   assert.equal(((await port.observe(ref)) as { reason?: string }).reason, "devtools_open");
 });
 
-test("owner metadata masks learned secrets without consuming agent delivery history", async () => {
+test("owner reports omit learned secrets without consuming agent delivery history", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const privateEvents: AutomationEvent[] = [];
   const ordinaryEvents: AutomationEvent[] = [];
-  port.subscribe((event) => privateEvents.push(event), { includeOwnerMetadata: true });
+  port.subscribe((event) => privateEvents.push(event));
   port.subscribe((event) => ordinaryEvents.push(event));
   const { ref, runtime } = await openTab(h, port);
   h.setSources(echoPage("Zq8Wn4Tr6"));
