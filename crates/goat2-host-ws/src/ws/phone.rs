@@ -335,6 +335,11 @@ pub(super) struct PhoneSession {
     _guard: PhoneConnectionGuard,
 }
 
+/// The phone is still listed in [Phones] and its Pen service session is still up.
+fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceClient) -> bool {
+    !*gate.borrow() && phones.lists(&client.id, &client.noise_pub)
+}
+
 impl PhoneSession {
     /// Live membership, gate, and host-authoritative scope check.
     pub(super) fn frame_allowed(&self, frame: &ClientFrame) -> bool {
@@ -353,7 +358,18 @@ impl PhoneSession {
     /// Synchronous membership and gate check so a frame racing with revocation or Pen session end
     /// can never execute (even if the socket arm wins a `tokio::select!` poll).
     pub(super) fn is_still_active(&self) -> bool {
-        !*self.gate.borrow() && self.phones.lists(&self.client.id, &self.client.noise_pub)
+        still_active(&self.gate, &self.phones, &self.client)
+    }
+
+    /// The same check as [Self::is_still_active], readable by the command this phone sent while it runs (GOAT 1
+    /// #3148): a message to another machine reads it again right before it leaves this host.
+    pub(super) fn authority(&self) -> goat2_host_mesh::caller_authority::CallerAuthority {
+        let gate = self.gate.clone();
+        let phones = self.phones.clone();
+        let client = self.client.clone();
+        goat2_host_mesh::caller_authority::CallerAuthority::new(move || {
+            still_active(&gate, &phones, &client)
+        })
     }
 
     /// Resolves immediately when the Pen service session ends or this phone is removed/replaced
