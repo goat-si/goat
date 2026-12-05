@@ -1481,7 +1481,7 @@ pub fn run(options: &Options) -> Result<String, String> {
             target.display()
         ));
     }
-    if service_is_current(&status, &target, &version) {
+    if service_is_current(&status, &options.prefix, &target, &version) {
         switch()?;
         return Ok(format!(
             "Installed {version} at {}; service already current; launchers updated.",
@@ -1550,13 +1550,29 @@ pub fn run(options: &Options) -> Result<String, String> {
     ))
 }
 
-fn service_is_current(status: &serde_json::Value, target: &Path, version: &str) -> bool {
+fn service_is_current(
+    status: &serde_json::Value,
+    prefix: &Path,
+    target: &Path,
+    version: &str,
+) -> bool {
     if status["running"] != true || status["server"]["version"].as_str() != Some(version) {
         return false;
     }
     let Some(registered) = status["registeredExe"].as_str() else {
         return false;
     };
+    // A macOS service runs from its stable copy (service/stable_install.rs): current when that copy
+    // holds this version.
+    #[cfg(unix)]
+    if fs::canonicalize(registered).is_ok_and(|p| p == Path::new(registered))
+        && crate::service::stable_install::version_at(prefix, Path::new(registered)).as_deref()
+            == Some(version)
+    {
+        return true;
+    }
+    #[cfg(not(unix))]
+    let _ = prefix;
     let host = target.join(if cfg!(windows) {
         "goat2-host.exe"
     } else {
@@ -1961,19 +1977,47 @@ mod tests {
         fs::write(version.join(name), b"one").unwrap();
         fs::write(other.join(name), b"two").unwrap();
         let mut status = serde_json::json!({"running":true,"server":{"version":"1"},"registeredExe":fs::canonicalize(version.join(name)).unwrap()});
-        assert!(service_is_current(&status, &version, "1"));
+        let prefix = dir.path();
+        assert!(service_is_current(&status, prefix, &version, "1"));
         status["server"]["version"] = "other".into();
-        assert!(!service_is_current(&status, &version, "1"));
+        assert!(!service_is_current(&status, prefix, &version, "1"));
         status["server"]["version"] = "1".into();
         status["registeredExe"] = other.join(name).to_string_lossy().to_string().into();
-        assert!(!service_is_current(&status, &version, "1"));
+        assert!(!service_is_current(&status, prefix, &version, "1"));
         status["registeredExe"] = fs::canonicalize(version.join(name))
             .unwrap()
             .to_string_lossy()
             .to_string()
             .into();
         status["running"] = false.into();
-        assert!(!service_is_current(&status, &version, "1"));
+        assert!(!service_is_current(&status, prefix, &version, "1"));
+    }
+
+    /// A macOS service runs its version from the stable `current/<label>` copy (TCC keeps its grants
+    /// there); it is current when that copy holds the version and the running host reports it.
+    #[test]
+    fn update_current_accepts_the_stable_copy_holding_the_version() {
+        use crate::service::stable_install::Layout;
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path();
+        let target = prefix.join("versions/1");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("goat2-host"), b"one").unwrap();
+        let layout = Layout::new(prefix, "si.goat.goat2.host").unwrap();
+        layout.prepare(&target, "1").unwrap().activate().unwrap().commit().unwrap();
+        let mut status = serde_json::json!({"running":true,"server":{"version":"1"},"registeredExe":layout.exe()});
+        assert!(service_is_current(&status, prefix, &target, "1"));
+        // The stable copy holds another version than the one being installed.
+        let newer = prefix.join("versions/2");
+        fs::create_dir_all(&newer).unwrap();
+        fs::write(newer.join("goat2-host"), b"two").unwrap();
+        assert!(!service_is_current(&status, prefix, &newer, "2"));
+        status["server"]["version"] = "2".into();
+        assert!(!service_is_current(&status, prefix, &newer, "2"));
+        // Another prefix's stable copy is not this installation's.
+        let elsewhere = tempfile::tempdir().unwrap();
+        status["server"]["version"] = "1".into();
+        assert!(!service_is_current(&status, elsewhere.path(), &target, "1"));
     }
 
     #[test]
