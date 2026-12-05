@@ -1,14 +1,15 @@
 //! Pure fleet updater parsers: SSH host aliases, ~/.ssh/config hosts, OpenCodex role and sync
-//! output, and the combined remote runtime probe (moved out of the goat2-host facade, PART_HOT).
+//! output, and the runtime install probe (moved out of the goat2-host facade, PART_HOT).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
 use goat2_contracts::fleet_update::OpenCodexRole;
 use goat2_host::service::fleet_updater::{
-    is_valid_ssh_host_alias, parse_combined_remote_runtimes_output, parse_opencodex_role_from_json,
-    parse_opencodex_sync_models_count, parse_ssh_config_hosts,
+    is_valid_ssh_host_alias, parse_opencodex_role_from_json, parse_opencodex_sync_models_count,
+    parse_ssh_config_hosts,
 };
+use goat2_host::service::runtime_install::{InstallKind, installs, parse_probe};
 
 #[test]
 fn ssh_host_validation_and_parsers_work_fail_closed() {
@@ -59,19 +60,35 @@ Host=gpu-box
         7
     );
 
-    let combined = "\
-RUNTIME\tcodex\tcodex-cli 0.167.2\n\
-RUNTIME\tclaude\t2.1.0 (Claude Code)\n\
-RUNTIME\topencodex\tocx 2.98.0\n\
-OCX_ROLE\t{\"link\":{\"role\":\"child\"}}\n";
-    let (versions, role) = parse_combined_remote_runtimes_output(combined);
     assert_eq!(
-        versions,
+        parse_opencodex_role_from_json("{\"link\":{\"role\":\"child\"}}"),
+        Some(OpenCodexRole::Child)
+    );
+
+    let probe = "\
+REC\tPATH\t/home/u/.local/bin:/usr/bin\n\
+CAND\tcodex\tpath\t/home/u/.local/bin/codex\t/home/u/.codex/packages/standalone/releases/0.167.2/bin/codex\tcodex-cli 0.167.2\n\
+CAND\tagy\tpath\t/home/u/.local/bin/agy\t/home/u/.local/bin/agy\t1.5.22\n\
+CAND\tbogus name\tpath\t/x\t/x\t1\n\
+PLATFORM\tLinux\tx86_64\t0\n";
+    let facts = parse_probe(probe);
+    assert_eq!(
+        facts.record.as_ref().map(|r| r.login_path.as_str()),
+        Some("/home/u/.local/bin:/usr/bin")
+    );
+    let rows = installs(&facts);
+    let kinds: Vec<(&str, &InstallKind)> = rows.iter().map(|r| (r.row.as_str(), &r.kind)).collect();
+    assert_eq!(
+        kinds,
         vec![
-            ("codex".to_string(), "0.167.2".to_string()),
-            ("claude".to_string(), "2.1.0".to_string()),
-            ("opencodex".to_string(), "2.98.0".to_string()),
+            (
+                "codex",
+                &InstallKind::SelfUpdating {
+                    args: &["update"],
+                    codex_home: Some("/home/u/.codex".into())
+                }
+            ),
+            ("agy", &InstallKind::native(&["update"])),
         ]
     );
-    assert_eq!(role, Some(OpenCodexRole::Child));
 }

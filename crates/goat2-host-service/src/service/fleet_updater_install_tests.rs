@@ -1,0 +1,813 @@
+//! Runtime install kinds through the live backend (fixture layouts, loopback feeds) and the
+//! coordinator's honesty about what an apply did.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use super::test_support::*;
+use super::*;
+use crate::service::runtime_install::{
+    DESKTOP_MANAGED, OCX_UNPINNED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
+};
+
+#[cfg(unix)]
+fn exe(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Copied by a separate process so no sibling test's fork holds it open for writing (ETXTBSY).
+    let src = path.with_extension("src");
+    std::fs::write(&src, body).unwrap();
+    assert!(
+        Command::new("cp")
+            .arg(&src)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+fn link(target: &Path, path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+/// What a fake runtime does on `update`.
+#[derive(Clone, Copy)]
+enum OnUpdate {
+    /// Moves to the new version.
+    Bump(&'static str),
+    /// Waits until the file exists (at most 30 s), then moves to the new version.
+    BumpAfter(&'static str, &'static Path),
+    /// Exits 0 and stays on its version.
+    Nothing,
+    /// What OpenCodex 2.100.14 does for an npm install asked `update --yes --json`: a refusal
+    /// on stdout, nothing on stderr, exit 10.
+    RefuseOnStdout,
+}
+
+struct Machine {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
+    log: PathBuf,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (home, data, log) = (root.join("home"), root.join("data"), root.join("log"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&log, "").unwrap();
+        Self {
+            _dir: dir,
+            root,
+            home,
+            data,
+            log,
+        }
+    }
+
+    /// A fake runtime at `path` on `version` (its state file beside it).
+    fn runtime(&self, path: &Path, label: &str, version: &str, on_update: OnUpdate) {
+        let state = path.with_extension("version");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&state, format!("{version}\n")).unwrap();
+        let update = match on_update {
+            OnUpdate::Bump(to) => format!("printf '%s\\n' '{to}' > '{}'", state.display()),
+            OnUpdate::BumpAfter(to, gate) => format!(
+                "i=0; while [ ! -e '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n\
+                 printf '%s\\n' '{to}' > '{}'",
+                gate.display(),
+                state.display()
+            ),
+            OnUpdate::Nothing => "exit 0".to_owned(),
+            OnUpdate::RefuseOnStdout => "echo '{\"schema\":\"ocx.update.result/1\",\"applied\":false,\"error\":\"plan-unavailable\"}'; exit 10".to_owned(),
+        };
+        exe(
+            path,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\n\
+                 if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{}' 2>/dev/null || exit 1; exit 0; fi\n\
+                 echo \"{label} $*\" >> '{}'\n[ \"$1\" = update ] || exit 1\n{update}\n",
+                state.display(),
+                path.with_extension("role").display(),
+                self.log.display()
+            ),
+        );
+    }
+
+    /// What the fake OpenCodex at `path` answers to `ocx link status --json` (no file: it fails).
+    fn role(&self, path: &Path, json: Option<&str>) {
+        let file = path.with_extension("role");
+        match json {
+            Some(json) => std::fs::write(file, json).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// OpenCodex installed with `bun add -g` (~/.bun/bin/ocx into bun's global node_modules).
+    fn bun_ocx(&self, version: &str, on_update: OnUpdate) -> (PathBuf, PathBuf) {
+        let entry = self
+            .home
+            .join(".bun/install/global/node_modules/@bitkyc08/opencodex/bin/ocx.mjs");
+        self.runtime(&entry, "bun-ocx", version, on_update);
+        link(&entry, &self.home.join(".bun/bin/ocx"));
+        (self.home.join(".bun/bin"), entry)
+    }
+
+    /// An npm global prefix with `ocx` from `@bitkyc08/opencodex` and its own npm, whose registry
+    /// says `newest` is the package's latest release.
+    fn npm_ocx(&self, version: &str, on_update: OnUpdate, newest: &str) -> PathBuf {
+        let prefix = self.root.join("node");
+        let package = prefix.join("lib/node_modules/@bitkyc08/opencodex");
+        self.runtime(&package.join("bin/ocx.mjs"), "npm-ocx", version, on_update);
+        std::fs::write(package.join("package.json"), "{}").unwrap();
+        link(&package.join("bin/ocx.mjs"), &prefix.join("bin/ocx"));
+        exe(
+            &prefix.join("bin/npm"),
+            &format!(
+                "#!/bin/sh\n[ \"$1 $2\" = \"prefix -g\" ] && echo '{}'\n\
+                 [ \"$1 $2 $3\" = \"view @bitkyc08/opencodex@latest version\" ] && echo '{newest}'\n\
+                 exit 0\n",
+                prefix.display()
+            ),
+        );
+        prefix.join("bin")
+    }
+
+    fn desktop(&self, version: &str) -> PathBuf {
+        let cli = self.root.join("OpenCodex/ocx-cli");
+        self.runtime(&cli, "desktop-cli", version, OnUpdate::Nothing);
+        let shim = self.home.join(".opencodex-desktop/bin/ocx");
+        exe(
+            &shim,
+            &format!(
+                "#!/bin/sh\n# OpenCodex Desktop ocx shim v1\n_ocx_cli='{}'\nexec \"$_ocx_cli\" \"$@\"\n",
+                cli.display()
+            ),
+        );
+        shim.parent().unwrap().to_path_buf()
+    }
+
+    fn record(&self, dirs: &[&Path]) {
+        let mut path: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+        path.push(
+            crate::service::runtime_install::tests::fixture_tools(&self.root)
+                .display()
+                .to_string(),
+        );
+        write_record(
+            &self.data,
+            &RuntimeLocations {
+                login_path: path.join(":"),
+                binaries: vec![],
+            },
+        )
+        .unwrap();
+        assert!(self.data.join(RECORD_FILE).exists());
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap()
+    }
+
+    /// Logged runs other than the read-only role reads (`ocx link status --json`).
+    fn changes(&self) -> String {
+        self.log()
+            .lines()
+            .filter(|l| !l.ends_with("status --json"))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+}
+
+const AGY_MANIFEST: &str = r#"{"version":"1.5.24","url":"https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-1/linux-x64/cli_linux_x64.tar.gz","sha512":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+
+/// Loopback feeds: OpenCodex 2.100.14 and agy 1.5.24 on every platform.
+async fn feeds() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let body = if path == "/ocx/latest.json" {
+                    r#"{"version":"2.100.14"}"#
+                } else if path.starts_with("/agy/") {
+                    AGY_MANIFEST
+                } else {
+                    ""
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn backend(m: &Machine) -> LiveFleetBackend {
+    let base = feeds().await;
+    LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_npm_registry_base_url(format!("{base}/npm"))
+        .with_opencodex_latest_url(format!("{base}/ocx/latest.json"))
+        .with_agy_manifest_base_url(format!("{base}/agy"))
+        .with_data_dir(Some(m.data.clone()))
+        .with_runtime_home(m.home.clone())
+        .with_runtime_app_dirs(vec![m.root.join("Applications")])
+}
+
+fn local() -> FleetTarget {
+    mk_target("local", "local", "This machine", true, &[])
+}
+
+async fn rows(live: &LiveFleetBackend) -> Vec<FleetRuntimeUpdateEntry> {
+    let target = local();
+    live.probe_runtimes(&target)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|snap| build_runtime_entry(&target, snap))
+        .collect()
+}
+
+fn entry<'a>(rows: &'a [FleetRuntimeUpdateEntry], runtime: &str) -> &'a FleetRuntimeUpdateEntry {
+    rows.iter()
+        .find(|r| r.runtime == runtime)
+        .unwrap_or_else(|| panic!("no {runtime} row in {rows:#?}"))
+}
+
+/// The owner's Update dialog showed "local update for `opencodex` failed:" with nothing after it:
+/// OpenCodex printed its refusal on stdout and GOAT kept only stderr.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::RefuseOnStdout);
+    m.role(&entry_path, Some("{}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable && ocx.update_available, "{ocx:?}");
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("exited with code 10"), "{err}");
+    assert!(err.contains("plan-unavailable"), "{err}");
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14\n"
+    );
+}
+
+/// cc-01..03: "agy: command not found". agy lives in ~/.local/bin, on the host's login PATH only.
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_on_the_login_path_only_updates_and_reports_its_new_version() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    assert!(row.selectable, "{row:?}");
+    let outcome = live.apply_runtime_update(&local(), row).await.unwrap();
+    assert_eq!(outcome.status, FleetApplyItemStatus::Updated);
+    assert_eq!(outcome.from_version.as_deref(), Some("1.5.22"));
+    assert_eq!(outcome.to_version.as_deref(), Some("1.5.24"));
+    assert_eq!(m.log(), "agy update\n");
+}
+
+/// "Agy 1.5.24 -> 1.5.24 Updated": an update that changed nothing is never reported as one.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_that_leaves_the_version_unchanged_is_not_updated() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Nothing);
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("still reports 1.5.22"), "{err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_only_opencodex_is_shown_but_never_offered_or_run() {
+    let m = Machine::new();
+    let bin = m.desktop("2.100.12");
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.reason.as_deref(), Some(DESKTOP_MANAGED));
+    assert_eq!(ocx.current_version.as_deref(), Some("2.100.12"));
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert_eq!(err, DESKTOP_MANAGED);
+    assert_eq!(m.changes(), "", "the Desktop CLI ran");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cli_and_desktop_opencodex_are_two_rows_and_only_the_cli_one_updates() {
+    let m = Machine::new();
+    let (cli_bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"home\"}}"));
+    let desktop_bin = m.desktop("2.100.13");
+    m.record(&[&cli_bin, &desktop_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let cli = entry(&rows, OPENCODEX_RUNTIME);
+    let app = entry(&rows, OPENCODEX_DESKTOP);
+    assert!(cli.selectable, "{cli:?}");
+    assert!(!app.selectable, "{app:?}");
+    assert_eq!(app.reason.as_deref(), Some(DESKTOP_MANAGED));
+    assert_eq!(app.current_version.as_deref(), Some("2.100.13"));
+    let outcome = live.apply_runtime_update(&local(), cli).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14\n",
+        "only the CLI install's own updater ran"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn npm_and_desktop_opencodex_are_two_rows_neither_updated_by_goat() {
+    let m = Machine::new();
+    let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    let desktop_bin = m.desktop("2.100.13");
+    m.record(&[&npm_bin, &desktop_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let cli = entry(&rows, OPENCODEX_RUNTIME);
+    let app = entry(&rows, OPENCODEX_DESKTOP);
+    assert_eq!(cli.reason.as_deref(), Some(OCX_UNPINNED));
+    assert_eq!(app.reason.as_deref(), Some(DESKTOP_MANAGED));
+    assert!(!cli.selectable && !app.selectable);
+    assert_eq!(m.changes(), "");
+}
+
+fn home_and_children() -> Vec<MockTargetBehavior> {
+    home_and_children_rows()
+}
+
+/// Review R2 P1: `ocx update` on an npm or pnpm install always takes the newest release through
+/// its own manager (OpenCodex 2.100.14 bin/ocx.mjs:341-345), so GOAT cannot hold it to the
+/// offered version or the owning registry: such an install is shown, never updated.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_opencodex_is_never_updated_unpinned() {
+    let m = Machine::new();
+    let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(
+        &bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{}"),
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert!(
+        ocx.reason.as_deref().unwrap_or("").contains("ocx update"),
+        "{ocx:?}"
+    );
+    assert!(live.apply_runtime_update(&local(), ocx).await.is_err());
+    assert_eq!(m.changes(), "", "an unpinned ocx update ran");
+}
+
+/// Review R2 P1: a machine whose OpenCodex role cannot be read may be a Child; it is not offered.
+/// One that answers without a role is standalone and is.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_opencodex_role_is_not_offered() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let unknown = rows(&live).await;
+    let ocx = entry(&unknown, OPENCODEX_RUNTIME);
+    assert!(!ocx.selectable, "{ocx:?}");
+    assert!(
+        ocx.reason.as_deref().unwrap_or("").contains("role"),
+        "{ocx:?}"
+    );
+    m.role(&entry_path, Some("{\"link\":null}"));
+    let standalone = rows(&live).await;
+    let ocx = entry(&standalone, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    assert_eq!(ocx.open_codex_role, None);
+}
+
+/// Review R2 P1: apply reads the role again and refuses when it is no longer the checked one.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opencodex_whose_role_changed_since_the_check_is_not_updated() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"home\"}}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert_eq!(ocx.open_codex_role, Some(OpenCodexRole::Home));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"child\"}}"));
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("role"), "{err}");
+    m.role(&entry_path, None);
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("role"), "{err}");
+    assert_eq!(m.changes(), "");
+}
+
+/// A bun install goes to exactly the offered version through ocx's orchestrated update.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bun_opencodex_updates_pinned_to_the_offered_version() {
+    let m = Machine::new();
+    let (bin, entry_path) = m.bun_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    m.role(&entry_path, Some("{\"link\":{\"role\":\"home\"}}"));
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let outcome = live
+        .apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(
+        m.changes(),
+        "bun-ocx update --yes --json --version 2.100.14\n"
+    );
+}
+
+/// Review R2 P1: a role read is a role, a confirmed standalone machine, or unknown.
+#[test]
+fn opencodex_role_reads_tell_standalone_from_unknown() {
+    assert_eq!(
+        read_opencodex_role(true, "{\"link\":{\"role\":\"child\"}}"),
+        RoleRead::Role(OpenCodexRole::Child)
+    );
+    assert_eq!(
+        read_opencodex_role(true, "{\"link\":null}"),
+        RoleRead::Standalone
+    );
+    assert_eq!(read_opencodex_role(true, "{}"), RoleRead::Standalone);
+    assert!(matches!(
+        read_opencodex_role(false, "{}"),
+        RoleRead::Unknown(_)
+    ));
+    assert!(matches!(
+        read_opencodex_role(true, "not json"),
+        RoleRead::Unknown(_)
+    ));
+    assert!(matches!(
+        read_opencodex_role(true, "{\"role\":\"mirror\"}"),
+        RoleRead::Unknown(_)
+    ));
+}
+
+/// Review R1 P1: the update runs only against the install that was checked; another install at
+/// the same version that took its place is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_install_that_changed_since_the_check_is_not_updated() {
+    let m = Machine::new();
+    let checked = m.home.join(".local/bin/agy");
+    m.runtime(&checked, "checked-agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[checked.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let other = m.root.join("other/.local/bin/agy");
+    m.runtime(&other, "other-agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[other.parent().unwrap(), checked.parent().unwrap()]);
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("not the install that was checked"), "{err}");
+    assert_eq!(m.changes(), "");
+}
+
+/// Review R1 P1: an installer is never killed; one that outlives the wait is reported as still
+/// running, and no second update of that install starts until it ends.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
+    let m = Machine::new();
+    let gate: &'static Path = Box::leak(m.root.join("let-it-finish").into_boxed_path());
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::BumpAfter("1.5.24", gate));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m)
+        .await
+        .with_update_wait(Duration::from_millis(500));
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    let first = live.apply_runtime_update(&local(), row).await.unwrap_err();
+    assert!(first.contains("still running"), "{first}");
+    let second = live.apply_runtime_update(&local(), row).await.unwrap_err();
+    assert!(second.contains("still running"), "{second}");
+    std::fs::write(gate, "").unwrap();
+    // Bounded: the installer ends within its own 30 s loop once the gate exists.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::fs::read_to_string(agy.with_extension("version")).unwrap() != "1.5.24\n" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the installer never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        m.changes(),
+        "agy update\n",
+        "the installer ran once and was not killed"
+    );
+}
+
+/// Read-only live dry run (owner evidence, never in CI). With `GOAT2_RUNTIME_DRY_RUN_SCRIPT` set it
+/// prints the remote probe script; with `GOAT2_RUNTIME_DRY_RUN_OUTPUTS` (comma-separated files of
+/// that script's output, run on fleet machines) it prints each machine's installs and rows; with
+/// `GOAT2_RUNTIME_DRY_RUN_HOSTS` (SSH aliases) it probes them over the real SSH path. It runs the
+/// probe script, the OpenCodex role read and the version feeds only; no update.
+#[tokio::test]
+#[ignore = "live fleet machines; run by hand"]
+async fn live_dry_run_prints_detected_install_kinds() {
+    if std::env::var_os("GOAT2_RUNTIME_DRY_RUN_SCRIPT").is_some() {
+        println!(
+            "{}",
+            crate::service::runtime_install::probe_script(None, false, None)
+        );
+    }
+    let live_feeds = LiveFleetBackend::new("dry run", "0.0.0", None, Arc::new(Vec::new));
+    let outputs = std::env::var("GOAT2_RUNTIME_DRY_RUN_OUTPUTS").unwrap_or_default();
+    for file in outputs.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+        let facts =
+            crate::service::runtime_install::parse_probe(&std::fs::read_to_string(file).unwrap());
+        println!("== {file}\nrecorded login PATH: {}", facts.record.is_some());
+        for install in crate::service::runtime_install::installs(&facts) {
+            let current = extract_version_token(&install.version_text)
+                .filter(|_| !install.version_text.is_empty());
+            let latest = live_feeds
+                .fetch_latest_runtime_version(&install.runtime, facts.platform)
+                .await;
+            let row = install_snapshot(
+                &install,
+                current,
+                latest,
+                facts.record.is_some(),
+                &RoleRead::Standalone,
+            );
+            println!(
+                "{} {} ({:?})\n    kind {:?}\n    row {:?} -> {:?} selectable={} reason={:?}",
+                install.row,
+                install.command,
+                install.version_text,
+                install.kind,
+                row.current_version,
+                row.available_version,
+                row.selectable,
+                row.reason
+            );
+        }
+    }
+    let hosts = std::env::var("GOAT2_RUNTIME_DRY_RUN_HOSTS").unwrap_or_default();
+    let live = LiveFleetBackend::new("dry run", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None);
+    for host in hosts.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+        let target = mk_target(host, host, host, false, &[]);
+        println!("== {host}");
+        match live.runtime_facts(&target).await {
+            Ok((facts, login_path)) => {
+                println!(
+                    "recorded login PATH: {}",
+                    if login_path.is_some() { "yes" } else { "no" }
+                );
+                for install in crate::service::runtime_install::installs(&facts) {
+                    println!(
+                        "install {} {} version {:?} kind {:?}",
+                        install.row, install.command, install.version_text, install.kind
+                    );
+                }
+            }
+            Err(err) => println!("probe failed: {err}"),
+        }
+        match live.probe_runtimes(&target).await {
+            Ok(rows) => {
+                for row in rows {
+                    println!(
+                        "row {} {:?} -> {:?} selectable={} reason={:?}",
+                        row.runtime,
+                        row.current_version,
+                        row.available_version,
+                        row.selectable,
+                        row.reason
+                    );
+                }
+            }
+            Err(err) => println!("rows failed: {err}"),
+        }
+    }
+}
+
+/// Row precedence: an equal version is up to date (the dialog hides it); otherwise an install
+/// GOAT does not update says who does; a remote machine without a recorded login PATH offers
+/// nothing; only then the feed.
+#[test]
+fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
+    use crate::service::runtime_install::{InstallKind, RuntimeInstall};
+    let install = |kind| RuntimeInstall {
+        row: "agy".into(),
+        runtime: "agy".into(),
+        command: "/home/u/.local/bin/agy".into(),
+        real: "/home/u/.local/bin/agy".into(),
+        version_text: "1.5.22".into(),
+        kind,
+    };
+    let native = install(InstallKind::native(&["update"]));
+    let refused = install(InstallKind::Refused(
+        "agy is not installed as a CLI here.".into(),
+    ));
+    let snap = |i: &RuntimeInstall, current: &str, path: bool| {
+        install_snapshot(
+            i,
+            Some(current.into()),
+            Ok("1.5.24".into()),
+            path,
+            &RoleRead::Standalone,
+        )
+    };
+    let same = snap(&refused, "1.5.24", false);
+    assert_eq!(
+        (same.selectable, same.reason.as_deref()),
+        (false, Some("up_to_date"))
+    );
+    let refusal = snap(&refused, "1.5.22", true);
+    assert_eq!(
+        refusal.reason.as_deref(),
+        Some("agy is not installed as a CLI here.")
+    );
+    let no_path = snap(&native, "1.5.22", false);
+    assert!(!no_path.selectable);
+    assert!(no_path.reason.unwrap().contains("login-shell PATH"));
+    let offered = snap(&native, "1.5.22", true);
+    assert!(
+        offered.selectable && offered.reason.is_none(),
+        "{offered:?}"
+    );
+    let unknown = install_snapshot(
+        &native,
+        None,
+        Ok("1.5.24".into()),
+        true,
+        &RoleRead::Standalone,
+    );
+    assert!(!unknown.selectable && unknown.reason.unwrap().contains("could not read"));
+}
+
+fn home_and_children_rows() -> Vec<MockTargetBehavior> {
+    let ocx = |role| RuntimeProbeSnapshot {
+        runtime: OPENCODEX_RUNTIME.to_string(),
+        kind: FleetRuntimeKind::Opencodex,
+        open_codex_role: Some(role),
+        current_version: Some("2.100.12".into()),
+        available_version: Some("2.100.14".into()),
+        selectable: true,
+        reason: None,
+    };
+    [
+        ("home-box", OpenCodexRole::Home),
+        ("child-a", OpenCodexRole::Child),
+    ]
+    .into_iter()
+    .map(|(id, role)| MockTargetBehavior {
+        target: mk_target(id, id, id, id == "home-box", &[]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![ocx(role)]),
+        probe_delay: None,
+        hang_probe: false,
+    })
+    .collect()
+}
+
+/// cc-02: "skipped OpenCodex Child update because Home failed" with no reason after it.
+#[tokio::test]
+async fn a_home_failure_without_a_message_still_tells_its_children_why() {
+    let backend = Arc::new(MockFleetBackend::new(home_and_children()));
+    backend.set_runtime_outcome("home-box:opencodex", Err(String::new()));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater
+        .apply(
+            vec![],
+            vec!["home-box:opencodex".into(), "child-a:opencodex".into()],
+        )
+        .await;
+    let home = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "home-box:opencodex")
+        .unwrap();
+    let home_error = home.error.as_deref().unwrap_or("");
+    assert!(!home_error.trim().is_empty(), "{home:?}");
+    let child = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "child-a:opencodex")
+        .unwrap();
+    assert_eq!(child.status, FleetApplyItemStatus::Skipped);
+    let why = child.error.as_deref().unwrap_or("");
+    assert!(
+        why.contains("home-box") && why.contains(home_error),
+        "{why}"
+    );
+}
+
+/// A Home that was skipped (refused, not run) is not up to date: its Children wait.
+#[tokio::test]
+async fn a_home_that_was_not_updated_holds_its_children() {
+    let backend = Arc::new(MockFleetBackend::new(home_and_children()));
+    backend.set_runtime_outcome(
+        "home-box:opencodex",
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::Skipped,
+            from_version: Some("2.100.12".into()),
+            to_version: None,
+        }),
+    );
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater
+        .apply(
+            vec![],
+            vec!["home-box:opencodex".into(), "child-a:opencodex".into()],
+        )
+        .await;
+    let child = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "child-a:opencodex")
+        .unwrap();
+    assert_eq!(child.status, FleetApplyItemStatus::Skipped, "{child:?}");
+    assert!(
+        !backend
+            .trace()
+            .contains(&"start:child-a:opencodex".to_string())
+    );
+}
+
+/// A backend that says Updated while the version did not move is recorded as a failure.
+#[tokio::test]
+async fn an_updated_outcome_on_the_same_version_is_a_failure() {
+    let target = mk_target("box", "box", "Box", false, &[]);
+    let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+        target,
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![mk_cli("claude", "2.1.336", "2.1.337")]),
+        probe_delay: None,
+        hang_probe: false,
+    }]));
+    backend.set_runtime_outcome(
+        "box:claude",
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::Updated,
+            from_version: Some("2.1.336".into()),
+            to_version: Some("2.1.336".into()),
+        }),
+    );
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater.apply(vec![], vec!["box:claude".into()]).await;
+    let item = &result.runtimes[0];
+    assert_eq!(item.status, FleetApplyItemStatus::Failed, "{item:?}");
+    assert!(
+        item.error.as_deref().unwrap_or("").contains("2.1.336"),
+        "{item:?}"
+    );
+}
