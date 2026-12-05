@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { newId } from "../../../../host/client.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
-import type { PullRequestCommentUpdateWireInput, PullRequestReactionWireInput, PullRequestThreadReplyWireInput, PullRequestThreadResolutionWireInput } from "@goat2/contracts-rs";
+import type { PullRequestCommentUpdateWireInput, PullRequestReactionWireInput, PullRequestSubmitReviewWireInput, PullRequestThreadReplyWireInput, PullRequestThreadResolutionWireInput } from "@goat2/contracts-rs";
 import { discussionStore, withoutSubmittedDraft } from "./prDiscussionStore.ts";
 
 export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey: string) {
@@ -59,5 +59,6 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
     react: (input: PullRequestReactionWireInput) => { const run = port.setPrReaction; return run ? execute("pull_request_set_reaction", (id) => run({ ...scope, input }, id)) : Promise.resolve(false); },
     reply: (input: PullRequestThreadReplyWireInput) => { const run = port.replyPrThread; return run ? execute("pull_request_reply_thread", (id) => run({ ...scope, input }, id), `reply:${input.threadId}`) : Promise.resolve(false); },
     resolve: (input: PullRequestThreadResolutionWireInput) => { const run = port.setPrThreadResolution; return run ? execute("pull_request_set_thread_resolution", (id) => run({ ...scope, input }, id)) : Promise.resolve(false); },
+    review: (input: PullRequestSubmitReviewWireInput) => { const run = port.submitPrReview; return run ? execute("pull_request_submit_review", (id) => run({ ...scope, input }, id)) : Promise.resolve(false); },
   };
 }

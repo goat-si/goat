@@ -2,7 +2,7 @@ import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef,
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
-export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction";
+export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_submit_review";
 export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
 export interface PrActionsPort {
   supportsPrMethod?(method: PrActionMethod): boolean;
@@ -14,6 +14,7 @@ export interface PrActionsPort {
   replyPrThread?(input: Omit<CommandBody<"pull_request_reply_thread">, "type">, clientRequestId: string): Promise<void>;
   setPrThreadResolution?(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId: string): Promise<void>;
   setPrReaction?(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId: string): Promise<void>;
+  submitPrReview?(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId: string): Promise<void>;
   observePrProviders?(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, providers: ReadonlyArray<ForgeProviderStatus>): void;
 }
 export class PrActionError extends Error {
@@ -132,5 +133,6 @@ export function createPrActionsPort(client: HostClient, hooks: {
     replyPrThread: (input, id) => mutation(input, "pull_request_reply_thread", () => client.pullRequestReplyThread(input, id)),
     setPrThreadResolution: (input, id) => mutation(input, "pull_request_set_thread_resolution", () => client.pullRequestSetThreadResolution(input, id)),
     setPrReaction: (input, id) => mutation(input, "pull_request_set_reaction", () => client.pullRequestSetReaction(input, id)),
+    submitPrReview: (input, id) => mutation(input, "pull_request_submit_review", () => client.pullRequestSubmitReview(input, id)),
   };
 }

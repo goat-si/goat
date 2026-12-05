@@ -1,5 +1,5 @@
 // Read-only adaptation of GOAT 1 PullRequestCodeTab.tsx:363-462,540-580,710-730,925-960,1309-1419.
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import * as Schema from "effect/Schema";
 import { parsePullRequestAnchor, pullRequestDiffPathMatches, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
 import { isTestChangedFile } from "@goat/shared/changedFileKind";
@@ -17,6 +17,7 @@ import { DiffFileTree } from "../diffs/DiffFileTree";
 import { diffFileTreeEntries } from "../diffs/diffFileTree.logic";
 import { StyledDiffCodeView } from "../diffs/StyledDiffCodeView";
 import type { CodeViewAnnotationArgs, CodeViewDiffItem } from "@pierre/diffs/react";
+import type { CodeViewItem, SelectedLineRange } from "@pierre/diffs";
 import { useCodeViewFileReveal } from "../diffs/useCodeViewFileReveal";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -29,11 +30,17 @@ import { diffModel, type DiffSlice } from "./pullRequestDiffModel";
 import type { ForgePort } from "../../seam/goat2/forge/forgePort";
 import type { PullRequestReviewThread } from "@goat/contracts";
 import { fnv1a32 } from "../../lib/diffRendering";
+import { resolveFileDiffPreviousPath } from "../../lib/diffRendering";
+import { resolveDiffReviewAnchor } from "../../reviewCommentContext";
 import { placedReviewThreadIds, reviewThreadsByPath } from "./pullRequestThreadsByPath";
 import { PullRequestOrphanThreads } from "./PullRequestOrphanThreads";
 import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
+import { PullRequestReviewContext } from "./PullRequestReviewContext";
+import { PullRequestInlineDraft } from "./PullRequestInlineDraft";
+import type { PendingReviewComment } from "./pullRequestReviewStore";
+import { sameReviewRevision } from "./pullRequestReviewStore";
 
-type ReviewGroup = { threads: ReadonlyArray<PullRequestReviewThread> };
+type ReviewGroup = { threads: ReadonlyArray<PullRequestReviewThread>; pending: ReadonlyArray<PendingReviewComment>; draft: boolean };
 export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled, revealExhausted }: {
   revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined; revealExhausted?: boolean | undefined;
   pages: PullRequestDiffResult[]; commits: readonly PullRequestCommit[]; reviewThreads: ReadonlyArray<PullRequestReviewThread>; commit: string | null;
@@ -42,6 +49,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
   onLoadMore: () => void; onRetry: () => void; port: ForgePort; input: { cwd: string; pullRequest: PullRequestRef; threadId?: string };
 }) {
   const [visibleCommitCount, setVisibleCommitCount] = useState(30);
+  const review = useContext(PullRequestReviewContext);
   const settings = useClientSettings((value) => ({ diffLayout: value.diffLayout, wordWrap: value.wordWrap, diffFilesCollapsed: value.diffFilesCollapsed }));
   const [fileTreeOpen, setFileTreeOpen] = useLocalStorage("goat.pullRequestFileTreeOpen", true, Schema.Boolean);
   const [hideTestFiles, setHideTestFiles] = useHideTestFiles();
@@ -81,15 +89,25 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
   const threadsByPath = reviewThreadsByPath(reviewThreads);
   const placedThreadIds = placedReviewThreadIds(files, threadsByPath, commit);
   const [orphansOpen, setOrphansOpen] = useState(false);
+  const currentRevision = pages[0]?.revision;
+  const canStartDraft = commit === null && !!review?.canInline && !!review.revision && !!currentRevision && sameReviewRevision(review.revision, currentRevision);
+  const draft = review?.working ?? review?.staleWorking[0] ?? null;
+  const draftStale = draft !== null && (!canStartDraft || !review?.revision || !sameReviewRevision(draft.sourceRevision, review.revision));
+  const draftFileKey = draft ? files.find((file) => resolveFileDiffPath(file) === draft.path && (!draft.oldPath || resolveFileDiffPreviousPath(file) === draft.oldPath)) : undefined;
   const items: CodeViewDiffItem<ReviewGroup>[] = files.map((fileDiff) => {
     const id = buildFileDiffRenderKey(fileDiff);
-    const groups = new Map<string, { side: "deletions" | "additions"; lineNumber: number; metadata: { threads: PullRequestReviewThread[] } }>();
+    const groups = new Map<string, { side: "deletions" | "additions"; lineNumber: number; metadata: { threads: PullRequestReviewThread[]; pending: PendingReviewComment[]; draft: boolean } }>();
+    const groupAt = (side: "deletions" | "additions", lineNumber: number) => { const key = `${side}:${lineNumber}`; const group = groups.get(key) ?? { side, lineNumber, metadata: { threads: [], pending: [], draft: false } }; groups.set(key, group); return group; };
     for (const thread of threadsByPath.get(resolveFileDiffPath(fileDiff)) ?? []) {
       if (thread.line === null || !placedThreadIds.has(thread.id)) continue;
-      const side = thread.side === "left" ? "deletions" : "additions", key = `${side}:${thread.line}`;
-      const group = groups.get(key) ?? { side, lineNumber: thread.line, metadata: { threads: [] } };
-      group.metadata.threads.push(thread); groups.set(key, group);
+      groupAt(thread.side === "left" ? "deletions" : "additions", thread.line).metadata.threads.push(thread);
     }
+    for (const comment of review?.comments ?? []) {
+      if (comment.path !== resolveFileDiffPath(fileDiff) || commit !== null) continue;
+      const position = comment.position, side = position.kind === "deleted" || (position.kind === "context" && position.side === "left") ? "deletions" : "additions", line = position.kind === "deleted" ? position.oldLine : position.kind === "added" ? position.newLine : side === "deletions" ? position.oldLine : position.newLine;
+      groupAt(side, line).metadata.pending.push(comment);
+    }
+    if (draftFileKey && buildFileDiffRenderKey(draftFileKey) === id && draft && !draftStale) { const position = draft.position, side = position.kind === "deleted" || (position.kind === "context" && position.side === "left") ? "deletions" : "additions", line = position.kind === "deleted" ? position.oldLine : position.kind === "added" ? position.newLine : side === "deletions" ? position.oldLine : position.newLine; groupAt(side, line).metadata.draft = true; }
     const annotations = [...groups.values()];
     const collapsed = isFileDiffCollapsed(id, foldOverride ?? (settings.diffFilesCollapsed ? "folded" : "expanded"), foldChoices);
     return { id, type: "diff" as const, fileDiff, annotations, collapsed, version: fnv1a32(`${collapsed}:${fileDiff.cacheKey}:${JSON.stringify(annotations)}`) };
@@ -131,7 +149,17 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
         return port.getPullRequestDiffFileContents({ ...input, ...(commit ? { commit } : {}), ...(pages[0]?.revision ? { cacheRevision: pages[0].revision } : {}), ...file });
       }, scope)
     : undefined;
-  const options = { diffStyle: diffLayout === "split" ? "split" as const : "unified" as const, lineDiffType: "none" as const, overflow: wordWrap ? "wrap" as const : "scroll" as const, theme: resolveDiffThemeName(resolvedTheme), preferredHighlighter: PREFERRED_HIGHLIGHTER, themeType: resolvedTheme, stickyHeaders: true, ...(loadDiffFiles ? { loadDiffFiles: (file: Parameters<typeof loadDiffFiles>[0]) => {
+  const beginComment = (range: SelectedLineRange | null, context: { item: CodeViewItem<ReviewGroup> }) => {
+    if (!range || !canStartDraft || draft || !currentRevision || context.item.type !== "diff") return;
+    const file = files.find((candidate) => buildFileDiffRenderKey(candidate) === context.item.id);
+    if (!file) return;
+    const path = resolveFileDiffPath(file), previous = resolveFileDiffPreviousPath(file);
+    const sourceFile = parsedSlices.flatMap((slice) => slice?.kind === "files" ? slice.sourceFiles : []).find((candidate) => resolveFileDiffPath(candidate) === path);
+    const anchor = (sourceFile && resolveDiffReviewAnchor(sourceFile, range, review?.canRange === true)) ?? resolveDiffReviewAnchor(file, range, review?.canRange === true);
+    if (!anchor || !path || !previous) return;
+    review?.setWorking(currentRevision, { path, ...(previous === path ? {} : { oldPath: previous }), ...anchor, body: "", sourceRevision: currentRevision });
+  };
+  const options = { diffStyle: diffLayout === "split" ? "split" as const : "unified" as const, lineDiffType: "none" as const, overflow: wordWrap ? "wrap" as const : "scroll" as const, theme: resolveDiffThemeName(resolvedTheme), preferredHighlighter: PREFERRED_HIGHLIGHTER, themeType: resolvedTheme, stickyHeaders: true, enableGutterUtility: canStartDraft && !draft, enableLineSelection: canStartDraft && !draft && review?.canRange === true, onGutterUtilityClick: beginComment, onLineSelectionEnd: beginComment, ...(loadDiffFiles ? { loadDiffFiles: (file: Parameters<typeof loadDiffFiles>[0]) => {
     const patch = withheld[resolveFileDiffPath(file)]?.result?.patch;
     return patch && hasCutLines(patch) ? Promise.reject(new Error("Unchanged lines are unavailable in a file with shortened lines.")) : loadDiffFiles(file);
   } } : {}), onPostRender: reveal.flush };
@@ -158,6 +186,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
       })}</div> : null}
       {imageFiles.map((file) => <p key={resolveFileDiffPath(file)} role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">Image preview unavailable for {resolveFileDiffPath(file)}.</p>)}
       {linkNotice ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">{linkNotice}</p> : null}
+      {draftStale ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">The pull request diff changed. Your inline draft is kept until the original revision is available.</p> : null}
       {commit === null && items.length > 0 ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">Unchanged context is unavailable for the complete pull request diff.</p> : null}
       {error ? <div className="px-4 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={onRetry}>Retry</Button></div> : null}
       {loading && !pages.length ? <p role="status" className="px-4 py-5 text-xs">Loading diff...</p> : null}
@@ -178,7 +207,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
               return;
             }
           }
-        }}><StyledDiffCodeView<ReviewGroup> className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} renderAnnotation={(...[annotation]: CodeViewAnnotationArgs<ReviewGroup>) => <div className="py-1 font-sans text-foreground">{annotation.metadata.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} cwd={input.cwd} />)}</div>} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
+        }}><StyledDiffCodeView<ReviewGroup> className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} renderAnnotation={(...[annotation]: CodeViewAnnotationArgs<ReviewGroup>) => <div className="py-1 font-sans text-foreground">{annotation.metadata.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} cwd={input.cwd} />)}{annotation.metadata.pending.filter((comment) => comment.id !== draft?.editingId).map((comment) => <div key={comment.id} className="mx-3 my-2 rounded-xl border border-dashed border-border/70 bg-background p-3 text-sm"><p className="text-xs text-muted-foreground">Pending. Sent when you submit the review</p><p className="mt-2 whitespace-pre-wrap">{comment.body}</p><Button size="xs" variant="ghost" disabled={!!draft} onClick={() => review?.setWorking(comment.sourceRevision, { path: comment.path, ...(comment.oldPath ? { oldPath: comment.oldPath } : {}), position: comment.position, ...(comment.startPosition ? { startPosition: comment.startPosition } : {}), sourceRevision: comment.sourceRevision, editingId: comment.id, body: comment.body })}>Edit pending comment</Button><Button size="xs" variant="ghost" onClick={() => review?.remove(comment)}>Discard comment</Button></div>)}{annotation.metadata.draft && draft ? <PullRequestInlineDraft path={draft.path} line={annotation.lineNumber} text={draft.body} onTextChange={(body) => review?.setWorking(draft.sourceRevision, { ...draft, body })} editing={!!draft.editingId} stale={draftStale} onCancel={() => review?.setWorking(draft.sourceRevision, null)} onComment={(body) => { if (!review || draftStale) return; const existing = review.comments.find((comment) => comment.id === draft.editingId); if (existing) review.edit(existing, body); else if (!draft.editingId) review.add({ path: draft.path, ...(draft.oldPath ? { oldPath: draft.oldPath } : {}), position: draft.position, ...(draft.startPosition ? { startPosition: draft.startPosition } : {}), body }); review.setWorking(draft.sourceRevision, null); }} /> : null}</div>} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
         {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={`Pull request #${input.pullRequest.number} files`} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
       </div>
       {nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{error ? "Retry" : loading ? "Loading more files..." : "Load more files"}</Button></div> : null}

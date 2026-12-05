@@ -28,11 +28,13 @@ import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
 import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
 import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../../../components/pullRequest/PullRequestDiscussionContext";
+import { PullRequestReviewContext } from "../../../components/pullRequest/PullRequestReviewContext";
 import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
+import { usePrReview } from "./usePrReview.ts";
 import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
@@ -191,6 +193,7 @@ export function V1PullRequestDetailSurface({
   const activeDetail =
     detail?.scope === actionScopeKey ? detail.value : null;
   const summary = activeDetail?.summary ?? null;
+  const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
     : null;
@@ -223,6 +226,7 @@ export function V1PullRequestDetailSurface({
 
   return (
     <PullRequestDiscussionContext value={controls}>
+    <PullRequestReviewContext value={review}>
     <div
       data-right-panel="pull-request"
       data-pr-number={reference.number}
@@ -491,6 +495,7 @@ export function V1PullRequestDetailSurface({
       </ScrollArea>}
       {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} body={discussion.draft("composer", "")} setBody={(body) => discussion.setDraft("composer", body)} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
+    </PullRequestReviewContext>
     </PullRequestDiscussionContext>
   );
 }
